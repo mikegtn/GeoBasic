@@ -20,7 +20,8 @@ internal sealed class ModuleLoader
         return clone;
     }
 
-    public ModuleLoadResult Load(ProgramSyntax program, string? filePath, IReadOnlySet<string> previousImports)
+    public ModuleLoadResult Load(ProgramSyntax program, string? filePath, IReadOnlySet<string> previousImports,
+        BytecodeProgram? compiledCode = null)
     {
         var path = filePath is null ? null : FullPath(filePath, null, program.Span);
         var rootImports = new HashSet<string>(previousImports, StringComparer.OrdinalIgnoreCase);
@@ -35,7 +36,7 @@ internal sealed class ModuleLoader
         var activeNames = new Dictionary<string, PendingUnit>(StringComparer.OrdinalIgnoreCase);
         var activePaths = new HashSet<string>(PathComparer);
 
-        Push(program, path, program.Span);
+        Push(program, path, program.Span, compiledCode);
 
         // An explicit stack keeps dependency traversal independent of CLR stack depth.
         while (stack.Count > 0)
@@ -44,7 +45,10 @@ internal sealed class ModuleLoader
             if (frame.NextImport == frame.Syntax.Imports.Count)
             {
                 stack.Pop();
-                var unit = new SourceUnit(frame.Syntax, frame.FilePath, frame.Imports);
+                var unit = new SourceUnit(frame.Syntax, frame.FilePath, frame.Imports)
+                {
+                    CompiledCode = frame.CompiledCode
+                };
                 if (frame.Syntax.ModuleName is { } moduleName)
                 {
                     byName.Add(moduleName, unit);
@@ -95,16 +99,16 @@ internal sealed class ModuleLoader
                 continue;
             }
 
-            var importedSyntax = ReadImportedModule(import, importPath);
+            var (importedSyntax, importedCode) = ReadImportedModule(import, importPath);
             ValidateImport(import, importedSyntax, importPath);
-            Push(importedSyntax, importPath, import.Span);
+            Push(importedSyntax, importPath, import.Span, importedCode);
         }
 
         throw new InvalidOperationException("Dependency traversal did not produce an entry unit.");
 
-        void Push(ProgramSyntax syntax, string? sourcePath, SourceSpan origin)
+        void Push(ProgramSyntax syntax, string? sourcePath, SourceSpan origin, BytecodeProgram? code)
         {
-            var frame = new PendingUnit(syntax, sourcePath);
+            var frame = new PendingUnit(syntax, sourcePath, code);
             if (syntax.ModuleName is { } moduleName)
             {
                 if (syntax.Statements.Count != 0)
@@ -140,18 +144,22 @@ internal sealed class ModuleLoader
 
         try
         {
-            var filename = import.Target + ".bas";
-            var matches = Directory.EnumerateFiles(directory)
-                .Where(path => Path.GetFileName(path).Equals(filename, StringComparison.OrdinalIgnoreCase))
-                .Take(2)
-                .ToArray();
-            if (matches.Length == 0)
-                throw new BasicException(import.Span,
-                    $"Cannot import module '{import.Target}': no matching '{filename}' in '{directory}'.");
-            if (matches.Length > 1)
-                throw new BasicException(import.Span,
-                    $"Cannot import module '{import.Target}': more than one file matches '{filename}' in '{directory}'.");
-            return Path.GetFullPath(matches[0]);
+            foreach (var extension in new[] { ".blc", ".bas" })
+            {
+                var filename = import.Target + extension;
+                var matches = Directory.EnumerateFiles(directory)
+                    .Where(path => Path.GetFileName(path).Equals(filename, StringComparison.OrdinalIgnoreCase))
+                    .Take(2)
+                    .ToArray();
+                if (matches.Length > 1)
+                    throw new BasicException(import.Span,
+                        $"Cannot import module '{import.Target}': more than one file matches '{filename}' in '{directory}'.");
+                if (matches.Length == 1)
+                    return Path.GetFullPath(matches[0]);
+            }
+
+            throw new BasicException(import.Span,
+                $"Cannot import module '{import.Target}': no matching '{import.Target}.blc' or '{import.Target}.bas' in '{directory}'.");
         }
         catch (Exception exception) when (IsPathError(exception))
         {
@@ -172,8 +180,27 @@ internal sealed class ModuleLoader
         }
     }
 
-    private static ProgramSyntax ReadImportedModule(ImportDecl import, string path)
+    private static (ProgramSyntax Syntax, BytecodeProgram? Code) ReadImportedModule(ImportDecl import, string path)
     {
+        if (Path.GetExtension(path).Equals(".blc", StringComparison.OrdinalIgnoreCase))
+        {
+            BytecodeArtifact artifact;
+            try
+            {
+                artifact = BytecodeFile.Read(path);
+            }
+            catch (Exception exception) when (IsPathError(exception))
+            {
+                throw new BasicException(import.Span,
+                    $"Cannot read import '{import.Target}' at '{path}': {exception.Message}");
+            }
+
+            if (artifact.Kind != BytecodeArtifactKind.Module)
+                throw new BasicException(import.Span,
+                    $"Imported compiled file '{path}' must be a module, not a program.");
+            return (artifact.Syntax, artifact.Code);
+        }
+
         string source;
         try
         {
@@ -186,7 +213,7 @@ internal sealed class ModuleLoader
 
         try
         {
-            return Parser.Parse(source, path);
+            return (Parser.Parse(source, path), null);
         }
         catch (BasicException exception) when (exception.IsIncomplete)
         {
@@ -219,10 +246,11 @@ internal sealed class ModuleLoader
     private static bool IsPathError(Exception exception) =>
         exception is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException;
 
-    private sealed class PendingUnit(ProgramSyntax syntax, string? filePath)
+    private sealed class PendingUnit(ProgramSyntax syntax, string? filePath, BytecodeProgram? compiledCode)
     {
         public ProgramSyntax Syntax { get; } = syntax;
         public string? FilePath { get; } = filePath;
+        public BytecodeProgram? CompiledCode { get; } = compiledCode;
         public HashSet<string> Imports { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int NextImport { get; set; }
     }

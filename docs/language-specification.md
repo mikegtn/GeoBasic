@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.7**
+**Language version 0.8**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.7 adds typed array utilities, native temporal values, and text, directory, CSV and JSON operations to the standard library. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -511,9 +511,9 @@ Import Arithmetic
 Import "lib/vehicles.bas"
 ```
 
-Import Arithmetic searches the importing file's own directory for Arithmetic.bas, matching its filename case-insensitively. An ambiguous case-insensitive match produces a diagnostic. The imported file must declare a module named Arithmetic, with case-insensitive matching. A quoted path refers to that file directly and uses its declared module name as the qualifier. A relative quoted path is resolved against the importing file's directory. A quoted absolute path is also accepted. Source provided directly through the API, standard input or an interactive entry has the process working directory as its base directory.
+Import Arithmetic searches the importing file's own directory for Arithmetic.blc first, then Arithmetic.bas, matching filenames case-insensitively. An ambiguous case-insensitive match within either file kind produces a diagnostic. The selected file must declare a module named Arithmetic, with case-insensitive matching. An existing compiled module takes precedence over a source module of the same name. A compiled program cannot be imported as a module. A quoted path refers to that exact source or compiled module file and uses its declared module name as the qualifier. A relative quoted path is resolved against the importing file's directory. A quoted absolute path is also accepted. Source provided directly through the API, standard input or an interactive entry has the process working directory as its base directory.
 
-Each imported file may declare further imports. They resolve relative to that imported file, rather than to the original entry program. The loader traverses the full dependency graph before static checking. Repeated references to the same normalised absolute file path share a single declaration set. Distinct files with the same declared module name and cyclic import graphs produce errors. Files referenced through imports must contain named module declarations.
+Each imported file may declare further imports. They resolve relative to that imported file, rather than to the original entry program. The loader traverses the full dependency graph before static checking. Repeated references to the same normalised absolute file path share a single declaration set. Distinct files with the same declared module name and cyclic import graphs produce errors. Files referenced through imports must contain named module declarations, whether as BASIC source or compiled module metadata.
 
 Only explicitly imported modules are visible as qualifiers in each source unit. Dependencies of a module are not automatically imported into its caller. A caller may nevertheless receive objects of other modules' types from exported routines and use those objects through their inferred or declared types. To name those types explicitly in source, the caller imports their declaring modules.
 
@@ -545,7 +545,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.7. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.8. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -826,7 +826,7 @@ Extraction requires the corresponding JSON kind. JsonInt accepts integer number 
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
 
-The CLI provides separate checking and execution commands, as well as an interactive mode. Both run the same static checks. Successful execution returns status 0. A language error returns status 1. Command usage and file-access errors return status 2.
+The CLI provides separate checking, execution, compilation and disassembly commands, as well as an interactive mode. Both run the same static checks. Successful execution returns status 0. A language error returns status 1. Command usage and file-access errors return status 2.
 
 ## 12. Interactive execution
 
@@ -847,7 +847,7 @@ Successful submissions install their declarations and then execute new statement
 
 A top-level routine may use a library routine's name if that library routine has never been bound in the current session. Once the session has accepted a call to a library routine, introducing a routine that would change that binding produces a static error. All other name and scope rules are the same as in file mode.
 
-Import submissions bring module qualifiers into the current session. A named Module block entered interactively or loaded with :load registers its declarations and makes that module visible. Named imports can also refer to an already registered inline module in the same session. Imports within loaded files resolve relative to those files. Imports and module definitions are committed only after static checking succeeds; subsequent submissions can use the accepted declarations. Repeated imports share the already loaded declarations until :reset clears module state.
+Import submissions bring module qualifiers into the current session. A named Module block entered interactively or loaded with :load registers its declarations and makes that module visible. Named imports can also refer to an already registered inline module in the same session. Imports within loaded files resolve relative to those files. Compiled modules can be imported or loaded using :load in the same session as source modules. A standalone compiled program is run with the CLI execution command. Imports and module definitions are committed only after static checking succeeds; subsequent submissions can use the accepted declarations. Repeated imports share the already loaded declarations until :reset clears module state.
 
 Interactive diagnostics identify the originating submission or loaded file together with line and column numbers. This includes failures inside routines and property accessors declared in earlier submissions.
 
@@ -865,13 +865,57 @@ Commands begin with a colon and are handled by the interactive shell.
 
 A path containing spaces may be enclosed in double quotation marks. The shell accepts commands between submissions; help, abort and quit can also be used while assembling a multiline submission. ReadLine consumes program input from the same input stream as the shell. When standard input is redirected the shell reads commands without displaying interactive prompts. End of input terminates the session; an unfinished block produces a diagnostic. Errors in redirected sessions produce exit status 1 while permitting subsequent complete submissions to run.
 
-## 13. Planned language extensions
+## 13. Compilation and bytecode
 
-The following features are the proposed direction for later language versions. Their detailed grammar and semantics will be added to a versioned specification during implementation.
+BasicLang can compile a complete source program or an individual named module into a binary file conventionally using the extension .blc. The compiler lowers executable statements and expressions to an instruction sequence for a portable stack-based virtual machine.
 
-| Feature | Proposed behaviour |
-|---|---|
-| Compilation | Bytecode or a .NET code generator implementing the same source semantics |
+### Compiling and running a program
+
+```text
+basic compile example.bas example.blc
+basic check example.blc
+basic disassemble example.blc
+basic run example.blc
+```
+
+The compile command accepts a .bas source file and an optional .blc output path. If no output path is supplied, it replaces the source filename extension with .blc. Compilation performs the same complete dependency and static semantic checks used by source execution. The source file remains available for ordinary interpreted execution. A successful compilation publishes the new output atomically.
+
+For an ordinary entry program the compiler links the entire dependency graph, including source and compiled modules, into a self-contained compiled program. Execution of that program requires the BasicLang runtime and its bytecode file. The program's source and imported source or compiled module files are unnecessary at execution time. Ordinary application data files accessed by the program are still required. The compiled representation preserves object-oriented dispatch, constructors, properties, lexical scopes, control flow, value types, interfaces, arrays, temporal operations and standard library calls.
+
+### Compiling and importing a module
+
+Given a named module declared in Vehicles.bas, compile it using the same command.
+
+```text
+basic compile Vehicles.bas Vehicles.blc
+```
+
+An entry program can then use Import Vehicles or the explicit quoted path Import "Vehicles.blc". A compiled module exposes the same qualified type and routine names as its source declaration. It includes its own executable bodies, declarations and import requirements. Its dependencies remain separately resolvable relative to the location of the compiled module file. They can be source modules or compiled modules. A quoted import naming a .bas file continues to require that file; named imports prefer the compiled file automatically.
+
+Compiled modules and source modules can coexist in a dependency graph and call each other's routines and members. Within a source program that imports a compiled module, the source's ordinary statements use the interpreter and the compiled module bodies use the virtual machine. A standalone compiled program executes its compiled top-level body and compiled routines throughout the linked program.
+
+### Instruction model
+
+The virtual machine uses a stack of operand values and explicit instructions for scope transitions and calls. Instructions include operations that:
+
+- Load literals, variables, members and array elements.
+- Resolve assignment targets and perform writes.
+- Evaluate arithmetic, logical operations and checked casts.
+- Invoke routines, constructors, methods and property accessors.
+- Branch conditionally or unconditionally, including short-circuit Boolean evaluation and structured loops.
+- Allocate objects and arrays, declare variables, print values and return from routines.
+
+Each routine, constructor and property accessor has its own instruction body. Instructions carry original source positions for runtime diagnostics. Routine nesting, object identity, numeric overflow, array bounds and property semantics follow the same rules as interpreted execution.
+
+For example, an assignment and a print compile to a sequence containing stack operations, a variable declaration, a load and a print. The disassemble command displays instruction indices, opcodes, operands and original source positions.
+
+### File format and verification
+
+Version 1 of the compiled format has a BLBC header, a format version and artifact kind, serialised program metadata, named binary instruction bodies and a SHA-256 checksum. A program artifact contains the linked metadata, whereas a module artifact contains its own source-shaped metadata and relative import declarations. Literal types and source locations are retained. The metadata enables static linking with source programs and preservation of the language's type system. The current container supports files up to 256 MiB and metadata nesting up to 256 levels.
+
+Before executing compiled code, the runtime checks the artifact's format, checksum and static semantics. It deterministically derives the expected instruction bodies from the stored linked metadata and verifies that the supplied instructions agree with them before execution. A compiled module is verified against the currently resolved dependency graph when imported. A corrupted, mismatched or unsupported artifact produces a diagnostic. This release establishes executable bytecode and reproducible validation; loading an artifact still performs these compiler checks.
+
+## 14. Version compatibility
 
 Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
 

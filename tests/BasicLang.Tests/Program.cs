@@ -1180,30 +1180,54 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
 };
 
 int failures = 0;
-foreach (var test in tests)
+var bytecodeDirectory = Directory.CreateTempSubdirectory("basiclang-conformance-");
+try
 {
-    using var output = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
-    try
+    var sourcePath = Path.Combine(bytecodeDirectory.FullName, "case.bas");
+    var compiledPath = Path.Combine(bytecodeDirectory.FullName, "case.blc");
+    foreach (bool compiled in new[] { false, true })
     {
-        BasicEngine.Run(test.Source, output);
-        if (test.Error is not null)
-            throw new InvalidOperationException($"Expected an error containing '{test.Error}'.");
-        var actual = output.ToString().Replace("\r\n", "\n").TrimEnd('\n');
-        if (actual != test.Output)
-            throw new InvalidOperationException($"Expected '{test.Output}', received '{actual}'.");
-        Console.WriteLine($"PASS {test.Name}");
+        foreach (var test in tests)
+        {
+            string name = compiled ? $"[bytecode] {test.Name}" : test.Name;
+            using var output = new StringWriter(System.Globalization.CultureInfo.InvariantCulture);
+            try
+            {
+                if (compiled)
+                {
+                    File.WriteAllText(sourcePath, test.Source);
+                    BasicEngine.CompileFile(sourcePath, compiledPath);
+                    BasicEngine.RunFile(compiledPath, output);
+                }
+                else
+                {
+                    BasicEngine.Run(test.Source, output);
+                }
+
+                if (test.Error is not null)
+                    throw new InvalidOperationException($"Expected an error containing '{test.Error}'.");
+                var actual = output.ToString().Replace("\r\n", "\n").TrimEnd('\n');
+                if (actual != test.Output)
+                    throw new InvalidOperationException($"Expected '{test.Output}', received '{actual}'.");
+                Console.WriteLine($"PASS {name}");
+            }
+            catch (BasicException ex) when (test.Error is not null &&
+                ex.Message.Contains(test.Error, StringComparison.OrdinalIgnoreCase) &&
+                output.ToString().Length == 0 && ex.Span.Line >= 1 && ex.Span.Column >= 1)
+            {
+                Console.WriteLine($"PASS {name}");
+            }
+            catch (Exception ex)
+            {
+                failures++;
+                Console.Error.WriteLine($"FAIL {name}: {ex.Message}");
+            }
+        }
     }
-    catch (BasicException ex) when (test.Error is not null &&
-        ex.Message.Contains(test.Error, StringComparison.OrdinalIgnoreCase) &&
-        output.ToString().Length == 0 && ex.Span.Line >= 1 && ex.Span.Column >= 1)
-    {
-        Console.WriteLine($"PASS {test.Name}");
-    }
-    catch (Exception ex)
-    {
-        failures++;
-        Console.Error.WriteLine($"FAIL {test.Name}: {ex.Message}");
-    }
+}
+finally
+{
+    bytecodeDirectory.Delete(recursive: true);
 }
 
 var integrationTests = new (string Name, Action Run)[]
@@ -1459,6 +1483,15 @@ var integrationTests = new (string Name, Action Run)[]
     ("immutable JSON file roundtrip", ExtendedLibraryTests.JsonRoundTrip),
     ("native temporal types in imported module", ExtendedLibraryTests.ModuleTemporalTypes),
     ("CSV encoding failure preserves existing file", ExtendedLibraryTests.CsvEncodingFailure),
+    ("compiled program standalone after source dependencies removed", BytecodeTests.SelfContainedProgram),
+    ("compiled and source modules with isolated names and builtins", BytecodeTests.MixedModules),
+    ("compiled module dependency and interface dispatch", BytecodeTests.CompiledModuleDependencyAndInterface),
+    ("compiled module runtime source diagnostics", BytecodeTests.CompiledModuleSourceDiagnostics),
+    ("compiled modules in interactive sessions", BytecodeTests.CompiledModuleInteractive),
+    ("bytecode artifacts reject corruption and preserve previous output", BytecodeTests.ArtifactDiagnosticsAndPreservation),
+    ("bytecode receiver error evaluation order", BytecodeTests.EvaluationOrder),
+    ("named compiled module preference and quoted exact imports", BytecodeTests.ImportPreference),
+    ("bytecode instruction listing and mismatch validation", BytecodeTests.InstructionValidation),
     ("date strings", () =>
     {
         using var output = new StringWriter();
@@ -1487,7 +1520,7 @@ foreach (var test in integrationTests)
     }
 }
 
-int total = tests.Length + integrationTests.Length;
+int total = 2 * tests.Length + integrationTests.Length;
 Console.WriteLine($"{total - failures}/{total} passed");
 return failures == 0 ? 0 : 1;
 

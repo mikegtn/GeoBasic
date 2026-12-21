@@ -2,44 +2,152 @@ namespace BasicLang.Core;
 
 public static class BasicEngine
 {
-    public static void Check(string source)
-    {
-        var program = LoadProgram(Parser.Parse(source), null);
-        TypeChecker.Check(program);
-    }
+    public static void Check(string source) => LoadProgram(Parser.Parse(source), null);
 
-    public static void CheckFile(string path)
-    {
-        var program = LoadFile(path);
-        TypeChecker.Check(program);
-    }
+    public static void CheckFile(string path) => LoadFile(path);
 
     public static void Run(string source, TextWriter output) => Run(source, output, null);
 
     public static void Run(string source, TextWriter output, TextReader? input)
     {
-        var program = LoadProgram(Parser.Parse(source), null);
-        TypeChecker.Check(program);
-        Interpreter.Execute(program, output, input);
+        Execute(LoadProgram(Parser.Parse(source), null), output, input);
     }
 
     public static void RunFile(string path, TextWriter output, TextReader? input = null)
     {
-        var program = LoadFile(path);
-        TypeChecker.Check(program);
-        Interpreter.Execute(program, output, input);
+        Execute(LoadFile(path), output, input);
     }
 
-    private static ProgramSyntax LoadFile(string path)
+    public static void CompileFile(string path, string outputPath)
+    {
+        var sourcePath = Path.GetFullPath(path);
+        var compiledPath = Path.GetFullPath(outputPath);
+        if (!Path.GetExtension(sourcePath).Equals(".bas", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Compilation requires a .bas source file.", nameof(path));
+        if (!Path.GetExtension(compiledPath).Equals(".blc", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Compiled output must have a .blc extension.", nameof(outputPath));
+        if (sourcePath.Equals(compiledPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
+            throw new ArgumentException("Compiled output cannot overwrite the source file.", nameof(outputPath));
+
+        var source = Parser.Parse(File.ReadAllText(sourcePath), sourcePath);
+        var loaded = LoadProgram(source, sourcePath);
+        var generated = BytecodeCompiler.Compile(loaded.Syntax);
+        var code = new BytecodeProgram(generated.Bodies.Select(body => loaded.Code?.Find(body.Key) ?? body));
+
+        BytecodeArtifact artifact;
+        if (source.ModuleName is { } moduleName)
+        {
+            var moduleCode = new BytecodeProgram(code.Bodies.Where(body => BytecodeKeys.BelongsToModule(body.Key, moduleName)));
+            artifact = new BytecodeArtifact(BytecodeArtifactKind.Module, source, moduleCode);
+        }
+        else
+        {
+            artifact = new BytecodeArtifact(BytecodeArtifactKind.Program, loaded.Syntax, code);
+        }
+
+        BytecodeFile.Write(compiledPath, artifact);
+    }
+
+    public static void DisassembleFile(string path, TextWriter output)
+    {
+        var artifact = BytecodeFile.Read(Path.GetFullPath(path));
+        output.WriteLine($"BasicLang bytecode: {artifact.Kind.ToString().ToLowerInvariant()}");
+        foreach (var body in artifact.Code.Bodies)
+        {
+            output.WriteLine();
+            output.WriteLine($"{body.Key}:");
+            for (var index = 0; index < body.Instructions.Count; index++)
+            {
+                var instruction = body.Instructions[index];
+                var operands = FormatOperands(instruction);
+                var location = instruction.Span;
+                output.WriteLine($"  {index:D4} {instruction.Code}{operands}  ; {location.SourceName ?? "<source>"}:{location.Line}:{location.Column}");
+            }
+        }
+    }
+
+    private static string FormatOperands(Instruction instruction)
+    {
+        var values = new List<string>();
+        if (instruction.Text is not null)
+            values.Add(System.Text.Json.JsonSerializer.Serialize(instruction.Text));
+        if (instruction.TypeName is not null)
+            values.Add(instruction.TypeName);
+
+        switch (instruction.Code)
+        {
+            case OpCode.PushInteger:
+                values.Add(instruction.Integer.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                break;
+            case OpCode.PushDouble:
+                values.Add(instruction.Double.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+                break;
+            case OpCode.PushBoolean:
+                values.Add(instruction.Flag.ToString());
+                break;
+            case OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext:
+            case OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments:
+            case OpCode.ReadMember:
+                values.Add(instruction.Operand.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                break;
+        }
+
+        if (instruction.Flag && instruction.Code != OpCode.PushBoolean)
+            values.Add("flag");
+        return values.Count == 0 ? "" : " " + string.Join(" ", values);
+    }
+
+    private static void Execute(LoadedProgram program, TextWriter output, TextReader? input)
+    {
+        if (program.Code is null)
+            Interpreter.Execute(program.Syntax, output, input);
+        else
+            Interpreter.Execute(program.Syntax, output, input, program.Code);
+    }
+
+    private static LoadedProgram LoadFile(string path)
     {
         var fullPath = Path.GetFullPath(path);
+        if (Path.GetExtension(fullPath).Equals(".blc", StringComparison.OrdinalIgnoreCase))
+        {
+            var artifact = BytecodeFile.Read(fullPath);
+            if (artifact.Kind == BytecodeArtifactKind.Module)
+            {
+                if (artifact.Syntax.ModuleName is null)
+                    throw new BasicException(new SourceSpan(1, 1) { SourceName = fullPath },
+                        "Compiled module metadata must declare a named module.");
+                return LoadProgram(artifact.Syntax, fullPath, artifact.Code);
+            }
+
+            if (artifact.Syntax.ModuleName is not null || artifact.Syntax.Imports.Count != 0)
+                throw new BasicException(new SourceSpan(1, 1) { SourceName = fullPath },
+                    "Compiled program metadata must be fully linked.");
+
+            TypeChecker.Check(artifact.Syntax);
+            return new LoadedProgram(artifact.Syntax, BytecodeCompiler.Verify(artifact.Syntax, artifact.Code));
+        }
         return LoadProgram(Parser.Parse(File.ReadAllText(fullPath), fullPath), fullPath);
     }
 
-    private static ProgramSyntax LoadProgram(ProgramSyntax program, string? filePath)
+    private static LoadedProgram LoadProgram(ProgramSyntax program, string? filePath, BytecodeProgram? code = null)
     {
         var loader = new ModuleLoader();
-        var result = loader.Load(program, filePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
-        return ModuleLinker.Link(result, loader.ModuleNames, []);
+        var result = loader.Load(program, filePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase), code);
+        var linked = ModuleLinker.Link(result, loader.ModuleNames, []);
+        TypeChecker.Check(linked);
+        return new LoadedProgram(linked, VerifyCompiledModules(linked, result.NewModules));
     }
+
+    internal static BytecodeProgram? VerifyCompiledModules(ProgramSyntax linked, IReadOnlyList<SourceUnit> modules)
+    {
+        var bodies = new List<BytecodeBody>();
+        foreach (var module in modules)
+        {
+            if (module.CompiledCode is not null)
+                bodies.AddRange(BytecodeCompiler.Verify(linked, module.CompiledCode, module.Syntax.ModuleName!).Bodies);
+        }
+        return bodies.Count == 0 ? null : new BytecodeProgram(bodies);
+    }
+
+    private sealed record LoadedProgram(ProgramSyntax Syntax, BytecodeProgram? Code);
 }

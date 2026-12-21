@@ -10,7 +10,7 @@ internal static class Repl
 
         :help          Show these commands
         :reset         Clear the current session
-        :load <path>   Run a BASIC file in the current session
+        :load <path>   Run a BASIC source file or import a compiled module in the current session
         :abort         Discard an unfinished block
         :quit          Exit the session (also :exit)
         """;
@@ -76,7 +76,7 @@ internal static class Repl
         }
 
         if (interactive)
-            output.WriteLine("BasicLang 0.7.0 interactive session. Type :help for commands.");
+            output.WriteLine("BasicLang 0.8.0 interactive session. Type :help for commands.");
 
         while (true)
         {

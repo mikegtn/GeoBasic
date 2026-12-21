@@ -1,0 +1,396 @@
+namespace BasicLang.Core;
+
+internal static class BytecodeCompiler
+{
+    internal static BytecodeProgram Compile(ProgramSyntax linked)
+    {
+        var bodies = new List<BytecodeBody>
+        {
+            CompileBody(BytecodeKeys.Main, linked.Statements, linked.Span)
+        };
+
+        foreach (var routine in linked.Routines)
+            bodies.Add(CompileBody(BytecodeKeys.Routine(null, routine), routine.Body, routine.Span));
+
+        foreach (var owner in linked.Classes)
+        {
+            foreach (var member in owner.Members)
+            {
+                if (member.VirtualKind == VirtualKind.Abstract)
+                    continue;
+
+                switch (member)
+                {
+                    case RoutineDecl routine:
+                        CompileRoutine(bodies, owner, routine);
+                        break;
+                    case PropertyDecl property:
+                        if (property.Getter is not null)
+                            bodies.Add(CompileBody(BytecodeKeys.Getter(owner, property), property.Getter, property.Span));
+                        if (property.Setter is not null)
+                            bodies.Add(CompileBody(BytecodeKeys.Setter(owner, property), property.Setter, property.Span));
+                        break;
+                }
+            }
+        }
+
+        return new BytecodeProgram(bodies);
+    }
+
+    private static void CompileRoutine(List<BytecodeBody> bodies, ClassDecl owner, RoutineDecl routine)
+    {
+        var body = routine.Body;
+        if (routine.Name.Equals("New", StringComparison.OrdinalIgnoreCase) &&
+            owner.BaseTypeName is not null &&
+            body.Count > 0 &&
+            body[0] is ExprStmt { Expression: CallExpr { Callee: MemberExpr { Receiver: BaseExpr, Name: var name } } call } &&
+            name.Equals("New", StringComparison.OrdinalIgnoreCase))
+        {
+            var emitter = new Emitter();
+            foreach (var argument in call.Arguments)
+                emitter.Expression(argument);
+            emitter.Emit(OpCode.PackArguments, call.Span, operand: call.Arguments.Count);
+            emitter.Emit(OpCode.Return, call.Span);
+            bodies.Add(emitter.Body(BytecodeKeys.BaseArguments(owner)));
+            body = body.Skip(1).ToArray();
+        }
+
+        bodies.Add(CompileBody(BytecodeKeys.Routine(owner, routine), body, routine.Span));
+    }
+
+    private static BytecodeBody CompileBody(string key, IReadOnlyList<Stmt> statements, SourceSpan span)
+    {
+        var emitter = new Emitter();
+        emitter.Statements(statements);
+        emitter.Emit(OpCode.PushNothing, span);
+        emitter.Emit(OpCode.Return, span);
+        return emitter.Body(key);
+    }
+
+    internal static BytecodeProgram Verify(ProgramSyntax linked, BytecodeProgram supplied, string? moduleName = null)
+    {
+        var expected = Compile(linked).Bodies
+            .Where(body => moduleName is null || BytecodeKeys.BelongsToModule(body.Key, moduleName))
+            .ToArray();
+
+        if (supplied.Bodies.Count != expected.Length)
+            throw new BasicException(linked.Span, "Compiled bytecode has an invalid set of bodies.");
+
+        foreach (var body in expected)
+        {
+            var actual = supplied.Find(body.Key);
+            if (actual is null || !string.Equals(body.Key, actual.Key, StringComparison.Ordinal))
+                throw new BasicException(body.Instructions[0].Span, $"Compiled bytecode is missing body '{body.Key}'.");
+
+            if (body.Instructions.Count != actual.Instructions.Count)
+                throw new BasicException(body.Instructions[0].Span, $"Compiled bytecode body '{body.Key}' has an invalid instruction count.");
+
+            for (int i = 0; i < body.Instructions.Count; i++)
+            {
+                var expectedInstruction = body.Instructions[i];
+                var actualInstruction = actual.Instructions[i];
+                if (expectedInstruction != actualInstruction ||
+                    BitConverter.DoubleToInt64Bits(expectedInstruction.Double) !=
+                    BitConverter.DoubleToInt64Bits(actualInstruction.Double))
+                {
+                    throw new BasicException(expectedInstruction.Span,
+                        $"Compiled bytecode body '{body.Key}' does not match its metadata at instruction {i}.");
+                }
+            }
+        }
+
+        return supplied;
+    }
+
+    private sealed class Emitter
+    {
+        private readonly List<Instruction> instructions = [];
+
+        public BytecodeBody Body(string key) => new(key, instructions.ToArray());
+
+        public void Emit(OpCode code, SourceSpan span, string? text = null, string? typeName = null,
+            int operand = 0, long integer = 0, double number = 0, bool flag = false) =>
+            instructions.Add(new Instruction(code, span, text, typeName, operand, integer, number, flag));
+
+        private int Jump(OpCode code, SourceSpan span)
+        {
+            int address = instructions.Count;
+            Emit(code, span);
+            return address;
+        }
+
+        private void PatchJump(int address) =>
+            instructions[address] = instructions[address] with { Operand = instructions.Count };
+
+        public void Statements(IReadOnlyList<Stmt> statements)
+        {
+            foreach (var statement in statements)
+                Statement(statement);
+        }
+
+        private void ScopedBlock(IReadOnlyList<Stmt> statements, SourceSpan span)
+        {
+            Emit(OpCode.EnterScope, span);
+            Statements(statements);
+            Emit(OpCode.ExitScope, span);
+        }
+
+        private void Statement(Stmt statement)
+        {
+            switch (statement)
+            {
+                case DimStmt declaration:
+                    if (declaration.Initializer is not null)
+                        Expression(declaration.Initializer);
+                    else
+                        Emit(OpCode.LoadDefault, declaration.Span, declaration.TypeName);
+                    Emit(OpCode.Declare, declaration.Span, declaration.Name, declaration.TypeName);
+                    break;
+                case AssignStmt assignment:
+                    Address(assignment.Target);
+                    Expression(assignment.Value);
+                    Emit(OpCode.Store, assignment.Span);
+                    break;
+                case PrintStmt print:
+                    Expression(print.Value);
+                    Emit(OpCode.Print, print.Span);
+                    break;
+                case ExprStmt expression:
+                    Expression(expression.Expression);
+                    Emit(OpCode.Pop, expression.Span);
+                    break;
+                case ReturnStmt result:
+                    if (result.Value is not null)
+                        Expression(result.Value);
+                    else
+                        Emit(OpCode.PushNothing, result.Span);
+                    Emit(OpCode.Return, result.Span);
+                    break;
+                case IfStmt conditional:
+                    Conditional(conditional);
+                    break;
+                case WhileStmt loop:
+                    While(loop);
+                    break;
+                case ForStmt loop:
+                    For(loop);
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unknown statement '{statement.GetType().Name}'.");
+            }
+        }
+
+        private void Conditional(IfStmt conditional)
+        {
+            Expression(conditional.Condition);
+            int elseJump = Jump(OpCode.JumpIfFalse, conditional.Condition.Span);
+            ScopedBlock(conditional.Then, conditional.Span);
+            int endJump = Jump(OpCode.Jump, conditional.Span);
+            PatchJump(elseJump);
+            ScopedBlock(conditional.Else, conditional.Span);
+            PatchJump(endJump);
+        }
+
+        private void While(WhileStmt loop)
+        {
+            int test = instructions.Count;
+            Expression(loop.Condition);
+            int endJump = Jump(OpCode.JumpIfFalse, loop.Condition.Span);
+            ScopedBlock(loop.Body, loop.Span);
+            Emit(OpCode.Jump, loop.Span, operand: test);
+            PatchJump(endJump);
+        }
+
+        private void For(ForStmt loop)
+        {
+            Expression(loop.Start);
+            Expression(loop.End);
+            if (loop.Step is not null)
+                Expression(loop.Step);
+            else
+                Emit(OpCode.PushInteger, loop.Span, integer: 1L);
+
+            Emit(OpCode.ForStart, loop.Span, loop.Variable, loop.TypeName);
+            int test = Jump(OpCode.ForTest, loop.Span);
+            ScopedBlock(loop.Body, loop.Span);
+            Emit(OpCode.ForNext, loop.Span, operand: test);
+            PatchJump(test);
+            Emit(OpCode.ForEnd, loop.Span);
+        }
+
+        private void Address(Expr target)
+        {
+            switch (target)
+            {
+                case NameExpr name:
+                    Emit(OpCode.AddressName, name.Span, name.Name);
+                    break;
+                case MemberExpr member:
+                    RawReceiver(member.Receiver);
+                    Emit(OpCode.AddressMember, member.Span, member.Name, flag: member.Receiver is BaseExpr);
+                    break;
+                case IndexExpr index:
+                    ArrayAndIndex(index);
+                    Emit(OpCode.AddressIndex, index.Span);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unresolved assignment target.");
+            }
+        }
+
+        public void Expression(Expr expression)
+        {
+            switch (expression)
+            {
+                case LiteralExpr literal:
+                    Literal(literal);
+                    break;
+                case NameExpr name:
+                    Emit(OpCode.LoadName, name.Span, name.Name);
+                    break;
+                case MemberExpr member:
+                    Member(member, raw: false);
+                    break;
+                case IndexExpr index:
+                    Index(index, raw: false);
+                    break;
+                case CallExpr call:
+                    Call(call);
+                    break;
+                case NewExpr creation:
+                    foreach (var argument in creation.Arguments)
+                        Expression(argument);
+                    Emit(OpCode.NewObject, creation.Span, creation.TypeName, operand: creation.Arguments.Count);
+                    break;
+                case NewArrayExpr array:
+                    Expression(array.Length);
+                    Emit(OpCode.NewArray, array.Span, array.ElementType);
+                    break;
+                case CastExpr cast:
+                    Expression(cast.Value);
+                    Emit(OpCode.Cast, cast.Span, cast.TypeName, flag: cast.IsTry);
+                    break;
+                case UnaryExpr unary:
+                    Expression(unary.Operand);
+                    Emit(OpCode.Unary, unary.Span, unary.Operator);
+                    break;
+                case BinaryExpr binary:
+                    Binary(binary);
+                    break;
+                default:
+                    throw new InvalidOperationException($"Unknown expression '{expression.GetType().Name}'.");
+            }
+        }
+
+        private void Literal(LiteralExpr literal)
+        {
+            switch (literal.Value)
+            {
+                case null:
+                    Emit(OpCode.PushNothing, literal.Span);
+                    break;
+                case long value:
+                    Emit(OpCode.PushInteger, literal.Span, integer: value);
+                    break;
+                case double value:
+                    Emit(OpCode.PushDouble, literal.Span, number: value);
+                    break;
+                case bool value:
+                    Emit(OpCode.PushBoolean, literal.Span, flag: value);
+                    break;
+                case string value:
+                    Emit(OpCode.PushString, literal.Span, text: value);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unsupported literal.");
+            }
+        }
+
+        private void RawReceiver(Expr expression)
+        {
+            switch (expression)
+            {
+                case NameExpr name:
+                    Emit(OpCode.LoadReceiver, name.Span, name.Name);
+                    break;
+                case BaseExpr baseExpression:
+                    Emit(OpCode.LoadBase, baseExpression.Span);
+                    break;
+                case MemberExpr member:
+                    Member(member, raw: true);
+                    break;
+                case IndexExpr index:
+                    Index(index, raw: true);
+                    break;
+                default:
+                    Expression(expression);
+                    break;
+            }
+        }
+
+        private void Member(MemberExpr member, bool raw)
+        {
+            RawReceiver(member.Receiver);
+            Emit(OpCode.ReadMember, member.Span, member.Name,
+                operand: raw ? 1 : 0, flag: member.Receiver is BaseExpr);
+        }
+
+        private void ArrayAndIndex(IndexExpr index)
+        {
+            Expression(index.Receiver);
+            Emit(OpCode.RequireArray, index.Receiver.Span);
+            Expression(index.Index);
+        }
+
+        private void Index(IndexExpr index, bool raw)
+        {
+            ArrayAndIndex(index);
+            Emit(OpCode.ReadIndex, index.Span, flag: raw);
+        }
+
+        private void Call(CallExpr call)
+        {
+            switch (call.Callee)
+            {
+                case NameExpr name:
+                    foreach (var argument in call.Arguments)
+                        Expression(argument);
+                    Emit(OpCode.CallRoutine, call.Span, name.Name, operand: call.Arguments.Count);
+                    break;
+                case BuiltinNameExpr builtin:
+                    foreach (var argument in call.Arguments)
+                        Expression(argument);
+                    Emit(OpCode.CallRoutine, call.Span, builtin.Name, operand: call.Arguments.Count, flag: true);
+                    break;
+                case MemberExpr member:
+                    RawReceiver(member.Receiver);
+                    Emit(OpCode.PrepareMethod, member.Span, member.Name, flag: member.Receiver is BaseExpr);
+                    foreach (var argument in call.Arguments)
+                        Expression(argument);
+                    Emit(OpCode.CallMethod, call.Span, operand: call.Arguments.Count);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unresolved routine call.");
+            }
+        }
+
+        private void Binary(BinaryExpr binary)
+        {
+            Expression(binary.Left);
+            if (binary.Operator is not ("AND" or "OR"))
+            {
+                Expression(binary.Right);
+                Emit(OpCode.Binary, binary.Span, binary.Operator);
+                return;
+            }
+
+            bool isOr = binary.Operator == "OR";
+            int shortCircuit = Jump(isOr ? OpCode.JumpIfTrue : OpCode.JumpIfFalse, binary.Left.Span);
+            Expression(binary.Right);
+            int endJump = Jump(OpCode.Jump, binary.Span);
+            PatchJump(shortCircuit);
+            Emit(OpCode.PushBoolean, binary.Span, flag: isOr);
+            PatchJump(endJump);
+        }
+    }
+}

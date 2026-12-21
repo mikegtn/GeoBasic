@@ -3,7 +3,10 @@ namespace BasicLang.Core;
 internal sealed record SourceUnit(
     ProgramSyntax Syntax,
     string? FilePath,
-    IReadOnlySet<string> Imports);
+    IReadOnlySet<string> Imports)
+{
+    public BytecodeProgram? CompiledCode { get; init; }
+}
 
 internal sealed record ModuleLoadResult(
     SourceUnit Entry,

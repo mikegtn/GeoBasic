@@ -22,6 +22,16 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         var fullPath = Path.GetFullPath(path);
         try
         {
+            if (Path.GetExtension(fullPath).Equals(".blc", StringComparison.OrdinalIgnoreCase))
+            {
+                var artifact = BytecodeFile.Read(fullPath);
+                if (artifact.Kind != BytecodeArtifactKind.Module || artifact.Syntax.ModuleName is null)
+                    throw new BasicException(new SourceSpan(1, 1) { SourceName = fullPath },
+                        "Only compiled modules can be loaded into an interactive session; run a compiled program using basic run.");
+                SubmitProgram(artifact.Syntax, fullPath, artifact.Code);
+                return;
+            }
+
             SubmitProgram(Parser.Parse(File.ReadAllText(fullPath), fullPath), fullPath);
         }
         catch (BasicException ex) when (ex.IsIncomplete)
@@ -30,10 +40,10 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         }
     }
 
-    private void SubmitProgram(ProgramSyntax program, string? filePath)
+    private void SubmitProgram(ProgramSyntax program, string? filePath, BytecodeProgram? compiledCode = null)
     {
         var candidateLoader = moduleLoader.Clone();
-        var result = candidateLoader.Load(program, filePath, visibleImports);
+        var result = candidateLoader.Load(program, filePath, visibleImports, compiledCode);
         var submission = ModuleLinker.Link(result, candidateLoader.ModuleNames,
             completedStatements.OfType<DimStmt>().Select(declaration => declaration.Name),
             enums.Select(declaration => declaration.Name).Where(name => !name.Contains('.')));
@@ -59,7 +69,10 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         // Recheck the accumulated source before changing runtime state.
         // Only statements in the new submission execute.
         var candidateBuiltins = TypeChecker.CheckAndCollectBuiltins(combined);
+        var candidateCode = BasicEngine.VerifyCompiledModules(combined, result.NewModules);
         execution.AddDeclarations(submission);
+        if (candidateCode is not null)
+            execution.AddBytecode(candidateCode);
         classes.AddRange(submission.Classes);
         routines.AddRange(submission.Routines);
         records.AddRange(submission.Records);

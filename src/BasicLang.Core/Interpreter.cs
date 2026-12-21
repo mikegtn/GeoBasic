@@ -2,12 +2,20 @@ using System.Globalization;
 
 namespace BasicLang.Core;
 
-public static class Interpreter
+public static partial class Interpreter
 {
     public static void Execute(ProgramSyntax program, TextWriter output) => Execute(program, output, null);
 
     public static void Execute(ProgramSyntax program, TextWriter output, TextReader? input) =>
         new Execution(program, output, input ?? TextReader.Null).Run();
+
+    internal static void Execute(ProgramSyntax program, TextWriter output, TextReader? input,
+        BytecodeProgram code)
+    {
+        var execution = new Execution(program, output, input ?? TextReader.Null);
+        execution.AddBytecode(code);
+        execution.Run();
+    }
 
     private sealed class Scope(Scope? parent = null, ClassDecl? declaringClass = null)
     {
@@ -108,7 +116,7 @@ public static class Interpreter
         public object? Value { get; } = value;
     }
 
-    internal sealed class Execution(ProgramSyntax program, TextWriter output, TextReader input)
+    internal sealed partial class Execution(ProgramSyntax program, TextWriter output, TextReader input)
     {
         private const int MaxRoutineDepth = 256;
         private int routineDepth;
@@ -123,8 +131,21 @@ public static class Interpreter
             program.Enums.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, InterfaceDecl> interfaces =
             program.Interfaces.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, BytecodeBody> compiledBodies = new(StringComparer.OrdinalIgnoreCase);
 
-        public void Run() => ExecuteBlock(program.Statements, topLevelScope);
+        public void Run()
+        {
+            if (compiledBodies.TryGetValue(BytecodeKeys.Main, out var body))
+                ExecuteBytecode(body, topLevelScope);
+            else
+                ExecuteBlock(program.Statements, topLevelScope);
+        }
+
+        internal void AddBytecode(BytecodeProgram code)
+        {
+            foreach (var body in code.Bodies)
+                compiledBodies.Add(body.Key, body);
+        }
 
         internal void AddDeclarations(ProgramSyntax submission)
         {
@@ -163,7 +184,7 @@ public static class Interpreter
                     Assign(assignment.Target, assignment.Value, scope);
                     break;
                 case PrintStmt print:
-                    output.WriteLine(Format(Evaluate(print.Value, scope)));
+                    PrintValue(Evaluate(print.Value, scope));
                     break;
                 case ExprStmt expression:
                     Evaluate(expression.Expression, scope);
@@ -234,33 +255,47 @@ public static class Interpreter
 
         private void AssignMember(MemberExpr member, Expr value, Scope scope)
         {
-            var receiver = ReadRawValue(member.Receiver, scope);
+            var address = MemberAddress(ReadRawValue(member.Receiver, scope), member.Name,
+                member.Receiver is BaseExpr, scope, member.Span, member.Receiver.Span);
+            Store(address, Evaluate(value, scope));
+        }
+
+        private sealed record SetterAddress(ObjectInstance Instance, BoundMember Member, SourceSpan Span);
+
+        private object MemberAddress(object? receiver, string name, bool baseAccess, Scope scope,
+            SourceSpan span, SourceSpan receiverSpan)
+        {
             if (receiver is BasicRecord record)
+                return record.Fields[name];
+
+            var instance = RequireInstance(receiver, receiverSpan);
+            var bound = ResolveMember(instance, name, baseAccess, scope, span);
+            return bound.Declaration is PropertyDecl { Setter: not null }
+                ? new SetterAddress(instance, bound, span)
+                : instance.FindStorage(bound.Declaration);
+        }
+
+        private void Store(object address, object? value)
+        {
+            if (address is Cell cell)
             {
-                record.Fields[member.Name].Assign(Evaluate(value, scope));
+                cell.Assign(value);
                 return;
             }
 
-            var instance = receiver as ObjectInstance ??
-                throw new BasicException(member.Receiver.Span, "Cannot access a member of Nothing.");
-            var bound = ResolveMember(instance, member, scope);
-            var newValue = Evaluate(value, scope);
-            if (bound.Declaration is PropertyDecl { Setter: not null } property)
-            {
-                var setterScope = InstanceScope(instance, bound.Owner);
-                setterScope.Declare("Value", property.TypeName, newValue);
-                ExecuteRoutineBody(property.Setter, setterScope, member.Span);
-                return;
-            }
-
-            instance.FindStorage(bound.Declaration).Assign(newValue);
+            var setter = (SetterAddress)address;
+            var property = (PropertyDecl)setter.Member.Declaration;
+            var setterScope = InstanceScope(setter.Instance, setter.Member.Owner);
+            setterScope.Declare("Value", property.TypeName, value);
+            ExecuteRoutineBody(property.Setter!, setterScope, setter.Span,
+                BytecodeKeys.Setter(setter.Member.Owner, property));
         }
 
         // Assignment through nested record fields must reach the original storage cells.
         // Evaluate copies record values when they are used as expressions.
         private object? ReadRawValue(Expr expression, Scope scope) => expression switch
         {
-            NameExpr name => scope.Find(name.Name).Value,
+            NameExpr name => LoadReceiver(name.Name, scope),
             BaseExpr => scope.Find("Me").Value,
             MemberExpr member => ReadMember(member, scope),
             IndexExpr index => GetArrayElement(index, scope).Value,
@@ -269,10 +304,23 @@ public static class Interpreter
 
         private Cell GetArrayElement(IndexExpr expression, Scope scope)
         {
-            var array = Evaluate(expression.Receiver, scope) as BasicArray ??
-                throw new BasicException(expression.Receiver.Span, "Cannot index Nothing.");
+            var array = RequireArray(Evaluate(expression.Receiver, scope), expression.Receiver.Span);
             var index = (long)Evaluate(expression.Index, scope)!;
             return array.ElementAt(index, expression.Span);
+        }
+
+        private static BasicArray RequireArray(object? value, SourceSpan span) =>
+            value as BasicArray ?? throw new BasicException(span, "Cannot index Nothing.");
+
+        private sealed record EnumReceiver(EnumDecl Declaration);
+
+        private object? LoadReceiver(string name, Scope scope)
+        {
+            if (scope.TryFind(name) is { } cell)
+                return cell.Value;
+            if (enums.TryGetValue(name, out var enumeration))
+                return new EnumReceiver(enumeration);
+            throw new InvalidOperationException($"Unresolved receiver '{name}'.");
         }
 
         private object? Evaluate(Expr expression, Scope scope)
@@ -306,56 +354,61 @@ public static class Interpreter
             }
         }
 
-        private object? EvaluateCast(CastExpr cast, Scope scope)
+        private object? EvaluateCast(CastExpr cast, Scope scope) =>
+            CastValue(Evaluate(cast.Value, scope), cast.TypeName, cast.IsTry, cast.Span);
+
+        private object? CastValue(object? value, string typeName, bool isTry, SourceSpan span)
         {
-            var value = Evaluate(cast.Value, scope);
             if (value is null)
                 return null;
-            if (value is ObjectInstance instance && instance.IsAssignableTo(cast.TypeName, interfaces))
+            if (value is ObjectInstance instance && instance.IsAssignableTo(typeName, interfaces))
                 return instance;
-            if (cast.IsTry)
+            if (isTry)
                 return null;
 
-            throw new BasicException(cast.Span,
-                $"Cannot cast '{ValueTypeName(value)}' to '{CanonicalTypeName(cast.TypeName)}'.");
+            throw new BasicException(span,
+                $"Cannot cast '{ValueTypeName(value)}' to '{CanonicalTypeName(typeName)}'.");
         }
 
-        private ObjectInstance GetInstance(Expr receiver, Scope scope) =>
-            ReadRawValue(receiver, scope) as ObjectInstance ??
-            throw new BasicException(receiver.Span, "Cannot access a member of Nothing.");
+        private static ObjectInstance RequireInstance(object? receiver, SourceSpan span) =>
+            receiver as ObjectInstance ?? throw new BasicException(span, "Cannot access a member of Nothing.");
 
-        private static BoundMember ResolveMember(ObjectInstance instance, MemberExpr member, Scope scope)
+        private static BoundMember ResolveMember(ObjectInstance instance, string name, bool baseAccess,
+            Scope scope, SourceSpan span)
         {
-            var startType = member.Receiver is BaseExpr ? scope.DeclaringClass!.BaseTypeName : null;
-            var bound = instance.FindMember(member.Name, startType);
+            var startType = baseAccess ? scope.DeclaringClass!.BaseTypeName : null;
+            var bound = instance.FindMember(name, startType);
             if (bound.Declaration.VirtualKind == VirtualKind.Abstract)
-                throw new BasicException(member.Span, $"Cannot access abstract member '{member.Name}'.");
+                throw new BasicException(span, $"Cannot access abstract member '{name}'.");
 
             return bound;
         }
 
-        private object? ReadMember(MemberExpr member, Scope scope)
+        private object? ReadMember(MemberExpr member, Scope scope) =>
+            ReadMember(ReadRawValue(member.Receiver, scope), member.Name, member.Receiver is BaseExpr,
+                scope, member.Span, member.Receiver.Span);
+
+        private object? ReadMember(object? receiver, string name, bool baseAccess, Scope scope,
+            SourceSpan span, SourceSpan receiverSpan)
         {
-            if (member.Receiver is NameExpr name && scope.TryFind(name.Name) is null &&
-                enums.TryGetValue(name.Name, out var enumeration))
+            if (receiver is EnumReceiver enumeration)
             {
-                var declaredMember = enumeration.Members.First(item =>
-                    item.Name.Equals(member.Name, StringComparison.OrdinalIgnoreCase));
-                return EnumValue(enumeration, declaredMember);
+                var declaredMember = enumeration.Declaration.Members.First(item =>
+                    item.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                return EnumValue(enumeration.Declaration, declaredMember);
             }
 
-            var receiver = ReadRawValue(member.Receiver, scope);
             if (receiver is BasicArray array)
                 return array.Length;
             if (receiver is BasicRecord record)
-                return record.Fields[member.Name].Value;
+                return record.Fields[name].Value;
 
-            var instance = receiver as ObjectInstance ??
-                throw new BasicException(member.Receiver.Span, "Cannot access a member of Nothing.");
-            var bound = ResolveMember(instance, member, scope);
+            var instance = RequireInstance(receiver, receiverSpan);
+            var bound = ResolveMember(instance, name, baseAccess, scope, span);
             if (bound.Declaration is PropertyDecl { Getter: not null } property)
             {
-                var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance, bound.Owner), member.Span);
+                var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance, bound.Owner), span,
+                    BytecodeKeys.Getter(bound.Owner, property));
                 return RuntimeValues.ConvertValue(property.TypeName, value);
             }
 
@@ -366,36 +419,49 @@ public static class Interpreter
         private object? Call(CallExpr call, Scope scope)
         {
             if (call.Callee is BuiltinNameExpr builtin)
-                return StandardLibrary.Invoke(builtin.Name, EvaluateArguments(call.Arguments, scope), call.Span, input);
+                return CallRoutine(builtin.Name, EvaluateArguments(call.Arguments, scope), true, call.Span);
 
             if (call.Callee is NameExpr name)
-            {
-                var arguments = EvaluateArguments(call.Arguments, scope);
-                return routines.TryGetValue(name.Name, out var routine)
-                    ? Invoke(routine, null, arguments, call.Span)
-                    : StandardLibrary.Invoke(name.Name, arguments, call.Span, input);
-            }
+                return CallRoutine(name.Name, EvaluateArguments(call.Arguments, scope), false, call.Span);
 
             var member = (MemberExpr)call.Callee;
-            var instance = GetInstance(member.Receiver, scope);
-            var bound = ResolveMember(instance, member, scope);
-            var method = (RoutineDecl)bound.Declaration;
-            return Invoke(method, instance, EvaluateArguments(call.Arguments, scope), call.Span, bound.Owner);
+            var prepared = PrepareMethod(ReadRawValue(member.Receiver, scope), member.Name,
+                member.Receiver is BaseExpr, scope, member.Span, member.Receiver.Span);
+            return CallMethod(prepared, EvaluateArguments(call.Arguments, scope), call.Span);
         }
 
-        private object CreateInstance(NewExpr creation, Scope scope)
+        private object? CallRoutine(string name, object?[] arguments, bool forceBuiltin, SourceSpan span) =>
+            !forceBuiltin && routines.TryGetValue(name, out var routine)
+                ? Invoke(routine, null, arguments, span)
+                : StandardLibrary.Invoke(name, arguments, span, input);
+
+        private sealed record PreparedMethod(ObjectInstance Instance, BoundMember Member);
+
+        private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
+            Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (records.TryGetValue(creation.TypeName, out var record))
+            var instance = RequireInstance(receiver, receiverSpan);
+            return new PreparedMethod(instance, ResolveMember(instance, name, baseAccess, scope, span));
+        }
+
+        private object? CallMethod(PreparedMethod prepared, object?[] arguments, SourceSpan span) =>
+            Invoke((RoutineDecl)prepared.Member.Declaration, prepared.Instance, arguments, span, prepared.Member.Owner);
+
+        private object CreateInstance(NewExpr creation, Scope scope) =>
+            CreateInstance(creation.TypeName, EvaluateArguments(creation.Arguments, scope), creation.Span);
+
+        private object CreateInstance(string typeName, object?[] arguments, SourceSpan span)
+        {
+            if (records.TryGetValue(typeName, out var record))
                 return CreateRecord(record);
 
-            var declaration = classes[creation.TypeName];
+            var declaration = classes[typeName];
             if (declaration.IsAbstract)
-                throw new BasicException(creation.Span, $"Cannot create an instance of abstract class '{declaration.Name}'.");
+                throw new BasicException(span, $"Cannot create an instance of abstract class '{declaration.Name}'.");
 
-            var arguments = EvaluateArguments(creation.Arguments, scope);
             var hierarchy = GetHierarchy(declaration);
             var instance = new ObjectInstance(hierarchy, DefaultValue);
-            InvokeConstructor(declaration, instance, arguments, creation.Span);
+            InvokeConstructor(declaration, instance, arguments, span);
             return instance;
         }
 
@@ -434,7 +500,9 @@ public static class Interpreter
                         } baseCall } &&
                         name.Equals("New", StringComparison.OrdinalIgnoreCase))
                     {
-                        baseArguments = EvaluateArguments(baseCall.Arguments, scope);
+                        baseArguments = compiledBodies.TryGetValue(BytecodeKeys.BaseArguments(declaration), out var baseCode)
+                            ? (object?[])ExecuteBytecode(baseCode, scope)!
+                            : EvaluateArguments(baseCall.Arguments, scope);
                         baseCallSite = baseCall.Span;
                         bodyStart = 1;
                     }
@@ -442,7 +510,11 @@ public static class Interpreter
                     InvokeConstructor(classes[declaration.BaseTypeName], instance, baseArguments, baseCallSite);
                 }
 
-                ExecuteBody(bodyStart == 0 ? body : body.Skip(bodyStart).ToArray(), scope);
+                if (constructor is not null &&
+                    compiledBodies.TryGetValue(BytecodeKeys.Routine(declaration, constructor), out var code))
+                    ExecuteBytecode(code, scope);
+                else
+                    ExecuteBody(bodyStart == 0 ? body : body.Skip(bodyStart).ToArray(), scope);
             }
             finally
             {
@@ -531,7 +603,7 @@ public static class Interpreter
             var scope = InstanceScope(instance, owner);
             DeclareParameters(scope, routine, arguments);
 
-            var value = ExecuteRoutineBody(routine.Body, scope, callSite);
+            var value = ExecuteRoutineBody(routine.Body, scope, callSite, BytecodeKeys.Routine(owner, routine));
             return routine.ReturnType is null ? null : RuntimeValues.ConvertValue(routine.ReturnType, value);
         }
 
@@ -556,12 +628,14 @@ public static class Interpreter
             }
         }
 
-        private object? ExecuteRoutineBody(IReadOnlyList<Stmt> body, Scope scope, SourceSpan callSite)
+        private object? ExecuteRoutineBody(IReadOnlyList<Stmt> body, Scope scope, SourceSpan callSite, string key)
         {
             EnterRoutine(callSite);
             try
             {
-                return ExecuteBody(body, scope);
+                return compiledBodies.TryGetValue(key, out var code)
+                    ? ExecuteBytecode(code, scope)
+                    : ExecuteBody(body, scope);
             }
             finally
             {
@@ -569,19 +643,20 @@ public static class Interpreter
             }
         }
 
-        private object EvaluateUnary(UnaryExpr unary, Scope scope)
-        {
-            var operand = Evaluate(unary.Operand, scope)!;
-            return unary.Operator switch
+        private void PrintValue(object? value) => output.WriteLine(Format(value));
+
+        private object EvaluateUnary(UnaryExpr unary, Scope scope) =>
+            ApplyUnary(unary.Operator, Evaluate(unary.Operand, scope)!, unary.Span);
+
+        private static object ApplyUnary(string operation, object operand, SourceSpan span) => operation switch
             {
                 "+" => operand,
                 "-" when operand is long integer => (object)checked(-integer),
-                "-" when operand is TimeSpan duration => NegateDuration(duration, unary.Span),
+                "-" when operand is TimeSpan duration => NegateDuration(duration, span),
                 "-" => -(double)operand,
                 "NOT" => !(bool)operand,
-                _ => throw new InvalidOperationException($"Unknown unary operator '{unary.Operator}'.")
+                _ => throw new InvalidOperationException($"Unknown unary operator '{operation}'.")
             };
-        }
 
         private object EvaluateBinary(BinaryExpr binary, Scope scope)
         {
@@ -591,21 +666,22 @@ public static class Interpreter
             if (binary.Operator == "OR")
                 return (bool)left! || (bool)Evaluate(binary.Right, scope)!;
 
-            var right = Evaluate(binary.Right, scope);
-            return binary.Operator switch
+            return ApplyBinary(binary.Operator, left, Evaluate(binary.Right, scope), binary.Span);
+        }
+
+        private static object ApplyBinary(string operation, object? left, object? right, SourceSpan span) => operation switch
             {
                 "=" => RuntimeValues.AreEqual(left, right),
                 "<>" => !RuntimeValues.AreEqual(left, right),
-                "<" or "<=" or ">" or ">=" => Compare(binary.Operator, left!, right!),
+                "<" or "<=" or ">" or ">=" => Compare(operation, left!, right!),
                 "&" => (string)left! + (string)right!,
                 "/" => Divide(left!, right!),
                 "\\" => checked((long)left! / (long)right!),
                 "MOD" => Remainder((long)left!, (long)right!),
-                "+" or "-" when left is DateTimeOffset or TimeSpan => CalculateTemporal(binary.Operator, left, right!, binary.Span),
-                "+" or "-" or "*" => Calculate(binary.Operator, left!, right!),
-                _ => throw new InvalidOperationException($"Unknown binary operator '{binary.Operator}'.")
+                "+" or "-" when left is DateTimeOffset or TimeSpan => CalculateTemporal(operation, left, right!, span),
+                "+" or "-" or "*" => Calculate(operation, left!, right!),
+                _ => throw new InvalidOperationException($"Unknown binary operator '{operation}'.")
             };
-        }
 
         private static TimeSpan NegateDuration(TimeSpan duration, SourceSpan span)
         {
