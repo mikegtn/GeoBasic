@@ -47,7 +47,7 @@ internal static class StandardLibrary
     };
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
-        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name);
+        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) || HttpLibrary.IsBuiltIn(name);
 
     internal static string CheckCall(string name, IReadOnlyList<string> argumentTypes, SourceSpan span,
         Func<string, bool> isEnum, Func<string, string, bool> isAssignable)
@@ -58,6 +58,9 @@ internal static class StandardLibrary
             return DateTimeLibrary.CheckCall(name, argumentTypes, span);
         if (StructuredFileLibrary.IsBuiltIn(name))
             return StructuredFileLibrary.CheckCall(name, argumentTypes, span);
+
+        if (HttpLibrary.IsBuiltIn(name))
+            return HttpLibrary.CheckCall(name, argumentTypes, span);
 
         var signature = Signatures[name];
 
@@ -89,7 +92,7 @@ internal static class StandardLibrary
     private static bool IsNumeric(string type) => type is "Integer" or "Double";
     private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String" or "Integer?";
 
-    internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, TextReader input)
+    internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, TextReader input, CancellationToken cancellationToken = default)
     {
         try
         {
@@ -99,6 +102,8 @@ internal static class StandardLibrary
                 return DateTimeLibrary.Invoke(name, arguments, span);
             if (StructuredFileLibrary.IsBuiltIn(name))
                 return StructuredFileLibrary.Invoke(name, arguments, span);
+            if (HttpLibrary.IsBuiltIn(name))
+                return HttpLibrary.Invoke(name, arguments, span, cancellationToken);
 
             return name.ToUpperInvariant() switch
             {

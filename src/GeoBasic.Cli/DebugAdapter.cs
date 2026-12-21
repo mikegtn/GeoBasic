@@ -6,33 +6,76 @@ using System.Text.RegularExpressions;
 
 namespace GeoBasic.Cli;
 
-internal sealed class DebugAdapter : IBasicDebugger
+internal sealed class DebugAdapter
 {
-    private const int ThreadId = 1;
+    private const int MainThreadId = 1;
     private readonly DapTransport transport;
     private readonly object gate = new();
     private readonly Dictionary<string, Dictionary<int, int>> breakpoints =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
-    private readonly Dictionary<int, VariableContainer> containers = new();
-    private readonly Dictionary<(int Reference, int Index), int> childReferences = new();
+    private readonly Dictionary<int, DebugThread> threads = new();
     private BasicDebugProgram? program;
     private TextReader programInput = TextReader.Null;
     private Task? worker;
-    private bool stopOnEntry, noDebug, started, paused, cancelled, finished, pauseRequested;
+    private bool stopOnEntry, noDebug, started, cancelled, finished;
     private bool linesStartAt1 = true, columnsStartAt1 = true;
     private bool breakOnAllExceptions, breakOnUncaughtExceptions;
-    private (BasicException Error, bool WillBeCaught)? stoppedException;
-    private StopMode stopMode;
-    private int stoppedDepth, nextBreakpointId, nextReference;
+    private int nextBreakpointId, nextReference, nextThreadId = MainThreadId;
     private string? programPath;
-    private IReadOnlyList<DebugFrame> frames = Array.Empty<DebugFrame>();
-    private readonly Dictionary<int, int> frameIndices = new();
-    private readonly Dictionary<int, int> localReferences = new();
-    private readonly Dictionary<string, int> evaluatedReferences = new(StringComparer.OrdinalIgnoreCase);
     private enum StopMode { None, StepIn, StepOver, StepOut }
 
     private sealed record VariableContainer(int Count, bool Indexed,
         Func<int, int, IReadOnlyList<DebugVariable>> Read);
+
+    // Each interpreter execution maintains its own frames and suspension state.
+    // All state exposed to the protocol is protected by the adapter gate.
+    private sealed class DebugThread(DebugAdapter owner, int id, string name, CancellationToken cancellation)
+        : IBasicDebugger
+    {
+        public int Id { get; } = id;
+        public string Name { get; } = name;
+        public CancellationToken Cancellation { get; } = cancellation;
+        public bool StopOnEntry { get; set; }
+        public bool PauseRequested { get; set; }
+        public bool Paused { get; set; }
+        public StopMode StopMode { get; set; }
+        public int StoppedDepth { get; set; }
+        public (BasicException Error, bool WillBeCaught)? StoppedException { get; set; }
+        public IReadOnlyList<DebugFrame> Frames { get; set; } = Array.Empty<DebugFrame>();
+        public Dictionary<int, int> FrameIndices { get; } = new();
+        public Dictionary<int, VariableContainer> Containers { get; } = new();
+        public Dictionary<(int Reference, int Index), int> ChildReferences { get; } = new();
+        public Dictionary<int, int> LocalReferences { get; } = new();
+        public Dictionary<string, int> EvaluatedReferences { get; } = new(StringComparer.OrdinalIgnoreCase);
+
+        public void ClearInspection()
+        {
+            Frames = Array.Empty<DebugFrame>();
+            FrameIndices.Clear();
+            Containers.Clear();
+            ChildReferences.Clear();
+            LocalReferences.Clear();
+            EvaluatedReferences.Clear();
+            StoppedException = null;
+        }
+
+        public void OnStatement(SourceSpan location, int depth, Func<IReadOnlyList<DebugFrame>> getFrames) =>
+            owner.OnStatement(this, location, depth, getFrames);
+
+        public void OnException(BasicException error, SourceSpan location, int depth, bool willBeCaught,
+            Func<IReadOnlyList<DebugFrame>> getFrames) =>
+            owner.OnException(this, error, depth, willBeCaught, getFrames);
+
+        public void CheckCancellation() => owner.CheckCancellation(this);
+
+        public void OnWait(int depth, Func<IReadOnlyList<DebugFrame>> getFrames) =>
+            owner.OnWait(this, depth, getFrames);
+
+        public IBasicDebugger? StartWorker(string workerName, CancellationToken workerCancellation, bool canStepInto) =>
+            owner.StartWorker(this, workerName, workerCancellation, canStepInto);
+
+        public void EndWorker() => owner.EndWorker(this);
+    }
 
     private DebugAdapter(DapTransport transport) => this.transport = transport;
 
@@ -86,6 +129,7 @@ internal sealed class DebugAdapter : IBasicDebugger
                     {
                         supportsConfigurationDoneRequest = true,
                         supportsTerminateRequest = true,
+                        supportsSingleThreadExecutionRequests = true,
                         supportsEvaluateForHovers = true,
                         supportsExceptionInfoRequest = true,
                         exceptionBreakpointFilters = new[]
@@ -124,9 +168,7 @@ internal sealed class DebugAdapter : IBasicDebugger
                     lock (gate)
                         transport.Response(sequence, command, new
                         {
-                            threads = started && !finished
-                                ? new[] { new { id = ThreadId, name = "BASIC program" } }
-                                : []
+                            threads = threads.Values.Select(thread => new { id = thread.Id, name = thread.Name }).ToArray()
                         });
                     break;
                 case "stackTrace":
@@ -138,16 +180,16 @@ internal sealed class DebugAdapter : IBasicDebugger
                         transport.Response(sequence, command, Inspect(command, arguments));
                     break;
                 case "continue":
-                    Resume(sequence, command, StopMode.None);
+                    Resume(sequence, command, arguments, StopMode.None);
                     break;
                 case "next":
-                    Resume(sequence, command, StopMode.StepOver);
+                    Resume(sequence, command, arguments, StopMode.StepOver);
                     break;
                 case "stepIn":
-                    Resume(sequence, command, StopMode.StepIn);
+                    Resume(sequence, command, arguments, StopMode.StepIn);
                     break;
                 case "stepOut":
-                    Resume(sequence, command, StopMode.StepOut);
+                    Resume(sequence, command, arguments, StopMode.StepOut);
                     break;
                 case "pause":
                     lock (gate)
@@ -156,8 +198,9 @@ internal sealed class DebugAdapter : IBasicDebugger
                             throw new InvalidOperationException("The program is not running.");
                         if (noDebug)
                             throw new InvalidOperationException("The program was launched without debugging.");
-                        if (!paused)
-                            pauseRequested = true;
+                        var target = GetThread(arguments);
+                        if (!target.Paused)
+                            target.PauseRequested = true;
                         transport.Response(sequence, command);
                     }
                     break;
@@ -286,17 +329,22 @@ internal sealed class DebugAdapter : IBasicDebugger
                 throw new InvalidOperationException("Launch a program before starting its execution.");
             started = true;
             transport.Response(sequence, command);
-            transport.Event("thread", new { reason = "started", threadId = ThreadId });
-            worker = Task.Run(Execute);
+            var main = new DebugThread(this, MainThreadId, "BASIC program", CancellationToken.None)
+            {
+                StopOnEntry = stopOnEntry
+            };
+            threads.Add(main.Id, main);
+            transport.Event("thread", new { reason = "started", threadId = main.Id });
+            worker = Task.Run(() => Execute(main));
         }
     }
 
-    private void Execute()
+    private void Execute(DebugThread main)
     {
         int exitCode = 0;
         try
         {
-            program!.Run(new DebugOutput(transport), programInput, this);
+            program!.Run(new DebugOutput(transport), programInput, main);
         }
         catch (OperationCanceledException) when (cancelled) { }
         catch (BasicException exception)
@@ -315,9 +363,14 @@ internal sealed class DebugAdapter : IBasicDebugger
             lock (gate)
             {
                 finished = true;
-                paused = false;
-                ClearInspection();
-                transport.Event("thread", new { reason = "exited", threadId = ThreadId });
+                foreach (var thread in threads.Values)
+                {
+                    thread.Paused = false;
+                    thread.ClearInspection();
+                    transport.Event("thread", new { reason = "exited", threadId = thread.Id });
+                }
+                threads.Clear();
+                Monitor.PulseAll(gate);
                 transport.Event("exited", new { exitCode });
                 transport.Event("terminated");
             }
@@ -337,29 +390,64 @@ internal sealed class DebugAdapter : IBasicDebugger
         });
     }
 
-    public void CheckCancellation()
+    private DebugThread StartWorker(DebugThread parent, string name, CancellationToken cancellation, bool canStepInto)
     {
         lock (gate)
         {
-            if (cancelled)
-                throw new OperationCanceledException();
+            ThrowIfCancelled(parent);
+            var thread = new DebugThread(this, ++nextThreadId, $"Async: {name}", cancellation);
+            if (canStepInto && parent.StopMode == StopMode.StepIn)
+            {
+                // F11 on the scheduling statement enters the new worker's first source statement.
+                parent.StopMode = StopMode.None;
+                thread.StopMode = StopMode.StepIn;
+            }
+            threads.Add(thread.Id, thread);
+            transport.Event("thread", new { reason = "started", threadId = thread.Id });
+            return thread;
         }
     }
 
-    public void OnStatement(SourceSpan location, int depth, Func<IReadOnlyList<DebugFrame>> getFrames)
+    private void EndWorker(DebugThread thread)
     {
         lock (gate)
         {
-            if (cancelled)
-                throw new OperationCanceledException();
+            if (!threads.Remove(thread.Id))
+                return;
+            thread.Paused = false;
+            thread.ClearInspection();
+            transport.Event("thread", new { reason = "exited", threadId = thread.Id });
+            Monitor.PulseAll(gate);
+        }
+    }
+
+    private void ThrowIfCancelled(DebugThread thread)
+    {
+        if (cancelled || finished)
+            throw new OperationCanceledException();
+        thread.Cancellation.ThrowIfCancellationRequested();
+    }
+
+    private void CheckCancellation(DebugThread thread)
+    {
+        lock (gate)
+            ThrowIfCancelled(thread);
+    }
+
+    private void OnStatement(DebugThread thread, SourceSpan location, int depth,
+        Func<IReadOnlyList<DebugFrame>> getFrames)
+    {
+        lock (gate)
+        {
+            ThrowIfCancelled(thread);
             if (noDebug)
                 return;
 
             string? reason = null;
             int? breakpointId = null;
-            if (stopOnEntry)
+            if (thread.StopOnEntry)
                 reason = "entry";
-            else if (pauseRequested)
+            else if (thread.PauseRequested)
                 reason = "pause";
             else if (breakpoints.Count > 0 && location.SourceName is not null
                 && breakpoints.TryGetValue(NormalizedPath(location.SourceName), out var lines)
@@ -368,69 +456,96 @@ internal sealed class DebugAdapter : IBasicDebugger
                 reason = "breakpoint";
                 breakpointId = id;
             }
-            else if (stopMode == StopMode.StepIn || (stopMode == StopMode.StepOver && depth <= stoppedDepth)
-                || (stopMode == StopMode.StepOut && depth < stoppedDepth))
+            else if (thread.StopMode == StopMode.StepIn ||
+                (thread.StopMode == StopMode.StepOver && depth <= thread.StoppedDepth) ||
+                (thread.StopMode == StopMode.StepOut && depth < thread.StoppedDepth))
                 reason = "step";
-            if (reason is null)
-                return;
-
-            Suspend(depth, getFrames, new
-            {
-                reason, threadId = ThreadId, allThreadsStopped = true,
-                hitBreakpointIds = breakpointId.HasValue ? new[] { breakpointId.Value } : Array.Empty<int>()
-            });
+            if (reason is not null)
+                Suspend(thread, depth, getFrames, reason, breakpointId);
         }
     }
 
-    public void OnException(BasicException error, SourceSpan location, int depth, bool willBeCaught,
+    private void OnWait(DebugThread thread, int depth, Func<IReadOnlyList<DebugFrame>> getFrames)
+    {
+        lock (gate)
+        {
+            ThrowIfCancelled(thread);
+            if (!noDebug && thread.PauseRequested)
+                Suspend(thread, depth, getFrames, "pause");
+        }
+    }
+
+    private void OnException(DebugThread thread, BasicException error, int depth, bool willBeCaught,
         Func<IReadOnlyList<DebugFrame>> getFrames)
     {
         lock (gate)
         {
-            if (cancelled)
-                throw new OperationCanceledException();
-            if (noDebug || (!breakOnAllExceptions && (willBeCaught || !breakOnUncaughtExceptions)))
+            ThrowIfCancelled(thread);
+            // An error that escapes a worker is delivered to its parent execution.
+            // Only the parent can determine whether the delivered error is uncaught.
+            bool handledOrForwarded = willBeCaught || thread.Id != MainThreadId;
+            if (noDebug || (!breakOnAllExceptions && (handledOrForwarded || !breakOnUncaughtExceptions)))
                 return;
 
-            Suspend(depth, getFrames, new
-            {
-                reason = "exception", threadId = ThreadId, allThreadsStopped = true,
-                description = willBeCaught ? "Exception thrown" : "Uncaught exception",
-                text = error.Message
-            }, (error, willBeCaught));
+            Suspend(thread, depth, getFrames, "exception", exception: (error, handledOrForwarded));
         }
     }
 
-    private void Suspend(int depth, Func<IReadOnlyList<DebugFrame>> getFrames, object eventBody,
+    private void Suspend(DebugThread thread, int depth, Func<IReadOnlyList<DebugFrame>> getFrames,
+        string reason, int? breakpointId = null,
         (BasicException Error, bool WillBeCaught)? exception = null)
     {
-        stopOnEntry = pauseRequested = false;
-        stopMode = StopMode.None;
-        stoppedDepth = depth;
-        ClearInspection();
-        stoppedException = exception;
-        frames = getFrames();
-        for (int index = 0; index < frames.Count; index++)
-            frameIndices.Add(++nextReference, index);
-        paused = true;
-        transport.Event("stopped", eventBody);
-        while (paused && !cancelled)
-            Monitor.Wait(gate);
-        if (cancelled)
-            throw new OperationCanceledException();
+        thread.StopOnEntry = thread.PauseRequested = false;
+        thread.StopMode = StopMode.None;
+        thread.StoppedDepth = depth;
+        thread.ClearInspection();
+        thread.StoppedException = exception;
+        thread.Frames = getFrames();
+        for (int index = 0; index < thread.Frames.Count; index++)
+            thread.FrameIndices.Add(++nextReference, index);
+        thread.Paused = true;
+        transport.Event("stopped", new
+        {
+            reason, threadId = thread.Id, allThreadsStopped = threads.Values.All(other => other.Paused),
+            hitBreakpointIds = breakpointId.HasValue ? new[] { breakpointId.Value } : Array.Empty<int>(),
+            description = exception.HasValue
+                ? (exception.Value.WillBeCaught ? "Exception thrown" : "Uncaught exception") : null,
+            text = exception?.Error.Message
+        });
+        // A parent execution may cancel this sender while it is suspended. A bounded wait
+        // observes that cancellation without requiring a request from the debug client.
+        while (thread.Paused && !cancelled && !finished && !thread.Cancellation.IsCancellationRequested)
+            Monitor.Wait(gate, TimeSpan.FromMilliseconds(50));
+        ThrowIfCancelled(thread);
     }
 
-    private void Resume(int sequence, string command, StopMode mode)
+    private DebugThread GetThread(JsonElement arguments)
+    {
+        int id = GetInt(arguments, "threadId", MainThreadId);
+        if (!threads.TryGetValue(id, out var thread))
+            throw new ArgumentException("Unknown or exited thread.");
+        return thread;
+    }
+
+    private void Resume(int sequence, string command, JsonElement arguments, StopMode mode)
     {
         lock (gate)
         {
-            if (!paused)
-                throw new InvalidOperationException("The program is not paused.");
-            stopMode = mode;
-            paused = false;
-            ClearInspection();
-            transport.Response(sequence, command, command == "continue" ? new { allThreadsContinued = true } : null);
-            transport.Event("continued", new { threadId = ThreadId, allThreadsContinued = true });
+            var target = GetThread(arguments);
+            if (!target.Paused)
+                throw new InvalidOperationException("The thread is not paused.");
+            bool singleThread = GetBool(arguments, "singleThread");
+            var resumed = singleThread ? [target] : threads.Values.Where(thread => thread.Paused).ToArray();
+            foreach (var thread in resumed)
+            {
+                thread.StopMode = thread == target ? mode : StopMode.None;
+                thread.Paused = false;
+                thread.ClearInspection();
+            }
+            bool allContinued = threads.Values.All(thread => !thread.Paused);
+            transport.Response(sequence, command, command == "continue" ? new { allThreadsContinued = allContinued } : null);
+            foreach (var thread in resumed)
+                transport.Event("continued", new { threadId = thread.Id, allThreadsContinued = allContinued });
             Monitor.PulseAll(gate);
         }
     }
@@ -440,41 +555,53 @@ internal sealed class DebugAdapter : IBasicDebugger
         lock (gate)
         {
             cancelled = true;
-            paused = false;
-            ClearInspection();
+            foreach (var thread in threads.Values)
+            {
+                thread.Paused = false;
+                thread.ClearInspection();
+            }
             Monitor.PulseAll(gate);
         }
     }
 
-    private void ClearInspection()
-    {
-        frames = Array.Empty<DebugFrame>();
-        frameIndices.Clear();
-        containers.Clear();
-        childReferences.Clear();
-        localReferences.Clear();
-        evaluatedReferences.Clear();
-        stoppedException = null;
-    }
+    private DebugThread ThreadForFrame(int frameId) =>
+        threads.Values.FirstOrDefault(thread => thread.FrameIndices.ContainsKey(frameId)) ??
+            throw new ArgumentException("Unknown or expired stack frame.");
+
+    private DebugThread ThreadForVariable(int reference) =>
+        threads.Values.FirstOrDefault(thread => thread.Containers.ContainsKey(reference)) ??
+            throw new ArgumentException("Unknown or expired variables reference.");
 
     private object Inspect(string command, JsonElement arguments)
     {
-        if (!paused)
-            throw new InvalidOperationException("Pause the program before inspecting its state.");
+        int frameId = GetInt(arguments, "frameId", -1);
+        DebugThread thread = command switch
+        {
+            "stackTrace" or "exceptionInfo" => GetThread(arguments),
+            "scopes" => ThreadForFrame(GetInt(arguments, "frameId", -1)),
+            "variables" => ThreadForVariable(GetInt(arguments, "variablesReference", -1)),
+            "evaluate" when frameId != -1 =>
+                ThreadForFrame(frameId),
+            "evaluate" => threads.Values.FirstOrDefault(other => other.Paused) ??
+                throw new InvalidOperationException("Pause a thread before inspecting its state."),
+            _ => throw new ArgumentException($"Unsupported inspection request '{command}'.")
+        };
+        if (!thread.Paused && command != "stackTrace")
+            throw new InvalidOperationException("Pause the thread before inspecting its state.");
         return command switch
         {
-            "stackTrace" => StackTrace(arguments),
-            "scopes" => Scopes(arguments),
-            "variables" => Variables(arguments),
-            "evaluate" => Evaluate(arguments),
-            "exceptionInfo" => ExceptionInfo(),
+            "stackTrace" => StackTrace(thread, arguments),
+            "scopes" => Scopes(thread, arguments),
+            "variables" => Variables(thread, arguments),
+            "evaluate" => Evaluate(thread, arguments),
+            "exceptionInfo" => ExceptionInfo(thread),
             _ => throw new ArgumentException($"Unsupported inspection request '{command}'.")
         };
     }
 
-    private object ExceptionInfo()
+    private object ExceptionInfo(DebugThread thread)
     {
-        if (stoppedException is not { } exception)
+        if (thread.StoppedException is not { } exception)
             throw new InvalidOperationException("The program is not paused on an exception.");
 
         var error = exception.Error;
@@ -488,22 +615,22 @@ internal sealed class DebugAdapter : IBasicDebugger
                 message = error.Message,
                 typeName = "Exception",
                 fullTypeName = "Exception",
-                stackTrace = string.Join(Environment.NewLine, frames.Select(frame =>
+                stackTrace = string.Join(Environment.NewLine, thread.Frames.Select(frame =>
                     $"{frame.Name} ({frame.Location.SourceName ?? "<source>"}:{frame.Location.Line}:{frame.Location.Column})"))
             }
         };
     }
 
-    private object StackTrace(JsonElement arguments)
+    private object StackTrace(DebugThread thread, JsonElement arguments)
     {
-        int start = Math.Clamp(GetInt(arguments, "startFrame"), 0, frames.Count);
-        int available = frames.Count - start;
+        int start = Math.Clamp(GetInt(arguments, "startFrame"), 0, thread.Frames.Count);
+        int available = thread.Frames.Count - start;
         int levels = GetInt(arguments, "levels");
         int count = levels > 0 ? Math.Min(levels, available) : available;
-        var stackFrames = frameIndices.OrderBy(entry => entry.Value).Skip(start).Take(count)
+        var stackFrames = thread.FrameIndices.OrderBy(entry => entry.Value).Skip(start).Take(count)
             .Select(entry =>
             {
-                var frame = frames[entry.Value];
+                var frame = thread.Frames[entry.Value];
                 return new
                 {
                     id = entry.Key,
@@ -513,18 +640,18 @@ internal sealed class DebugAdapter : IBasicDebugger
                     column = ToClientColumn(frame.Location.Column)
                 };
             }).ToArray();
-        return new { stackFrames, totalFrames = frames.Count };
+        return new { stackFrames, totalFrames = thread.Frames.Count };
     }
 
-    private object Scopes(JsonElement arguments)
+    private object Scopes(DebugThread thread, JsonElement arguments)
     {
         int frameId = GetInt(arguments, "frameId", -1);
-        var frame = GetFrame(frameId);
-        if (!localReferences.TryGetValue(frameId, out int reference))
+        var frame = GetFrame(thread, frameId);
+        if (!thread.LocalReferences.TryGetValue(frameId, out int reference))
         {
             reference = ++nextReference;
-            localReferences.Add(frameId, reference);
-            containers.Add(reference, new VariableContainer(frame.Variables.Count, false,
+            thread.LocalReferences.Add(frameId, reference);
+            thread.Containers.Add(reference, new VariableContainer(frame.Variables.Count, false,
                 (start, count) => frame.Variables.Skip(start).Take(count).ToArray()));
         }
         return new
@@ -534,17 +661,17 @@ internal sealed class DebugAdapter : IBasicDebugger
         };
     }
 
-    private DebugFrame GetFrame(int frameId)
+    private DebugFrame GetFrame(DebugThread thread, int frameId)
     {
-        if (!frameIndices.TryGetValue(frameId, out int index))
+        if (!thread.FrameIndices.TryGetValue(frameId, out int index))
             throw new ArgumentException("Unknown or expired stack frame.");
-        return frames[index];
+        return thread.Frames[index];
     }
 
-    private object Variables(JsonElement arguments)
+    private object Variables(DebugThread thread, JsonElement arguments)
     {
         int reference = GetInt(arguments, "variablesReference", -1);
-        if (!containers.TryGetValue(reference, out var container))
+        if (!thread.Containers.TryGetValue(reference, out var container))
             throw new ArgumentException("Unknown or expired variables reference.");
         string? filter = GetString(arguments, "filter");
         if ((filter == "indexed" && !container.Indexed) || (filter == "named" && container.Indexed))
@@ -560,29 +687,29 @@ internal sealed class DebugAdapter : IBasicDebugger
             name = value.Name,
             value = value.Value,
             type = value.Type,
-            variablesReference = ChildReference(reference, start + index, value),
+            variablesReference = ChildReference(thread, reference, start + index, value),
             namedVariables = value.Indexed ? 0 : value.ChildCount,
             indexedVariables = value.Indexed ? value.ChildCount : 0
         }).ToArray();
         return new { variables };
     }
 
-    private int ChildReference(int parent, int index, DebugVariable variable)
+    private int ChildReference(DebugThread thread, int parent, int index, DebugVariable variable)
     {
         if (variable.ChildCount == 0 || variable.ReadChildren is null)
             return 0;
-        if (!childReferences.TryGetValue((parent, index), out int reference))
+        if (!thread.ChildReferences.TryGetValue((parent, index), out int reference))
         {
-            reference = AddContainer(variable);
-            childReferences.Add((parent, index), reference);
+            reference = AddContainer(thread, variable);
+            thread.ChildReferences.Add((parent, index), reference);
         }
         return reference;
     }
 
-    private int AddContainer(DebugVariable variable)
+    private int AddContainer(DebugThread thread, DebugVariable variable)
     {
         int reference = ++nextReference;
-        containers.Add(reference, new VariableContainer(variable.ChildCount, variable.Indexed, variable.ReadChildren!));
+        thread.Containers.Add(reference, new VariableContainer(variable.ChildCount, variable.Indexed, variable.ReadChildren!));
         return reference;
     }
 
@@ -592,10 +719,10 @@ internal sealed class DebugAdapter : IBasicDebugger
     private static readonly Regex IndexPattern = new(@"\G\s*\[\s*([0-9]+)\s*\]",
         RegexOptions.CultureInvariant);
 
-    private object Evaluate(JsonElement arguments)
+    private object Evaluate(DebugThread thread, JsonElement arguments)
     {
-        int frameId = GetInt(arguments, "frameId", frameIndices.First().Key);
-        var frame = GetFrame(frameId);
+        int frameId = GetInt(arguments, "frameId", thread.FrameIndices.First().Key);
+        var frame = GetFrame(thread, frameId);
         string expression = GetString(arguments, "expression")
             ?? throw new ArgumentException("An expression is required.");
         var match = NamePattern.Match(expression);
@@ -640,10 +767,10 @@ internal sealed class DebugAdapter : IBasicDebugger
         if (variable.ChildCount > 0 && variable.ReadChildren is not null)
         {
             string key = $"{frameId}:{expression.Trim()}";
-            if (!evaluatedReferences.TryGetValue(key, out reference))
+            if (!thread.EvaluatedReferences.TryGetValue(key, out reference))
             {
-                reference = AddContainer(variable);
-                evaluatedReferences.Add(key, reference);
+                reference = AddContainer(thread, variable);
+                thread.EvaluatedReferences.Add(key, reference);
             }
         }
         return new

@@ -644,7 +644,9 @@ public sealed class Parser
     private AsyncStmt ParseAsync(Token start)
     {
         Expect("(");
-        Expr sender = ParseAsyncReference("sender");
+        Expr sender = ParsePostfix();
+        if (sender is not (NameExpr or MemberExpr or CallExpr))
+            throw new BasicException(sender.Span, "Async sender must be a routine or method call or name.");
         Expect("As");
         string resultType = ParseTypeName();
         Expect(",");

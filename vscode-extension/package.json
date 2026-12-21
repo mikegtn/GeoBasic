@@ -2,7 +2,7 @@
   "name": "geobasic",
   "displayName": "GeoBasic",
   "description": "Language support and debugger for GeoBasic",
-  "version": "0.7.0",
+  "version": "0.8.0",
   "publisher": "mikegtn",
   "engines": {
     "vscode": "^1.85.0"

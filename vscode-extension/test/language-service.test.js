@@ -64,8 +64,8 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 106);
-    for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime']) {
+    assert.equal(builtinList.length, 108);
+    for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
@@ -491,8 +491,8 @@ test('compiled-only generic interface inheritance retains caller-defined argumen
 
 test('Async syntax provides typed result signature and contextual sender and handler completion', () => {
     const doc = ls.parseDocument([
-        'Function Sender() As Integer',
-        '    Return 42',
+        'Function Sender(value As Integer) As Integer',
+        '    Return value',
         'End Function',
         'Sub Notify()',
         'End Sub',
@@ -506,27 +506,36 @@ test('Async syntax provides typed result signature and contextual sender and han
         '    End Sub',
         '    Public Sub Bad(value As String)',
         '    End Sub',
+        '    Public Function Fetch(value As Integer) As Integer',
+        '        Return value',
+        '    End Function',
         'End Class',
         'Dim target = New Receiver()',
-        'Async(Sender As Integer?, Handler)'
+        'Async(Sender(42) As Integer?, Handler)'
     ].join('\n'), entryPath);
     const all = [doc];
-    const complete = before => names(ls.completionSymbols(doc, all, 17, before));
-    assert.match(ls.hoverSymbol(doc, all, 17, 'Async').description, /handler/i);
+    const line = 20;
+    const complete = before => names(ls.completionSymbols(doc, all, line, before));
+    assert.match(ls.hoverSymbol(doc, all, line, 'Async').description, /handler/i);
     const sender = complete('Async(');
     assert.ok(sender.includes('Sender'));
     assert.ok(sender.includes('Notify'));
-    assert.ok(!sender.includes('Handler'));
-    const resultType = complete('Async(Sender As ');
+    assert.ok(sender.includes('HttpGet'));
+    assert.ok(sender.includes('HttpPut'));
+    assert.ok(sender.includes('target'));
+    assert.ok(complete('Async(target.').includes('Fetch'));
+    assert.equal(ls.signatureAt(doc, all, line, 'Async(target.Fetch(').symbol.parameters[0], 'value As Integer');
+    assert.equal(ls.signatureAt(doc, all, line, 'Async(HttpGet(').symbol.name, 'HttpGet');
+    const resultType = complete('Async(Sender(42) As ');
     assert.ok(resultType.includes('Integer?'));
-    const handler = complete('Async(Sender As Integer?, ');
+    const handler = complete('Async(Sender(42) As Integer?, ');
     assert.ok(handler.includes('Handler'));
     assert.ok(!handler.includes('Incompatible'));
     assert.ok(handler.includes('target'));
-    const member = complete('Async(Sender As Integer?, target.');
+    const member = complete('Async(target.Fetch(42) As Integer?, target.');
     assert.ok(member.includes('Complete'));
     assert.ok(!member.includes('Bad'));
-    const signature = ls.signatureAt(doc, all, 17, 'Async(Sender As Integer?, ');
+    const signature = ls.signatureAt(doc, all, line, 'Async(target.Fetch(42) As Integer?, ');
     assert.equal(signature.symbol.name, 'Async');
     assert.equal(signature.activeParameter, 1);
 });

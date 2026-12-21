@@ -89,6 +89,96 @@ async function debuggerSmoke() {
     }
 }
 
+async function workerDebuggerSmoke() {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-worker-'));
+    const program = path.join(directory, 'worker.bas');
+    await fs.writeFile(program, [
+        'Class Worker',
+        '    Public Function Fetch(value As Integer) As Integer',
+        '        Dim doubled = value * 2',
+        '        Return doubled',
+        '    End Function',
+        'End Class',
+        'Sub Handler(value As Integer)',
+        '    Print value',
+        'End Sub',
+        'Dim task = New Worker()',
+        'Async(task.Fetch(21) As Integer, Handler)'
+    ].join('\n'));
+    let session;
+    const stops = [];
+    let resolveStop;
+    let resolveExited;
+    const exited = new Promise(resolve => { resolveExited = resolve; });
+    const nextStop = async () => {
+        if (stops.length) return stops.shift();
+        let timer;
+        try {
+            return await Promise.race([
+                new Promise(resolve => { resolveStop = resolve; }),
+                new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Timed out waiting for worker breakpoint')), 15000); })
+            ]);
+        } finally { clearTimeout(timer); }
+    };
+    const tracker = vscode.debug.registerDebugAdapterTrackerFactory('geobasic', {
+        createDebugAdapterTracker(debugSession) {
+            session = debugSession;
+            return {
+                onDidSendMessage(message) {
+                    if (message.type !== 'event' || message.event !== 'stopped') return;
+                    if (resolveStop) {
+                        const resolve = resolveStop;
+                        resolveStop = undefined;
+                        resolve(message.body);
+                    } else stops.push(message.body);
+                },
+                onExit() { resolveExited(); }
+            };
+        }
+    });
+    const document = await vscode.workspace.openTextDocument(program);
+    const breakpoint = new vscode.SourceBreakpoint(new vscode.Location(document.uri, new vscode.Position(2, 0)));
+    try {
+        await vscode.window.showTextDocument(document);
+        vscode.debug.addBreakpoints([breakpoint]);
+        assert.ok(await vscode.debug.startDebugging(undefined, {
+            type: 'geobasic', request: 'launch', name: 'GeoBasic worker debugger smoke', program, cwd: directory
+        }));
+        const hit = await nextStop();
+        assert.equal(hit.reason, 'breakpoint');
+        const threads = await session.customRequest('threads', {});
+        assert.ok(threads.threads.length >= 2);
+        const workerStack = await session.customRequest('stackTrace', { threadId: hit.threadId });
+        assert.equal(workerStack.stackFrames[0].line, 3);
+        const scope = await session.customRequest('scopes', { frameId: workerStack.stackFrames[0].id });
+        const variables = await session.customRequest('variables', { variablesReference: scope.scopes[0].variablesReference });
+        assert.ok(variables.variables.some(variable => variable.name === 'value' && variable.value === '21'));
+        await session.customRequest('next', { threadId: hit.threadId });
+        const stepped = await nextStop();
+        assert.equal(stepped.threadId, hit.threadId);
+        const stack = await session.customRequest('stackTrace', { threadId: hit.threadId });
+        assert.equal(stack.stackFrames[0].line, 4);
+        console.log('GeoBasic VS Code worker breakpoint, parameters and stepping passed');
+    } finally {
+        vscode.debug.removeBreakpoints([breakpoint]);
+        if (session) {
+            await vscode.debug.stopDebugging(session).catch(() => {});
+            let timer;
+            await Promise.race([exited, new Promise(resolve => { timer = setTimeout(resolve, 5000); })]);
+            clearTimeout(timer);
+        }
+        tracker.dispose();
+        await fs.rm(program, { force: true });
+        for (let attempt = 0; ; attempt++) {
+            try { await fs.rmdir(directory); break; }
+            catch (error) {
+                if (attempt === 9 || !['EBUSY', 'EPERM'].includes(error.code)) throw error;
+                await new Promise(resolve => setTimeout(resolve, 200));
+            }
+        }
+    }
+}
+
 async function compiledModulesSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-symbols-'));
     const here = name => path.join(directory, name);
@@ -362,9 +452,14 @@ async function asyncSmoke(extension) {
     try {
         await fs.writeFile(modulePath, [
             'Module Workers',
-            'Function Fetch() As Integer',
-            '    Return 42',
+            'Function Fetch(value As Integer) As Integer',
+            '    Return value',
             'End Function',
+            'Class Worker',
+            '    Public Function Fetch(value As Integer) As Integer',
+            '        Return value * 2',
+            '    End Function',
+            'End Class',
             'End Module'
         ].join('\n'));
         execFileSync('dotnet', [runtime, 'compile', modulePath, artifact], { cwd: directory, windowsHide: true });
@@ -377,14 +472,23 @@ async function asyncSmoke(extension) {
             '    End Sub',
             'End Class',
             'Dim target = New Receiver()',
-            'Async(Workers.Fetch As Integer?, target.Done)'
+            'Dim worker = New Workers.Worker()',
+            'Async(Workers.Fetch(42) As Integer?, target.Done)',
+            'Async(worker.Fetch(21) As Integer?, target.Done)'
         ].join('\n'));
         const doc = await vscode.workspace.openTextDocument(program);
         await vscode.window.showTextDocument(doc);
-        const line = doc.lineAt(7).text;
-        const at = character => new vscode.Position(7, character);
+        const line = doc.lineAt(8).text;
+        const at = character => new vscode.Position(8, character);
         const sender = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(line.indexOf('Fetch')));
         assert.ok(sender.items.some(item => item.label === 'Fetch' && item.kind === vscode.CompletionItemKind.Function));
+        const memberLine = doc.lineAt(9).text;
+        const instanceSender = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(9, memberLine.indexOf('Fetch')));
+        assert.ok(instanceSender.items.some(item => item.label === 'Fetch' && item.kind === vscode.CompletionItemKind.Function));
+        const senderSignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            new vscode.Position(9, memberLine.indexOf('21')));
+        assert.ok(senderSignature.signatures[0].label.includes('Fetch(value As Integer)'));
         const handler = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(line.indexOf('Done')));
         assert.ok(handler.items.some(item => item.label === 'Done' && item.kind === vscode.CompletionItemKind.Function));
         const signature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(line.indexOf(',') + 2));
@@ -393,7 +497,7 @@ async function asyncSmoke(extension) {
         const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(2));
         assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('completion handler'))));
         const output = execFileSync('dotnet', [runtime, 'run', program], { cwd: directory, windowsHide: true, encoding: 'utf8' });
-        assert.equal(output.replace(/\r\n/g, '\n'), '42\n');
+        assert.equal(output.replace(/\r\n/g, '\n'), '42\n42\n');
     } finally {
         for (const file of [modulePath, artifact, program]) await fs.unlink(file).catch(() => {});
         await fs.rmdir(directory).catch(() => {});
@@ -458,6 +562,7 @@ async function run() {
     console.log('GeoBasic VS Code asynchronous sender and handler integration passed');
     await debuggerSmoke();
     console.log('GeoBasic VS Code debugger integration passed');
+    await workerDebuggerSmoke();
 }
 
 module.exports = { run };

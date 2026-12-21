@@ -34,6 +34,7 @@ internal static class AsyncTypeTests
                 Async(ValueSender As T, Complete)
             End Sub
             Async(ValueSender As Integer?, Complete)
+            Async(ValueSender() As Integer?, Complete)
             Async(EmptySender As Integer?, Complete)
             Async(VoidSender As Integer?, Complete)
             Async(ValueSender As Integer, CompleteWithResult)
@@ -85,7 +86,7 @@ internal static class AsyncTypeTests
             Sub Handler(value As Integer?)
             End Sub
             Async(Sender As Integer?, Handler)
-            """, "sender must have no parameters");
+            """, "expects 1 arguments");
         AssertError("""
             Sub Sender()
             End Sub
@@ -100,11 +101,11 @@ internal static class AsyncTypeTests
             End Sub
             Async(Sender As Integer?, Handler)
             """, "handler must have exactly one parameter");
-        AssertError("""
+        BasicEngine.Check("""
             Sub Handler(value As String)
             End Sub
             Async(ReadLine As String, Handler)
-            """, "sender 'ReadLine' must name a user routine");
+            """);
         AssertError("""
             Function Sender() As String
                 Return "value"
@@ -117,17 +118,9 @@ internal static class AsyncTypeTests
             End Function
             Sub Handler(value As Integer?)
             End Sub
-            Async(Sender() As Integer?, Handler)
-            """, "routine or method name without arguments");
-        AssertError("""
-            Function Sender() As Integer
-                Return 1
-            End Function
-            Sub Handler(value As Integer?)
-            End Sub
             Async(Sender As Integer?, Handler(1))
             """, "routine or method name without arguments");
-        AssertError("""
+        BasicEngine.Check("""
             Class Worker
                 Public Function Sender() As Integer
                     Return 1
@@ -137,7 +130,7 @@ internal static class AsyncTypeTests
             End Sub
             Dim instance = New Worker()
             Async(instance.Sender As Integer?, Handler)
-            """, "standalone user routine");
+            """);
         AssertError("""
             Sub Sender()
             End Sub
@@ -156,7 +149,7 @@ internal static class AsyncTypeTests
             Sub Handler(value As Integer?)
             End Sub
             Async(Sender As Integer?, Handler)
-            """, "non-generic routine");
+            """, "infer");
         AssertError("""
             Sub Sender()
             End Sub

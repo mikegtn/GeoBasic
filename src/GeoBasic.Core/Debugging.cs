@@ -10,6 +10,14 @@ public interface IBasicDebugger
 
     void CheckCancellation() { }
 
+    /// <summary>Creates an observer for a background execution, if supported.</summary>
+    IBasicDebugger? StartWorker(string name, CancellationToken cancellation, bool canStepInto) => null;
+
+    void EndWorker() { }
+
+    /// <summary>Allows a debugger to pause execution while waiting for asynchronous work.</summary>
+    void OnWait(int depth, Func<IReadOnlyList<DebugFrame>> getFrames) => CheckCancellation();
+
     void OnException(BasicException error, SourceSpan location, int depth, bool willBeCaught,
         Func<IReadOnlyList<DebugFrame>> getFrames) { }
 }
@@ -136,6 +144,34 @@ public static partial class Interpreter
             debugFrames = new Stack<ActiveDebugFrame>();
         }
 
+        private IDisposable? StartWorkerDebugging(Execution worker, PreparedCall sender)
+        {
+            RoutineDecl? routine = sender.Method?.Member?.Declaration as RoutineDecl;
+            if (!sender.ForceBuiltin && sender.RoutineName is { } name)
+                routines.TryGetValue(name, out routine);
+            bool canStepInto = routine is not null && routine.Body.Count > 0;
+            if (debugger?.StartWorker(sender.Name, worker.workerCancellation, canStepInto) is not { } observer)
+                return null;
+
+            worker.ConfigureDebugging(observer, debugLocations!.Values.ToArray());
+            return new DebugWorkerLease(observer);
+        }
+
+        private sealed class DebugWorkerLease(IBasicDebugger observer) : IDisposable
+        {
+            public void Dispose() => observer.EndWorker();
+        }
+
+        private void CheckDebugWait()
+        {
+            if (debugger is null)
+                return;
+            if (debugFrames!.Count == 0)
+                debugger.CheckCancellation();
+            else
+                debugger.OnWait(debugFrames.Count, GetDebugFrames);
+        }
+
         private void PushDebugFrame(string name, SourceSpan location, Scope scope)
         {
             if (debugger is not null)
@@ -185,12 +221,13 @@ public static partial class Interpreter
                         (start, count) => ReadPage(length, start, count, index =>
                             DescribeCell(IndexName(index), array.ElementAt(index, default))));
                 case BasicList list:
-                    return new DebugVariable(name, type, $"{list.TypeName} ({list.Count} items)", list.Count, true,
-                        (start, count) => ReadPage(list.Count, start, count, index =>
-                            DescribeCell(IndexName(index), list.ElementAt(index, default))));
+                    int itemCount = list.Count;
+                    return new DebugVariable(name, type, $"{list.TypeName} ({itemCount} items)", itemCount, true,
+                        (start, count) => DescribeListPage(list, start, count));
                 case BasicDictionary dictionary:
-                    return new DebugVariable(name, type, $"{dictionary.TypeName} ({dictionary.Count} entries)",
-                        dictionary.Count, true,
+                    int entryCount = dictionary.Count;
+                    return new DebugVariable(name, type, $"{dictionary.TypeName} ({entryCount} entries)",
+                        entryCount, true,
                         (start, count) => DescribeDictionaryPage(dictionary, start, count));
                 case BasicKeyValuePair pair:
                     var fields = new[]
@@ -230,23 +267,31 @@ public static partial class Interpreter
             }
         }
 
+        // Another running execution may change a shared collection. Use one stable
+        // snapshot for each page instead of reading a live size and then indexing it.
+        private static IReadOnlyList<DebugVariable> DescribeListPage(BasicList list, int start, int count)
+        {
+            var values = list.Values.ToArray();
+            return ReadPage(values.Length, start, count, index =>
+                DescribeValue(IndexName(index), list.ElementType, values[index]));
+        }
+
         private static IReadOnlyList<DebugVariable> DescribeDictionaryPage(BasicDictionary dictionary,
             int start, int count)
         {
-            start = Math.Clamp(start, 0, dictionary.Count);
-            int remaining = dictionary.Count - start;
-            count = count > 0 ? Math.Min(count, remaining) : remaining;
-            return dictionary.Entries.Skip(start).Take(count).Select((entry, index) =>
+            var entries = dictionary.Entries.ToArray();
+            return ReadPage(entries.Length, start, count, index =>
             {
+                var entry = entries[index];
                 var fields = new[]
                 {
                     DescribeValue("Key", dictionary.KeyType, entry.Key),
                     DescribeCell("Value", entry.Value)
                 };
-                return new DebugVariable(IndexName(start + index), "Entry", Format(entry.Key), fields.Length,
+                return new DebugVariable(IndexName(index), "Entry", Format(entry.Key), fields.Length,
                     ReadChildren: (childStart, childCount) => ReadPage(fields.Length, childStart, childCount,
                         child => fields[child]));
-            }).ToArray();
+            });
         }
 
         private static DebugVariable DescribeFields(string name, string type, string value,

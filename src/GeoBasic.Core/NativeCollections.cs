@@ -5,19 +5,29 @@ namespace GeoBasic.Core;
 internal sealed class BasicList(string elementType)
 {
     private readonly List<Cell> elements = [];
+    private readonly object gate = new();
 
     public string ElementType { get; } = elementType;
     public string TypeName => GenericTypeNames.Format("List", [ElementType]);
-    public int Count => elements.Count;
-    public IEnumerable<object?> Values => elements.Select(cell => cell.Value);
+    public int Count { get { lock (gate) return elements.Count; } }
+    public IEnumerable<object?> Values { get { lock (gate) return elements.Select(cell => cell.Value).ToArray(); } }
 
     public Cell ElementAt(long index, SourceSpan span)
     {
-        int position = CheckIndex(index, allowEnd: false, span);
-        return elements[position];
+        lock (gate)
+        {
+            int position = CheckIndex(index, allowEnd: false, span);
+            return elements[position];
+        }
     }
 
     public object? Invoke(string name, object?[] arguments, SourceSpan span)
+    {
+        lock (gate)
+            return InvokeLocked(name, arguments, span);
+    }
+
+    private object? InvokeLocked(string name, object?[] arguments, SourceSpan span)
     {
         switch (name.ToUpperInvariant())
         {
@@ -99,12 +109,13 @@ internal sealed class BasicDictionary(string keyType, string valueType)
     // identical insertion order, and debugger paging displays matching entries.
     private readonly LinkedList<KeyValuePair<object, Cell>> entries = new();
     private readonly Dictionary<object, LinkedListNode<KeyValuePair<object, Cell>>> byKey = [];
+    private readonly object gate = new();
 
     public string KeyType { get; } = keyType;
     public string ValueType { get; } = valueType;
     public string TypeName => GenericTypeNames.Format("Dictionary", [KeyType, ValueType]);
-    public int Count => byKey.Count;
-    public IEnumerable<KeyValuePair<object, Cell>> Entries => entries;
+    public int Count { get { lock (gate) return byKey.Count; } }
+    public IEnumerable<KeyValuePair<object, Cell>> Entries { get { lock (gate) return entries.ToArray(); } }
 
     public object Key(object? value, SourceSpan span)
     {
@@ -117,19 +128,25 @@ internal sealed class BasicDictionary(string keyType, string valueType)
     public Cell ElementAt(object? key, SourceSpan span)
     {
         var converted = Key(key, span);
-        if (!byKey.TryGetValue(converted, out var node))
-            throw new BasicException(span, "Dictionary key was not found.");
-        return node.Value.Value;
+        lock (gate)
+        {
+            if (!byKey.TryGetValue(converted, out var node))
+                throw new BasicException(span, "Dictionary key was not found.");
+            return node.Value.Value;
+        }
     }
 
     // Used by an assignment after the right side has been evaluated. A failed
     // right side must not insert a new key or alter the existing value.
     public void Set(object key, object? value, SourceSpan span)
     {
-        if (byKey.TryGetValue(key, out var node))
-            node.Value.Value.Assign(value);
-        else
-            Add(key, value, span);
+        lock (gate)
+        {
+            if (byKey.TryGetValue(key, out var node))
+                node.Value.Value.Assign(value);
+            else
+                Add(key, value, span);
+        }
     }
 
     private void Add(object key, object? value, SourceSpan span)
@@ -143,6 +160,12 @@ internal sealed class BasicDictionary(string keyType, string valueType)
     }
 
     public object? Invoke(string name, object?[] arguments, SourceSpan span)
+    {
+        lock (gate)
+            return InvokeLocked(name, arguments, span);
+    }
+
+    private object? InvokeLocked(string name, object?[] arguments, SourceSpan span)
     {
         switch (name.ToUpperInvariant())
         {

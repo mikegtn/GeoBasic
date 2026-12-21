@@ -1602,6 +1602,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("asynchronous sender results and exceptions", AsyncRuntimeTests.ResultsAndFailures),
     ("nested asynchronous routines and interactive session", AsyncRuntimeTests.NestedAndSession),
     ("asynchronous compiled module sender and bound completion handler", AsyncIntegrationTests.CompiledModulesAndReceiver),
+    ("parameterised asynchronous routines and instance senders", AsyncSenderTests.ParameterizedAndBound),
+    ("asynchronous sender validation and compiled modules", AsyncSenderTests.ValidationAndModules),
+    ("shared asynchronous collection references", AsyncSenderTests.SharedCollections),
+    ("native HTTP request and error handling", HttpTests.Requests),
+    ("asynchronous HTTP request handling", HttpTests.AsyncRequests),
     ("date strings", () =>
     {
         using var output = new StringWriter();

@@ -23,28 +23,34 @@ public static partial class Interpreter
             return asyncStatementLocations.Contains((span.SourceName, span.Line));
         }
 
-        private void ScheduleAsync(string senderName, string resultType, object handler, SourceSpan span)
+        private void ScheduleAsync(PreparedCall sender, string resultType, object handler, SourceSpan span)
         {
             CheckAsyncCancellation();
             pendingCancellation ??= CancellationTokenSource.CreateLinkedTokenSource(workerCancellation);
 
-            // Routines run without the caller's scope. Each sender has its own interpreter,
-            // routine stack and scheduling queue, with the same linked declarations and bytecode.
+            // The receiver and arguments have already been evaluated in the caller's scope.
+            // Each sender has its own interpreter, routine stack and scheduling queue, with
+            // the same linked declarations, reference values and bytecode.
             var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput)
             {
                 workerCancellation = pendingCancellation.Token
             };
             worker.AddBytecode(new BytecodeProgram(compiledBodies.Values));
-            var task = Task.Run(() => worker.RunAsyncSender(senderName, span), worker.workerCancellation);
+            var workerDebugging = StartWorkerDebugging(worker, sender);
+            var task = Task.Run(() =>
+            {
+                using (workerDebugging)
+                    return worker.RunAsyncSender(sender);
+            });
             pendingAsync.Add(new AsyncWork(task, resultType, handler, span));
         }
 
-        private object? RunAsyncSender(string senderName, SourceSpan span)
+        private object? RunAsyncSender(PreparedCall sender)
         {
             try
             {
                 CheckAsyncCancellation();
-                var value = CallRoutine(senderName, [], false, span);
+                var value = InvokePreparedCall(sender);
                 CompleteAsync();
                 return value;
             }
@@ -100,7 +106,7 @@ public static partial class Interpreter
                 while (HasPendingAsync)
                 {
                     CheckAsyncCancellation();
-                    debugger?.CheckCancellation();
+                    CheckDebugWait();
                     DispatchReadyAsync();
                     if (HasPendingAsync)
                         Task.WaitAny(pendingAsync.Select(work => work.Sender).ToArray(), 25);

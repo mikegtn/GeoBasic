@@ -258,6 +258,28 @@
     "category": "Input, files and dates"
   },
   {
+    "name": "HttpGet",
+    "kind": "routine",
+    "parameters": [
+      "url As String"
+    ],
+    "type": "String",
+    "description": "Makes an HTTP or HTTPS GET request and returns the successful response body as text. Non-success status codes and transport failures raise a language exception. Requests time out after 30 seconds.",
+    "category": "HTTP"
+  },
+  {
+    "name": "HttpPut",
+    "kind": "routine",
+    "parameters": [
+      "url As String",
+      "body As String",
+      "contentType As String (optional)"
+    ],
+    "type": "String",
+    "description": "Sends a UTF-8 HTTP or HTTPS PUT request and returns its successful response body. Content type defaults to text/plain. Supply application/json for JSON text. Non-success status codes and transport failures raise a language exception.",
+    "category": "HTTP"
+  },
+  {
     "name": "Today",
     "kind": "routine",
     "parameters": [],

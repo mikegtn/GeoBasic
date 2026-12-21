@@ -100,8 +100,8 @@ class Client:
             "breakpoints": [{"line": line} for line in lines],
         })["breakpoints"]
 
-    def stack(self):
-        return self.request("stackTrace", {"threadId": 1, "startFrame": 0, "levels": 20})["stackFrames"]
+    def stack(self, thread_id=1):
+        return self.request("stackTrace", {"threadId": thread_id, "startFrame": 0, "levels": 20})["stackFrames"]
 
     def variables(self, frame):
         scopes = self.request("scopes", {"frameId": frame["id"]})["scopes"]
@@ -110,8 +110,8 @@ class Client:
             values.extend(self.request("variables", {"variablesReference": scope["variablesReference"]})["variables"])
         return {variable["name"].lower(): variable for variable in values}
 
-    def resume(self, command="continue"):
-        self.request(command, {"threadId": 1})
+    def resume(self, command="continue", thread_id=1, single_thread=False):
+        self.request(command, {"threadId": thread_id, "singleThread": single_thread})
 
     def completed(self, expected_code=0):
         assert self.event("exited")["exitCode"] == expected_code
@@ -469,6 +469,147 @@ def async_terminate(runtime, directory, source, program):
         adapter.close()
 
 
+def async_worker_stepping(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [11, 9])[0]["verified"]
+        adapter.request("configurationDone")
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == 1 and stop["reason"] == "breakpoint", stop
+        assert adapter.stack()[0]["line"] == 11
+        adapter.resume("stepIn")
+        stop = adapter.event("stopped")
+        thread = stop["threadId"]
+        assert thread != 1 and stop["reason"] == "step", stop
+        threads = adapter.request("threads")["threads"]
+        assert set(item["id"] for item in threads) == {1, thread}, threads
+        frame = adapter.stack(thread)[0]
+        assert frame["line"] == 5 and "sender" in frame["name"].lower(), frame
+        adapter.resume("stepIn", thread, single_thread=True)
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == thread, stop
+        frames = adapter.stack(thread)
+        assert frames[0]["line"] == 2 and "calculate" in frames[0]["name"].lower(), frames
+        assert frames[1]["name"].lower().endswith("sender"), frames
+        assert adapter.variables(frames[0])["n"]["value"] == "21"
+        adapter.resume("stepOut", thread, single_thread=True)
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == thread, stop
+        frame = adapter.stack(thread)[0]
+        assert frame["line"] == 6 and adapter.variables(frame)["result"]["value"] == "42", frame
+        adapter.resume("continue", thread)
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == 1 and stop["reason"] == "breakpoint", stop
+        assert adapter.stack()[0]["line"] == 9
+        assert adapter.request("threads")["threads"] == [{"id": 1, "name": "BASIC program"}]
+        adapter.resume()
+        assert "42\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def async_method_breakpoints(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert all(item["verified"] for item in adapter.breakpoints(source, [4, 14]))
+        adapter.request("configurationDone")
+        events = [adapter.event("stopped"), adapter.event("stopped")]
+        assert all(event["reason"] == "breakpoint" for event in events), events
+        assert not events[0]["allThreadsStopped"] and events[1]["allThreadsStopped"], events
+        thread = next(event["threadId"] for event in events if event["threadId"] != 1)
+        main = adapter.stack()[0]
+        sender = adapter.stack(thread)[0]
+        assert main["line"] == 14 and sender["line"] == 4, (main, sender)
+        assert main["id"] != sender["id"]
+        assert adapter.variables(main)["marker"]["value"] == "21"
+        sender_values = adapter.variables(sender)
+        assert sender_values["value"]["value"] == "21" and "me" in sender_values, sender_values
+        assert adapter.request("evaluate", {"expression": "Me.Total", "frameId": sender["id"]})["result"] == "0"
+        main_scope = adapter.request("scopes", {"frameId": main["id"]})["scopes"][0]["variablesReference"]
+        sender_scope = adapter.request("scopes", {"frameId": sender["id"]})["scopes"][0]["variablesReference"]
+        assert main_scope != sender_scope
+        adapter.resume("next", thread, single_thread=True)
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == thread and stop["reason"] == "step", stop
+        assert adapter.request("variables", {"variablesReference": main_scope})["variables"]
+        adapter.request("variables", {"variablesReference": sender_scope}, success=False)
+        assert adapter.stack()[0]["id"] == main["id"]
+        sender = adapter.stack(thread)[0]
+        assert sender["line"] == 5
+        assert adapter.request("evaluate", {"expression": "Me.Total", "frameId": sender["id"]})["result"] == "42"
+        adapter.resume("continue", thread, single_thread=True)
+        adapter.wait(lambda item: item.get("event") == "thread" and
+                     item.get("body", {}).get("reason") == "exited" and
+                     item.get("body", {}).get("threadId") == thread)
+        assert adapter.stack()[0]["id"] == main["id"]
+        adapter.resume()
+        output = adapter.completed()
+        assert "42\n" in output and "21\n" in output, output
+    finally:
+        adapter.close()
+
+
+def async_paused_termination(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [2])[0]["verified"]
+        adapter.request("configurationDone")
+        stop = adapter.event("stopped")
+        thread = stop["threadId"]
+        assert thread != 1 and stop["reason"] == "breakpoint"
+        adapter.request("pause", {"threadId": 1})
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == 1 and stop["reason"] == "pause", stop
+        # The main execution is now waiting on the suspended worker.
+        adapter.request("terminate")
+        adapter.event("terminated")
+    finally:
+        adapter.close()
+
+
+def async_fault_cancels_worker(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert all(item["verified"] for item in adapter.breakpoints(source, [2, 9]))
+        adapter.request("configurationDone")
+        events = [adapter.event("stopped"), adapter.event("stopped")]
+        assert all(event["reason"] == "breakpoint" for event in events), events
+        sender = next(event["threadId"] for event in events if event["threadId"] != 1)
+        start = time.monotonic()
+        adapter.resume("continue", 1, single_thread=True)
+        assert "main failed" in adapter.completed(expected_code=1)
+        assert time.monotonic() - start < 5, "Cancellation left a suspended sender alive"
+        assert any(item.get("event") == "thread" and
+                   item.get("body", {}).get("reason") == "exited" and
+                   item.get("body", {}).get("threadId") == sender for item in adapter.pending)
+    finally:
+        adapter.close()
+
+
+def async_multiple_workers(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [2])[0]["verified"]
+        adapter.request("configurationDone")
+        events = [adapter.event("stopped"), adapter.event("stopped")]
+        assert all(event["reason"] == "breakpoint" for event in events), events
+        workers = {event["threadId"] for event in events}
+        assert len(workers) == 2 and 1 not in workers, workers
+        assert set(item["id"] for item in adapter.request("threads")["threads"]) == {1, *workers}
+        frames = [adapter.stack(thread)[0] for thread in workers]
+        assert all(frame["line"] == 2 for frame in frames), frames
+        assert frames[0]["id"] != frames[1]["id"]
+        adapter.request("terminate")
+        adapter.event("terminated")
+    finally:
+        adapter.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
@@ -614,13 +755,63 @@ End Sub
 Async(Sender As Integer?, Handler)
 Print "scheduled"
 """)
-        for source, exercise in [(async_program, async_handler_debugging), (async_loop, async_terminate)]:
+        async_sender = write(directory, "async-sender.bas", """Function Calculate(n As Integer) As Integer
+    Return n * 2
+End Function
+Function Sender() As Integer
+    Dim result = Calculate(21)
+    Return result
+End Function
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+Async(Sender As Integer?, Handler)
+""")
+        async_method = write(directory, "async-method.bas", """Class Worker
+    Public Property Total As Integer
+    Public Function Send(value As Integer) As Integer
+        Me.Total = value * 2
+        Return Me.Total
+    End Function
+End Class
+Sub Handler(value As Integer)
+    Print value
+End Sub
+Dim worker = New Worker()
+Dim marker = 21
+Async(worker.Send(marker) As Integer, Handler)
+Print marker
+""")
+        async_fault = write(directory, "async-fault.bas", """Sub Sender()
+    While True
+    End While
+End Sub
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+Async(Sender As Integer?, Handler)
+Throw "main failed"
+""")
+        async_multiple = write(directory, "async-multiple.bas", """Sub Sender()
+    While True
+    End While
+End Sub
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+Async(Sender As Integer?, Handler)
+Async(Sender As Integer?, Handler)
+""")
+        for source, exercise in [(async_program, async_handler_debugging), (async_loop, async_terminate),
+                                 (async_sender, async_worker_stepping), (async_method, async_method_breakpoints),
+                                 (async_loop, async_paused_termination), (async_fault, async_fault_cancels_worker),
+                                 (async_multiple, async_multiple_workers)]:
             compiled = source.with_suffix(".blc")
             compile_file(runtime, source, compiled)
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} completion and debugging in source and bytecode")
-        print("24/24 DAP protocol smoke tests passed")
+        print("34/34 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

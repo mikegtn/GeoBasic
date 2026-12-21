@@ -38,7 +38,7 @@ const keywords = {
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
     Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
-    Async: 'Schedules a parameterless Sub or Function on a worker and invokes the completion handler with the declared result type. A Sub supplies Nothing.',
+    Async: 'Schedules a Sub, Function or instance method on a worker and invokes the completion handler with the declared result type. Sender arguments are evaluated when scheduled. A Sub supplies Nothing.',
     For: 'Begins a counted loop with an Integer iterator or a For Each collection loop.',
     Each: 'Introduces a collection iterator in a For Each statement.',
     In: 'Specifies the collection traversed by a For Each iterator.',
@@ -946,16 +946,29 @@ function asyncCallContext(before) {
     const call = callAt(before);
     if (!call || !sameName(call.name, 'Async')) return undefined;
     const sender = call.arguments[0] || '';
-    const asClause = /\s+As(?:\s|$)/i.exec(sender);
+    let depth = 0;
+    let asClause;
+    for (let i = 0; i < sender.length; i++) {
+        if ('(['.includes(sender[i])) depth++;
+        else if (')]'.includes(sender[i])) depth--;
+        else if (depth === 0 && /\s/.test(sender[i])) {
+            const match = /^\s+As(?:\s|$)/i.exec(sender.slice(i));
+            if (match) {
+                asClause = { end: i + match[0].length };
+                break;
+            }
+        }
+    }
     return {
         stage: call.activeParameter === 1 ? 'handler' : asClause ? 'type' : 'sender',
-        resultType: asClause ? cleanType(sender.slice(asClause.index + asClause[0].length)) : ''
+        resultType: asClause ? cleanType(sender.slice(asClause.end)) : ''
     };
 }
 
 function asyncRoutineCandidate(symbol, async, current) {
-    if (symbol.kind !== 'routine' || symbol.typeParameters?.length) return false;
-    if (async.stage === 'sender') return symbol.parameters.length === 0;
+    if (symbol.kind !== 'routine' || sameName(symbol.name, 'New')) return false;
+    if (async.stage === 'sender') return true;
+    if (symbol.typeParameters?.length || builtins.includes(symbol)) return false;
     if (async.stage !== 'handler' || symbol.parameters.length !== 1) return false;
     if (!async.resultType) return true;
     return typeMatches({ name: async.resultType, doc: current.doc }, parameterType(symbol.parameters[0]),
@@ -970,7 +983,7 @@ function completionSymbols(doc, all, line, before) {
         const result = resolveChain(chainParts(match[1]), current);
         const receiver = asReceiver(result?.symbol, result?.doc, current);
         if (async?.stage === 'sender')
-            return receiver?.module ? memberList(receiver, current).filter(symbol => asyncRoutineCandidate(symbol, async, current)) : [];
+            return memberList(receiver, current).filter(symbol => asyncRoutineCandidate(symbol, async, current));
         if (async?.stage === 'handler')
             return (receiver?.module ? memberList(receiver, current) : getMembers(receiver?.type, current))
                 .filter(symbol => asyncRoutineCandidate(symbol, async, current));
@@ -982,6 +995,8 @@ function completionSymbols(doc, all, line, before) {
         if (symbol.kind === 'module') return true;
         if (async.stage === 'type') return ['class', 'interface', 'type', 'enum'].includes(symbol.kind);
         if (current.doc.declarations.includes(symbol)) return asyncRoutineCandidate(symbol, async, current);
+        if (async.stage === 'sender') return symbol.kind === 'variable' || asyncRoutineCandidate(symbol, async, current) ||
+            current.owner && (sameName(symbol.name, 'Me') || sameName(symbol.name, 'MyBase'));
         if (async.stage === 'handler' && symbol.kind === 'variable') {
             const type = typeOf(symbol, current.doc, current);
             return !!declaredType(type.name, type.doc, current.all);
@@ -1025,7 +1040,7 @@ function signatureAt(doc, all, line, source) {
     const call = callAt(source);
     if (!call) return;
     if (sameName(call.name, 'Async')) return {
-        symbol: { name: 'Async', kind: 'routine', type: '', parameters: ['Sender As Type', 'Handler'],
+        symbol: { name: 'Async', kind: 'routine', type: '', parameters: ['Sender(arguments) As Type', 'Handler'],
             description: keywords.Async },
         activeParameter: call.activeParameter
     };

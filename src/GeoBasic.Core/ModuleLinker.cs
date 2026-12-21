@@ -271,7 +271,7 @@ internal static class ModuleLinker
             ForEachStmt loop => RewriteForEach(loop, locals),
             AsyncStmt async => async with
             {
-                Sender = RewriteAsyncReference(async.Sender, locals),
+                Sender = async.Sender is CallExpr call ? RewriteExpression(call, locals) : RewriteCallee(async.Sender, locals),
                 ResultType = TypeName(async.ResultType, async.Span),
                 Handler = RewriteAsyncReference(async.Handler, locals)
             },

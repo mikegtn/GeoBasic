@@ -200,23 +200,36 @@ internal static class BytecodeCompiler
 
         private void ScheduleAsync(AsyncStmt schedule)
         {
-            if (schedule.Sender is not NameExpr sender)
-                throw new InvalidOperationException("Unresolved Async sender.");
-
-            switch (schedule.Handler)
+            var sender = schedule.BoundSender!;
+            // Preserve the original instruction format for existing parameterless
+            // named senders, including in already compiled modules.
+            if (schedule.Sender is NameExpr && sender.Callee is NameExpr name)
             {
-                case NameExpr handler:
-                    Emit(OpCode.PushString, handler.Span, handler.Name);
+                AsyncHandler(schedule.Handler);
+                Emit(OpCode.AsyncStart, schedule.Span, name.Name, schedule.ResultType);
+                return;
+            }
+            var (routine, forceBuiltin, count) = PrepareCall(sender);
+            AsyncHandler(schedule.Handler);
+            Emit(routine is null ? OpCode.AsyncStartMethod : OpCode.AsyncStartRoutine,
+                sender.Span, routine, schedule.ResultType, operand: count, flag: forceBuiltin);
+        }
+
+        private void AsyncHandler(Expr handler)
+        {
+            switch (handler)
+            {
+                case NameExpr name:
+                    Emit(OpCode.PushString, name.Span, name.Name);
                     break;
-                case MemberExpr handler:
-                    RawReceiver(handler.Receiver);
-                    Emit(OpCode.PrepareMethod, handler.Span, handler.Name, flag: handler.Receiver is BaseExpr);
+                case MemberExpr member:
+                    RawReceiver(member.Receiver);
+                    Emit(OpCode.PrepareMethod, member.Span, member.Name, flag: member.Receiver is BaseExpr);
                     break;
                 default:
                     throw new InvalidOperationException("Unresolved Async handler.");
             }
 
-            Emit(OpCode.AsyncStart, schedule.Span, sender.Name, schedule.ResultType);
         }
 
         private void Conditional(IfStmt conditional)
@@ -429,34 +442,36 @@ internal static class BytecodeCompiler
 
         private void Call(CallExpr call)
         {
+            var (routine, forceBuiltin, count) = PrepareCall(call);
+            Emit(routine is null ? OpCode.CallMethod : OpCode.CallRoutine,
+                call.Span, routine, operand: count, flag: forceBuiltin);
+        }
+
+        private (string? Routine, bool ForceBuiltin, int Count) PrepareCall(CallExpr call)
+        {
             switch (call.Callee)
             {
                 case NameExpr name:
                     foreach (var argument in call.Arguments)
                         Expression(argument);
-                    Emit(OpCode.CallRoutine, call.Span, name.Name, operand: call.Arguments.Count);
-                    break;
+                    return (name.Name, false, call.Arguments.Count);
                 case BuiltinNameExpr builtin:
                     foreach (var argument in call.Arguments)
                         Expression(argument);
-                    Emit(OpCode.CallRoutine, call.Span, builtin.Name, operand: call.Arguments.Count, flag: true);
-                    break;
+                    return (builtin.Name, true, call.Arguments.Count);
                 case MemberExpr member:
                     if (call.ReceiverRoutine is { } receiverRoutine)
                     {
                         Expression(member.Receiver);
                         foreach (var argument in call.Arguments)
                             Expression(argument);
-                        Emit(OpCode.CallRoutine, call.Span, receiverRoutine.Name,
-                            operand: call.Arguments.Count + 1, flag: receiverRoutine.IsBuiltin);
-                        break;
+                        return (receiverRoutine.Name, receiverRoutine.IsBuiltin, call.Arguments.Count + 1);
                     }
                     RawReceiver(member.Receiver);
                     Emit(OpCode.PrepareMethod, member.Span, member.Name, flag: member.Receiver is BaseExpr);
                     foreach (var argument in call.Arguments)
                         Expression(argument);
-                    Emit(OpCode.CallMethod, call.Span, operand: call.Arguments.Count);
-                    break;
+                    return (null, false, call.Arguments.Count);
                 default:
                     throw new InvalidOperationException("Unresolved routine call.");
             }

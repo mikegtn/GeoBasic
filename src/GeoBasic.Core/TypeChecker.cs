@@ -825,14 +825,10 @@ public static class TypeChecker
         private void CheckAsync(AsyncStmt async, Context context)
         {
             string resultType = ResolveType(async.ResultType, async.Span);
-            if (async.Sender is not NameExpr sender)
-                throw new BasicException(async.Sender.Span, "Async sender must name a standalone user routine.");
-
-            var sendingRoutine = ResolveAsyncRoutine(sender, "sender");
-            if (sendingRoutine.Parameters.Count != 0)
-                throw new BasicException(sender.Span, "Async sender must have no parameters.");
-            string senderType = ReturnType(sendingRoutine);
-            RequireAssignable(resultType, senderType == VoidType ? NothingType : senderType, sender.Span,
+            var sender = async.Sender as CallExpr ?? new CallExpr(async.Sender, [], async.Sender.Span);
+            string senderType = CheckCall(sender, context);
+            async.BoundSender = sender;
+            RequireAssignable(resultType, senderType == VoidType ? NothingType : senderType, async.Sender.Span,
                 "Async sender result");
 
             RoutineDecl handlerRoutine;

@@ -177,13 +177,17 @@ internal static class BytecodeFile
             if (operand < 0 || operand >= count)
                 throw new InvalidDataException("Bytecode jump target is outside its body.");
         }
-        if (code is OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments)
+        if (code is OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments or
+            OpCode.AsyncStartRoutine or OpCode.AsyncStartMethod)
         {
             if (operand < 0)
                 throw new InvalidDataException("Negative bytecode argument count.");
         }
-        if (code == OpCode.AsyncStart && (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(type)))
+        if (code is OpCode.AsyncStart or OpCode.AsyncStartRoutine &&
+            (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(type)))
             throw new InvalidDataException("Async bytecode instruction requires a sender and result type.");
+        if (code == OpCode.AsyncStartMethod && string.IsNullOrWhiteSpace(type))
+            throw new InvalidDataException("Async method bytecode instruction requires a result type.");
 
         return new Instruction(code, span, text, type, operand, integer, number, flag);
     }

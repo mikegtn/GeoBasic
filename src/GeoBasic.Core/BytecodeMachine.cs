@@ -287,8 +287,19 @@ public static partial class Interpreter
                             break;
                         }
                         case OpCode.AsyncStart:
-                            ScheduleAsync(instruction.Text!, instruction.TypeName!, Take()!, span);
+                            ScheduleAsync(new PreparedCall(instruction.Text!, false, null, [], span),
+                                instruction.TypeName!, Take()!, span);
                             break;
+                        case OpCode.AsyncStartRoutine:
+                        case OpCode.AsyncStartMethod:
+                        {
+                            var handler = Take()!;
+                            var arguments = TakeArguments(instruction.Operand);
+                            var method = instruction.Code == OpCode.AsyncStartMethod ? (PreparedMethod)Take()! : null;
+                            ScheduleAsync(new PreparedCall(instruction.Text, instruction.Flag, method, arguments, span),
+                                instruction.TypeName!, handler, span);
+                            break;
+                        }
                         case OpCode.Throw:
                             throw CreateThrownException(Take(), span);
                         case OpCode.Rethrow:

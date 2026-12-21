@@ -3,6 +3,7 @@ namespace GeoBasic.Core;
 internal sealed class Cell
 {
     private readonly string typeName;
+    private object? value;
 
     public Cell(string typeName, object? value)
     {
@@ -10,7 +11,7 @@ internal sealed class Cell
         Assign(value);
     }
 
-    public object? Value { get; private set; }
+    public object? Value => Volatile.Read(ref value);
     public string TypeName => typeName;
 
     public void Assign(object? value) => AssignSnapshot(RuntimeValues.ConvertValue(typeName, value));
@@ -27,7 +28,7 @@ internal sealed class Cell
             return;
         }
 
-        Value = value;
+        Volatile.Write(ref this.value, value);
     }
 
     public Cell Copy() => new(typeName, Value);

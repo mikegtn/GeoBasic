@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 
@@ -53,7 +54,7 @@ public static partial class Interpreter
     private sealed class ObjectInstance
     {
         private readonly IReadOnlyList<ClassDecl> hierarchy;
-        private readonly Dictionary<string, BoundMember> members = new(StringComparer.OrdinalIgnoreCase);
+        private readonly ConcurrentDictionary<string, BoundMember> members = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<MemberDecl, Cell> storage = new(ReferenceEqualityComparer.Instance);
         public string TypeName => hierarchy[^1].Name;
 
@@ -301,6 +302,7 @@ public static partial class Interpreter
                     Evaluate(expression.Expression, scope);
                     break;
                 case AsyncStmt asynchronous:
+                    var sender = PrepareCall(asynchronous.BoundSender!, scope);
                     var handler = asynchronous.Handler switch
                     {
                         NameExpr name => (object)name.Name,
@@ -308,7 +310,7 @@ public static partial class Interpreter
                             member.Receiver is BaseExpr, scope, member.Span, member.Receiver.Span),
                         _ => throw new InvalidOperationException("Unresolved Async handler.")
                     };
-                    ScheduleAsync(((NameExpr)asynchronous.Sender).Name, asynchronous.ResultType, handler, asynchronous.Span);
+                    ScheduleAsync(sender, asynchronous.ResultType, handler, asynchronous.Span);
                     break;
                 case ReturnStmt result:
                     throw new ReturnSignal(result.Value is null ? null : Evaluate(result.Value, scope));
@@ -634,24 +636,36 @@ public static partial class Interpreter
             return bound.Declaration is PropertyDecl ? RuntimeValues.CopyValue(storedValue) : storedValue;
         }
 
-        private object? Call(CallExpr call, Scope scope)
+        private readonly record struct PreparedCall(string? RoutineName, bool ForceBuiltin,
+            PreparedMethod? Method, object?[] Arguments, SourceSpan Span)
+        {
+            public string Name => RoutineName ?? Method!.Name;
+        }
+
+        private object? Call(CallExpr call, Scope scope) => InvokePreparedCall(PrepareCall(call, scope));
+
+        private PreparedCall PrepareCall(CallExpr call, Scope scope)
         {
             if (call.Callee is BuiltinNameExpr builtin)
-                return CallRoutine(builtin.Name, EvaluateArguments(call.Arguments, scope), true, call.Span);
+                return new PreparedCall(builtin.Name, true, null, EvaluateArguments(call.Arguments, scope), call.Span);
 
             if (call.Callee is NameExpr name)
-                return CallRoutine(name.Name, EvaluateArguments(call.Arguments, scope), false, call.Span);
+                return new PreparedCall(name.Name, false, null, EvaluateArguments(call.Arguments, scope), call.Span);
 
             var member = (MemberExpr)call.Callee;
             if (call.ReceiverRoutine is { } receiverRoutine)
             {
                 var arguments = EvaluateArguments([member.Receiver, .. call.Arguments], scope);
-                return CallRoutine(receiverRoutine.Name, arguments, receiverRoutine.IsBuiltin, call.Span);
+                return new PreparedCall(receiverRoutine.Name, receiverRoutine.IsBuiltin, null, arguments, call.Span);
             }
             var prepared = PrepareMethod(ReadRawValue(member.Receiver, scope), member.Name,
                 member.Receiver is BaseExpr, scope, member.Span, member.Receiver.Span);
-            return CallMethod(prepared, EvaluateArguments(call.Arguments, scope), call.Span);
+            return new PreparedCall(null, false, prepared, EvaluateArguments(call.Arguments, scope), call.Span);
         }
+
+        private object? InvokePreparedCall(PreparedCall call) => call.Method is { } method
+            ? CallMethod(method, call.Arguments, call.Span)
+            : CallRoutine(call.RoutineName!, call.Arguments, call.ForceBuiltin, call.Span);
 
         private object? CallRoutine(string name, object?[] arguments, bool forceBuiltin, SourceSpan span)
         {
@@ -659,7 +673,7 @@ public static partial class Interpreter
             if (!forceBuiltin && routines.TryGetValue(name, out var routine))
                 return Invoke(routine, null, arguments, span);
 
-            var result = StandardLibrary.Invoke(name, arguments, span, sharedInput);
+            var result = StandardLibrary.Invoke(name, arguments, span, sharedInput, workerCancellation);
             // A synchronous library operation may have been blocked when its worker was cancelled.
             CheckAsyncCancellation();
             return result;

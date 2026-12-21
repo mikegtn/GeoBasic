@@ -162,7 +162,7 @@
   "Async completion": {
     "prefix": "async",
     "body": [
-      "Async(${1:Sender} As ${2:Integer?}, ${3:Handler})$0"
+      "Async(${1:Sender}(${2}) As ${3:Integer?}, ${4:Handler})$0"
     ],
     "description": "Run a sender asynchronously and invoke a typed completion handler"
   }
