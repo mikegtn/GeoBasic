@@ -1,0 +1,168 @@
+{
+  "name": "basiclang",
+  "displayName": "BasicLang",
+  "description": "Language support and debugger for BasicLang",
+  "version": "0.1.0",
+  "publisher": "mikegtn",
+  "engines": {
+    "vscode": "^1.85.0"
+  },
+  "categories": [
+    "Programming Languages",
+    "Debuggers"
+  ],
+  "main": "./extension.js",
+  "activationEvents": [
+    "onLanguage:basiclang",
+    "onDebugResolve:basiclang",
+    "onCommand:basiclang.run",
+    "onCommand:basiclang.check"
+  ],
+  "scripts": {
+    "test": "node --test test/*.test.js"
+  },
+  "contributes": {
+    "languages": [
+      {
+        "id": "basiclang",
+        "aliases": [
+          "BasicLang",
+          "BASIC"
+        ],
+        "extensions": [
+          ".bas"
+        ],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "basiclang",
+        "scopeName": "source.basiclang",
+        "path": "./syntaxes/basiclang.tmLanguage.json"
+      }
+    ],
+    "snippets": [
+      {
+        "language": "basiclang",
+        "path": "./snippets/basiclang.json"
+      }
+    ],
+    "commands": [
+      {
+        "command": "basiclang.run",
+        "title": "Run Active File",
+        "category": "BasicLang"
+      },
+      {
+        "command": "basiclang.check",
+        "title": "Check Active File",
+        "category": "BasicLang"
+      }
+    ],
+    "configuration": {
+      "title": "BasicLang",
+      "properties": {
+        "basiclang.runtimePath": {
+          "type": "string",
+          "default": "",
+          "description": "Path to a BasicLang executable or basic.dll. Leave blank to use the bundled runtime with dotnet."
+        },
+        "basiclang.checkOnSave": {
+          "type": "boolean",
+          "default": true,
+          "description": "Check BasicLang source files when opened or saved and show diagnostics in the Problems panel."
+        }
+      }
+    },
+    "debuggers": [
+      {
+        "type": "basiclang",
+        "label": "BasicLang",
+        "languages": [
+          "basiclang"
+        ],
+        "configurationAttributes": {
+          "launch": {
+            "required": [
+              "program"
+            ],
+            "properties": {
+              "program": {
+                "type": "string",
+                "description": "BasicLang source (.bas) or compiled program (.blc) to run",
+                "default": "${file}"
+              },
+              "cwd": {
+                "type": "string",
+                "description": "Working directory for relative file operations",
+                "default": "${fileDirname}"
+              },
+              "stopOnEntry": {
+                "type": "boolean",
+                "description": "Pause at the first executable statement",
+                "default": true
+              },
+              "input": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Program input lines supplied to ReadLine()"
+              },
+              "inputFile": {
+                "type": "string",
+                "description": "Path to a file used for program input"
+              }
+            }
+          }
+        },
+        "initialConfigurations": [
+          {
+            "type": "basiclang",
+            "request": "launch",
+            "name": "Debug BasicLang",
+            "program": "${file}",
+            "cwd": "${fileDirname}",
+            "stopOnEntry": true
+          }
+        ],
+        "configurationSnippets": [
+          {
+            "label": "BasicLang: Debug program",
+            "description": "Launch BasicLang source or bytecode",
+            "body": {
+              "type": "basiclang",
+              "request": "launch",
+              "name": "Debug BasicLang",
+              "program": "${file}",
+              "cwd": "${fileDirname}",
+              "stopOnEntry": true
+            }
+          }
+        ]
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "basiclang.run",
+          "when": "editorLangId == basiclang",
+          "group": "navigation@20"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "basiclang.run",
+          "when": "editorLangId == basiclang",
+          "group": "navigation"
+        },
+        {
+          "command": "basiclang.check",
+          "when": "editorLangId == basiclang",
+          "group": "navigation"
+        }
+      ]
+    }
+  }
+}

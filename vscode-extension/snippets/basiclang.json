@@ -1,0 +1,85 @@
+{
+  "If block": {
+    "prefix": "if",
+    "body": [
+      "If ${1:condition} Then",
+      "    $0",
+      "End If"
+    ]
+  },
+  "For loop": {
+    "prefix": "for",
+    "body": [
+      "For ${1:i} As Integer = ${2:0} To ${3:10}",
+      "    $0",
+      "Next ${1:i}"
+    ]
+  },
+  "While loop": {
+    "prefix": "while",
+    "body": [
+      "While ${1:condition}",
+      "    $0",
+      "End While"
+    ]
+  },
+  "Function": {
+    "prefix": "function",
+    "body": [
+      "Function ${1:Name}(${2:value As Integer}) As ${3:Integer}",
+      "    $0",
+      "End Function"
+    ]
+  },
+  "Subroutine": {
+    "prefix": "sub",
+    "body": [
+      "Sub ${1:Name}(${2})",
+      "    $0",
+      "End Sub"
+    ]
+  },
+  "Class": {
+    "prefix": "class",
+    "body": [
+      "Class ${1:Name}",
+      "    Public Sub New()",
+      "        $0",
+      "    End Sub",
+      "End Class"
+    ]
+  },
+  "Interface": {
+    "prefix": "interface",
+    "body": [
+      "Interface ${1:IName}",
+      "    Function ${2:Name}() As ${3:Integer}",
+      "End Interface"
+    ]
+  },
+  "Record": {
+    "prefix": "type",
+    "body": [
+      "Type ${1:Name}",
+      "    ${2:Field} As ${3:Integer}",
+      "End Type"
+    ]
+  },
+  "Enumeration": {
+    "prefix": "enum",
+    "body": [
+      "Enum ${1:Name}",
+      "    ${2:First}",
+      "    $0",
+      "End Enum"
+    ]
+  },
+  "Module": {
+    "prefix": "module",
+    "body": [
+      "Module ${1:Name}",
+      "    $0",
+      "End Module"
+    ]
+  }
+}

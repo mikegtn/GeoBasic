@@ -18,6 +18,12 @@ public static class BasicEngine
         Execute(LoadFile(path), output, input);
     }
 
+    public static BasicDebugProgram PrepareDebugFile(string path)
+    {
+        var program = LoadFile(path);
+        return new BasicDebugProgram(program.Syntax, program.Code);
+    }
+
     public static void CompileFile(string path, string outputPath)
     {
         var sourcePath = Path.GetFullPath(path);

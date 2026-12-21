@@ -1,6 +1,6 @@
 # BasicLang
 
-BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.8 is implemented in C# on .NET 10 and adds portable stack bytecode, self-contained compiled programs and mixed source/compiled module imports.
+BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.9 is implemented in C# on .NET 10 and adds source-level debugging and a Visual Studio Code extension to the language and bytecode runtime.
 
 ## Run locally
 
@@ -58,6 +58,31 @@ Enter multiline control-flow blocks, routines and classes as ordinary BASIC. Use
 
 The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `ToStr`. The extended-library example reads a CSV timetable, calculates elapsed times using DateTime and Duration, uses typed array utilities, and constructs a JSON report.
 
+## Visual Studio Code
+
+The [BasicLang extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging.
+
+Build and package the extension from the repository root with .NET 10, Node.js and npm installed.
+
+```powershell
+dotnet publish src/BasicLang.Cli --configuration Release --output vscode-extension/runtime -p:UseAppHost=false --self-contained false
+Push-Location vscode-extension
+npm test
+npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
+Pop-Location
+code --install-extension vscode-extension/basiclang-0.1.0.vsix
+```
+
+The packaged extension uses the included BasicLang runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **BasicLang: Run Active File** and **BasicLang: Check Active File**.
+
+A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path.
+
+After building the CLI, run the independent Debug Adapter Protocol integration tests with Python 3.
+
+```powershell
+python tests/debug_adapter_protocol.py --runtime src/BasicLang.Cli/bin/Release/net10.0/basic.dll
+```
+
 ## Current language
 
 - Typed declarations, optional inference and numeric, Boolean and String expressions.
@@ -77,10 +102,11 @@ The [language specification](docs/language-specification.md) defines the grammar
 
 | Directory | Purpose |
 |---|---|
-| `src/BasicLang.Core` | Syntax, parser, semantic checker and interpreter |
-| `src/BasicLang.Cli` | Command-line runner and checker |
+| `src/BasicLang.Core` | Syntax, parser, semantic checker, interpreter, compiler, bytecode VM and debug inspection |
+| `src/BasicLang.Cli` | Command-line runner, checker, compiler and debug adapter |
+| `vscode-extension` | VS Code language support and debugger integration |
 | `tests/BasicLang.Tests` | Automated executable language-conformance tests |
 | `examples` | Example BASIC programs |
 | `docs` | Language specification |
 
-The code has no external package dependencies.
+The runtime and extension have no external package dependencies. Packaging the extension uses the VS Code extension manager (`vsce`).

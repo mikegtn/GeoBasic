@@ -1,0 +1,312 @@
+"""Protocol smoke tests for the real BasicLang debug adapter.
+
+Run against the Debug or Release CLI DLL after building the solution.
+Requires Python 3; the tests use only the standard library.
+"""
+import argparse
+import json
+from pathlib import Path
+import queue
+import subprocess
+import tempfile
+import threading
+import time
+
+
+class Client:
+    def __init__(self, runtime, directory):
+        self.process = subprocess.Popen(
+            [*runtime, "debug-adapter"],
+            cwd=directory,
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        self.items = queue.Queue()
+        self.pending = []
+        self.sequence = 0
+        self.reader = threading.Thread(target=self.read_packets, daemon=True)
+        self.reader.start()
+
+    def read_packets(self):
+        stream = self.process.stdout
+        try:
+            while True:
+                line = stream.readline()
+                if not line:
+                    self.items.put(None)
+                    return
+                headers = {}
+                while line not in (b"\r\n", b"\n", b""):
+                    name, value = line.decode("ascii").split(":", 1)
+                    headers[name.lower()] = value.strip()
+                    line = stream.readline()
+                length = int(headers["content-length"])
+                body = stream.read(length)
+                if len(body) != length:
+                    raise EOFError("Incomplete DAP response")
+                self.items.put(json.loads(body.decode("utf-8")))
+        except Exception as error:
+            self.items.put(error)
+
+    def wait(self, predicate, timeout=10):
+        deadline = time.monotonic() + timeout
+        while True:
+            for index, message in enumerate(self.pending):
+                if predicate(message):
+                    return self.pending.pop(index)
+            try:
+                message = self.items.get(timeout=max(0, deadline - time.monotonic()))
+            except queue.Empty:
+                raise AssertionError(f"DAP timed out; pending messages: {self.pending}") from None
+            if message is None or isinstance(message, Exception):
+                raise AssertionError(f"Debug adapter exited or sent invalid data: {message}")
+            self.pending.append(message)
+
+    def request(self, command, args=None, success=True):
+        self.sequence += 1
+        sequence = self.sequence
+        message = {"seq": sequence, "type": "request", "command": command}
+        if args is not None:
+            message["arguments"] = args
+        body = json.dumps(message).encode("utf-8")
+        self.process.stdin.write(f"Content-Length: {len(body)}\r\n\r\n".encode("ascii") + body)
+        self.process.stdin.flush()
+        response = self.wait(
+            lambda value: value.get("type") == "response" and value.get("request_seq") == sequence
+        )
+        assert response.get("success") == success, (command, response)
+        return response.get("body", {})
+
+    def event(self, name):
+        return self.wait(lambda value: value.get("type") == "event" and value.get("event") == name).get("body", {})
+
+    def launch(self, program, *, stop_on_entry=False, input_lines=None):
+        self.request("initialize", {
+            "adapterID": "basiclang", "clientID": "protocol-test",
+            "linesStartAt1": True, "columnsStartAt1": True,
+            "pathFormat": "path", "supportsVariableType": True, "supportsVariablePaging": True,
+        })
+        args = {
+            "program": str(program), "cwd": str(program.parent),
+            "stopOnEntry": stop_on_entry,
+        }
+        if input_lines is not None:
+            args["input"] = input_lines
+        self.request("launch", args)
+        self.event("initialized")
+
+    def breakpoints(self, path, lines):
+        return self.request("setBreakpoints", {
+            "source": {"path": str(path)},
+            "breakpoints": [{"line": line} for line in lines],
+        })["breakpoints"]
+
+    def stack(self):
+        return self.request("stackTrace", {"threadId": 1, "startFrame": 0, "levels": 20})["stackFrames"]
+
+    def variables(self, frame):
+        scopes = self.request("scopes", {"frameId": frame["id"]})["scopes"]
+        values = []
+        for scope in scopes:
+            values.extend(self.request("variables", {"variablesReference": scope["variablesReference"]})["variables"])
+        return {variable["name"].lower(): variable for variable in values}
+
+    def resume(self, command="continue"):
+        self.request(command, {"threadId": 1})
+
+    def completed(self, expected_code=0):
+        assert self.event("exited")["exitCode"] == expected_code
+        self.event("terminated")
+        return "".join(
+            item.get("body", {}).get("output", "")
+            for item in self.pending
+            if item.get("type") == "event" and item.get("event") == "output"
+        ).replace("\r\n", "\n")
+
+    def close(self):
+        if self.process.poll() is None:
+            try:
+                self.request("disconnect", {"terminateDebuggee": True})
+                self.process.wait(timeout=5)
+            except (AssertionError, BrokenPipeError, subprocess.TimeoutExpired):
+                self.process.kill()
+                self.process.wait(timeout=5)
+        self.process.stdin.close()
+        self.process.stdout.close()
+        self.process.stderr.close()
+
+
+def write(directory, name, source):
+    path = directory / name
+    path.write_text(source, encoding="utf-8")
+    return path
+
+
+def compile_file(runtime, source, target):
+    subprocess.run(
+        [*runtime, "compile", str(source), str(target)],
+        check=True, capture_output=True, timeout=20,
+    )
+
+
+def source_stepping(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        breakpoint = adapter.breakpoints(source, [7])[0]
+        assert breakpoint["verified"], breakpoint
+        adapter.request("configurationDone")
+        stop = adapter.event("stopped")
+        assert stop["reason"] == "breakpoint", stop
+        frames = adapter.stack()
+        assert frames[0]["line"] == 7, frames
+        variables = adapter.variables(frames[0])
+        assert "values" in variables and "total" not in variables, variables
+        contents = adapter.request("variables", {"variablesReference": variables["values"]["variablesReference"],
+                                                   "start": 0, "count": 2})["variables"]
+        assert len(contents) == 2 and contents[0]["value"] == "3", contents
+
+        adapter.resume("stepIn")
+        adapter.event("stopped")
+        frames = adapter.stack()
+        assert len(frames) >= 2 and "multiply" in frames[0]["name"].lower(), frames
+        assert frames[0]["line"] == 2
+        assert adapter.variables(frames[0])["n"]["value"] == "3"
+        adapter.resume("next")
+        adapter.event("stopped")
+        frames = adapter.stack()
+        assert frames[0]["line"] == 3, frames
+        assert adapter.variables(frames[0])["result"]["value"] == "6"
+        adapter.resume("stepOut")
+        adapter.event("stopped")
+        frames = adapter.stack()
+        assert frames[0]["line"] == 8, frames
+        result = adapter.request("evaluate", {"expression": "total", "frameId": frames[0]["id"], "context": "watch"})
+        assert result["result"] == "6", result
+        adapter.resume()
+        assert "6\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def compiled_module(runtime, directory):
+    source = write(directory, "Helpers.bas", """Module Helpers
+    Function Twice(n As Integer) As Integer
+        Return n * 2
+    End Function
+End Module
+""")
+    compile_file(runtime, source, directory / "Helpers.blc")
+    main = write(directory, "main.bas", "Import Helpers\nPrint Helpers.Twice(4)\n")
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(main)
+        assert adapter.breakpoints(source, [3])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert Path(frame["source"]["path"]).resolve() == source.resolve(), frame
+        assert frame["line"] == 3, frame
+        assert adapter.variables(frame)["n"]["value"] == "4"
+        adapter.resume()
+        assert "8\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def object_inspection(runtime, directory):
+    source = write(directory, "objects.bas", """Class Counter
+    Private count As Integer
+    Public Sub Increment(amount As Integer)
+        Me.count = Me.count + amount
+    End Sub
+End Class
+Dim visits = New Counter()
+visits.Increment(5)
+Print "done"
+""")
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(source)
+        assert adapter.breakpoints(source, [4])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert "increment" in frame["name"].lower(), frame
+        variables = adapter.variables(frame)
+        assert variables["amount"]["value"] == "5", variables
+        assert "me" in variables, variables
+        fields = adapter.request("variables", {
+            "variablesReference": variables["me"]["variablesReference"]
+        })["variables"]
+        assert any(field["name"].lower() == "count" and field["value"] == "0" for field in fields), fields
+        value = adapter.request("evaluate", {"expression": "Me.count", "frameId": frame["id"], "context": "watch"})
+        assert value["result"] == "0", value
+        adapter.resume()
+        assert "done\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def input_program(runtime, directory):
+    source = write(directory, "input.bas", "Dim name = ReadLine()\nPrint UCase(name)\n")
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(source, input_lines=["Glastonbury"])
+        adapter.request("configurationDone")
+        assert "GLASTONBURY\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def pause_and_terminate(runtime, directory):
+    source = write(directory, "loop.bas", "Dim n = 0\nWhile True\n    n = n + 1\nEnd While\n")
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(source, stop_on_entry=True)
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        adapter.resume()
+        adapter.request("pause", {"threadId": 1})
+        assert adapter.event("stopped")["reason"] == "pause"
+        adapter.request("terminate")
+        adapter.event("terminated")
+    finally:
+        adapter.close()
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--runtime", required=True, help="Path to basic.exe or basic.dll")
+    args = parser.parse_args()
+    path = Path(args.runtime).resolve()
+    runtime = ["dotnet", str(path)] if path.suffix.lower() == ".dll" else [str(path)]
+    with tempfile.TemporaryDirectory(prefix="basiclang-dap-") as temporary:
+        directory = Path(temporary)
+        source = write(directory, "stepping.bas", """Function Multiply(n As Integer) As Integer
+    Dim result As Integer = n * 2
+    Return result
+End Function
+Dim values = New Integer[2]
+values[0] = 3
+Dim total = Multiply(values[0])
+Print total
+""")
+        compiled = directory / "stepping.blc"
+        compile_file(runtime, source, compiled)
+        source_stepping(runtime, directory, source, source)
+        print("PASS source breakpoints, stepping, stack, locals, array children and watch")
+        source_stepping(runtime, directory, source, compiled)
+        print("PASS compiled program source-level stepping")
+        compiled_module(runtime, directory)
+        print("PASS breakpoints in an imported compiled module")
+        object_inspection(runtime, directory)
+        print("PASS method frames and object field inspection")
+        input_program(runtime, directory)
+        print("PASS configured program input")
+        pause_and_terminate(runtime, directory)
+        print("PASS pause and terminate")
+        print("6/6 DAP protocol smoke tests passed")
+
+
+if __name__ == "__main__":
+    main()

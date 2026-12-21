@@ -1492,6 +1492,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("bytecode receiver error evaluation order", BytecodeTests.EvaluationOrder),
     ("named compiled module preference and quoted exact imports", BytecodeTests.ImportPreference),
     ("bytecode instruction listing and mismatch validation", BytecodeTests.InstructionValidation),
+    ("source and bytecode debugger statements, scopes and property frames", DebuggingTests.StatementParity),
+    ("source and bytecode debugger cancellation in empty loops", DebuggingTests.EmptyLoopCancellation),
     ("date strings", () =>
     {
         using var output = new StringWriter();

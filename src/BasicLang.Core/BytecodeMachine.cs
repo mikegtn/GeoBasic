@@ -8,17 +8,35 @@ public static partial class Interpreter
 
         private sealed record ForFrame(Cell Variable, long End, long Step);
 
-        private object? ExecuteBytecode(BytecodeBody body, Scope scope)
+        private object? ExecuteBytecode(BytecodeBody body, Scope scope, bool debugStatements = true)
         {
             var values = new Stack<StackValue>();
             var scopes = new Stack<Scope>();
             var loops = new Stack<ForFrame>();
             int address = 0;
+            int previousAddress = -1;
+            SourceSpan? previousLocation = null;
             // Each activation owns its operand stack and its lexical scope stack.
             while (address < body.Instructions.Count)
             {
-                var instruction = body.Instructions[address++];
+                int currentAddress = address++;
+                var instruction = body.Instructions[currentAddress];
                 var span = instruction.Span;
+                if (debugger is not null && debugStatements)
+                {
+                    // The compiler emits structural operations and a final implicit return.
+                    // Ignore them, and notify once per source line or a repeated loop test.
+                    if (currentAddress < body.Instructions.Count - 2 &&
+                        instruction.Code is not (OpCode.Jump or OpCode.EnterScope or OpCode.ExitScope or
+                            OpCode.ForNext or OpCode.ForEnd) &&
+                        debugLocations!.TryGetValue((span.SourceName, span.Line), out var location) &&
+                        (location != previousLocation || currentAddress <= previousAddress))
+                    {
+                        DebugPoint(location, scope);
+                        previousLocation = location;
+                    }
+                    previousAddress = currentAddress;
+                }
                 try
                 {
                     switch (instruction.Code)

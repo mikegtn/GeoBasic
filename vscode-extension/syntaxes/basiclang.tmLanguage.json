@@ -1,0 +1,103 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "BasicLang",
+  "scopeName": "source.basiclang",
+  "patterns": [
+    {
+      "name": "comment.line.apostrophe.basiclang",
+      "match": "'.*$"
+    },
+    {
+      "name": "string.quoted.double.basiclang",
+      "begin": "\"",
+      "end": "\"|$",
+      "patterns": [
+        {
+          "name": "constant.character.escape.basiclang",
+          "match": "\"\""
+        }
+      ],
+      "applyEndPatternLast": true
+    },
+    {
+      "name": "constant.numeric.basiclang",
+      "match": "(?<![\\p{L}\\p{N}_])(?:\\d+(?:\\.\\d+)?|\\.\\d+)(?:[eE][+-]?\\d+)?(?![\\p{L}\\p{N}_])"
+    },
+    {
+      "match": "(?i)^\\s*(?:(Abstract)\\s+)?(Class|Interface|Type|Enum|Module)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "2": {
+          "name": "storage.type.basiclang"
+        },
+        "3": {
+          "name": "entity.name.type.basiclang"
+        },
+        "1": {
+          "name": "storage.modifier.basiclang"
+        }
+      }
+    },
+    {
+      "match": "(?i)\\b(Sub|Function)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=\\()",
+      "captures": {
+        "1": {
+          "name": "storage.type.function.basiclang"
+        },
+        "2": {
+          "name": "entity.name.function.basiclang"
+        }
+      }
+    },
+    {
+      "match": "(?i)\\b(Property)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)",
+      "captures": {
+        "1": {
+          "name": "storage.type.basiclang"
+        },
+        "2": {
+          "name": "variable.other.property.basiclang"
+        }
+      }
+    },
+    {
+      "name": "constant.language.basiclang",
+      "match": "\\b(?i:True|False|Nothing)\\b"
+    },
+    {
+      "name": "variable.language.basiclang",
+      "match": "\\b(?i:Me|MyBase)\\b"
+    },
+    {
+      "name": "keyword.control.basiclang",
+      "match": "\\b(?i:If|Then|Else|End|While|For|To|Step|Next|Return)\\b"
+    },
+    {
+      "name": "storage.modifier.basiclang",
+      "match": "\\b(?i:Public|Private|Protected|ReadOnly|Overridable|Overrides|Abstract)\\b"
+    },
+    {
+      "name": "keyword.operator.word.basiclang",
+      "match": "\\b(?i:New|Cast|TryCast|And|Or|Not|Mod|As|Inherits|Implements|Let)\\b"
+    },
+    {
+      "name": "storage.type.basiclang",
+      "match": "\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue)\\b"
+    },
+    {
+      "name": "support.function.builtin.basiclang",
+      "match": "\\b(?i:Len|Left|Right|Mid|Trim|UCase|LCase|InStr|Replace|ToInt|ToDbl|ToBool|ToStr|Abs|Min|Max|Sqrt|Round|Floor|Ceiling|ReadLine|ReadText|WriteText|FileExists|Today|Now|ArrayCopy|ArraySlice|ArrayAppend|ArrayInsert|ArrayRemoveAt|ArrayConcat|ArrayReverse|ArraySort|ArrayIndexOf|ArrayContains|Split|Join|Sum|Average|UtcNow|UtcToday|MakeDate|MakeDateTime|ParseDateTime|FormatDateTime|Year|Month|Day|Hour|Minute|Second|DayOfWeek|AddMonths|AddYears|Days|Hours|Minutes|Seconds|TotalDays|TotalHours|TotalMinutes|TotalSeconds|ParseDuration|FormatDuration|ReadLines|WriteLines|AppendText|FileSize|DirectoryExists|ListFiles|CreateDirectory|ParseCsv|ReadCsv|WriteCsv|CsvText|CsvCreate|CsvAppendRow|CsvSetCell|CsvRows|CsvColumns|CsvCell|CsvRow|ParseJson|ReadJson|WriteJson|JsonText|JsonKind|JsonGet|JsonAt|JsonKeys|JsonLength|JsonString|JsonInt|JsonDbl|JsonBool|JsonNull|JsonFromString|JsonFromInt|JsonFromDbl|JsonFromBool|JsonObject|JsonArray|JsonSet|JsonAppend)\\b(?=\\s*\\()"
+    },
+    {
+      "name": "keyword.operator.basiclang",
+      "match": "<>|<=|>=|[=+\\-*/\\\\&<>]"
+    },
+    {
+      "name": "punctuation.separator.basiclang",
+      "match": "[.,]"
+    },
+    {
+      "name": "punctuation.section.basiclang",
+      "match": "[()\\[\\]]"
+    }
+  ]
+}

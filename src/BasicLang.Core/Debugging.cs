@@ -1,0 +1,219 @@
+using System.Globalization;
+using System.Text.Json;
+
+namespace BasicLang.Core;
+
+/// <summary>Receives synchronous execution notifications at BASIC source statements.</summary>
+public interface IBasicDebugger
+{
+    void OnStatement(SourceSpan location, int depth, Func<IReadOnlyList<DebugFrame>> getFrames);
+}
+
+/// <summary>A variable and, when expandable, a paged reader for its children while execution is paused.</summary>
+public sealed record DebugVariable(string Name, string Type, string Value, int ChildCount = 0,
+    bool Indexed = false, Func<int, int, IReadOnlyList<DebugVariable>>? ReadChildren = null);
+
+public sealed record DebugFrame(string Name, SourceSpan Location, IReadOnlyList<DebugVariable> Variables);
+
+/// <summary>A validated program ready for execution under a debugger.</summary>
+public sealed class BasicDebugProgram
+{
+    private readonly ProgramSyntax syntax;
+    private readonly BytecodeProgram? code;
+
+    internal BasicDebugProgram(ProgramSyntax syntax, BytecodeProgram? code)
+    {
+        this.syntax = syntax;
+        this.code = code;
+        Locations = CollectLocations(syntax);
+    }
+
+    public IReadOnlyList<SourceSpan> Locations { get; }
+
+    public void Run(TextWriter output, TextReader? input, IBasicDebugger debugger)
+    {
+        ArgumentNullException.ThrowIfNull(output);
+        ArgumentNullException.ThrowIfNull(debugger);
+        var execution = new Interpreter.Execution(syntax, output, input ?? TextReader.Null);
+        execution.ConfigureDebugging(debugger, Locations);
+        if (code is not null)
+            execution.AddBytecode(code);
+        execution.Run();
+    }
+
+    private static IReadOnlyList<SourceSpan> CollectLocations(ProgramSyntax program)
+    {
+        var locations = new List<SourceSpan>();
+        Collect(program.Statements);
+        foreach (var routine in program.Routines)
+            Collect(routine.Body);
+        foreach (var type in program.Classes)
+        {
+            foreach (var member in type.Members)
+            {
+                switch (member)
+                {
+                    case RoutineDecl routine:
+                        Collect(routine.Body);
+                        break;
+                    case PropertyDecl property:
+                        if (property.Getter is not null)
+                            Collect(property.Getter);
+                        if (property.Setter is not null)
+                            Collect(property.Setter);
+                        break;
+                }
+            }
+        }
+
+        return locations.OrderBy(span => span.SourceName, StringComparer.Ordinal)
+            .ThenBy(span => span.Line).ThenBy(span => span.Column)
+            .DistinctBy(span => (span.SourceName, span.Line)).ToList().AsReadOnly();
+
+        void Collect(IReadOnlyList<Stmt> body)
+        {
+            foreach (var statement in body)
+            {
+                locations.Add(statement.Span);
+                switch (statement)
+                {
+                    case IfStmt conditional:
+                        Collect(conditional.Then);
+                        Collect(conditional.Else);
+                        break;
+                    case ForStmt loop:
+                        Collect(loop.Body);
+                        break;
+                    case WhileStmt loop:
+                        Collect(loop.Body);
+                        break;
+                }
+            }
+        }
+    }
+}
+
+public static partial class Interpreter
+{
+    internal sealed partial class Execution
+    {
+        private sealed class ActiveDebugFrame(string name, SourceSpan location, Scope scope)
+        {
+            public string Name { get; } = name;
+            public SourceSpan Location { get; set; } = location;
+            public Scope Scope { get; set; } = scope;
+        }
+
+        private IBasicDebugger? debugger;
+        private Dictionary<(string? SourceName, int Line), SourceSpan>? debugLocations;
+        private Stack<ActiveDebugFrame>? debugFrames;
+
+        internal void ConfigureDebugging(IBasicDebugger observer, IReadOnlyList<SourceSpan> locations)
+        {
+            debugger = observer;
+            debugLocations = locations.ToDictionary(span => (span.SourceName, span.Line));
+            debugFrames = new Stack<ActiveDebugFrame>();
+        }
+
+        private void PushDebugFrame(string name, SourceSpan location, Scope scope)
+        {
+            if (debugger is not null)
+                debugFrames!.Push(new ActiveDebugFrame(name, location, scope));
+        }
+
+        private void PopDebugFrame()
+        {
+            if (debugger is not null)
+                debugFrames!.Pop();
+        }
+
+        private void DebugPoint(SourceSpan location, Scope scope)
+        {
+            if (debugger is null)
+                return;
+            var frame = debugFrames!.Peek();
+            frame.Location = location;
+            frame.Scope = scope;
+            debugger.OnStatement(location, debugFrames.Count, GetDebugFrames);
+        }
+
+        private IReadOnlyList<DebugFrame> GetDebugFrames() => debugFrames!.Select(frame =>
+            new DebugFrame(frame.Name, frame.Location, frame.Scope.VisibleVariables()
+                .Select(variable => DescribeCell(variable.Key, variable.Value)).ToArray())).ToArray();
+
+        private static string DebugRoutineName(string key)
+        {
+            string name = key[(key.IndexOf(':') + 1)..];
+            if (key.StartsWith("getter:", StringComparison.Ordinal))
+                return name + ".Get";
+            if (key.StartsWith("setter:", StringComparison.Ordinal))
+                return name + ".Set";
+            return name;
+        }
+
+        private static DebugVariable DescribeCell(string name, Cell cell) =>
+            DescribeValue(name, cell.TypeName, cell.Value);
+
+        private static DebugVariable DescribeValue(string name, string type, object? value)
+        {
+            switch (value)
+            {
+                case BasicArray array:
+                    int length = (int)array.Length;
+                    return new DebugVariable(name, type, $"{array.ElementType}[{length}]", length, true,
+                        (start, count) => ReadPage(length, start, count, index =>
+                            DescribeCell(IndexName(index), array.ElementAt(index, default))));
+                case ObjectInstance instance:
+                    return DescribeFields(name, type, instance.TypeName, instance.DebugStorage());
+                case BasicRecord record:
+                    return DescribeFields(name, type, record.TypeName, record.Fields.ToArray());
+                case JsonValue json:
+                    return DescribeJson(name, json.Element);
+                case CsvTable csv:
+                    return new DebugVariable(name, type, $"CsvTable ({csv.Rows} rows, {csv.Columns} columns)",
+                        csv.Rows, true, (start, count) => ReadPage(csv.Rows, start, count,
+                            row => new DebugVariable(IndexName(row), "String[]", $"String[{csv.Columns}]",
+                                csv.Columns, true, (columnStart, columnCount) => ReadPage(csv.Columns,
+                                    columnStart, columnCount, column => DescribeValue(IndexName(column), "String",
+                                        csv.Cell(row, column, default))))));
+                default:
+                    return new DebugVariable(name, type, Format(value));
+            }
+        }
+
+        private static DebugVariable DescribeFields(string name, string type, string value,
+            IReadOnlyList<KeyValuePair<string, Cell>> fields) => new(name, type, value, fields.Count,
+            ReadChildren: (start, count) => ReadPage(fields.Count, start, count,
+                index => DescribeCell(fields[index].Key, fields[index].Value)));
+
+        private static DebugVariable DescribeJson(string name, JsonElement value)
+        {
+            const string type = "JsonValue";
+            if (value.ValueKind == JsonValueKind.Array)
+            {
+                int length = value.GetArrayLength();
+                return new DebugVariable(name, type, $"JSON array ({length} items)", length, true,
+                    (start, count) => ReadPage(length, start, count, index => DescribeJson(IndexName(index), value[index])));
+            }
+            if (value.ValueKind == JsonValueKind.Object)
+            {
+                var properties = value.EnumerateObject().ToArray();
+                return new DebugVariable(name, type, $"JSON object ({properties.Length} properties)",
+                    properties.Length, ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
+                        index => DescribeJson(properties[index].Name, properties[index].Value)));
+            }
+            return new DebugVariable(name, type, value.GetRawText());
+        }
+
+        private static string IndexName(int index) => $"[{index.ToString(CultureInfo.InvariantCulture)}]";
+
+        private static IReadOnlyList<DebugVariable> ReadPage(int total, int start, int count,
+            Func<int, DebugVariable> describe)
+        {
+            start = Math.Clamp(start, 0, total);
+            int remaining = total - start;
+            count = count > 0 ? Math.Min(count, remaining) : remaining;
+            return Enumerable.Range(start, count).Select(describe).ToArray();
+        }
+    }
+}

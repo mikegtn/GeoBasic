@@ -1,0 +1,1084 @@
+[
+  {
+    "name": "Len",
+    "kind": "routine",
+    "parameters": [
+      "value As String or T[]"
+    ],
+    "type": "Integer",
+    "description": "String length or allocated array length.",
+    "category": "Strings"
+  },
+  {
+    "name": "Left",
+    "kind": "routine",
+    "parameters": [
+      "text As String",
+      "count As Integer"
+    ],
+    "type": "String",
+    "description": "First N code units.",
+    "category": "Strings"
+  },
+  {
+    "name": "Right",
+    "kind": "routine",
+    "parameters": [
+      "text As String",
+      "count As Integer"
+    ],
+    "type": "String",
+    "description": "Last N code units.",
+    "category": "Strings"
+  },
+  {
+    "name": "Mid",
+    "kind": "routine",
+    "parameters": [
+      "text As String",
+      "start As Integer",
+      "length As Integer"
+    ],
+    "type": "String",
+    "description": "Substring at the given start and length.",
+    "category": "Strings"
+  },
+  {
+    "name": "Trim",
+    "kind": "routine",
+    "parameters": [
+      "value As String"
+    ],
+    "type": "String",
+    "description": "Removes leading and trailing whitespace.",
+    "category": "Strings"
+  },
+  {
+    "name": "UCase",
+    "kind": "routine",
+    "parameters": [
+      "value As String"
+    ],
+    "type": "String",
+    "description": "Culture-independent upper or lower case.",
+    "category": "Strings"
+  },
+  {
+    "name": "LCase",
+    "kind": "routine",
+    "parameters": [
+      "value As String"
+    ],
+    "type": "String",
+    "description": "Culture-independent upper or lower case.",
+    "category": "Strings"
+  },
+  {
+    "name": "InStr",
+    "kind": "routine",
+    "parameters": [
+      "text As String",
+      "search As String"
+    ],
+    "type": "Integer",
+    "description": "First ordinal match position, or 0.",
+    "category": "Strings"
+  },
+  {
+    "name": "Replace",
+    "kind": "routine",
+    "parameters": [
+      "text As String",
+      "oldText As String",
+      "newText As String"
+    ],
+    "type": "String",
+    "description": "Replaces every ordinal occurrence.",
+    "category": "Strings"
+  },
+  {
+    "name": "ToInt",
+    "kind": "routine",
+    "parameters": [
+      "value As Integer, Double, Boolean, String or Enum"
+    ],
+    "type": "Integer",
+    "description": "Explicitly converts a supported value to Integer.",
+    "category": "Explicit conversion"
+  },
+  {
+    "name": "ToDbl",
+    "kind": "routine",
+    "parameters": [
+      "value As Integer, Double, Boolean or String"
+    ],
+    "type": "Double",
+    "description": "Explicitly converts a supported value to Double.",
+    "category": "Explicit conversion"
+  },
+  {
+    "name": "ToBool",
+    "kind": "routine",
+    "parameters": [
+      "value As Integer, Double, Boolean or String"
+    ],
+    "type": "Boolean",
+    "description": "Explicitly converts a supported value to Boolean.",
+    "category": "Explicit conversion"
+  },
+  {
+    "name": "ToStr",
+    "kind": "routine",
+    "parameters": [
+      "value As Integer, Double, Boolean, String, Enum, DateTime or Duration"
+    ],
+    "type": "String",
+    "description": "Explicitly converts a supported value to String.",
+    "category": "Explicit conversion"
+  },
+  {
+    "name": "Abs",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Number",
+    "description": "Absolute value, preserving type.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "Min",
+    "kind": "routine",
+    "parameters": [
+      "left As Number",
+      "right As Number"
+    ],
+    "type": "Number",
+    "description": "Smaller or larger value respectively.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "Max",
+    "kind": "routine",
+    "parameters": [
+      "left As Number",
+      "right As Number"
+    ],
+    "type": "Number",
+    "description": "Smaller or larger value respectively.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "Sqrt",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Double",
+    "description": "Square root of a non-negative value.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "Round",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Double",
+    "description": "Nearest whole number, ties towards the even integer.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "Floor",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Double",
+    "description": "Round down or up to a whole number.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "Ceiling",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Double",
+    "description": "Round down or up to a whole number.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "ReadLine",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "Reads one line from program input.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "ReadText",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "String",
+    "description": "Reads a text file.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "WriteText",
+    "kind": "routine",
+    "parameters": [
+      "path As String",
+      "text As String"
+    ],
+    "type": "",
+    "description": "Creates or replaces a UTF-8 text file.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "FileExists",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "Boolean",
+    "description": "Tests whether a file exists.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "Today",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "Local date in yyyy-MM-dd form.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "Now",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "UTC date and time in ISO 8601 round-trip form.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "ArrayCopy",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]"
+    ],
+    "type": "T[]",
+    "description": "Copies the elements into a new array.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArraySlice",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "start As Integer",
+      "count As Integer"
+    ],
+    "type": "T[]",
+    "description": "Extracts a zero-based start and count.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayAppend",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "value As T"
+    ],
+    "type": "T[]",
+    "description": "Adds one element at the end.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayInsert",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "index As Integer",
+      "value As T"
+    ],
+    "type": "T[]",
+    "description": "Inserts an element at a zero-based index.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayRemoveAt",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "index As Integer"
+    ],
+    "type": "T[]",
+    "description": "Removes the element at the given index.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayConcat",
+    "kind": "routine",
+    "parameters": [
+      "left As T[]",
+      "right As T[]"
+    ],
+    "type": "T[]",
+    "description": "Concatenates arrays of identical declared element type.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayReverse",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]"
+    ],
+    "type": "T[]",
+    "description": "Reverses the element order.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArraySort",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]"
+    ],
+    "type": "T[]",
+    "description": "Stable ascending sort for Integer, Double, String, DateTime or Duration arrays.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayIndexOf",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "value As T"
+    ],
+    "type": "Integer",
+    "description": "First matching index, or -1 if absent.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayContains",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "value As T"
+    ],
+    "type": "Boolean",
+    "description": "Tests whether a matching element exists.",
+    "category": "Collections"
+  },
+  {
+    "name": "Split",
+    "kind": "routine",
+    "parameters": [
+      "text As String",
+      "separator As String"
+    ],
+    "type": "String[]",
+    "description": "Splits literal text on a nonempty separator, preserving empty parts.",
+    "category": "Collections"
+  },
+  {
+    "name": "Join",
+    "kind": "routine",
+    "parameters": [
+      "values As String[]",
+      "separator As String"
+    ],
+    "type": "String",
+    "description": "Joins strings with the supplied separator.",
+    "category": "Collections"
+  },
+  {
+    "name": "Sum",
+    "kind": "routine",
+    "parameters": [
+      "values As Integer[] or Double[]"
+    ],
+    "type": "Number",
+    "description": "Sequential checked Integer sum or IEEE floating-point sum.",
+    "category": "Collections"
+  },
+  {
+    "name": "Average",
+    "kind": "routine",
+    "parameters": [
+      "values As Integer[] or Double[]"
+    ],
+    "type": "Double",
+    "description": "Arithmetic mean.",
+    "category": "Collections"
+  },
+  {
+    "name": "UtcNow",
+    "kind": "routine",
+    "parameters": [],
+    "type": "DateTime",
+    "description": "Current UTC instant.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "UtcToday",
+    "kind": "routine",
+    "parameters": [],
+    "type": "DateTime",
+    "description": "Current UTC date at midnight.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "MakeDate",
+    "kind": "routine",
+    "parameters": [
+      "year As Integer",
+      "month As Integer",
+      "day As Integer"
+    ],
+    "type": "DateTime",
+    "description": "Year, month and day at UTC midnight.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "MakeDateTime",
+    "kind": "routine",
+    "parameters": [
+      "year As Integer",
+      "month As Integer",
+      "day As Integer",
+      "hour As Integer",
+      "minute As Integer",
+      "second As Integer"
+    ],
+    "type": "DateTime",
+    "description": "Year, month, day, hour, minute, second in UTC.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "ParseDateTime",
+    "kind": "routine",
+    "parameters": [
+      "text As String"
+    ],
+    "type": "DateTime",
+    "description": "Parses an ISO calendar date or timestamp.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "FormatDateTime",
+    "kind": "routine",
+    "parameters": [
+      "date As DateTime",
+      "format As String"
+    ],
+    "type": "String",
+    "description": "Invariant standard or custom date/time format.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Year",
+    "kind": "routine",
+    "parameters": [
+      "value As DateTime"
+    ],
+    "type": "Integer",
+    "description": "Calendar components in UTC.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Month",
+    "kind": "routine",
+    "parameters": [
+      "value As DateTime"
+    ],
+    "type": "Integer",
+    "description": "Calendar components in UTC.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Day",
+    "kind": "routine",
+    "parameters": [
+      "value As DateTime"
+    ],
+    "type": "Integer",
+    "description": "Calendar components in UTC.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Hour",
+    "kind": "routine",
+    "parameters": [
+      "value As DateTime"
+    ],
+    "type": "Integer",
+    "description": "Clock components in UTC.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Minute",
+    "kind": "routine",
+    "parameters": [
+      "value As DateTime"
+    ],
+    "type": "Integer",
+    "description": "Clock components in UTC.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Second",
+    "kind": "routine",
+    "parameters": [
+      "value As DateTime"
+    ],
+    "type": "Integer",
+    "description": "Clock components in UTC.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "DayOfWeek",
+    "kind": "routine",
+    "parameters": [
+      "value As DateTime"
+    ],
+    "type": "Integer",
+    "description": "ISO weekday, Monday = 1 through Sunday = 7.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "AddMonths",
+    "kind": "routine",
+    "parameters": [
+      "date As DateTime",
+      "months As Integer"
+    ],
+    "type": "DateTime",
+    "description": "Calendar arithmetic.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "AddYears",
+    "kind": "routine",
+    "parameters": [
+      "date As DateTime",
+      "years As Integer"
+    ],
+    "type": "DateTime",
+    "description": "Calendar arithmetic.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Days",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Duration",
+    "description": "Creates a signed elapsed interval.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Hours",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Duration",
+    "description": "Creates a signed elapsed interval.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Minutes",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Duration",
+    "description": "Creates a signed elapsed interval.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "Seconds",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "Duration",
+    "description": "Creates a signed elapsed interval.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "TotalDays",
+    "kind": "routine",
+    "parameters": [
+      "value As Duration"
+    ],
+    "type": "Double",
+    "description": "Converts elapsed interval to total units.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "TotalHours",
+    "kind": "routine",
+    "parameters": [
+      "value As Duration"
+    ],
+    "type": "Double",
+    "description": "Converts elapsed interval to total units.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "TotalMinutes",
+    "kind": "routine",
+    "parameters": [
+      "value As Duration"
+    ],
+    "type": "Double",
+    "description": "Converts elapsed interval to total units.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "TotalSeconds",
+    "kind": "routine",
+    "parameters": [
+      "value As Duration"
+    ],
+    "type": "Double",
+    "description": "Converts elapsed interval to total units.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "ParseDuration",
+    "kind": "routine",
+    "parameters": [
+      "text As String"
+    ],
+    "type": "Duration",
+    "description": "Invariant constant-format interval parser.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "FormatDuration",
+    "kind": "routine",
+    "parameters": [
+      "duration As Duration",
+      "format As String"
+    ],
+    "type": "String",
+    "description": "Invariant standard or custom duration format.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "ReadLines",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "String[]",
+    "description": "Reads text as lines without their line terminators.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "WriteLines",
+    "kind": "routine",
+    "parameters": [
+      "path As String",
+      "lines As String[]"
+    ],
+    "type": "",
+    "description": "Replaces a text file, terminating each supplied line with LF.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "AppendText",
+    "kind": "routine",
+    "parameters": [
+      "path As String",
+      "text As String"
+    ],
+    "type": "",
+    "description": "Appends exact text, creating the file when necessary.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "FileSize",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "Integer",
+    "description": "File length in bytes.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "DirectoryExists",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "Boolean",
+    "description": "Tests for a directory; returns False when absent, invalid or inaccessible.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "ListFiles",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "String[]",
+    "description": "Files directly within a directory, absolute paths sorted ordinally.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "CreateDirectory",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "",
+    "description": "Creates the directory and missing parents.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "ParseCsv",
+    "kind": "routine",
+    "parameters": [
+      "text As String"
+    ],
+    "type": "CsvTable",
+    "description": "Parses CSV text.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "ReadCsv",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "CsvTable",
+    "description": "Parses a CSV file.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "WriteCsv",
+    "kind": "routine",
+    "parameters": [
+      "path As String",
+      "table As CsvTable"
+    ],
+    "type": "",
+    "description": "Writes CSV as UTF-8.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvText",
+    "kind": "routine",
+    "parameters": [
+      "table As CsvTable"
+    ],
+    "type": "String",
+    "description": "Serialises CSV text, with CRLF row endings.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvCreate",
+    "kind": "routine",
+    "parameters": [
+      "columns As Integer"
+    ],
+    "type": "CsvTable",
+    "description": "Creates an empty table with specified positive column count.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvAppendRow",
+    "kind": "routine",
+    "parameters": [
+      "table As CsvTable",
+      "row As String[]"
+    ],
+    "type": "CsvTable",
+    "description": "Copies the table and appends a correctly sized row.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvSetCell",
+    "kind": "routine",
+    "parameters": [
+      "table As CsvTable",
+      "row As Integer",
+      "column As Integer",
+      "value As String"
+    ],
+    "type": "CsvTable",
+    "description": "Copies the table with one field replaced.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvRows",
+    "kind": "routine",
+    "parameters": [
+      "table As CsvTable"
+    ],
+    "type": "Integer",
+    "description": "Reports table dimensions.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvColumns",
+    "kind": "routine",
+    "parameters": [
+      "table As CsvTable"
+    ],
+    "type": "Integer",
+    "description": "Reports table dimensions.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvCell",
+    "kind": "routine",
+    "parameters": [
+      "table As CsvTable",
+      "row As Integer",
+      "column As Integer"
+    ],
+    "type": "String",
+    "description": "Reads one field.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "CsvRow",
+    "kind": "routine",
+    "parameters": [
+      "table As CsvTable",
+      "row As Integer"
+    ],
+    "type": "String[]",
+    "description": "Returns a copy of a row.",
+    "category": "CSV tables"
+  },
+  {
+    "name": "ParseJson",
+    "kind": "routine",
+    "parameters": [
+      "text As String"
+    ],
+    "type": "JsonValue",
+    "description": "Parses JSON text.",
+    "category": "JSON values"
+  },
+  {
+    "name": "ReadJson",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "JsonValue",
+    "description": "Parses a JSON file.",
+    "category": "JSON values"
+  },
+  {
+    "name": "WriteJson",
+    "kind": "routine",
+    "parameters": [
+      "path As String",
+      "value As JsonValue"
+    ],
+    "type": "",
+    "description": "Writes UTF-8 JSON.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonText",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "String",
+    "description": "Returns the JSON representation.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonKind",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "String",
+    "description": "Object, Array, String, Number, True, False or Null.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonGet",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue",
+      "key As String"
+    ],
+    "type": "JsonValue",
+    "description": "Selects an object member by exact key.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonAt",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue",
+      "index As Integer"
+    ],
+    "type": "JsonValue",
+    "description": "Selects a zero-based array element.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonKeys",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "String[]",
+    "description": "Returns the object's keys in document order.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonLength",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "Integer",
+    "description": "Number of object members or array elements.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonString",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "String",
+    "description": "Extracts a JSON string.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonInt",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "Integer",
+    "description": "Extracts a JSON integer representable as Int64.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonDbl",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "Double",
+    "description": "Extracts a finite JSON number.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonBool",
+    "kind": "routine",
+    "parameters": [
+      "value As JsonValue"
+    ],
+    "type": "Boolean",
+    "description": "Extracts a JSON Boolean.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonNull",
+    "kind": "routine",
+    "parameters": [],
+    "type": "JsonValue",
+    "description": "Creates a JSON null.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonFromString",
+    "kind": "routine",
+    "parameters": [
+      "value As String"
+    ],
+    "type": "JsonValue",
+    "description": "Creates a JSON string.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonFromInt",
+    "kind": "routine",
+    "parameters": [
+      "value As Integer"
+    ],
+    "type": "JsonValue",
+    "description": "Creates a JSON integer.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonFromDbl",
+    "kind": "routine",
+    "parameters": [
+      "value As Number"
+    ],
+    "type": "JsonValue",
+    "description": "Creates a finite JSON number.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonFromBool",
+    "kind": "routine",
+    "parameters": [
+      "value As Boolean"
+    ],
+    "type": "JsonValue",
+    "description": "Creates a JSON Boolean.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonObject",
+    "kind": "routine",
+    "parameters": [],
+    "type": "JsonValue",
+    "description": "Create empty objects or arrays.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonArray",
+    "kind": "routine",
+    "parameters": [],
+    "type": "JsonValue",
+    "description": "Create empty objects or arrays.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonSet",
+    "kind": "routine",
+    "parameters": [
+      "object As JsonValue",
+      "key As String",
+      "value As JsonValue"
+    ],
+    "type": "JsonValue",
+    "description": "Copies an object with the specified key added or replaced.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonAppend",
+    "kind": "routine",
+    "parameters": [
+      "array As JsonValue",
+      "value As JsonValue"
+    ],
+    "type": "JsonValue",
+    "description": "Copies an array with one value appended.",
+    "category": "JSON values"
+  }
+]

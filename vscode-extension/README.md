@@ -1,0 +1,78 @@
+# BasicLang for Visual Studio Code
+
+This extension provides editing, IntelliSense and source-level debugging for BasicLang `.bas` files. The packaged extension includes the BasicLang command line runtime.
+
+## Installation
+
+Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged BasicLang VSIX. Alternatively, use:
+
+```powershell
+code --install-extension .\basiclang-0.1.0.vsix
+```
+
+The default runtime is the included `runtime/basic.dll`, launched with `dotnet`. To use a separately installed BasicLang executable or DLL, set **BasicLang: Runtime Path** in VS Code settings.
+
+## Editing and running
+
+Open a `.bas` file. VS Code selects BasicLang as the language mode.
+
+- Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
+- Completion (Ctrl+Space) for keywords, types, all 105 standard library routines, local variables, routines, user types and imported source module declarations.
+- Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members and simple array element selection.
+- Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
+- Snippets for common declarations and control structures.
+- **BasicLang: Run Active File** executes a saved source file in an integrated task terminal.
+- **BasicLang: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `basiclang.checkOnSave`.
+
+The editor infers straightforward declarations, such as `Dim train = New Train()` and simple routine-result assignments. Completion is based on a lexical index of live source and imported source files. Automatic type inference for complex expressions and symbols from bytecode-only modules requires further language service development. For compiled modules with corresponding source, the source index provides help. The runtime's own checks apply to the actual imported module.
+
+## Debugging
+
+1. Save the program and its imported source files.
+2. Set breakpoints in the VS Code editor gutter or press F9 on the relevant line.
+3. Open Run and Debug and select BasicLang, or create a `launch.json` entry as shown below.
+4. Start debugging with F5. Use Continue, Step Over, Step Into or Step Out. Inspect scoped variables and the call stack in the Run and Debug view. Expand stored object fields, records and array elements in the Variables panel.
+
+```json
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "basiclang",
+            "request": "launch",
+            "name": "Debug current BasicLang source",
+            "program": "${file}",
+            "cwd": "${fileDirname}",
+            "stopOnEntry": true
+        },
+        {
+            "type": "basiclang",
+            "request": "launch",
+            "name": "Debug compiled program",
+            "program": "${workspaceFolder}/main.blc",
+            "cwd": "${workspaceFolder}",
+            "stopOnEntry": true,
+            "input": ["Bath", "42"]
+        }
+    ]
+}
+```
+
+Both source programs and compiled bytecode are supported, including imported modules. Set `stopOnEntry` to false to continue to the first breakpoint. The working directory controls relative file operations. Source-file imports are still resolved relative to the importing file.
+
+Program output appears in the Debug Console. Programs using `ReadLine()` can receive predetermined input through the optional `input` array (one string per line) or `inputFile` path. Use the regular Run command for interactive terminal input.
+
+Watch expressions are limited to visible stored variables, fields and constant array indices, such as `train.Destination` or `scores[0]`. Arbitrary expression execution and changes to program variables are outside the initial debugger's scope.
+
+## Build from the repository
+
+From the BasicLang repository root, publish the framework-dependent runtime:
+
+```powershell
+dotnet publish src/BasicLang.Cli/BasicLang.Cli.csproj -c Release -o vscode-extension/runtime --self-contained false -p:UseAppHost=false
+cd vscode-extension
+npm test
+npx @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
+```
+
+The extension uses Node's built-in modules and the VS Code Extension API. No JavaScript runtime dependencies are required.

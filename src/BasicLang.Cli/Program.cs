@@ -2,13 +2,16 @@ using BasicLang.Core;
 using BasicLang.Cli;
 using System.Text;
 
+if (args.Length == 1 && args[0] == "debug-adapter")
+    return DebugAdapter.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
+
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = Encoding.UTF8;
 
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine("""
-        BasicLang 0.8.0
+        BasicLang 0.9.0
 
         Usage:
           basic run <file.bas|file.blc>    Check and execute a BASIC program
@@ -17,6 +20,7 @@ if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
           basic disassemble <file.blc>     Display compiled instructions
           basic run -                     Read a program from standard input
           basic repl                      Start an interactive BASIC session
+          basic debug-adapter             Run a Debug Adapter Protocol session over standard I/O
         """);
     return 0;
 }
@@ -28,7 +32,7 @@ bool fileCommand = args.Length == 2 && (args[0] is "run" or "check" or "disassem
 bool compileCommand = args.Length is 2 or 3 && args[0] == "compile";
 if (!fileCommand && !compileCommand)
 {
-    Console.Error.WriteLine("Usage: basic (run|check) <file.bas|file.blc>, basic compile <file.bas> [file.blc], basic disassemble <file.blc>, or basic repl");
+    Console.Error.WriteLine("Usage: basic (run|check) <file.bas|file.blc>, basic compile <file.bas> [file.blc], basic disassemble <file.blc>, basic repl, or basic debug-adapter");
     return 2;
 }
 

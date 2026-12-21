@@ -20,6 +20,7 @@ public static partial class Interpreter
     private sealed class Scope(Scope? parent = null, ClassDecl? declaringClass = null)
     {
         private readonly Dictionary<string, Cell> variables = new(StringComparer.OrdinalIgnoreCase);
+        private Scope? Parent { get; } = parent;
         public ClassDecl? DeclaringClass { get; } = declaringClass ?? parent?.DeclaringClass;
 
         public void Declare(string name, string typeName, object? value) =>
@@ -27,7 +28,20 @@ public static partial class Interpreter
 
         public Cell? TryFind(string name) => variables.TryGetValue(name, out var cell)
             ? cell
-            : parent?.TryFind(name);
+            : Parent?.TryFind(name);
+
+        public IEnumerable<KeyValuePair<string, Cell>> VisibleVariables()
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (Scope? scope = this; scope is not null; scope = scope.Parent)
+            {
+                foreach (var variable in scope.variables)
+                {
+                    if (seen.Add(variable.Key))
+                        yield return variable;
+                }
+            }
+        }
 
         public Cell Find(string name) => TryFind(name) ??
             throw new InvalidOperationException($"Unresolved variable '{name}'.");
@@ -87,6 +101,26 @@ public static partial class Interpreter
 
         public Cell FindStorage(MemberDecl declaration) => storage[declaration];
 
+        public IReadOnlyList<KeyValuePair<string, Cell>> DebugStorage()
+        {
+            var names = storage.Keys.GroupBy(member => member.Name, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Count() > 1)
+                .Select(group => group.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var values = new List<KeyValuePair<string, Cell>>(storage.Count);
+            foreach (var owner in hierarchy)
+            {
+                foreach (var member in owner.Members)
+                {
+                    if (!storage.TryGetValue(member, out var cell))
+                        continue;
+                    string name = names.Contains(member.Name) ? $"{owner.Name}.{member.Name}" : member.Name;
+                    values.Add(new KeyValuePair<string, Cell>(name, cell));
+                }
+            }
+            return values;
+        }
+
         public bool IsAssignableTo(string targetType, IReadOnlyDictionary<string, InterfaceDecl> interfaces)
         {
             if (hierarchy.Any(type => type.Name.Equals(targetType, StringComparison.OrdinalIgnoreCase)))
@@ -135,10 +169,18 @@ public static partial class Interpreter
 
         public void Run()
         {
-            if (compiledBodies.TryGetValue(BytecodeKeys.Main, out var body))
-                ExecuteBytecode(body, topLevelScope);
-            else
-                ExecuteBlock(program.Statements, topLevelScope);
+            PushDebugFrame("<main>", program.Span, topLevelScope);
+            try
+            {
+                if (compiledBodies.TryGetValue(BytecodeKeys.Main, out var body))
+                    ExecuteBytecode(body, topLevelScope);
+                else
+                    ExecuteBlock(program.Statements, topLevelScope);
+            }
+            finally
+            {
+                PopDebugFrame();
+            }
         }
 
         internal void AddBytecode(BytecodeProgram code)
@@ -171,6 +213,7 @@ public static partial class Interpreter
 
         private void ExecuteStatement(Stmt statement, Scope scope)
         {
+            DebugPoint(statement.Span, scope);
             switch (statement)
             {
                 case DimStmt declaration:
@@ -197,7 +240,10 @@ public static partial class Interpreter
                     break;
                 case WhileStmt loop:
                     while ((bool)Evaluate(loop.Condition, scope)!)
+                    {
                         ExecuteBlock(loop.Body, new Scope(scope));
+                        DebugPoint(loop.Span, scope);
+                    }
                     break;
                 case ForStmt loop:
                     ExecuteFor(loop, scope);
@@ -232,6 +278,7 @@ public static partial class Interpreter
                     // Preserve the last counter value and complete the loop.
                     break;
                 }
+                DebugPoint(loop.Span, loopScope);
             }
         }
 
@@ -481,10 +528,16 @@ public static partial class Interpreter
         private void InvokeConstructor(ClassDecl declaration, ObjectInstance instance, object?[] arguments, SourceSpan callSite)
         {
             EnterRoutine(callSite);
+            bool framePushed = false;
             try
             {
                 var constructor = FindConstructor(declaration);
                 var scope = InstanceScope(instance, declaration);
+                if (debugger is not null)
+                {
+                    PushDebugFrame($"{declaration.Name}.New", constructor?.Span ?? declaration.Span, scope);
+                    framePushed = true;
+                }
                 if (constructor is not null)
                     DeclareParameters(scope, constructor, arguments);
 
@@ -500,8 +553,9 @@ public static partial class Interpreter
                         } baseCall } &&
                         name.Equals("New", StringComparison.OrdinalIgnoreCase))
                     {
+                        DebugPoint(body[0].Span, scope);
                         baseArguments = compiledBodies.TryGetValue(BytecodeKeys.BaseArguments(declaration), out var baseCode)
-                            ? (object?[])ExecuteBytecode(baseCode, scope)!
+                            ? (object?[])ExecuteBytecode(baseCode, scope, debugStatements: false)!
                             : EvaluateArguments(baseCall.Arguments, scope);
                         baseCallSite = baseCall.Span;
                         bodyStart = 1;
@@ -518,6 +572,8 @@ public static partial class Interpreter
             }
             finally
             {
+                if (framePushed)
+                    PopDebugFrame();
                 routineDepth--;
             }
         }
@@ -631,6 +687,8 @@ public static partial class Interpreter
         private object? ExecuteRoutineBody(IReadOnlyList<Stmt> body, Scope scope, SourceSpan callSite, string key)
         {
             EnterRoutine(callSite);
+            if (debugger is not null)
+                PushDebugFrame(DebugRoutineName(key), body.Count > 0 ? body[0].Span : callSite, scope);
             try
             {
                 return compiledBodies.TryGetValue(key, out var code)
@@ -639,6 +697,7 @@ public static partial class Interpreter
             }
             finally
             {
+                PopDebugFrame();
                 routineDepth--;
             }
         }

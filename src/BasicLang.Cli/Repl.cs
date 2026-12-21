@@ -76,7 +76,7 @@ internal static class Repl
         }
 
         if (interactive)
-            output.WriteLine("BasicLang 0.8.0 interactive session. Type :help for commands.");
+            output.WriteLine("BasicLang 0.9.0 interactive session. Type :help for commands.");
 
         while (true)
         {

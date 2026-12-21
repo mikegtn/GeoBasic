@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.8**
+**Language version 0.9**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -915,7 +915,15 @@ Version 1 of the compiled format has a BLBC header, a format version and artifac
 
 Before executing compiled code, the runtime checks the artifact's format, checksum and static semantics. It deterministically derives the expected instruction bodies from the stored linked metadata and verifies that the supplied instructions agree with them before execution. A compiled module is verified against the currently resolved dependency graph when imported. A corrupted, mismatched or unsupported artifact produces a diagnostic. This release establishes executable bytecode and reproducible validation; loading an artifact still performs these compiler checks.
 
-## 14. Version compatibility
+## 14. Source-level debugging
+
+The runtime exposes source positions and suspended program state through a Debug Adapter Protocol server. The `basic debug-adapter` command starts the server using standard input and output for protocol messages. Program output is forwarded to the debug client. A debug launch may select a source entry program or a compiled program, with access to its imported source and compiled modules.
+
+Breakpoints identify an executable source line. The debugger suspends before executing the corresponding statement. Step-in can enter a called routine, method, constructor or property accessor. Step-over executes a statement and its nested calls before suspending at the next statement in the current or a calling frame. Step-out resumes execution until control returns to a calling frame. Loop iterations can be suspended individually. The debugger presents the call stack and variables visible in each frame, including parameters and the current object in instance members.
+
+Suspended values can be inspected, including array elements, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
+
+## 15. Version compatibility
 
 Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
 

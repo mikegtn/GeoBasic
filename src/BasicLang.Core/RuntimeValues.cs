@@ -11,6 +11,7 @@ internal sealed class Cell
     }
 
     public object? Value { get; private set; }
+    public string TypeName => typeName;
 
     public void Assign(object? value) => AssignSnapshot(RuntimeValues.ConvertValue(typeName, value));
 
