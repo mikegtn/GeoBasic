@@ -94,5 +94,36 @@
       "End Try"
     ],
     "description": "Structured runtime exception handling and cleanup"
+  },
+  "Generic class": {
+    "prefix": "genericclass",
+    "body": [
+      "Class ${1:Box}(Of ${2:T})",
+      "    Public Property ${3:Value} As ${2:T}",
+      "    $0",
+      "End Class"
+    ]
+  },
+  "Generic function": {
+    "prefix": "genericfunction",
+    "body": [
+      "Function ${1:Identity}(Of ${2:T})(${3:value} As ${2:T}) As ${2:T}",
+      "    Return ${3:value}$0",
+      "End Function"
+    ]
+  },
+  "Typed list": {
+    "prefix": "list",
+    "body": [
+      "Dim ${1:items} = New List(Of ${2:Integer})()",
+      "$0"
+    ]
+  },
+  "Typed dictionary": {
+    "prefix": "dictionary",
+    "body": [
+      "Dim ${1:items} = New Dictionary(Of ${2:String},${3:Integer})()",
+      "$0"
+    ]
   }
 }

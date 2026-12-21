@@ -175,6 +175,61 @@ async function compiledModulesSmoke(extension) {
     }
 }
 
+async function genericModuleSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-generics-'));
+    const modulePath = path.join(directory, 'Boxes.bas');
+    const artifact = path.join(directory, 'Boxes.blc');
+    const program = path.join(directory, 'main.bas');
+    try {
+        await fs.writeFile(modulePath, [
+            'Module Boxes',
+            'Class Box(Of T)',
+            '    Public Property Value As T',
+            '    Public Sub New(value As T)',
+            '        Me.Value = value',
+            '    End Sub',
+            'End Class',
+            'Function Identity(Of T)(value As T) As T',
+            '    Return value',
+            'End Function',
+            'End Module'
+        ].join('\n'));
+        execFileSync('dotnet', [path.join(extension.extensionPath, 'runtime', 'geobasic.dll'),
+            'compile', modulePath, artifact], { cwd: directory, windowsHide: true });
+        await fs.unlink(modulePath);
+        await fs.writeFile(program, [
+            'Import Boxes',
+            'Dim boxed = New Boxes.Box(Of String)("Bath")',
+            'Print boxed.Value',
+            'Dim selected = Boxes.Identity(Of Integer)(42)',
+            'Dim list = New List(Of String)()',
+            'list.Add(boxed.Value)',
+            'Dim map = New Dictionary(Of String,Integer)()',
+            'map.Add("Bath", selected)',
+            'Dim empty = New Integer[0]',
+            'Print empty.Len'
+        ].join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, character) => new vscode.Position(line, character);
+        const hover = async (line, character) => (await vscode.commands.executeCommand(
+            'vscode.executeHoverProvider', doc.uri, at(line, character)))
+            .flatMap(item => item.contents.map(content => String(content.value || content))).join('\n');
+        const completion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(2, 12));
+        assert.ok(completion.items.some(item => item.label === 'Value' && item.kind === vscode.CompletionItemKind.Property));
+        assert.match(await hover(2, 14), /Value As String/);
+        const genericSignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at(3, doc.lineAt(3).text.indexOf('(42)') + 1));
+        assert.ok(genericSignature.signatures[0].label.includes('value As Integer'));
+        const dictionarySignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(7, 8));
+        assert.ok(dictionarySignature.signatures[0].label.includes('key As String, value As Integer'));
+        assert.match(await hover(9, 13), /Len As Integer\?/);
+    } finally {
+        for (const file of [modulePath, artifact, program]) await fs.unlink(file).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function run() {
     const extension = vscode.extensions.getExtension('mikegtn.geobasic');
     assert.ok(extension, 'GeoBasic extension is registered');
@@ -225,6 +280,8 @@ async function run() {
     console.log('GeoBasic VS Code provider integration passed');
     await compiledModulesSmoke(extension);
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
+    await genericModuleSmoke(extension);
+    console.log('GeoBasic VS Code generic compiled-module and collection integration passed');
     await debuggerSmoke();
     console.log('GeoBasic VS Code debugger integration passed');
 }

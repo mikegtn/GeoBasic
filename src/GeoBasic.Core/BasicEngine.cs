@@ -43,7 +43,10 @@ public static class BasicEngine
         BytecodeArtifact artifact;
         if (source.ModuleName is { } moduleName)
         {
-            var moduleCode = new BytecodeProgram(code.Bodies.Where(body => BytecodeKeys.BelongsToModule(body.Key, moduleName)));
+            // Specializations are derived from the retained templates whenever a module is linked,
+            // since future callers can request type arguments not known at this compilation.
+            var moduleCode = new BytecodeProgram(code.Bodies.Where(body =>
+                BytecodeKeys.BelongsToModule(body.Key, moduleName) && !GenericSpecializer.IsSpecialization(body.Key)));
             artifact = new BytecodeArtifact(BytecodeArtifactKind.Module, source, moduleCode);
         }
         else
@@ -147,6 +150,11 @@ public static class BasicEngine
                 throw new BasicException(new SourceSpan(1, 1) { SourceName = fullPath },
                     "Compiled program metadata must be fully linked.");
 
+            if (artifact.Syntax.Classes.Any(item => item.TypeParameters is not null ||
+                    item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
+                artifact.Syntax.Interfaces.Any(item => item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
+                artifact.Syntax.Routines.Any(item => item.TypeParameters is not null))
+                throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved generic templates.");
             TypeChecker.Check(artifact.Syntax);
             return new LoadedProgram(artifact.Syntax, BytecodeCompiler.Verify(artifact.Syntax, artifact.Code));
         }
@@ -157,18 +165,29 @@ public static class BasicEngine
     {
         var loader = new ModuleLoader();
         var result = loader.Load(program, filePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase), code);
-        var linked = ModuleLinker.Link(result, loader.ModuleNames, []);
+        var linked = GenericSpecializer.Expand(ModuleLinker.Link(result, loader.ModuleNames, []));
         TypeChecker.Check(linked);
         return new LoadedProgram(linked, VerifyCompiledModules(linked, result.NewModules));
     }
 
     internal static BytecodeProgram? VerifyCompiledModules(ProgramSyntax linked, IReadOnlyList<SourceUnit> modules)
     {
-        var bodies = new List<BytecodeBody>();
-        foreach (var module in modules)
+        var compiledModules = modules.Where(module => module.CompiledCode is not null).ToArray();
+        if (compiledModules.Length == 0)
+            return null;
+
+        var ordinary = linked with
         {
-            if (module.CompiledCode is not null)
-                bodies.AddRange(BytecodeCompiler.Verify(linked, module.CompiledCode, module.Syntax.ModuleName!).Bodies);
+            Classes = linked.Classes.Where(item => !GenericSpecializer.IsSpecialization(item.Name)).ToArray(),
+            Routines = linked.Routines.Where(item => !GenericSpecializer.IsSpecialization(item.Name)).ToArray()
+        };
+        var bodies = new List<BytecodeBody>();
+        var generated = BytecodeCompiler.Compile(linked).Bodies.Where(body => GenericSpecializer.IsSpecialization(body.Key)).ToArray();
+        foreach (var module in compiledModules)
+        {
+            string name = module.Syntax.ModuleName!;
+            bodies.AddRange(BytecodeCompiler.Verify(ordinary, module.CompiledCode!, name).Bodies);
+            bodies.AddRange(generated.Where(body => BytecodeKeys.BelongsToModule(body.Key, name)));
         }
         return bodies.Count == 0 ? null : new BytecodeProgram(bodies);
     }

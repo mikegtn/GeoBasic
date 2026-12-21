@@ -64,7 +64,7 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 105);
+    assert.equal(builtinList.length, 106);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
@@ -233,4 +233,38 @@ test('structured exception help includes scoped catch variables, properties and 
     assert.ok(!completion('Print ', 14).includes('problem'));
     assert.equal(ls.hoverSymbol(source, all, 4, 'problem').type, 'Exception');
     assert.deepEqual(ls.signatureAt(source, all, 2, 'Throw New Exception(').symbol.parameters, ['message As String']);
+});
+
+test('generic types and routines, lists, dictionaries and nullable array lengths', () => {
+    const source = ls.parseDocument([
+        'Class Box(Of T)',
+        '    Public Property Value As T',
+        '    Public Sub New(value As T)',
+        '    End Sub',
+        'End Class',
+        'Function Identity(Of T)(value As T) As T',
+        '    Return value',
+        'End Function',
+        'Dim box = New Box(Of String)("text")',
+        'Dim items As List(Of Box(Of Integer))',
+        'Dim map = New Dictionary(Of String,Integer)()',
+        'Dim answer = Identity(Of Integer)(42)',
+        'Dim array = New Integer[0]',
+        'Dim length = ArrayLen(array)',
+        'Print answer'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const at = before => names(ls.completionSymbols(source, all, 14, before));
+    assert.ok(at('Dim t As ').includes('List'));
+    assert.ok(at('Dim t As ').includes('Dictionary'));
+    assert.ok(at('box.').includes('Value'));
+    assert.equal(ls.hoverSymbol(source, all, 14, 'box.Value').type, 'String');
+    assert.ok(at('items.').includes('Add'));
+    assert.equal(ls.hoverSymbol(source, all, 14, 'items[0].Value').type, 'Integer');
+    assert.ok(at('map.').includes('ContainsKey'));
+    assert.deepEqual(ls.signatureAt(source, all, 14, 'map.Add(').symbol.parameters, ['key As String', 'value As Integer']);
+    assert.equal(ls.hoverSymbol(source, all, 14, 'answer').type, 'Integer');
+    assert.deepEqual(ls.signatureAt(source, all, 14, 'Identity(Of String)(').symbol.parameters, ['value As String']);
+    assert.equal(ls.hoverSymbol(source, all, 14, 'array.Len').type, 'Integer?');
+    assert.equal(ls.hoverSymbol(source, all, 14, 'length').type, 'Integer?');
 });

@@ -72,12 +72,49 @@ public sealed class Parser
 
     private string ParseTypeName()
     {
-        var name = ParseQualifiedName();
+        var name = ParseConstructedTypeName();
         if (!Match("["))
             return name;
 
         Expect("]");
         return name + "[]";
+    }
+
+    private string ParseConstructedTypeName()
+    {
+        var name = ParseQualifiedName();
+        if (AtPair("(", "Of"))
+            name = GenericTypeNames.Format(name, ParseTypeArguments());
+        if (Match("?"))
+            name += "?";
+        return name;
+    }
+
+    private IReadOnlyList<string> ParseTypeArguments()
+    {
+        Expect("(");
+        Expect("Of");
+        var types = new List<string>();
+        do
+            types.Add(ParseTypeName());
+        while (Match(","));
+        Expect(")");
+        return types;
+    }
+
+    private IReadOnlyList<string>? ParseTypeParameters()
+    {
+        if (!AtPair("(", "Of"))
+            return null;
+
+        Expect("(");
+        Expect("Of");
+        var names = new List<string>();
+        do
+            names.Add(Identifier().Text);
+        while (Match(","));
+        Expect(")");
+        return names;
     }
 
     private string ParseQualifiedName()
@@ -257,7 +294,8 @@ public sealed class Parser
         bool isAbstract = Match("Abstract");
         Expect("Class");
         Token name = Identifier();
-        string? baseTypeName = Match("Inherits") ? ParseQualifiedName() : null;
+        var typeParameters = ParseTypeParameters();
+        string? baseTypeName = Match("Inherits") ? ParseConstructedTypeName() : null;
         var interfaces = new List<string>();
         if (Match("Implements"))
         {
@@ -282,6 +320,7 @@ public sealed class Parser
         return new ClassDecl(name.Text, members, start.Span)
         {
             IsAbstract = isAbstract,
+            TypeParameters = typeParameters,
             BaseTypeName = baseTypeName,
             Interfaces = interfaces
         };
@@ -438,6 +477,9 @@ public sealed class Parser
         Token start = Take();
         bool isFunction = IsToken(start, "Function");
         Token name = inClass && !isFunction && At("New") ? Take() : Identifier();
+        var typeParameters = ParseTypeParameters();
+        if (typeParameters is not null && (inClass || signatureOnly))
+            throw new BasicException(name.Span, "Only standalone routines may declare generic type parameters.");
 
         Expect("(");
         var parameters = new List<Parameter>();
@@ -470,7 +512,7 @@ public sealed class Parser
         var body = ParseBlock(() => AtPair("End", kind), $"End {kind}");
         CloseBlock(kind);
 
-        return new RoutineDecl(name.Text, access, parameters, returnType, body, start.Span);
+        return new RoutineDecl(name.Text, access, parameters, returnType, body, start.Span) { TypeParameters = typeParameters };
     }
 
     private IReadOnlyList<Stmt> ParseBlock(Func<bool> finished, string expected)
@@ -720,8 +762,9 @@ public sealed class Parser
             }
             else if (At("("))
             {
+                var typeArguments = AtPair("(", "Of") ? ParseTypeArguments() : null;
                 var arguments = ParseArguments();
-                expression = new CallExpr(expression, arguments, expression.Span);
+                expression = new CallExpr(expression, arguments, expression.Span) { TypeArguments = typeArguments };
             }
             else if (At("["))
             {
@@ -793,7 +836,7 @@ public sealed class Parser
 
         if (Match("New"))
         {
-            string type = ParseQualifiedName();
+            string type = ParseConstructedTypeName();
             if (Match("["))
             {
                 Expr length = ParseExpression();

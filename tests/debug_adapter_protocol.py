@@ -345,6 +345,29 @@ def runtime_exception(runtime, directory, source, program):
         adapter.close()
 
 
+def collection_inspection(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [7])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        variables = adapter.variables(frame)
+        assert variables["items"]["type"] == "List(Of Integer)", variables
+        assert variables["lookup"]["type"] == "Dictionary(Of String,Integer)", variables
+        assert variables["count"]["type"] == "Integer?" and variables["count"]["value"] == "Nothing", variables
+        members = adapter.request("variables", {"variablesReference": variables["items"]["variablesReference"]})["variables"]
+        assert members[0]["value"] == "42", members
+        entries = adapter.request("variables", {"variablesReference": variables["lookup"]["variablesReference"]})["variables"]
+        fields = adapter.request("variables", {"variablesReference": entries[0]["variablesReference"]})["variables"]
+        assert {field["name"]: field["value"] for field in fields} == {"Key": "Bath", "Value": "42"}, fields
+        adapter.resume()
+        assert "42\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
@@ -415,7 +438,20 @@ End Try
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} exception debugging in source and bytecode")
-        print("12/12 DAP protocol smoke tests passed")
+        collection = write(directory, "collections.bas", """Dim items = New List(Of Integer)()
+items.Add(42)
+Dim lookup = New Dictionary(Of String,Integer)()
+lookup.Add("Bath", 42)
+Dim missing As Integer[]
+Dim count = missing.Len
+Print items[0]
+""")
+        compiled = collection.with_suffix(".blc")
+        compile_file(runtime, collection, compiled)
+        collection_inspection(runtime, directory, collection, collection)
+        collection_inspection(runtime, directory, collection, compiled)
+        print("PASS typed collections and nullable length inspection in source and bytecode")
+        print("14/14 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

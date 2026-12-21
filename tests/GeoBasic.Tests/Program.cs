@@ -1583,6 +1583,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("receiver-style call bindings survive compiled module linking", ReceiverCallTests.Modules),
     ("structured exceptions, return and loop unwinding in source and bytecode", ExceptionTests.ExecutionParity),
     ("exception handling across source and compiled modules and interactive sessions", ExceptionTests.ModulesAndInteractive),
+    ("typed collection and nullable array-length static checking", CollectionTypeTests.StaticChecking),
+    ("typed collection execution parity", CollectionRuntimeTests.ExecutionParity),
+    ("typed collection debugger inspection", CollectionRuntimeTests.DebuggerCollections),
+    ("generic source and compiled module specialization", GenericTests.CompilationAndModules),
+    ("generic interactive sessions and validation", GenericTests.InteractiveAndValidation),
     ("date strings", () =>
     {
         using var output = new StringWriter();

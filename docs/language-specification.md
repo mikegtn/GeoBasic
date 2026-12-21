@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.11**
+**Language version 0.12**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -32,6 +32,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | Type | Representation | Default |
 |---|---|---|
 | Integer | Signed 64-bit whole number | 0 |
+| Integer? | Nullable signed 64-bit whole number | Nothing |
 | Double | IEEE 754 binary64 floating point | 0.0 |
 | Boolean | Logical truth value | False |
 | String | Immutable Unicode text | Empty string |
@@ -45,12 +46,14 @@ Every expression has a type determined before execution. The compiler resolves t
 | Any declared Type | Record value with named fields | Each field's default |
 | Any declared Enum | A member of the named enumeration | First declared member |
 | T[] | Reference to a fixed-length array of elements of type T | Nothing |
+| List(Of T) | Reference to a mutable ordered collection of T values | Nothing |
+| Dictionary(Of K,V) | Reference to a mutable collection associating K keys with V values | Nothing |
 
 Class, interface, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, interface, record and enumeration names share the type namespace within a source unit. A module gives its declared types distinct qualified identities. Type declarations may refer to types defined later in the same source file or in a directly imported module.
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, CsvTable, JsonValue and Exception references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, CsvTable, JsonValue and Exception references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -77,6 +80,59 @@ Function Total(values As Integer[]) As Integer
     Return sum
 End Function
 ```
+
+### Nullable array lengths
+
+`ArrayLen(array)` returns an Integer? containing the number of elements in an allocated array. An allocated array of length zero returns 0. An absent array reference returns Nothing, including a variable declared as an array without an allocation. For the same array, `.Len` and `.ArrayLen()` return the same nullable value. The original `.Length`, `Len(array)` and `array.Len()` remain strict Integer operations on allocated arrays.
+
+`Integer?` accepts an Integer or Nothing. It can be assigned to another Integer? variable, printed and compared for equality or inequality with Integer or Nothing. Use `ToInt`, `ToDbl` or `ToBool` to convert an available value explicitly. These conversions raise a runtime error for Nothing. `ToStr` returns the printed representation, including `Nothing`. Ordinary numeric operators still require a non-nullable numeric type.
+
+### Generic declarations and constructed types
+
+A generic class or standalone routine declares one or more type parameters in an `(Of ...)` clause. Each explicit argument supplies a concrete GeoBasic type. Type parameters may appear wherever the declaration uses a type, including fields, parameters and result types, and can be used inside another constructed type.
+
+```basic
+Class Box(Of T)
+    Public Property Value As T
+    Public Sub New(value As T)
+        Me.Value = value
+    End Sub
+End Class
+
+Function Identity(Of T)(value As T) As T
+    Return value
+End Function
+
+Dim box = New Box(Of String)(Identity(Of String)("Bath"))
+Print box.Value
+```
+
+Type arguments are explicit. The compiler forms a distinct closed class or routine for each combination and statically checks its substituted types. Instances of different closed generic classes have distinct nominal types. Generic class members can use the enclosing class's type parameters. Standalone generic Sub and Function declarations can introduce their own type parameters. Independent type parameters on methods are reserved for a later release. The names and arity of generic declarations are checked, and a constructed type requires the correct number of concrete arguments. Generic declarations can be imported through their module qualifiers, including from compiled modules. Their templates are retained in compiled module metadata and can be specialised during linking without the original source files.
+
+### Lists and dictionaries
+
+`New List(Of T)()` creates an empty ordered collection. `New Dictionary(Of K,V)()` creates a collection of distinct keys and their associated values. Both support read-only Integer Count and Length properties, reference identity, and ordinary typed index selection. Lists use zero-based Integer indices. Dictionary keys have the declared key type; supported keys are Integer, Double, Boolean, String, DateTime, Duration and enumerations. A dictionary indexed assignment inserts a new entry or updates the existing key. Reading a missing key raises a runtime exception, as does adding a duplicate key with Add. Invalid list indices produce a runtime exception.
+
+| List operation | Effect or result |
+|---|---|
+| `Add(value)`, `Append(value)` | Append a single element in place |
+| `Insert(index, value)` | Insert an element |
+| `RemoveAt(index)` | Remove an element by index |
+| `Remove(value)` | Remove the first match and return Boolean success |
+| `Contains(value)` | Test for an element |
+| `IndexOf(value)` | Return the first index or -1 |
+| `Clear()` | Remove all elements |
+| `ToArray()` | Return a typed array of elements |
+
+| Dictionary operation | Effect or result |
+|---|---|
+| `Add(key, value)` | Insert a new entry |
+| `ContainsKey(key)` | Test for a key |
+| `Remove(key)` | Remove the entry and return Boolean success |
+| `Clear()` | Remove all entries |
+| `Keys()`, `Values()` | Return typed arrays with corresponding entries in insertion order |
+
+Contained values follow the usual assignment rules, including numeric widening and record value-copy semantics. Closed collection types are invariant. Conversion to an array follows the one-dimensional array type restrictions. Lists and dictionaries have a maximum of 1,000,000 elements or entries.
 
 ### Record value types
 
@@ -574,7 +630,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.11. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.12. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -590,7 +646,7 @@ record        = "Type", identifier, EOL, { field | EOL },
 enumeration   = "Enum", identifier, EOL, { enumMember | EOL },
                 "End", "Enum", EOL ;
 enumMember    = identifier, [ "=", [ "+" | "-" ], integerLiteral ], EOL ;
-class         = [ "Abstract" ], "Class", identifier, [ "Inherits", qualifiedName ],
+class         = [ "Abstract" ], "Class", identifier, [ typeParameters ], [ "Inherits", type ],
                 [ "Implements", qualifiedName, { ",", qualifiedName } ], EOL,
                 { member | EOL }, "End", "Class", EOL ;
 interface     = "Interface", identifier, [ "Inherits", qualifiedName, { ",", qualifiedName } ], EOL,
@@ -609,13 +665,15 @@ property      = [ "ReadOnly" ], "Property", identifier, "As", type, EOL,
                   "End", "Property", EOL ] ;
 getBlock      = "Get", EOL, block, "End", "Get", EOL ;
 setBlock      = "Set", EOL, block, "End", "Set", EOL ;
-routine       = "Sub", ( identifier | "New" ), parameters, EOL,
+routine       = "Sub", ( identifier | "New" ), [ typeParameters ], parameters, EOL,
                 block, "End", "Sub", EOL
-              | "Function", identifier, parameters, "As", type, EOL,
+              | "Function", identifier, [ typeParameters ], parameters, "As", type, EOL,
                 block, "End", "Function", EOL ;
 parameters    = "(", [ parameter, { ",", parameter } ], ")" ;
 parameter     = identifier, "As", type ;
-type          = qualifiedName, [ "[", "]" ] ;
+type          = qualifiedName, [ typeArguments ], [ "?" ], [ "[", "]" ] ;
+typeParameters = "(", "Of", identifier, { ",", identifier }, ")" ;
+typeArguments = "(", "Of", type, { ",", type }, ")" ;
 qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
@@ -648,9 +706,9 @@ concatenate   = sum, { "&", sum } ;
 sum           = product, { ( "+" | "-" ), product } ;
 product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
-postfix       = primary, { "." , ( identifier | "New" ) | arguments | index } ;
+postfix       = primary, { "." , ( identifier | "New" ) | [ typeArguments ], arguments | index } ;
 primary       = literal | identifier | "Me" | "MyBase"
-              | "New", qualifiedName, ( arguments | index ) | cast | "(", expression, ")" ;
+              | "New", qualifiedName, [ typeArguments ], ( arguments | index ) | cast | "(", expression, ")" ;
 cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
@@ -932,6 +990,10 @@ Compiled modules and source modules can coexist in a dependency graph and call e
 
 The `geobasic symbols <module.blc>` command reads the module's validated compiled metadata and emits machine-readable JSON describing its declarations and import requirements. Its original source file is unnecessary. Editor completion, hover help and parameter hints can use these declarations following the same import-resolution rules as execution. Imported modules retain their separate namespaces and type identities.
 
+### Generic bytecode
+
+Closed generic declarations use the same instruction model as ordinary classes and routines. A named compiled module retains its generic template declarations, permitting the linker to instantiate specialised bodies from metadata when an importing program supplies type arguments. A compiled standalone program contains its closed bodies and linked dependencies. Native collection operations use the same typed storage, indexing and method-call semantics in both execution modes.
+
 ### Instruction model
 
 The virtual machine uses a stack of operand values and explicit instructions for scope transitions and calls. Instructions include operations that:
@@ -960,7 +1022,7 @@ The runtime exposes source positions and suspended program state through a Debug
 
 Breakpoints identify an executable source line. The debugger suspends before executing the corresponding statement. Step-in can enter a called routine, method, constructor or property accessor. Step-over executes a statement and its nested calls before suspending at the next statement in the current or a calling frame. Step-out resumes execution until control returns to a calling frame. Loop iterations can be suspended individually. The debugger presents the call stack and variables visible in each frame, including parameters and the current object in instance members.
 
-Suspended values can be inspected, including array elements, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
+Suspended values can be inspected, including array and list elements, dictionary key/value entries, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
 
 ## 15. Version compatibility
 
@@ -977,5 +1039,7 @@ Version 0.7 introduces DateTime, Duration, CsvTable and JsonValue as built-in ty
 Version 0.10 renames the language and tools to GeoBasic and adds receiver-style calls. Existing functional routine calls, `.bas` files and version 1 `.blc` artifacts remain supported. The CLI command is now `geobasic`, and new VS Code launch configurations use the `geobasic` debugger type.
 
 Version 0.11 reserves Try, Catch, Finally and Throw as keywords and introduces Exception as a built-in type name. Existing version 1 bytecode artifacts without these features remain executable; older runtimes cannot execute artifacts using the new exception instructions.
+
+Version 0.12 reserves Of as a keyword, adds List and Dictionary built-in generic type names and introduces the nullable Integer? type. Existing strict array length operations retain their former behaviour.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

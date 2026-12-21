@@ -10,6 +10,9 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
     private readonly List<InterfaceDecl> interfaces = [];
     private readonly List<Stmt> completedStatements = [];
     private readonly HashSet<string> usedBuiltins = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> concreteClasses = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> concreteRoutines = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> loadedBytecode = new(StringComparer.OrdinalIgnoreCase);
     private ModuleLoader moduleLoader = new();
     private IReadOnlySet<string> visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private Interpreter.Execution execution = NewExecution(output, input);
@@ -66,13 +69,29 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
             Interfaces = interfaces.Concat(submission.Interfaces).ToArray()
         };
 
-        // Recheck the accumulated source before changing runtime state.
-        // Only statements in the new submission execute.
-        var candidateBuiltins = TypeChecker.CheckAndCollectBuiltins(combined);
-        var candidateCode = BasicEngine.VerifyCompiledModules(combined, result.NewModules);
-        execution.AddDeclarations(submission);
+        // Retain the linked templates and instantiate the complete source before changing runtime state.
+        // Existing concrete declarations and compiled bodies are kept across submissions.
+        var expanded = GenericSpecializer.Expand(combined);
+        var candidateBuiltins = TypeChecker.CheckAndCollectBuiltins(expanded);
+        var candidateCode = BasicEngine.VerifyCompiledModules(expanded, candidateLoader.CompiledModules);
+        var additions = submission with
+        {
+            Classes = expanded.Classes.Where(item => !concreteClasses.Contains(item.Name)).ToArray(),
+            Routines = expanded.Routines.Where(item => !concreteRoutines.Contains(item.Name)).ToArray(),
+            Records = expanded.Records.Skip(records.Count).ToArray(),
+            Interfaces = expanded.Interfaces.Skip(interfaces.Count).ToArray(),
+            Statements = expanded.Statements.Skip(completedStatements.Count).ToArray()
+        };
+        execution.AddDeclarations(additions);
+        concreteClasses.UnionWith(additions.Classes.Select(item => item.Name));
+        concreteRoutines.UnionWith(additions.Routines.Select(item => item.Name));
         if (candidateCode is not null)
-            execution.AddBytecode(candidateCode);
+        {
+            var newBodies = candidateCode.Bodies.Where(body => !loadedBytecode.Contains(body.Key)).ToArray();
+            if (newBodies.Length > 0)
+                execution.AddBytecode(new BytecodeProgram(newBodies));
+            loadedBytecode.UnionWith(newBodies.Select(body => body.Key));
+        }
         classes.AddRange(submission.Classes);
         routines.AddRange(submission.Routines);
         records.AddRange(submission.Records);
@@ -82,10 +101,10 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         moduleLoader = candidateLoader;
         visibleImports = result.Entry.Imports;
 
-        foreach (var statement in submission.Statements)
+        for (int i = 0; i < additions.Statements.Count; i++)
         {
-            execution.ExecuteTopLevel(statement);
-            completedStatements.Add(statement);
+            execution.ExecuteTopLevel(additions.Statements[i]);
+            completedStatements.Add(submission.Statements[i]);
         }
     }
 
@@ -98,6 +117,9 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         interfaces.Clear();
         completedStatements.Clear();
         usedBuiltins.Clear();
+        concreteClasses.Clear();
+        concreteRoutines.Clear();
+        loadedBytecode.Clear();
         moduleLoader = new ModuleLoader();
         visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         execution = NewExecution(output, input);

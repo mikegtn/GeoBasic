@@ -36,6 +36,7 @@ internal static class CompiledModuleSymbols
         return new Symbol(declaration.Name, "class", "", Line(declaration))
         {
             Members = declaration.Members.Select(Member).ToArray(),
+            TypeParameters = declaration.TypeParameters,
             Bases = bases,
             Abstract = declaration.IsAbstract,
             Description = declaration.IsAbstract ? "Abstract class." : null
@@ -92,6 +93,7 @@ internal static class CompiledModuleSymbols
         new(declaration.Name, "routine", declaration.ReturnType ?? "", Line(declaration))
         {
             Access = AccessName(declaration.Access),
+            TypeParameters = declaration.TypeParameters,
             Parameters = declaration.Parameters.Select(parameter => $"{parameter.Name} As {parameter.TypeName}").ToArray(),
             Abstract = declaration.VirtualKind == VirtualKind.Abstract,
             Description = declaration.VirtualKind == VirtualKind.Abstract ? "Abstract routine." : null
@@ -110,6 +112,7 @@ internal static class CompiledModuleSymbols
         public IReadOnlyList<Symbol>? Members { get; init; }
         public IReadOnlyList<string>? Bases { get; init; }
         public IReadOnlyList<string>? Parameters { get; init; }
+        public IReadOnlyList<string>? TypeParameters { get; init; }
         public string? Access { get; init; }
         public bool? Abstract { get; init; }
         public bool? ReadOnly { get; init; }

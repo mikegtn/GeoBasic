@@ -5,6 +5,7 @@ internal static class CollectionLibrary
 {
     private static readonly Dictionary<string, int> ArgumentCounts = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["ArrayLen"] = 1,
         ["ArrayCopy"] = 1,
         ["ArraySlice"] = 3,
         ["ArrayAppend"] = 2,
@@ -32,6 +33,13 @@ internal static class CollectionLibrary
                 $"'{name}' expects {expectedCount} arguments, but received {argumentTypes.Count}.");
 
         string operation = name.ToUpperInvariant();
+        if (operation == "ARRAYLEN")
+        {
+            string type = argumentTypes[0];
+            if (type != "Nothing" && !type.EndsWith("[]", StringComparison.Ordinal))
+                throw new BasicException(span, $"'{name}' expects an array or Nothing, but received {type}.");
+            return "Integer?";
+        }
         if (operation == "SPLIT")
         {
             RequireType(name, argumentTypes, 0, "String", span);
@@ -112,6 +120,8 @@ internal static class CollectionLibrary
     internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span)
     {
         string operation = name.ToUpperInvariant();
+        if (operation == "ARRAYLEN")
+            return arguments[0] is null ? null : RequireArray(name, arguments[0], span).Length;
         if (operation == "SPLIT")
             return Split((string)arguments[0]!, (string)arguments[1]!, span);
 

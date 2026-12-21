@@ -13,6 +13,7 @@ public static class TypeChecker
     }
 
     private const string IntegerType = "Integer";
+    private const string NullableIntegerType = "Integer?";
     private const string DoubleType = "Double";
     private const string BooleanType = "Boolean";
     private const string StringType = "String";
@@ -25,10 +26,53 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
+    private static bool IsCollectionDefinition(string name) => NameIs(name, "List") || NameIs(name, "Dictionary");
+
+    private static bool TryCollectionType(string typeName, out string name, out IReadOnlyList<string> arguments) =>
+        GenericTypeNames.TryParse(typeName, out name, out arguments) && IsCollectionDefinition(name);
+
+    private sealed record CollectionMethod(string ReturnType, params string[] Parameters);
+
+    private static CollectionMethod? FindCollectionMethod(string receiverType, string member)
+    {
+        if (!TryCollectionType(receiverType, out var name, out var arguments))
+            return null;
+
+        var operation = member.ToUpperInvariant();
+        if (NameIs(name, "List"))
+        {
+            var element = arguments[0];
+            return operation switch
+            {
+                "ADD" or "APPEND" => new(VoidType, element),
+                "INSERT" => new(VoidType, IntegerType, element),
+                "REMOVEAT" => new(VoidType, IntegerType),
+                "REMOVE" or "CONTAINS" => new(BooleanType, element),
+                "INDEXOF" => new(IntegerType, element),
+                "CLEAR" => new(VoidType),
+                "TOARRAY" => new(element + "[]"),
+                _ => null
+            };
+        }
+
+        var key = arguments[0];
+        var value = arguments[1];
+        return operation switch
+        {
+            "ADD" => new(VoidType, key, value),
+            "CONTAINSKEY" or "REMOVE" => new(BooleanType, key),
+            "CLEAR" => new(VoidType),
+            "KEYS" => new(key + "[]"),
+            "VALUES" => new(value + "[]"),
+            _ => null
+        };
+    }
+
+    private static bool IsCollectionCount(string member) => NameIs(member, "Count") || NameIs(member, "Length");
 
     private sealed record Variable(string Type, bool IsMutable);
 
@@ -485,7 +529,8 @@ public static class TypeChecker
         private void DeclareType(string name, SourceSpan span, string kind)
         {
             if (BuiltinTypes.Any(type => NameIs(type, name)) ||
-                NameIs(name, NothingType) || NameIs(name, VoidType))
+                NameIs(name, NothingType) || NameIs(name, VoidType) || IsCollectionDefinition(name) ||
+                TryCollectionType(name, out _, out _))
             {
                 throw new BasicException(span, $"{kind} name '{name}' conflicts with a built-in type.");
             }
@@ -547,18 +592,37 @@ public static class TypeChecker
                 return recordInfo.Declaration.Name;
             if (enums.TryGetValue(typeName, out var enumInfo))
                 return enumInfo.Declaration.Name;
+            if (IsCollectionDefinition(typeName))
+                throw new BasicException(span, $"Collection '{typeName}' requires type arguments.");
+            if (TryCollectionType(typeName, out var collection, out var arguments))
+            {
+                bool isList = NameIs(collection, "List");
+                int expected = isList ? 1 : 2;
+                if (arguments.Count != expected)
+                    throw new BasicException(span, $"'{collection}' requires {expected} type argument(s).");
+                var types = arguments.Select(argument => ResolveType(argument, span)).ToArray();
+                if (!isList && !IsDictionaryKeyType(types[0]))
+                    throw new BasicException(span, $"Dictionary key type '{types[0]}' must be Integer, Double, Boolean, String, DateTime, Duration or an enumeration.");
+                return GenericTypeNames.Format(isList ? "List" : "Dictionary", types);
+            }
 
             throw new BasicException(span, $"Unknown type '{typeName}'.");
         }
 
+        private bool IsDictionaryKeyType(string type) =>
+            type is IntegerType or DoubleType or BooleanType or StringType or DateTimeType or DurationType ||
+            enums.ContainsKey(type);
+
         private bool IsAssignable(string expected, string actual)
         {
-            if (expected == actual || expected == DoubleType && actual == IntegerType)
+            if (expected == actual || expected == DoubleType && actual == IntegerType ||
+                expected == NullableIntegerType && actual == IntegerType)
                 return true;
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
-                    expected is CsvTableType or JsonValueType or ExceptionType;
+                    expected is CsvTableType or JsonValueType or ExceptionType or NullableIntegerType ||
+                    TryCollectionType(expected, out _, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -599,6 +663,8 @@ public static class TypeChecker
         {
             if (qualifiedName is null)
                 return "";
+            if (GenericTypeNames.TryParse(qualifiedName, out var definition, out _))
+                qualifiedName = definition;
             int separator = qualifiedName.LastIndexOf('.');
             return separator < 0 ? "" : qualifiedName[..(separator + 1)];
         }
@@ -778,6 +844,10 @@ public static class TypeChecker
                 if (initializerType is null || initializerType == NothingType)
                     throw new BasicException(declaration.Span, $"Specify a type for '{declaration.Name}'.");
 
+                // Preserve old bytecode encoding for existing inferred types.
+                // New closed generic and nullable types require their static identity.
+                declaration.InferredType = initializerType == NullableIntegerType || initializerType.Contains("(Of ", StringComparison.OrdinalIgnoreCase)
+                    ? initializerType : null;
                 context.Scope.Declare(declaration.Name, initializerType, declaration.Span);
                 return;
             }
@@ -868,7 +938,12 @@ public static class TypeChecker
             if (IsArray(receiverType))
             {
                 ArrayMemberType(member, receiverType);
-                throw new BasicException(member.Span, "Array Length is read-only.");
+                throw new BasicException(member.Span, $"Array {member.Name} is read-only.");
+            }
+            if (TryCollectionType(receiverType, out _, out _))
+            {
+                CollectionPropertyType(member, receiverType);
+                throw new BasicException(member.Span, $"Collection property '{member.Name}' is read-only.");
             }
 
             if (records.TryGetValue(receiverType, out var record))
@@ -970,6 +1045,13 @@ public static class TypeChecker
         private string CheckIndex(IndexExpr index, Context context)
         {
             var receiverType = CheckValue(index.Receiver, context);
+            if (TryCollectionType(receiverType, out var name, out var arguments))
+            {
+                bool list = NameIs(name, "List");
+                RequireAssignable(list ? IntegerType : arguments[0], CheckValue(index.Index, context), index.Index.Span,
+                    list ? "List index" : "Dictionary key");
+                return list ? arguments[0] : arguments[1];
+            }
             if (!IsArray(receiverType))
                 throw new BasicException(index.Span, $"Type {receiverType} cannot be indexed.");
             RequireAssignable(IntegerType, CheckValue(index.Index, context), index.Index.Span, "Array index");
@@ -985,8 +1067,11 @@ public static class TypeChecker
             var receiverType = CheckReceiverType(member.Receiver, context);
             if (receiverType == ExceptionType)
                 return ExceptionMemberType(member);
+            member.IsNullableArrayLength = false;
             if (IsArray(receiverType))
                 return ArrayMemberType(member, receiverType);
+            if (TryCollectionType(receiverType, out _, out _))
+                return CollectionPropertyType(member, receiverType);
             if (records.TryGetValue(receiverType, out var record))
                 return ResolveType(ResolveRecordField(member, record).TypeName, member.Span);
             return MemberValueType(ResolveReferenceMember(member, context, receiverType), member.Span);
@@ -1016,9 +1101,23 @@ public static class TypeChecker
 
         private static string ArrayMemberType(MemberExpr member, string receiverType)
         {
+            if (NameIs(member.Name, "Len"))
+            {
+                member.IsNullableArrayLength = true;
+                return NullableIntegerType;
+            }
             if (!NameIs(member.Name, "Length"))
                 throw new BasicException(member.Span, $"Array type {receiverType} has no member named '{member.Name}'.");
             return IntegerType;
+        }
+
+        private static string CollectionPropertyType(MemberExpr member, string receiverType)
+        {
+            if (IsCollectionCount(member.Name))
+                return IntegerType;
+            if (FindCollectionMethod(receiverType, member.Name) is not null)
+                throw new BasicException(member.Span, $"Method '{member.Name}' must be called.");
+            throw new BasicException(member.Span, $"Collection '{receiverType}' has no member named '{member.Name}'.");
         }
 
         private static FieldDecl ResolveRecordField(MemberExpr member, RecordInfo record)
@@ -1076,6 +1175,8 @@ public static class TypeChecker
         private string CheckCall(CallExpr call, Context context)
         {
             call.ReceiverRoutine = null;
+            if (call.TypeArguments is not null)
+                throw new BasicException(call.Span, "Generic routine call must be specialized before type checking.");
             RoutineDecl routine;
             switch (call.Callee)
             {
@@ -1104,6 +1205,22 @@ public static class TypeChecker
                         if (result is not null)
                             return result;
                     }
+                    if (TryCollectionType(receiverType, out _, out _))
+                    {
+                        if (IsCollectionCount(member.Name))
+                            throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
+                        var signature = FindCollectionMethod(receiverType, member.Name) ??
+                            throw new BasicException(member.Span, $"Collection '{receiverType}' has no method '{member.Name}'.");
+                        if (signature.Parameters.Length != call.Arguments.Count)
+                            throw new BasicException(call.Span, $"'{member.Name}' expects {signature.Parameters.Length} arguments, but received {call.Arguments.Count}.");
+                        for (int i = 0; i < call.Arguments.Count; i++)
+                        {
+                            var argument = call.Arguments[i];
+                            RequireAssignable(signature.Parameters[i], CheckValue(argument, context), argument.Span,
+                                $"Argument {i + 1} of '{member.Name}'");
+                        }
+                        return signature.ReturnType == VoidType ? VoidType : ResolveType(signature.ReturnType, call.Span);
+                    }
                     if (receiverType == ExceptionType && ExceptionPropertyType(member.Name) is not null)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
                     if (ResolveReferenceMember(member, context, receiverType) is not RoutineDecl method)
@@ -1128,6 +1245,9 @@ public static class TypeChecker
                 return record.Fields.ContainsKey(name);
             if (receiverType == ExceptionType)
                 return ExceptionPropertyType(name) is not null;
+            if (TryCollectionType(receiverType, out _, out _))
+                return IsCollectionCount(name) || FindCollectionMethod(receiverType, name) is not null;
+            // Len() retains the existing strict receiver routine; Len without parentheses is the nullable property.
             return IsArray(receiverType) && NameIs(name, "Length");
         }
 
@@ -1167,6 +1287,13 @@ public static class TypeChecker
                 var message = creation.Arguments[0];
                 RequireAssignable(StringType, CheckValue(message, context), message.Span, "Exception message");
                 return ExceptionType;
+            }
+            if (TryCollectionType(creation.TypeName, out _, out _) || IsCollectionDefinition(creation.TypeName))
+            {
+                string collection = ResolveType(creation.TypeName, creation.Span);
+                if (creation.Arguments.Count != 0)
+                    throw new BasicException(creation.Span, $"Collection '{collection}' has a zero-argument constructor.");
+                return collection;
             }
             if (records.TryGetValue(creation.TypeName, out var record))
             {

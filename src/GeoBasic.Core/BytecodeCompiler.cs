@@ -144,7 +144,7 @@ internal static class BytecodeCompiler
                         Expression(declaration.Initializer);
                     else
                         Emit(OpCode.LoadDefault, declaration.Span, declaration.TypeName);
-                    Emit(OpCode.Declare, declaration.Span, declaration.Name, declaration.TypeName);
+                    Emit(OpCode.Declare, declaration.Span, declaration.Name, declaration.TypeName ?? declaration.InferredType);
                     break;
                 case AssignStmt assignment:
                     Address(assignment.Target);
@@ -365,6 +365,12 @@ internal static class BytecodeCompiler
 
         private void Member(MemberExpr member, bool raw)
         {
+            if (member.IsNullableArrayLength)
+            {
+                Expression(member.Receiver);
+                Emit(OpCode.CallRoutine, member.Span, "ArrayLen", operand: 1, flag: true);
+                return;
+            }
             RawReceiver(member.Receiver);
             Emit(OpCode.ReadMember, member.Span, member.Name,
                 operand: raw ? 1 : 0, flag: member.Receiver is BaseExpr);

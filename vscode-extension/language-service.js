@@ -5,7 +5,6 @@ const builtins = require('./builtins.json');
 
 const key = value => value.toLowerCase();
 const identifier = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
-const typeName = String.raw`${identifier}(?:\s*\.\s*${identifier})?(?:\s*\[\s*\])?`;
 // Accept complete call/index suffixes while scanning a member chain. Nested calls
 // are bounded here because this is a lightweight lexical service, not a parser.
 const balanced = (open, close, levels) => {
@@ -13,6 +12,8 @@ const balanced = (open, close, levels) => {
     return `\\${open}(?:${inner}${levels ? '|' + balanced(open, close, levels - 1) : ''})*\\${close}`;
 };
 const callSuffix = balanced('(', ')', 3);
+const genericSuffix = String.raw`\(\s*Of\s+(?:[^()\r\n]|${balanced('(', ')', 3)})*\)`;
+const typeName = String.raw`${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?(?:\s*\?)?(?:\s*\[\s*\])?`;
 const indexSuffix = balanced('[', ']', 2);
 const suffix = String.raw`(?:\s*(?:${callSuffix}|${indexSuffix}))*`;
 const memberPart = String.raw`${identifier}${suffix}`;
@@ -21,10 +22,11 @@ const firstPart = String.raw`(?:${memberPart}|${literalPart})`;
 const memberChain = String.raw`${firstPart}(?:\s*\.\s*${memberPart})*`;
 const modifiers = String.raw`(?:(?:Public|Protected|Private|Abstract|Overridable|Overrides|ReadOnly)\s+)*`;
 const re = pattern => new RegExp(pattern, 'iu');
-const cleanType = value => value.replace(/\s/g, '');
+const cleanType = value => value.replace(/\s/g, '').replace(/\(of/gi, '(Of ');
 const keywords = {
     Dim: 'Declares a local variable with a type, an initial value or both.',
     As: 'Specifies the type of a variable, parameter, field, property or function result.',
+    Of: 'Introduces type parameters in a generic declaration or type arguments in a constructed type or routine call.',
     Print: 'Writes values to the program output, followed by a newline.',
     If: 'Begins a conditional block, followed by a condition and Then.',
     Then: 'Introduces the statements executed when an If condition is True.',
@@ -83,7 +85,10 @@ const types = {
     Duration: 'Immutable signed interval with 100 ns precision.',
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
     JsonValue: 'Reference to an immutable JSON value.',
-    Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.'
+    Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
+    'Integer?': 'Nullable Integer containing a whole number or Nothing.',
+    List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
+    Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().'
 };
 const library = [
     ...Object.entries(keywords).map(([name, description]) => ({ name, description, kind: 'keyword' })),
@@ -116,7 +121,51 @@ function newSymbol(name, kind, type, line, extra = {}) {
 }
 
 function parseParameters(text) {
-    return text.trim() ? text.split(',').map(parameter => parameter.trim()) : [];
+    if (!text.trim()) return [];
+    const parts = [];
+    let depth = 0;
+    let start = 0;
+    for (let i = 0; i < text.length; i++) {
+        if ('(['.includes(text[i])) depth++;
+        else if (')]'.includes(text[i])) depth--;
+        else if (text[i] === ',' && depth === 0) {
+            parts.push(text.slice(start, i).trim());
+            start = i + 1;
+        }
+    }
+    parts.push(text.slice(start).trim());
+    return parts;
+}
+
+function genericType(name) {
+    const match = /^(.+?)\(\s*Of\s+(.+)\)$/i.exec(name.trim());
+    return match ? { definition: cleanType(match[1]), args: parseParameters(match[2]).map(cleanType) }
+        : { definition: cleanType(name), args: [] };
+}
+
+function formatGeneric(name, args) {
+    return args.length ? `${name}(Of ${args.join(',')})` : name;
+}
+
+function typeParameters(suffix) {
+    return suffix ? genericType('Type' + suffix).args : [];
+}
+
+function substituteType(value, parameters, args) {
+    const substitutions = new Map(parameters.map((parameter, index) => [key(parameter), args[index]]));
+    return value.replace(new RegExp(identifier, 'gu'), word => substitutions.get(key(word)) || word);
+}
+
+function specializeSymbol(symbol, parameters, args) {
+    if (!parameters?.length || parameters.length !== args.length) return symbol;
+    const substitute = value => substituteType(value, parameters, args);
+    return { ...symbol,
+        type: substitute(symbol.type || ''),
+        ...(symbol.parameters ? { parameters: symbol.parameters.map(parameter =>
+            parameter.replace(/(\s+As\s+)(.*)$/i, (_, prefix, type) => prefix + substitute(type))) } : {}),
+        ...(symbol.bases ? { bases: symbol.bases.map(substitute) } : {}),
+        ...(symbol.members ? { members: symbol.members.map(member => specializeSymbol(member, parameters, args)) } : {})
+    };
 }
 
 function parameterSymbol(parameter, line) {
@@ -182,24 +231,29 @@ function parseDocument(source, fileName = '') {
 
         const type = re(String.raw`^(?:Abstract\s+)?(Class|Interface|Type|Enum)\s+(${identifier})(.*)$`).exec(code);
         if (type) {
-            owner = newSymbol(type[2], key(type[1]), '', line, { members: [], bases: [], end: lines.length - 1 });
+            const generic = re(String.raw`^\s*(${genericSuffix})`).exec(type[3]);
+            owner = newSymbol(type[2], key(type[1]), '', line, {
+                members: [], bases: [], end: lines.length - 1, typeParameters: typeParameters(generic?.[1])
+            });
             const parents = /\bInherits\s+(.+?)(?=\s+Implements\b|$)/i.exec(type[3]);
             const contracts = /\bImplements\s+(.+)$/i.exec(type[3]);
-            owner.bases = [parents, contracts].filter(Boolean).flatMap(match => match[1].split(',').map(cleanType));
+            owner.bases = [parents, contracts].filter(Boolean).flatMap(match => parseParameters(match[1]).map(cleanType));
             doc.declarations.push(owner);
             continue;
         }
-        const routine = re(String.raw`^(${modifiers})(Sub|Function)\s+(${identifier})\s*\(([^)]*)\)(?:\s+As\s+(${typeName}))?`).exec(code);
+        const routine = re(String.raw`^(${modifiers})(Sub|Function)\s+(${identifier})(?:\s*(${genericSuffix}))?\s*(${callSuffix})(?:\s+As\s+(${typeName}))?`).exec(code);
         if (routine) {
             closeScope(line - 1);
             property = undefined;
-            const member = newSymbol(routine[3], 'routine', cleanType(routine[5] || ''), line, {
-                parameters: parseParameters(routine[4]),
+            const member = newSymbol(routine[3], 'routine', cleanType(routine[6] || ''), line, {
+                parameters: parseParameters(routine[5].slice(1, -1)),
+                typeParameters: typeParameters(routine[4]),
                 access: accessOf(routine[1])
             });
             (owner ? owner.members : doc.declarations).push(member);
             if (owner?.kind !== 'interface' && !/\bAbstract\b/i.test(routine[1])) {
-                scope = { start: line, end: lines.length - 1, owner, variables: member.parameters.map(p => parameterSymbol(p, line)).filter(Boolean) };
+                scope = { start: line, end: lines.length - 1, owner, typeParameters: member.typeParameters,
+                    variables: member.parameters.map(p => parameterSymbol(p, line)).filter(Boolean) };
                 doc.scopes.push(scope);
             }
             continue;
@@ -282,15 +336,18 @@ function context(doc, all, line) {
         .reverse().flatMap(clause => clause.variables);
     const variables = [...exceptionVariables, ...(scope?.variables || []), ...(!scope ? doc.variables : [])]
         .filter(symbol => symbol.line <= line);
-    return { doc, all, line, owner, variables, imported };
+    const parameters = [...(owner?.typeParameters || []), ...(scope?.typeParameters || [])]
+        .map(name => ({ name, kind: 'type', description: 'Generic type parameter.' }));
+    return { doc, all, line, owner, variables, imported, parameters };
 }
 
 function declaredType(name, doc, all) {
     if (!name || name.endsWith('[]')) return undefined;
-    const parts = name.split('.');
+    const generic = genericType(name);
+    const parts = generic.definition.split('.');
     const source = parts.length === 2 ? [doc, ...importedDocuments(doc, all)].find(module => sameName(module.name, parts[0])) : doc;
     const symbol = source?.declarations.find(item => item.kind !== 'routine' && sameName(item.name, parts.at(-1)));
-    return symbol && { doc: source, symbol };
+    return symbol && { doc: source, symbol, args: generic.args, argumentDoc: doc };
 }
 
 function isDescendant(type, target, all, seen = new Set()) {
@@ -308,8 +365,13 @@ function getMembers(type, current, seen = new Set()) {
         .filter(member => member.access !== 'private' || current.owner === type.symbol)
         .filter(member => member.access !== 'protected' || current.owner &&
             isDescendant({ symbol: current.owner, doc: current.doc }, type.symbol, current.all))
-        .map(member => ({ ...member, declarationDocument: type.doc }));
-    for (const name of type.symbol.bases) {
+        .map(member => {
+            const specialized = specializeSymbol(member, type.symbol.typeParameters, type.args || []);
+            const argumentType = type.symbol.typeParameters?.some(parameter => sameName(parameter, member.type));
+            return { ...specialized, declarationDocument: argumentType ? type.argumentDoc : type.doc };
+        });
+    const bases = specializeSymbol(type.symbol, type.symbol.typeParameters, type.args || []).bases;
+    for (const name of bases) {
         for (const member of getMembers(declaredType(name, type.doc, current.all), current, seen)) {
             if (!members.some(item => sameName(item.name, member.name))) members.push(member);
         }
@@ -323,7 +385,7 @@ function typeOf(symbol, doc, current, visited = new Set()) {
     if (!symbol.initializer) return { name: '', doc };
     visited.add(symbol);
     const expr = symbol.initializer;
-    const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?)\s*(\(|\[)`).exec(expr);
+    const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?)\s*(\(|\[)`).exec(expr);
     if (allocation) return { name: cleanType(allocation[1]) + (allocation[2] === '[' ? '[]' : ''), doc };
     if (/^[+-]\d+$/.test(expr)) return { name: 'Integer', doc };
     if (/^[+-]?(?:\d+\.\d+|\.\d+|\d+[eE][+-]?\d+)$/.test(expr)) return { name: 'Double', doc };
@@ -334,7 +396,7 @@ function typeOf(symbol, doc, current, visited = new Set()) {
 }
 
 function globalSymbols(current) {
-    return [...current.variables,
+    return [...current.variables, ...current.parameters,
         ...[current.doc, ...current.imported].filter(doc => doc.name).map(doc => ({ name: doc.name, kind: 'module', module: doc })),
         ...current.doc.declarations,
         ...library];
@@ -366,7 +428,8 @@ function typeMatches(actual, expected, current, builtin) {
             return sameName(actualName, option);
         });
     }
-    if (sameName(actualName, 'Integer') && sameName(expected, 'Double')) return true;
+    if (sameName(actualName, 'Integer') && (sameName(expected, 'Double') || sameName(expected, 'Integer?'))) return true;
+    if (genericType(actualName).args.length || genericType(expected).args.length) return sameName(actualName, expected);
     const actualArray = actualName.endsWith('[]');
     const expectedArray = expected.endsWith('[]');
     if (actualArray !== expectedArray) return false;
@@ -412,17 +475,52 @@ function receiverRoutines(receiver, current, blocked) {
     return results;
 }
 
+function collectionMembers(type) {
+    const { definition, args } = genericType(type);
+    const property = name => ({ name, kind: 'property', type: 'Integer', description: 'Read-only collection count.' });
+    const routine = (name, parameters = [], result = '', description = '') =>
+        ({ name, kind: 'routine', type: result, parameters, description });
+    if (sameName(definition, 'List') && args.length === 1) {
+        const [element] = args;
+        const value = `value As ${element}`;
+        return [property('Count'), property('Length'),
+            routine('Add', [value], '', 'Adds an element to the end of the list.'),
+            routine('Append', [value], '', 'Adds an element to the end of the list.'),
+            routine('Insert', ['index As Integer', value], '', 'Inserts an element at a zero-based index.'),
+            routine('RemoveAt', ['index As Integer'], '', 'Removes the element at the specified index.'),
+            routine('Remove', [value], 'Boolean', 'Removes the first matching element.'),
+            routine('Contains', [value], 'Boolean', 'Tests whether the list contains the value.'),
+            routine('IndexOf', [value], 'Integer', 'Returns the index of the first match, or -1.'),
+            routine('Clear', [], '', 'Removes every element.'),
+            routine('ToArray', [], `${element}[]`, 'Returns a typed array containing the list elements.')];
+    }
+    if (sameName(definition, 'Dictionary') && args.length === 2) {
+        const [keyType, valueType] = args;
+        const keyParameter = `key As ${keyType}`;
+        return [property('Count'), property('Length'),
+            routine('Add', [keyParameter, `value As ${valueType}`], '', 'Adds a new key and value.'),
+            routine('ContainsKey', [keyParameter], 'Boolean', 'Tests whether the key is present.'),
+            routine('Remove', [keyParameter], 'Boolean', 'Removes the entry for a key.'),
+            routine('Clear', [], '', 'Removes all entries.'),
+            routine('Keys', [], `${keyType}[]`, 'Returns an array of keys.'),
+            routine('Values', [], `${valueType}[]`, 'Returns an array of values.')];
+    }
+}
+
 function memberList(receiver, current) {
     if (!receiver) return [];
     if (receiver.module) return receiver.module.declarations.map(symbol => ({ ...symbol, declarationDocument: receiver.module }));
     if (receiver.enum) return receiver.type.symbol.members.map(symbol => ({ ...symbol, declarationDocument: receiver.type.doc }));
-    const members = receiver.array ? [{ name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' }] :
+    const members = receiver.array ? [
+        { name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' },
+        { name: 'Len', kind: 'property', type: 'Integer?', description: 'Number of elements, including zero for an allocated empty array or Nothing for an absent array.' }
+    ] : collectionMembers(receiver.valueType?.name || '') || (
         sameName(receiver.valueType?.name || '', 'Exception') ? [
             { name: 'Message', kind: 'property', type: 'String', description: 'Read-only exception message.' },
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
             { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
             { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
-        ] : receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current);
+        ] : receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
     const blocked = new Set([...members.map(member => member.name), ...actualMemberNames(receiver.type, current)].map(key));
     return [...members, ...receiverRoutines(receiver, current, blocked)];
 }
@@ -443,11 +541,29 @@ function applyIndex(symbol, part, doc, current, visited) {
     for (const ending of endings) {
         if (!ending[0].startsWith('[')) continue;
         const type = typeOf(symbol, doc, current, visited);
-        if (!type.name.endsWith('[]')) return { symbol: undefined, doc: type.doc };
-        symbol = { name: part, kind: 'variable', type: type.name.slice(0, -2) };
+        const collection = genericType(type.name);
+        const element = type.name.endsWith('[]') ? type.name.slice(0, -2) :
+            sameName(collection.definition, 'List') ? collection.args[0] :
+                sameName(collection.definition, 'Dictionary') ? collection.args[1] : undefined;
+        if (!element) return { symbol: undefined, doc: type.doc };
+        symbol = { name: part, kind: 'variable', type: element };
         doc = type.doc;
     }
     return { symbol, doc };
+}
+
+function specializePart(symbol, part) {
+    if (!symbol) return symbol;
+    const name = partName(part);
+    if (!name) return symbol;
+    const generic = re(String.raw`^\s*(${genericSuffix})`).exec(part.slice(name.length));
+    if (!generic) return symbol;
+    const args = typeParameters(generic[1]);
+    if (symbol.kind === 'type' && ['list', 'dictionary'].includes(key(symbol.name)))
+        return { ...symbol, name: formatGeneric(symbol.name, args), constructedType: formatGeneric(symbol.name, args) };
+    if (symbol.typeParameters?.length !== args.length) return symbol;
+    return { ...specializeSymbol(symbol, symbol.typeParameters, args),
+        name: formatGeneric(symbol.name, args), typeParameters: [], constructedType: formatGeneric(symbol.name, args) };
 }
 
 function resolveChain(parts, current, visited = new Set()) {
@@ -462,6 +578,7 @@ function resolveChain(parts, current, visited = new Set()) {
     else if (current.owner && sameName(first, 'Me')) symbol = { name: 'Me', kind: 'variable', type: current.owner.name };
     else if (current.owner && sameName(first, 'MyBase')) symbol = { name: 'MyBase', kind: 'variable', type: current.owner.bases[0] || '' };
     else symbol = globalSymbols(current).find(item => sameName(item.name, first));
+    symbol = specializePart(symbol, parts[0]);
     ({ symbol, doc } = applyIndex(symbol, parts[0], doc, current, visited));
     if (!symbol) return undefined;
     for (let i = 1; i < parts.length; i++) {
@@ -471,6 +588,7 @@ function resolveChain(parts, current, visited = new Set()) {
         symbol = memberList(receiver, current).find(item => sameName(item.name, name));
         if (!symbol) return undefined;
         doc = symbol.declarationDocument || doc;
+        symbol = specializePart(symbol, parts[i]);
         ({ symbol, doc } = applyIndex(symbol, parts[i], doc, current, visited));
         if (!symbol) return undefined;
     }
@@ -544,7 +662,9 @@ function signatureAt(doc, all, line, source) {
     if (!call) return;
     const result = resolveChain(chainParts(call.name), context(doc, all, line));
     let symbol = result?.symbol;
-    if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'Exception')) {
+    if (call.constructor && symbol?.constructedType && ['list', 'dictionary'].includes(key(genericType(symbol.constructedType).definition))) {
+        symbol = { name: 'New ' + symbol.constructedType, kind: 'routine', type: symbol.constructedType, parameters: [] };
+    } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'Exception')) {
         symbol = { name: 'New Exception', kind: 'routine', type: 'Exception', parameters: ['message As String'],
             description: 'Creates an exception value that can be raised using Throw.' };
     } else if (call.constructor && symbol?.kind === 'class') {
@@ -557,10 +677,10 @@ function signatureAt(doc, all, line, source) {
 
 function labelFor(symbol) {
     if (symbol.kind === 'routine') {
-        return symbol.name + '(' + symbol.parameters.join(', ') + ')' + (symbol.type ? ' As ' + symbol.type : '');
+        return formatGeneric(symbol.name, symbol.typeParameters || []) + '(' + symbol.parameters.join(', ') + ')' + (symbol.type ? ' As ' + symbol.type : '');
     }
     if (symbol.type) return symbol.name + ' As ' + symbol.type;
-    return symbol.kind === 'keyword' ? symbol.name : symbol.kind + ' ' + symbol.name;
+    return symbol.kind === 'keyword' ? symbol.name : symbol.kind + ' ' + formatGeneric(symbol.name, symbol.typeParameters || []);
 }
 
 function parseDiagnostics(text) {

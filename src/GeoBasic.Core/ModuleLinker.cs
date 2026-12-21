@@ -9,7 +9,7 @@ internal static class ModuleLinker
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> BuiltinTypes = new(Names)
     {
-        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Nothing", "Void"
+        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Nothing", "Void", "List", "Dictionary", "Integer?"
     };
 
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,
@@ -41,6 +41,7 @@ internal static class ModuleLinker
         private readonly HashSet<string> enums = unit.Syntax.Enums.Select(declaration => declaration.Name).ToHashSet(Names);
 
         private string? Module => unit.Syntax.ModuleName;
+        private HashSet<string> activeTypeParameters = new(Names);
 
         public ProgramSyntax Rewrite(IEnumerable<string> existingVariables, IEnumerable<string> existingEnums)
         {
@@ -76,6 +77,12 @@ internal static class ModuleLinker
         {
             if (name.EndsWith("[]", StringComparison.Ordinal))
                 return TypeName(name[..^2], span) + "[]";
+            if (name.EndsWith('?'))
+                return TypeName(name[..^1], span) + "?";
+            if (GenericTypeNames.TryParse(name, out var definition, out var arguments))
+                return GenericTypeNames.Format(TypeName(definition, span), arguments.Select(argument => TypeName(argument, span)));
+            if (activeTypeParameters.Contains(name))
+                return name;
 
             int separator = name.IndexOf('.');
             if (separator >= 0)
@@ -102,13 +109,35 @@ internal static class ModuleLinker
         private string? OptionalTypeName(string? name, SourceSpan span) =>
             name is null ? null : TypeName(name, span);
 
-        private ClassDecl RewriteClass(ClassDecl declaration) => declaration with
+        private ClassDecl RewriteClass(ClassDecl declaration) => WithTypeParameters(declaration.TypeParameters, declaration.Span, () =>
+            declaration with
+            {
+                Name = DeclareType(declaration.Name, declaration.Span),
+                BaseTypeName = OptionalTypeName(declaration.BaseTypeName, declaration.Span),
+                Interfaces = declaration.Interfaces.Select(name => TypeName(name, declaration.Span)).ToArray(),
+                Members = declaration.Members.Select(RewriteMember).ToArray()
+            });
+
+        private T WithTypeParameters<T>(IReadOnlyList<string>? parameters, SourceSpan span, Func<T> rewrite)
         {
-            Name = DeclareType(declaration.Name, declaration.Span),
-            BaseTypeName = OptionalTypeName(declaration.BaseTypeName, declaration.Span),
-            Interfaces = declaration.Interfaces.Select(name => TypeName(name, declaration.Span)).ToArray(),
-            Members = declaration.Members.Select(RewriteMember).ToArray()
-        };
+            if (parameters is null)
+                return rewrite();
+            if (parameters.Count == 0)
+                throw new BasicException(span, "A generic declaration must specify at least one type parameter.");
+            var prior = activeTypeParameters;
+            activeTypeParameters = new HashSet<string>(prior, Names);
+            try
+            {
+                foreach (string parameter in parameters)
+                    if (BuiltinTypes.Contains(parameter) || !activeTypeParameters.Add(parameter))
+                        throw new BasicException(span, $"Duplicate or reserved generic type parameter '{parameter}'.");
+                return rewrite();
+            }
+            finally
+            {
+                activeTypeParameters = prior;
+            }
+        }
 
         private RecordDecl RewriteRecord(RecordDecl declaration) => declaration with
         {
@@ -143,18 +172,20 @@ internal static class ModuleLinker
 
         private RoutineDecl RewriteRoutine(RoutineDecl routine, bool isMember)
         {
+            if (isMember && routine.TypeParameters is not null)
+                throw new BasicException(routine.Span, "Only standalone routines may declare generic type parameters.");
             var locals = routine.Parameters.Select(parameter => parameter.Name).ToHashSet(Names);
             if (isMember)
                 locals.Add("Me");
 
-            return routine with
+            return WithTypeParameters(routine.TypeParameters, routine.Span, () => routine with
             {
                 Name = isMember ? routine.Name : Qualify(routine.Name),
                 Parameters = routine.Parameters.Select(parameter => parameter with
                     { TypeName = TypeName(parameter.TypeName, parameter.Span) }).ToArray(),
                 ReturnType = OptionalTypeName(routine.ReturnType, routine.Span),
                 Body = RewriteStatements(routine.Body, locals)
-            };
+            });
         }
 
         private static HashSet<string> ChildScope(HashSet<string> locals) => new(locals, Names);
@@ -254,7 +285,8 @@ internal static class ModuleLinker
             CallExpr call => call with
             {
                 Callee = RewriteCallee(call.Callee, locals),
-                Arguments = call.Arguments.Select(argument => RewriteExpression(argument, locals)).ToArray()
+                Arguments = call.Arguments.Select(argument => RewriteExpression(argument, locals)).ToArray(),
+                TypeArguments = call.TypeArguments?.Select(argument => TypeName(argument, call.Span)).ToArray()
             },
             NewExpr creation => creation with
             {

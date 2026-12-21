@@ -10,6 +10,16 @@
     "category": "Strings"
   },
   {
+    "name": "ArrayLen",
+    "kind": "routine",
+    "parameters": [
+      "value As T[]"
+    ],
+    "type": "Integer?",
+    "description": "Number of elements in an allocated array, zero for an allocated empty array, or Nothing if the array is absent.",
+    "category": "Collections"
+  },
+  {
     "name": "Left",
     "kind": "routine",
     "parameters": [

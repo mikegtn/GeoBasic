@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.3.0.vsix
+code --install-extension .\geobasic-0.4.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -17,7 +17,7 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 105 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 106 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures.
@@ -38,6 +38,10 @@ Print extended.Sum()
 
 The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(extended)` remain available. Existing class members take precedence.
 
+## Generics and collections
+
+Use `Of` to specify a generic class or routine argument, for example `New Box(Of String)("Bath")`, `Identity(Of Integer)(42)`, `List(Of Integer)` or `Dictionary(Of String,Integer)`. The editor substitutes concrete types in generic member completions, constructor and routine signatures, including declarations from compiled-only modules. List and dictionary members and index types participate in completion and contextual help. `ArrayLen(array)` and `array.Len` expose a nullable Integer length, distinguishing zero from Nothing.
+
 ## Exceptions
 
 GeoBasic provides syntax highlighting, a `try` snippet, completion and contextual help for Try, Catch, Finally and Throw. Catch variables expose the immutable Exception properties `Message`, `Source`, `Line` and `Column`. They are available only within the Catch block.
@@ -47,7 +51,7 @@ GeoBasic provides syntax highlighting, a `try` snippet, completion and contextua
 1. Save the program and its imported source files.
 2. Set breakpoints in the VS Code editor gutter or press F9 on the relevant line.
 3. Open Run and Debug and select GeoBasic, or create a `launch.json` entry as shown below.
-4. Start debugging with F5. Use Continue, Step Over, Step Into or Step Out. Inspect scoped variables and the call stack in the Run and Debug view. Expand stored object fields, records and array elements in the Variables panel.
+4. Start debugging with F5. Use Continue, Step Over, Step Into or Step Out. Inspect scoped variables and the call stack in the Run and Debug view. Expand stored object fields, records, arrays, lists and dictionary entries in the Variables panel.
 
 ```json
 {

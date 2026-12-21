@@ -179,6 +179,14 @@ public static partial class Interpreter
                     return new DebugVariable(name, type, $"{array.ElementType}[{length}]", length, true,
                         (start, count) => ReadPage(length, start, count, index =>
                             DescribeCell(IndexName(index), array.ElementAt(index, default))));
+                case BasicList list:
+                    return new DebugVariable(name, type, $"{list.TypeName} ({list.Count} items)", list.Count, true,
+                        (start, count) => ReadPage(list.Count, start, count, index =>
+                            DescribeCell(IndexName(index), list.ElementAt(index, default))));
+                case BasicDictionary dictionary:
+                    return new DebugVariable(name, type, $"{dictionary.TypeName} ({dictionary.Count} entries)",
+                        dictionary.Count, true,
+                        (start, count) => DescribeDictionaryPage(dictionary, start, count));
                 case ObjectInstance instance:
                     return DescribeFields(name, type, instance.TypeName, instance.DebugStorage());
                 case BasicRecord record:
@@ -206,6 +214,25 @@ public static partial class Interpreter
                 default:
                     return new DebugVariable(name, type, Format(value));
             }
+        }
+
+        private static IReadOnlyList<DebugVariable> DescribeDictionaryPage(BasicDictionary dictionary,
+            int start, int count)
+        {
+            start = Math.Clamp(start, 0, dictionary.Count);
+            int remaining = dictionary.Count - start;
+            count = count > 0 ? Math.Min(count, remaining) : remaining;
+            return dictionary.Entries.Skip(start).Take(count).Select((entry, index) =>
+            {
+                var fields = new[]
+                {
+                    DescribeValue("Key", dictionary.KeyType, entry.Key),
+                    DescribeCell("Value", entry.Value)
+                };
+                return new DebugVariable(IndexName(start + index), "Entry", Format(entry.Key), fields.Length,
+                    ReadChildren: (childStart, childCount) => ReadPage(fields.Length, childStart, childCount,
+                        child => fields[child]));
+            }).ToArray();
         }
 
         private static DebugVariable DescribeFields(string name, string type, string value,

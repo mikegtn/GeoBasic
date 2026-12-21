@@ -81,15 +81,15 @@
     },
     {
       "name": "storage.type.geobasic",
-      "match": "\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|Exception)\\b"
+      "match": "\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|Exception|List|Dictionary|Of)\\b"
     },
     {
       "name": "support.function.builtin.geobasic",
-      "match": "\\b(?i:Len|Left|Right|Mid|Trim|UCase|LCase|InStr|Replace|ToInt|ToDbl|ToBool|ToStr|Abs|Min|Max|Sqrt|Round|Floor|Ceiling|ReadLine|ReadText|WriteText|FileExists|Today|Now|ArrayCopy|ArraySlice|ArrayAppend|ArrayInsert|ArrayRemoveAt|ArrayConcat|ArrayReverse|ArraySort|ArrayIndexOf|ArrayContains|Split|Join|Sum|Average|UtcNow|UtcToday|MakeDate|MakeDateTime|ParseDateTime|FormatDateTime|Year|Month|Day|Hour|Minute|Second|DayOfWeek|AddMonths|AddYears|Days|Hours|Minutes|Seconds|TotalDays|TotalHours|TotalMinutes|TotalSeconds|ParseDuration|FormatDuration|ReadLines|WriteLines|AppendText|FileSize|DirectoryExists|ListFiles|CreateDirectory|ParseCsv|ReadCsv|WriteCsv|CsvText|CsvCreate|CsvAppendRow|CsvSetCell|CsvRows|CsvColumns|CsvCell|CsvRow|ParseJson|ReadJson|WriteJson|JsonText|JsonKind|JsonGet|JsonAt|JsonKeys|JsonLength|JsonString|JsonInt|JsonDbl|JsonBool|JsonNull|JsonFromString|JsonFromInt|JsonFromDbl|JsonFromBool|JsonObject|JsonArray|JsonSet|JsonAppend)\\b(?=\\s*\\()"
+      "match": "\\b(?i:Len|ArrayLen|Left|Right|Mid|Trim|UCase|LCase|InStr|Replace|ToInt|ToDbl|ToBool|ToStr|Abs|Min|Max|Sqrt|Round|Floor|Ceiling|ReadLine|ReadText|WriteText|FileExists|Today|Now|ArrayCopy|ArraySlice|ArrayAppend|ArrayInsert|ArrayRemoveAt|ArrayConcat|ArrayReverse|ArraySort|ArrayIndexOf|ArrayContains|Split|Join|Sum|Average|UtcNow|UtcToday|MakeDate|MakeDateTime|ParseDateTime|FormatDateTime|Year|Month|Day|Hour|Minute|Second|DayOfWeek|AddMonths|AddYears|Days|Hours|Minutes|Seconds|TotalDays|TotalHours|TotalMinutes|TotalSeconds|ParseDuration|FormatDuration|ReadLines|WriteLines|AppendText|FileSize|DirectoryExists|ListFiles|CreateDirectory|ParseCsv|ReadCsv|WriteCsv|CsvText|CsvCreate|CsvAppendRow|CsvSetCell|CsvRows|CsvColumns|CsvCell|CsvRow|ParseJson|ReadJson|WriteJson|JsonText|JsonKind|JsonGet|JsonAt|JsonKeys|JsonLength|JsonString|JsonInt|JsonDbl|JsonBool|JsonNull|JsonFromString|JsonFromInt|JsonFromDbl|JsonFromBool|JsonObject|JsonArray|JsonSet|JsonAppend)\\b(?=\\s*\\()"
     },
     {
       "name": "keyword.operator.geobasic",
-      "match": "<>|<=|>=|[=+\\-*/\\\\&<>]"
+      "match": "<>|<=|>=|[?=+\\-*/\\\\&<>]"
     },
     {
       "name": "punctuation.separator.geobasic",

@@ -95,11 +95,12 @@ public static partial class Interpreter
                             break;
                         }
                         case OpCode.RequireArray:
-                            Push(RequireArray(Take(), span));
+                            Push(RequireIndexedCollection(Take(), span));
                             break;
                         case OpCode.ReadIndex:
                         {
-                            var cell = ArrayCell();
+                            var index = Take();
+                            var cell = ReadIndexCell(Take()!, index, span);
                             Push(instruction.Flag ? cell.Value : RuntimeValues.CopyValue(cell.Value));
                             break;
                         }
@@ -114,8 +115,11 @@ public static partial class Interpreter
                             break;
                         }
                         case OpCode.AddressIndex:
-                            Push(ArrayCell());
+                        {
+                            var index = Take();
+                            Push(IndexAddress(Take()!, index, span));
                             break;
+                        }
                         case OpCode.Store:
                         {
                             var value = Take();
@@ -299,12 +303,6 @@ public static partial class Interpreter
                     for (int i = count - 1; i >= 0; i--)
                         arguments[i] = Take();
                     return arguments;
-                }
-
-                Cell ArrayCell()
-                {
-                    long index = (long)Take()!;
-                    return ((BasicArray)Take()!).ElementAt(index, span);
                 }
 
                 void EnterScope()

@@ -9,6 +9,7 @@ internal sealed class ModuleLoader
     private readonly Dictionary<string, SourceUnit> byPath = new(PathComparer);
 
     public IReadOnlySet<string> ModuleNames => byName.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    public IReadOnlyList<SourceUnit> CompiledModules => byName.Values.Where(unit => unit.CompiledCode is not null).ToArray();
 
     public ModuleLoader Clone()
     {

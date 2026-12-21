@@ -39,6 +39,8 @@ public enum VirtualKind { None, Overridable, Overrides, Abstract }
 public sealed record Parameter(string Name, string TypeName, SourceSpan Span) : SyntaxNode(Span);
 public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? TypeParameters { get; init; }
     public bool IsAbstract { get; init; }
     public string? BaseTypeName { get; init; }
     public IReadOnlyList<string> Interfaces { get; init; } = [];
@@ -51,10 +53,17 @@ public sealed record FieldDecl(string Name, Access Access, string TypeName, Sour
 public sealed record PropertyDecl(string Name, Access Access, string TypeName, bool IsReadOnly,
     IReadOnlyList<Stmt>? Getter, IReadOnlyList<Stmt>? Setter, SourceSpan Span) : MemberDecl(Name, Access, Span);
 public sealed record RoutineDecl(string Name, Access Access, IReadOnlyList<Parameter> Parameters,
-    string? ReturnType, IReadOnlyList<Stmt> Body, SourceSpan Span) : MemberDecl(Name, Access, Span);
+    string? ReturnType, IReadOnlyList<Stmt> Body, SourceSpan Span) : MemberDecl(Name, Access, Span)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? TypeParameters { get; init; }
+}
 
 public abstract record Stmt(SourceSpan Span) : SyntaxNode(Span);
-public sealed record DimStmt(string Name, string? TypeName, Expr? Initializer, SourceSpan Span) : Stmt(Span);
+public sealed record DimStmt(string Name, string? TypeName, Expr? Initializer, SourceSpan Span) : Stmt(Span)
+{
+    internal string? InferredType { get; set; }
+}
 public sealed record AssignStmt(Expr Target, Expr Value, SourceSpan Span) : Stmt(Span);
 public sealed record PrintStmt(Expr Value, SourceSpan Span) : Stmt(Span);
 public sealed record ExprStmt(Expr Expression, SourceSpan Span) : Stmt(Span);
@@ -73,9 +82,15 @@ public sealed record ThrowStmt(Expr? Value, SourceSpan Span) : Stmt(Span);
 public abstract record Expr(SourceSpan Span) : SyntaxNode(Span);
 public sealed record LiteralExpr(object? Value, SourceSpan Span) : Expr(Span);
 public sealed record NameExpr(string Name, SourceSpan Span) : Expr(Span);
-public sealed record MemberExpr(Expr Receiver, string Name, SourceSpan Span) : Expr(Span);
+public sealed record MemberExpr(Expr Receiver, string Name, SourceSpan Span) : Expr(Span)
+{
+    internal bool IsNullableArrayLength { get; set; }
+}
 public sealed record CallExpr(Expr Callee, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? TypeArguments { get; init; }
+
     // Rebound during type checking, including when compiled metadata is loaded.
     // This is deliberately excluded from the persisted source representation.
     internal ReceiverRoutineBinding? ReceiverRoutine { get; set; }

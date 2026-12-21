@@ -87,7 +87,7 @@ internal static class StandardLibrary
     }
 
     private static bool IsNumeric(string type) => type is "Integer" or "Double";
-    private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String";
+    private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String" or "Integer?";
 
     internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, TextReader input)
     {
@@ -215,6 +215,7 @@ internal static class StandardLibrary
 
     private static string Format(object? value) => value switch
     {
+        null => "Nothing",
         BasicEnum member => $"{member.TypeName}.{member.MemberName}",
         DateTimeOffset dateTime => dateTime.ToUniversalTime().ToString("O", Culture),
         TimeSpan duration => duration.ToString("c", Culture),

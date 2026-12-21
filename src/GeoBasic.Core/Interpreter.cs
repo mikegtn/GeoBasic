@@ -241,7 +241,7 @@ public static partial class Interpreter
                     var initialValue = declaration.Initializer is null
                         ? DefaultValue(declaration.TypeName!)
                         : Evaluate(declaration.Initializer, scope);
-                    var typeName = declaration.TypeName ?? ValueTypeName(initialValue);
+                    var typeName = declaration.TypeName ?? declaration.InferredType ?? ValueTypeName(initialValue);
                     scope.Declare(declaration.Name, typeName, initialValue);
                     break;
                 case AssignStmt assignment:
@@ -318,7 +318,7 @@ public static partial class Interpreter
                     scope.Find(name.Name).Assign(Evaluate(value, scope));
                     return;
                 case IndexExpr index:
-                    GetArrayElement(index, scope).Assign(Evaluate(value, scope));
+                    Store(GetIndexAddress(index, scope), Evaluate(value, scope));
                     return;
                 case MemberExpr member:
                     AssignMember(member, value, scope);
@@ -336,6 +336,7 @@ public static partial class Interpreter
         }
 
         private sealed record SetterAddress(ObjectInstance Instance, BoundMember Member, SourceSpan Span);
+        private sealed record DictionaryAddress(BasicDictionary Dictionary, object Key, SourceSpan Span);
 
         private object MemberAddress(object? receiver, string name, bool baseAccess, Scope scope,
             SourceSpan span, SourceSpan receiverSpan)
@@ -358,6 +359,12 @@ public static partial class Interpreter
                 return;
             }
 
+            if (address is DictionaryAddress indexed)
+            {
+                indexed.Dictionary.Set(indexed.Key, value, indexed.Span);
+                return;
+            }
+
             var setter = (SetterAddress)address;
             var property = (PropertyDecl)setter.Member.Declaration;
             var setterScope = InstanceScope(setter.Instance, setter.Member.Owner);
@@ -373,19 +380,38 @@ public static partial class Interpreter
             NameExpr name => LoadReceiver(name.Name, scope),
             BaseExpr => scope.Find("Me").Value,
             MemberExpr member => ReadMember(member, scope),
-            IndexExpr index => GetArrayElement(index, scope).Value,
+            IndexExpr index => GetIndexedCell(index, scope).Value,
             _ => Evaluate(expression, scope)
         };
 
-        private Cell GetArrayElement(IndexExpr expression, Scope scope)
+        private Cell GetIndexedCell(IndexExpr expression, Scope scope)
         {
-            var array = RequireArray(Evaluate(expression.Receiver, scope), expression.Receiver.Span);
-            var index = (long)Evaluate(expression.Index, scope)!;
-            return array.ElementAt(index, expression.Span);
+            var collection = RequireIndexedCollection(Evaluate(expression.Receiver, scope), expression.Receiver.Span);
+            return ReadIndexCell(collection, Evaluate(expression.Index, scope), expression.Span);
         }
 
-        private static BasicArray RequireArray(object? value, SourceSpan span) =>
-            value as BasicArray ?? throw new BasicException(span, "Cannot index Nothing.");
+        private object GetIndexAddress(IndexExpr expression, Scope scope)
+        {
+            var collection = RequireIndexedCollection(Evaluate(expression.Receiver, scope), expression.Receiver.Span);
+            return IndexAddress(collection, Evaluate(expression.Index, scope), expression.Span);
+        }
+
+        private static object RequireIndexedCollection(object? value, SourceSpan span) =>
+            value is BasicArray or BasicList or BasicDictionary ? value :
+            throw new BasicException(span, "Cannot index Nothing.");
+
+        private static Cell ReadIndexCell(object collection, object? index, SourceSpan span) => collection switch
+        {
+            BasicArray array => array.ElementAt((long)index!, span),
+            BasicList list => list.ElementAt((long)index!, span),
+            BasicDictionary dictionary => dictionary.ElementAt(index, span),
+            _ => throw new InvalidOperationException("Unresolved indexed collection.")
+        };
+
+        private static object IndexAddress(object collection, object? index, SourceSpan span) =>
+            collection is BasicDictionary dictionary
+                ? new DictionaryAddress(dictionary, dictionary.Key(index, span), span)
+                : ReadIndexCell(collection, index, span);
 
         private sealed record EnumReceiver(EnumDecl Declaration);
 
@@ -407,7 +433,7 @@ public static partial class Interpreter
                     LiteralExpr literal => literal.Value,
                     NameExpr name => scope.Find(name.Name).Value,
                     MemberExpr member => ReadMember(member, scope),
-                    IndexExpr index => GetArrayElement(index, scope).Value,
+                    IndexExpr index => GetIndexedCell(index, scope).Value,
                     CallExpr call => Call(call, scope),
                     NewExpr creation => CreateInstance(creation, scope),
                     CastExpr cast => EvaluateCast(cast, scope),
@@ -459,8 +485,9 @@ public static partial class Interpreter
             return bound;
         }
 
-        private object? ReadMember(MemberExpr member, Scope scope) =>
-            ReadMember(ReadRawValue(member.Receiver, scope), member.Name, member.Receiver is BaseExpr,
+        private object? ReadMember(MemberExpr member, Scope scope) => member.IsNullableArrayLength
+            ? CallRoutine("ArrayLen", [Evaluate(member.Receiver, scope)], true, member.Span)
+            : ReadMember(ReadRawValue(member.Receiver, scope), member.Name, member.Receiver is BaseExpr,
                 scope, member.Span, member.Receiver.Span);
 
         private object? ReadMember(object? receiver, string name, bool baseAccess, Scope scope,
@@ -475,6 +502,10 @@ public static partial class Interpreter
 
             if (receiver is BasicArray array)
                 return array.Length;
+            if (receiver is BasicList list)
+                return (long)list.Count;
+            if (receiver is BasicDictionary dictionary)
+                return (long)dictionary.Count;
             if (receiver is BasicRecord record)
                 return record.Fields[name].Value;
             if (receiver is BasicErrorValue error)
@@ -517,17 +548,24 @@ public static partial class Interpreter
                 ? Invoke(routine, null, arguments, span)
                 : StandardLibrary.Invoke(name, arguments, span, input);
 
-        private sealed record PreparedMethod(ObjectInstance Instance, BoundMember Member);
+        private sealed record PreparedMethod(object Receiver, string Name, BoundMember? Member = null);
 
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
+            if (receiver is BasicList or BasicDictionary)
+                return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
-            return new PreparedMethod(instance, ResolveMember(instance, name, baseAccess, scope, span));
+            return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
         }
 
-        private object? CallMethod(PreparedMethod prepared, object?[] arguments, SourceSpan span) =>
-            Invoke((RoutineDecl)prepared.Member.Declaration, prepared.Instance, arguments, span, prepared.Member.Owner);
+        private object? CallMethod(PreparedMethod prepared, object?[] arguments, SourceSpan span) => prepared.Receiver switch
+        {
+            BasicList list => list.Invoke(prepared.Name, arguments, span),
+            BasicDictionary dictionary => dictionary.Invoke(prepared.Name, arguments, span),
+            ObjectInstance instance => Invoke((RoutineDecl)prepared.Member!.Declaration, instance, arguments, span, prepared.Member.Owner),
+            _ => throw new InvalidOperationException("Unresolved method receiver.")
+        };
 
         private object CreateInstance(NewExpr creation, Scope scope) =>
             CreateInstance(creation.TypeName, EvaluateArguments(creation.Arguments, scope), creation.Span);
@@ -536,6 +574,13 @@ public static partial class Interpreter
         {
             if (typeName.Equals("Exception", StringComparison.OrdinalIgnoreCase))
                 return new BasicErrorValue((string)arguments[0]!);
+            if (GenericTypeNames.TryParse(typeName, out var definition, out var types))
+            {
+                if (definition.Equals("List", StringComparison.OrdinalIgnoreCase))
+                    return new BasicList(CanonicalTypeName(types[0]));
+                if (definition.Equals("Dictionary", StringComparison.OrdinalIgnoreCase))
+                    return new BasicDictionary(CanonicalTypeName(types[0]), CanonicalTypeName(types[1]));
+            }
             if (records.TryGetValue(typeName, out var record))
                 return CreateRecord(record);
 
@@ -642,9 +687,23 @@ public static partial class Interpreter
             if (interfaces.TryGetValue(typeName, out var interfaceDeclaration))
                 return interfaceDeclaration.Name;
 
+            if (typeName.EndsWith("[]", StringComparison.Ordinal))
+                return CanonicalTypeName(typeName[..^2]) + "[]";
+            if (GenericTypeNames.TryParse(typeName, out var definition, out var arguments))
+            {
+                var root = definition.ToUpperInvariant() switch
+                {
+                    "LIST" => "List",
+                    "DICTIONARY" => "Dictionary",
+                    _ => definition
+                };
+                return GenericTypeNames.Format(root, arguments.Select(CanonicalTypeName));
+            }
+
             return typeName.ToUpperInvariant() switch
             {
                 "INTEGER" => "Integer",
+                "INTEGER?" => "Integer?",
                 "DOUBLE" => "Double",
                 "BOOLEAN" => "Boolean",
                 "STRING" => "String",
@@ -906,6 +965,8 @@ public static partial class Interpreter
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
+        BasicList list => list.TypeName,
+        BasicDictionary dictionary => dictionary.TypeName,
         BasicEnum enumeration => enumeration.TypeName,
         _ => "Nothing"
     };
@@ -916,6 +977,8 @@ public static partial class Interpreter
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
+        BasicList list => list.TypeName,
+        BasicDictionary dictionary => dictionary.TypeName,
         BasicEnum enumeration => $"{enumeration.TypeName}.{enumeration.MemberName}",
         DateTimeOffset dateTime => dateTime.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
         TimeSpan duration => duration.ToString("c", CultureInfo.InvariantCulture),
