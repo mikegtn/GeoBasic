@@ -1,0 +1,521 @@
+using System.Globalization;
+
+namespace BasicLang.Core;
+
+public sealed class Parser
+{
+    private static readonly HashSet<string> Keywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Dim", "As", "Print", "If", "Then", "Else", "End", "While", "For", "To",
+        "Step", "Next", "Class", "Sub", "Function", "Public", "Private", "Property",
+        "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
+        "Nothing", "And", "Or", "Not", "Mod"
+    };
+
+    private readonly IReadOnlyList<Token> tokens;
+    private int position;
+
+    private Parser(string source) => tokens = Lexer.Scan(source);
+
+    public static ProgramSyntax Parse(string source) => new Parser(source).ParseProgram();
+
+    private Token Current => tokens[position];
+    private bool AtEnd => Current.Kind == TokenKind.End;
+    private bool AtLineEnd => Current.Kind is TokenKind.End or TokenKind.NewLine;
+    private bool At(string text) => IsToken(Current, text);
+
+    private static bool IsToken(Token token, string text) =>
+        token.Kind is TokenKind.Word or TokenKind.Symbol &&
+        string.Equals(token.Text, text, StringComparison.OrdinalIgnoreCase);
+
+    private bool AtPair(string first, string second) =>
+        At(first) && position + 1 < tokens.Count && IsToken(tokens[position + 1], second);
+
+    private Token Take()
+    {
+        if (AtEnd)
+            throw Error("Unexpected end of file.");
+        return tokens[position++];
+    }
+
+    private bool Match(string text)
+    {
+        if (!At(text))
+            return false;
+        position++;
+        return true;
+    }
+
+    private Token Expect(string text)
+    {
+        if (At(text))
+            return Take();
+        throw Error($"Expected '{text}'.");
+    }
+
+    private Token Identifier()
+    {
+        if (Current.Kind != TokenKind.Word || Keywords.Contains(Current.Text))
+            throw Error("Expected an identifier.");
+        return Take();
+    }
+
+    private BasicException Error(string message) => new(Current.Span, message);
+
+    private void SkipLines()
+    {
+        while (Current.Kind == TokenKind.NewLine)
+            position++;
+    }
+
+    private void EndLine()
+    {
+        if (!AtLineEnd)
+            throw Error("Expected the end of the line.");
+        SkipLines();
+    }
+
+    private void CloseBlock(string keyword)
+    {
+        Expect("End");
+        Expect(keyword);
+        EndLine();
+    }
+
+    private ProgramSyntax ParseProgram()
+    {
+        var classes = new List<ClassDecl>();
+        var routines = new List<RoutineDecl>();
+        var statements = new List<Stmt>();
+
+        SkipLines();
+        while (!AtEnd)
+        {
+            if (At("Class"))
+                classes.Add(ParseClass());
+            else if (At("Sub") || At("Function"))
+                routines.Add(ParseRoutine(Access.Public, false));
+            else
+                statements.Add(ParseStatement());
+        }
+
+        return new ProgramSyntax(classes, routines, statements, new SourceSpan(1, 1));
+    }
+
+    private ClassDecl ParseClass()
+    {
+        Token start = Expect("Class");
+        Token name = Identifier();
+        EndLine();
+
+        var members = new List<MemberDecl>();
+        while (!AtPair("End", "Class"))
+        {
+            if (AtEnd)
+                throw Error("Expected End Class.");
+
+            members.Add(ParseMember());
+        }
+
+        CloseBlock("Class");
+        return new ClassDecl(name.Text, members, start.Span);
+    }
+
+    private MemberDecl ParseMember()
+    {
+        Access access;
+        if (Match("Public"))
+            access = Access.Public;
+        else if (Match("Private"))
+            access = Access.Private;
+        else
+            throw Error("Expected Public or Private class member.");
+
+        if (At("Sub") || At("Function"))
+            return ParseRoutine(access, true);
+
+        bool readOnly = Match("ReadOnly");
+        if (At("Property"))
+            return ParseProperty(access, readOnly);
+
+        if (readOnly)
+            throw Error("Expected Property after ReadOnly.");
+
+        Token name = Identifier();
+        Expect("As");
+        Token type = Identifier();
+        EndLine();
+        return new FieldDecl(name.Text, access, type.Text, name.Span);
+    }
+
+    private PropertyDecl ParseProperty(Access access, bool readOnly)
+    {
+        Token start = Expect("Property");
+        Token name = Identifier();
+        Expect("As");
+        Token type = Identifier();
+        EndLine();
+
+        IReadOnlyList<Stmt>? getter = null;
+        IReadOnlyList<Stmt>? setter = null;
+
+        if (At("Get") || At("Set") || AtPair("End", "Property"))
+        {
+            while (!AtPair("End", "Property"))
+            {
+                if (At("Get"))
+                {
+                    if (getter is not null)
+                        throw Error("A property can have only one Get accessor.");
+                    Take();
+                    EndLine();
+                    getter = ParseBlock(() => AtPair("End", "Get"), "End Get");
+                    CloseBlock("Get");
+                }
+                else if (At("Set"))
+                {
+                    if (readOnly)
+                        throw Error("A read-only property cannot have a Set accessor.");
+                    if (setter is not null)
+                        throw Error("A property can have only one Set accessor.");
+                    Take();
+                    EndLine();
+                    setter = ParseBlock(() => AtPair("End", "Set"), "End Set");
+                    CloseBlock("Set");
+                }
+                else
+                {
+                    throw Error("Expected Get, Set or End Property.");
+                }
+            }
+
+            if (getter is null)
+                throw Error("A custom property requires a Get accessor.");
+            if (!readOnly && setter is null)
+                throw Error("A writable custom property requires a Set accessor.");
+
+            CloseBlock("Property");
+        }
+
+        if (readOnly && getter is null)
+            throw new BasicException(start.Span, "A read-only property requires an explicit Get accessor.");
+
+        return new PropertyDecl(name.Text, access, type.Text, readOnly, getter, setter, start.Span);
+    }
+
+    private RoutineDecl ParseRoutine(Access access, bool inClass)
+    {
+        Token start = Take();
+        bool isFunction = IsToken(start, "Function");
+        Token name = inClass && !isFunction && At("New") ? Take() : Identifier();
+
+        Expect("(");
+        var parameters = new List<Parameter>();
+
+        if (!At(")"))
+        {
+            do
+            {
+                Token parameter = Identifier();
+                Expect("As");
+                Token type = Identifier();
+                parameters.Add(new Parameter(parameter.Text, type.Text, parameter.Span));
+            }
+            while (Match(","));
+        }
+
+        Expect(")");
+        string? returnType = null;
+        if (isFunction)
+        {
+            Expect("As");
+            returnType = Identifier().Text;
+        }
+        EndLine();
+
+        string kind = isFunction ? "Function" : "Sub";
+        var body = ParseBlock(() => AtPair("End", kind), $"End {kind}");
+        CloseBlock(kind);
+
+        return new RoutineDecl(name.Text, access, parameters, returnType, body, start.Span);
+    }
+
+    private IReadOnlyList<Stmt> ParseBlock(Func<bool> finished, string expected)
+    {
+        var statements = new List<Stmt>();
+        SkipLines();
+        while (!finished())
+        {
+            if (AtEnd)
+                throw Error($"Expected {expected}.");
+            statements.Add(ParseStatement());
+        }
+        return statements;
+    }
+
+    private Stmt ParseStatement()
+    {
+        Token start = Current;
+        if (Match("Dim"))
+            return ParseDim(start);
+
+        if (Match("Print"))
+        {
+            Expr value = ParseExpression();
+            EndLine();
+            return new PrintStmt(value, start.Span);
+        }
+
+        if (Match("Return"))
+        {
+            Expr? value = AtLineEnd ? null : ParseExpression();
+            EndLine();
+            return new ReturnStmt(value, start.Span);
+        }
+
+        if (Match("If"))
+            return ParseIf(start);
+        if (Match("While"))
+            return ParseWhile(start);
+        if (Match("For"))
+            return ParseFor(start);
+
+        bool explicitLet = Match("Let");
+        Expr target = ParsePostfix();
+        if (Match("="))
+        {
+            if (target is not (NameExpr or MemberExpr))
+                throw new BasicException(target.Span, "Expected a variable or member as the assignment target.");
+            Expr value = ParseExpression();
+            EndLine();
+            return new AssignStmt(target, value, start.Span);
+        }
+
+        if (explicitLet || target is not CallExpr)
+            throw new BasicException(start.Span, "Expected an assignment or a routine call.");
+        EndLine();
+        return new ExprStmt(target, start.Span);
+    }
+
+    private DimStmt ParseDim(Token start)
+    {
+        Token name = Identifier();
+        string? type = Match("As") ? Identifier().Text : null;
+        Expr? initializer = Match("=") ? ParseExpression() : null;
+
+        if (type is null && initializer is null)
+            throw new BasicException(start.Span, "A Dim declaration requires a type or an initializer.");
+
+        EndLine();
+        return new DimStmt(name.Text, type, initializer, start.Span);
+    }
+
+    private IfStmt ParseIf(Token start)
+    {
+        Expr condition = ParseExpression();
+        Expect("Then");
+        EndLine();
+
+        var thenBody = ParseBlock(() => At("Else") || AtPair("End", "If"), "End If");
+        IReadOnlyList<Stmt> elseBody = Array.Empty<Stmt>();
+
+        if (Match("Else"))
+        {
+            EndLine();
+            elseBody = ParseBlock(() => AtPair("End", "If"), "End If");
+        }
+
+        CloseBlock("If");
+        return new IfStmt(condition, thenBody, elseBody, start.Span);
+    }
+
+    private WhileStmt ParseWhile(Token start)
+    {
+        Expr condition = ParseExpression();
+        EndLine();
+
+        var body = ParseBlock(() => AtPair("End", "While"), "End While");
+        CloseBlock("While");
+        return new WhileStmt(condition, body, start.Span);
+    }
+
+    private ForStmt ParseFor(Token start)
+    {
+        Token name = Identifier();
+        string? type = Match("As") ? Identifier().Text : null;
+        Expect("=");
+        Expr from = ParseExpression();
+        Expect("To");
+        Expr to = ParseExpression();
+        Expr? step = Match("Step") ? ParseExpression() : null;
+        EndLine();
+
+        var body = ParseBlock(() => At("Next"), "Next");
+        Expect("Next");
+
+        if (!AtLineEnd)
+        {
+            Token closingName = Identifier();
+            if (!string.Equals(name.Text, closingName.Text, StringComparison.OrdinalIgnoreCase))
+                throw new BasicException(closingName.Span, $"Expected Next {name.Text}.");
+        }
+
+        EndLine();
+        return new ForStmt(name.Text, type, from, to, step, body, start.Span);
+    }
+
+    private Expr ParseExpression(int minimumPrecedence = 1)
+    {
+        Expr left = ParseUnary();
+        while (TryPrecedence(Current, out int precedence) && precedence >= minimumPrecedence)
+        {
+            Token op = Take();
+            Expr right = ParseExpression(precedence + 1);
+            left = new BinaryExpr(left, op.Text.ToUpperInvariant(), right, op.Span);
+        }
+        return left;
+    }
+
+    private static bool TryPrecedence(Token token, out int precedence)
+    {
+        precedence = token.Kind switch
+        {
+            TokenKind.Word => token.Text.ToUpperInvariant() switch
+            {
+                "OR" => 1,
+                "AND" => 2,
+                "MOD" => 6,
+                _ => 0
+            },
+            TokenKind.Symbol => token.Text switch
+            {
+                "=" or "<>" or "<" or ">" or "<=" or ">=" => 3,
+                "&" => 4,
+                "+" or "-" => 5,
+                "*" or "/" or "\\" => 6,
+                _ => 0
+            },
+            _ => 0
+        };
+        return precedence != 0;
+    }
+
+    private Expr ParseUnary()
+    {
+        if (At("+") || At("-") || At("Not"))
+        {
+            Token op = Take();
+            if (IsToken(op, "-") && Current.Kind == TokenKind.Number &&
+                ulong.TryParse(Current.Text, NumberStyles.None, CultureInfo.InvariantCulture, out ulong magnitude) &&
+                magnitude == 9223372036854775808UL)
+            {
+                Take();
+                return new LiteralExpr(long.MinValue, op.Span);
+            }
+
+            return new UnaryExpr(op.Text.ToUpperInvariant(), ParseUnary(), op.Span);
+        }
+
+        return ParsePostfix();
+    }
+
+    private Expr ParsePostfix()
+    {
+        Expr expression = ParsePrimary();
+
+        while (true)
+        {
+            if (Match("."))
+            {
+                Token member = Identifier();
+                expression = new MemberExpr(expression, member.Text, member.Span);
+            }
+            else if (At("("))
+            {
+                var arguments = ParseArguments();
+                expression = new CallExpr(expression, arguments, expression.Span);
+            }
+            else
+            {
+                return expression;
+            }
+        }
+    }
+
+    private IReadOnlyList<Expr> ParseArguments()
+    {
+        Expect("(");
+        var arguments = new List<Expr>();
+        if (!At(")"))
+        {
+            do
+            {
+                arguments.Add(ParseExpression());
+            }
+            while (Match(","));
+        }
+
+        Expect(")");
+        return arguments;
+    }
+
+    private Expr ParsePrimary()
+    {
+        Token token = Current;
+
+        if (token.Kind == TokenKind.Number)
+        {
+            Take();
+            return ParseNumber(token);
+        }
+
+        if (token.Kind == TokenKind.String)
+        {
+            Take();
+            return new LiteralExpr(token.Text, token.Span);
+        }
+
+        if (Match("True"))
+            return new LiteralExpr(true, token.Span);
+        if (Match("False"))
+            return new LiteralExpr(false, token.Span);
+        if (Match("Nothing"))
+            return new LiteralExpr(null, token.Span);
+        if (Match("Me"))
+            return new NameExpr(token.Text, token.Span);
+
+        if (Match("New"))
+        {
+            Token type = Identifier();
+            return new NewExpr(type.Text, ParseArguments(), token.Span);
+        }
+
+        if (Match("("))
+        {
+            Expr expression = ParseExpression();
+            Expect(")");
+            return expression;
+        }
+
+        if (token.Kind == TokenKind.Word && !Keywords.Contains(token.Text))
+            return new NameExpr(Take().Text, token.Span);
+
+        throw Error("Expected an expression.");
+    }
+
+    private static LiteralExpr ParseNumber(Token token)
+    {
+        if (token.Text.Contains('.') || token.Text.Contains('e', StringComparison.OrdinalIgnoreCase))
+        {
+            if (double.TryParse(token.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&
+                double.IsFinite(value))
+                return new LiteralExpr(value, token.Span);
+            throw new BasicException(token.Span, "Double literal is outside the supported range.");
+        }
+
+        if (long.TryParse(token.Text, NumberStyles.None, CultureInfo.InvariantCulture, out long integer))
+            return new LiteralExpr(integer, token.Span);
+
+        throw new BasicException(token.Span, "Integer literal is outside the signed 64-bit range.");
+    }
+}

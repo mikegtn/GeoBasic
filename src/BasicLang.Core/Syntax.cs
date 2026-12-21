@@ -1,0 +1,49 @@
+namespace BasicLang.Core;
+
+public readonly record struct SourceSpan(int Line, int Column)
+{
+    public override string ToString() => $"{Line}:{Column}";
+}
+
+public sealed class BasicException : Exception
+{
+    public SourceSpan Span { get; }
+    public BasicException(SourceSpan span, string message) : base(message) => Span = span;
+}
+
+public abstract record SyntaxNode(SourceSpan Span);
+public sealed record ProgramSyntax(
+    IReadOnlyList<ClassDecl> Classes,
+    IReadOnlyList<RoutineDecl> Routines,
+    IReadOnlyList<Stmt> Statements,
+    SourceSpan Span) : SyntaxNode(Span);
+
+public enum Access { Public, Private }
+public sealed record Parameter(string Name, string TypeName, SourceSpan Span) : SyntaxNode(Span);
+public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span);
+public abstract record MemberDecl(string Name, Access Access, SourceSpan Span) : SyntaxNode(Span);
+public sealed record FieldDecl(string Name, Access Access, string TypeName, SourceSpan Span) : MemberDecl(Name, Access, Span);
+public sealed record PropertyDecl(string Name, Access Access, string TypeName, bool IsReadOnly,
+    IReadOnlyList<Stmt>? Getter, IReadOnlyList<Stmt>? Setter, SourceSpan Span) : MemberDecl(Name, Access, Span);
+public sealed record RoutineDecl(string Name, Access Access, IReadOnlyList<Parameter> Parameters,
+    string? ReturnType, IReadOnlyList<Stmt> Body, SourceSpan Span) : MemberDecl(Name, Access, Span);
+
+public abstract record Stmt(SourceSpan Span) : SyntaxNode(Span);
+public sealed record DimStmt(string Name, string? TypeName, Expr? Initializer, SourceSpan Span) : Stmt(Span);
+public sealed record AssignStmt(Expr Target, Expr Value, SourceSpan Span) : Stmt(Span);
+public sealed record PrintStmt(Expr Value, SourceSpan Span) : Stmt(Span);
+public sealed record ExprStmt(Expr Expression, SourceSpan Span) : Stmt(Span);
+public sealed record ReturnStmt(Expr? Value, SourceSpan Span) : Stmt(Span);
+public sealed record IfStmt(Expr Condition, IReadOnlyList<Stmt> Then, IReadOnlyList<Stmt> Else, SourceSpan Span) : Stmt(Span);
+public sealed record WhileStmt(Expr Condition, IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span);
+public sealed record ForStmt(string Variable, string? TypeName, Expr Start, Expr End, Expr? Step,
+    IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span);
+
+public abstract record Expr(SourceSpan Span) : SyntaxNode(Span);
+public sealed record LiteralExpr(object? Value, SourceSpan Span) : Expr(Span);
+public sealed record NameExpr(string Name, SourceSpan Span) : Expr(Span);
+public sealed record MemberExpr(Expr Receiver, string Name, SourceSpan Span) : Expr(Span);
+public sealed record CallExpr(Expr Callee, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span);
+public sealed record NewExpr(string TypeName, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span);
+public sealed record UnaryExpr(string Operator, Expr Operand, SourceSpan Span) : Expr(Span);
+public sealed record BinaryExpr(Expr Left, string Operator, Expr Right, SourceSpan Span) : Expr(Span);

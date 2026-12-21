@@ -1,0 +1,55 @@
+using BasicLang.Core;
+using System.Text;
+
+Console.InputEncoding = Encoding.UTF8;
+Console.OutputEncoding = Encoding.UTF8;
+
+if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
+{
+    Console.WriteLine("""
+        BasicLang 0.1.0
+
+        Usage:
+          basic run <file.bas>    Check and execute a BASIC program
+          basic check <file.bas>  Check syntax and types without running it
+          basic run -             Read a program from standard input
+        """);
+    return 0;
+}
+
+if (args.Length != 2 || args[0] is not ("run" or "check"))
+{
+    Console.Error.WriteLine("Usage: basic (run|check) <file.bas>");
+    return 2;
+}
+
+var filename = args[1] == "-" ? "<stdin>" : args[1];
+try
+{
+    var source = args[1] == "-" ? Console.In.ReadToEnd() : File.ReadAllText(args[1]);
+    if (args[0] == "check")
+    {
+        BasicEngine.Check(source);
+        Console.WriteLine("OK");
+    }
+    else
+    {
+        BasicEngine.Run(source, Console.Out);
+    }
+    return 0;
+}
+catch (BasicException ex)
+{
+    Console.Error.WriteLine($"{filename}:{ex.Span.Line}:{ex.Span.Column}: error: {ex.Message}");
+    return 1;
+}
+catch (IOException ex)
+{
+    Console.Error.WriteLine($"{filename}: error: {ex.Message}");
+    return 2;
+}
+catch (UnauthorizedAccessException ex)
+{
+    Console.Error.WriteLine($"{filename}: error: {ex.Message}");
+    return 2;
+}
