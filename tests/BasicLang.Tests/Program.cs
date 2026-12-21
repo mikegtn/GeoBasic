@@ -676,6 +676,330 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
             Public Property label As String
         End Class
         """, null, "hide"),
+    ("abstract class constructor and abstract methods and properties", """
+        Abstract Class Vehicle
+            Protected label As String
+            Protected Sub New(name As String)
+                Me.label = name
+            End Sub
+            Public Abstract ReadOnly Property Name As String
+            Protected Abstract Function Capacity() As Integer
+            Public Function Describe() As String
+                Return Me.Name & ": " & ToStr(Me.Capacity())
+            End Function
+        End Class
+        Class Train Inherits Vehicle
+            Public Sub New(name As String)
+                MyBase.New(name)
+            End Sub
+            Public Overrides ReadOnly Property Name As String
+                Get
+                    Return Me.label
+                End Get
+            End Property
+            Protected Overrides Function Capacity() As Integer
+                Return 72
+            End Function
+        End Class
+        Dim vehicle As Vehicle = New Train("Unit")
+        Print vehicle.Describe()
+        """, "Unit: 72", null),
+    ("abstract class defers interface contract", """
+        Interface IStart
+            Sub Start()
+        End Interface
+        Abstract Class Machine Implements IStart
+        End Class
+        Abstract Class Intermediate Inherits Machine
+        End Class
+        Class Engine Inherits Intermediate
+            Public Sub Start()
+                Print "started"
+            End Sub
+        End Class
+        Dim device As IStart = New Engine()
+        device.Start()
+        """, "started", null),
+    ("interface inheritance and compatible diamond", """
+        Interface INamed
+            ReadOnly Property Name As String
+        End Interface
+        Interface ILeft Inherits INamed
+            Function LeftValue() As Integer
+        End Interface
+        Interface IRight Inherits INamed
+            Function RightValue() As Integer
+        End Interface
+        Interface ICombined Inherits ILeft, IRight
+            Function Total() As Integer
+        End Interface
+        Class Station Implements ICombined
+            Public Property Name As String
+            Public Function LeftValue() As Integer
+                Return 3
+            End Function
+            Public Function RightValue() As Integer
+                Return 4
+            End Function
+            Public Function Total() As Integer
+                Return Me.LeftValue() + Me.RightValue()
+            End Function
+        End Class
+        Dim s = New Station()
+        s.Name = "Bath"
+        Dim combined As ICombined = s
+        Dim named As INamed = combined
+        Dim leftView As ILeft = s
+        Print named.Name
+        Print combined.LeftValue() + combined.RightValue()
+        Print leftView.Name
+        Print combined = named
+        """, "Bath\n7\nBath\nTrue", null),
+    ("checked class downcast and identity", """
+        Class Vehicle
+        End Class
+        Class Train Inherits Vehicle
+            Public Property Seats As Integer
+        End Class
+        Dim vehicle As Vehicle = New Train()
+        Dim train = Cast(vehicle, Train)
+        train.Seats = 120
+        Print Cast(vehicle, Train).Seats
+        Print train = vehicle
+        Dim missing = Cast(Nothing, Train)
+        Print missing = Nothing
+        """, "120\nTrue\nTrue", null),
+    ("trycast mismatch and class-interface crosscast", """
+        Interface ISeats
+            Property Seats As Integer
+        End Interface
+        Interface IName
+            Function Name() As String
+        End Interface
+        Class Vehicle
+        End Class
+        Class Train Inherits Vehicle Implements ISeats, IName
+            Public Property Seats As Integer
+            Public Function Name() As String
+                Return "Rail"
+            End Function
+        End Class
+        Class Bus Inherits Vehicle
+        End Class
+        Dim vehicle As Vehicle = New Train()
+        Dim seats = TryCast(vehicle, ISeats)
+        seats.Seats = 50
+        Dim nameView = Cast(seats, IName)
+        Print nameView.Name()
+        Print Cast(seats, Train).Seats
+        Print TryCast(vehicle, Bus) = Nothing
+        Print TryCast(Nothing, IName) = Nothing
+        """, "Rail\n50\nTrue\nTrue", null),
+    ("checked cast failure", """
+        Class Vehicle
+        End Class
+        Class Train Inherits Vehicle
+        End Class
+        Dim vehicle As Vehicle = New Vehicle()
+        Print Cast(vehicle, Train)
+        """, null, "cast"),
+    ("unrelated class cast rejected statically", """
+        Class Train
+        End Class
+        Class Bus
+        End Class
+        Print Cast(New Train(), Bus)
+        """, null, "cast"),
+    ("cast cannot replace scalar conversion", """
+        Print Cast(12, Double)
+        """, null, "cast"),
+    ("abstract class cannot instantiate", """
+        Abstract Class Vehicle
+        End Class
+        Dim vehicle = New Vehicle()
+        """, null, "abstract"),
+    ("abstract member requires abstract declaring class", """
+        Class Vehicle
+            Public Abstract Function Seats() As Integer
+        End Class
+        """, null, "abstract"),
+    ("concrete class must implement inherited abstract member", """
+        Abstract Class Vehicle
+            Public Abstract Function Seats() As Integer
+        End Class
+        Class Train Inherits Vehicle
+        End Class
+        """, null, "Seats"),
+    ("base abstract member cannot be explicitly invoked", """
+        Abstract Class Vehicle
+            Public Abstract Function Seats() As Integer
+        End Class
+        Class Train Inherits Vehicle
+            Public Overrides Function Seats() As Integer
+                Return MyBase.Seats()
+            End Function
+        End Class
+        """, null, "abstract"),
+    ("inherited interface obligation is enforced", """
+        Interface IParent
+            Sub Start()
+        End Interface
+        Interface IChild Inherits IParent
+        End Interface
+        Class Device Implements IChild
+        End Class
+        """, null, "Start"),
+    ("deferred interface obligation enforced on concrete class", """
+        Interface IDevice
+            Sub Start()
+        End Interface
+        Abstract Class Machine Implements IDevice
+        End Class
+        Class Engine Inherits Machine
+        End Class
+        """, null, "Start"),
+    ("interface inheritance cycle", """
+        Interface IA Inherits IB
+        End Interface
+        Interface IB Inherits IA
+        End Interface
+        """, null, "cycle"),
+    ("conflicting inherited interface signatures", """
+        Interface IA
+            Function Value() As Integer
+        End Interface
+        Interface IB
+            Function Value() As String
+        End Interface
+        Interface IC Inherits IA, IB
+        End Interface
+        """, null, "conflict"),
+    ("conflicting deferred interface obligations", """
+        Interface IA
+            Function Value() As Integer
+        End Interface
+        Interface IB
+            Function Value() As String
+        End Interface
+        Abstract Class Impossible Implements IA, IB
+        End Class
+        """, null, "conflict"),
+    ("compatible readonly and writable class interface obligations", """
+        Interface IRead
+            ReadOnly Property Value As Integer
+        End Interface
+        Interface IWrite
+            Property Value As Integer
+        End Interface
+        Abstract Class Parent Implements IRead, IWrite
+        End Class
+        Class Child Inherits Parent
+            Public Property Value As Integer
+        End Class
+        Dim instance = New Child()
+        Dim writable As IWrite = instance
+        Dim readable As IRead = instance
+        writable.Value = 19
+        Print readable.Value
+        """, "19", null),
+    ("abstract writable property backed by concrete auto-property", """
+        Interface ICounter
+            Property Count As Integer
+        End Interface
+        Abstract Class CounterBase Implements ICounter
+            Public Abstract Property Count As Integer
+            Public Sub Increment()
+                Me.Count = Me.Count + 1
+            End Sub
+        End Class
+        Class Counter Inherits CounterBase
+            Public Overrides Property Count As Integer
+        End Class
+        Dim counter = New Counter()
+        Dim view As ICounter = counter
+        view.Count = 10
+        counter.Increment()
+        Print view.Count
+        """, "11", null),
+    ("parent-interface downcast and incompatible interface TryCast", """
+        Interface IBase
+            Function Name() As String
+        End Interface
+        Interface IDerived Inherits IBase
+            Function Number() As Integer
+        End Interface
+        Interface IExtra
+            Sub Extra()
+        End Interface
+        Class Device Implements IDerived
+            Public Function Name() As String
+                Return "Device"
+            End Function
+            Public Function Number() As Integer
+                Return 42
+            End Function
+        End Class
+        Dim item As IBase = New Device()
+        Print Cast(item, IDerived).Number()
+        Print TryCast(item, IExtra) = Nothing
+        Print Cast(item, IDerived) = item
+        """, "42\nTrue\nTrue", null),
+    ("cast operand evaluated once", """
+        Class Vehicle
+        End Class
+        Class Train Inherits Vehicle
+        End Class
+        Class Factory
+            Public Property Count As Integer
+            Public Function Make() As Vehicle
+                Me.Count = Me.Count + 1
+                Return New Train()
+            End Function
+        End Class
+        Dim factory = New Factory()
+        Dim train = Cast(factory.Make(), Train)
+        Print factory.Count
+        Dim other = TryCast(factory.Make(), Train)
+        Print factory.Count
+        """, "1\n2", null),
+    ("trycast propagates errors from operand", """
+        Class Vehicle
+        End Class
+        Function Fail() As Vehicle
+            Dim bad = 1 / 0
+            Return New Vehicle()
+        End Function
+        Print TryCast(Fail(), Vehicle)
+        """, null, "Division by zero"),
+    ("identically redeclared inherited interface signature", """
+        Interface IParent
+            Function Value(n As Integer) As Integer
+        End Interface
+        Interface IChild Inherits IParent
+            Function Value(number As Integer) As Integer
+        End Interface
+        Class Device Implements IChild
+            Public Function Value(n As Integer) As Integer
+                Return n * 2
+            End Function
+        End Class
+        Dim d As IParent = New Device()
+        Print d.Value(6)
+        """, "12", null),
+    ("duplicate parent interface rejected", """
+        Interface IParent
+        End Interface
+        Interface IChild Inherits IParent, iparent
+        End Interface
+        """, null, "more than once"),
+    ("incompatible member cannot defer contract in abstract class", """
+        Interface IDevice
+            Sub Start()
+        End Interface
+        Abstract Class Machine Implements IDevice
+            Protected Abstract Sub Start()
+        End Class
+        """, null, "Start"),
     ("malformed block", """
         If True Then
             Print 1
@@ -905,6 +1229,45 @@ var integrationTests = new (string Name, Action Run)[]
         session.Reset();
         session.Submit("Class ILabel\nEnd Class\nDim item = New ILabel()\nPrint item");
         CheckOutput(output, "vehicle express\nILabel");
+    }),
+    ("runtime cast error occurs after successful static check", () =>
+    {
+        const string source = """
+            Class Vehicle
+            End Class
+            Class Train Inherits Vehicle
+            End Class
+            Dim v As Vehicle = New Vehicle()
+            Print Cast(v, Train)
+            """;
+        BasicEngine.Check(source);
+        using var output = new StringWriter();
+        var error = ExpectBasicError(() => BasicEngine.Run(source, output), "Cannot cast 'Vehicle' to 'Train'");
+        if (error.Span.Line != 6 || output.ToString().Length != 0)
+            throw new InvalidOperationException("Expected a source-located runtime cast failure.");
+    }),
+    ("interactive abstract and inherited-interface definitions persist", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        var incomplete = ExpectBasicError(() => session.Submit("Abstract Class Vehicle\nPublic Abstract Function Seats() As Integer", "<partial>"), "End Class");
+        if (!incomplete.IsIncomplete)
+            throw new InvalidOperationException("Expected an incomplete abstract class.");
+        session.Submit("Interface IBase\nFunction Seats() As Integer\nEnd Interface");
+        session.Submit("Interface IChild Inherits IBase\nEnd Interface");
+        session.Submit("Abstract Class Vehicle Implements IChild\nPublic Abstract Function Seats() As Integer\nEnd Class");
+        session.Submit("""
+            Class Train Inherits Vehicle
+                Public Overrides Function Seats() As Integer
+                    Return 216
+                End Function
+            End Class
+            """);
+        session.Submit("Dim item As IBase = New Train()\nDim exact = Cast(item, Train)\nPrint exact.Seats()");
+        session.Submit("Print TryCast(item, IChild) = item");
+        session.Reset();
+        session.Submit("Class Vehicle\nEnd Class\nPrint New Vehicle()");
+        CheckOutput(output, "216\nTrue\nVehicle");
     }),
     ("date strings", () =>
     {

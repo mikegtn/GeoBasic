@@ -47,7 +47,7 @@ public static class Interpreter
                         case FieldDecl field:
                             storage.Add(field, new Cell(field.TypeName, defaultValue(field.TypeName)));
                             break;
-                        case PropertyDecl { Getter: null, Setter: null } property:
+                        case PropertyDecl { Getter: null, Setter: null, VirtualKind: not VirtualKind.Abstract } property:
                             storage.Add(property, new Cell(property.TypeName, defaultValue(property.TypeName)));
                             break;
                     }
@@ -78,6 +78,29 @@ public static class Interpreter
         }
 
         public Cell FindStorage(MemberDecl declaration) => storage[declaration];
+
+        public bool IsAssignableTo(string targetType, IReadOnlyDictionary<string, InterfaceDecl> interfaces)
+        {
+            if (hierarchy.Any(type => type.Name.Equals(targetType, StringComparison.OrdinalIgnoreCase)))
+                return true;
+            if (!interfaces.ContainsKey(targetType))
+                return false;
+
+            var remaining = new Stack<string>(hierarchy.SelectMany(type => type.Interfaces));
+            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            while (remaining.TryPop(out var name))
+            {
+                if (!visited.Add(name))
+                    continue;
+                if (name.Equals(targetType, StringComparison.OrdinalIgnoreCase))
+                    return true;
+
+                foreach (var parent in interfaces[name].BaseInterfaces)
+                    remaining.Push(parent);
+            }
+
+            return false;
+        }
     }
 
     private sealed class ReturnSignal(object? value) : Exception
@@ -264,6 +287,7 @@ public static class Interpreter
                     IndexExpr index => GetArrayElement(index, scope).Value,
                     CallExpr call => Call(call, scope),
                     NewExpr creation => CreateInstance(creation, scope),
+                    CastExpr cast => EvaluateCast(cast, scope),
                     NewArrayExpr array => new BasicArray(CanonicalTypeName(array.ElementType),
                         (long)Evaluate(array.Length, scope)!, DefaultValue, array.Span),
                     UnaryExpr unary => EvaluateUnary(unary, scope),
@@ -282,6 +306,20 @@ public static class Interpreter
             }
         }
 
+        private object? EvaluateCast(CastExpr cast, Scope scope)
+        {
+            var value = Evaluate(cast.Value, scope);
+            if (value is null)
+                return null;
+            if (value is ObjectInstance instance && instance.IsAssignableTo(cast.TypeName, interfaces))
+                return instance;
+            if (cast.IsTry)
+                return null;
+
+            throw new BasicException(cast.Span,
+                $"Cannot cast '{ValueTypeName(value)}' to '{CanonicalTypeName(cast.TypeName)}'.");
+        }
+
         private ObjectInstance GetInstance(Expr receiver, Scope scope) =>
             ReadRawValue(receiver, scope) as ObjectInstance ??
             throw new BasicException(receiver.Span, "Cannot access a member of Nothing.");
@@ -289,7 +327,11 @@ public static class Interpreter
         private static BoundMember ResolveMember(ObjectInstance instance, MemberExpr member, Scope scope)
         {
             var startType = member.Receiver is BaseExpr ? scope.DeclaringClass!.BaseTypeName : null;
-            return instance.FindMember(member.Name, startType);
+            var bound = instance.FindMember(member.Name, startType);
+            if (bound.Declaration.VirtualKind == VirtualKind.Abstract)
+                throw new BasicException(member.Span, $"Cannot access abstract member '{member.Name}'.");
+
+            return bound;
         }
 
         private object? ReadMember(MemberExpr member, Scope scope)
@@ -344,6 +386,9 @@ public static class Interpreter
                 return CreateRecord(record);
 
             var declaration = classes[creation.TypeName];
+            if (declaration.IsAbstract)
+                throw new BasicException(creation.Span, $"Cannot create an instance of abstract class '{declaration.Name}'.");
+
             var arguments = EvaluateArguments(creation.Arguments, scope);
             var hierarchy = GetHierarchy(declaration);
             var instance = new ObjectInstance(hierarchy, DefaultValue);

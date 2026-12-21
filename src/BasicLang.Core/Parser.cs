@@ -10,7 +10,7 @@ public sealed class Parser
         "Step", "Next", "Class", "Sub", "Function", "Public", "Private", "Property",
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
-        "Implements", "Protected", "Overridable", "Overrides", "MyBase"
+        "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -114,7 +114,7 @@ public sealed class Parser
         SkipLines();
         while (!AtEnd)
         {
-            if (At("Class"))
+            if (At("Class") || At("Abstract"))
                 classes.Add(ParseClass());
             else if (At("Type"))
                 records.Add(ParseRecord());
@@ -210,7 +210,9 @@ public sealed class Parser
 
     private ClassDecl ParseClass()
     {
-        Token start = Expect("Class");
+        Token start = Current;
+        bool isAbstract = Match("Abstract");
+        Expect("Class");
         Token name = Identifier();
         string? baseTypeName = Match("Inherits") ? Identifier().Text : null;
         var interfaces = new List<string>();
@@ -236,6 +238,7 @@ public sealed class Parser
         CloseBlock("Class");
         return new ClassDecl(name.Text, members, start.Span)
         {
+            IsAbstract = isAbstract,
             BaseTypeName = baseTypeName,
             Interfaces = interfaces
         };
@@ -245,6 +248,15 @@ public sealed class Parser
     {
         Token start = Expect("Interface");
         Token name = Identifier();
+        var baseInterfaces = new List<string>();
+        if (Match("Inherits"))
+        {
+            do
+            {
+                baseInterfaces.Add(Identifier().Text);
+            }
+            while (Match(","));
+        }
         EndLine();
 
         var members = new List<MemberDecl>();
@@ -266,7 +278,10 @@ public sealed class Parser
         }
 
         CloseBlock("Interface");
-        return new InterfaceDecl(name.Text, members, start.Span);
+        return new InterfaceDecl(name.Text, members, start.Span)
+        {
+            BaseInterfaces = baseInterfaces
+        };
     }
 
     private MemberDecl ParseMember()
@@ -286,18 +301,22 @@ public sealed class Parser
             virtualKind = VirtualKind.Overridable;
         else if (Match("Overrides"))
             virtualKind = VirtualKind.Overrides;
+        else if (Match("Abstract"))
+            virtualKind = VirtualKind.Abstract;
+
+        bool signatureOnly = virtualKind == VirtualKind.Abstract;
 
         if (At("Sub") || At("Function"))
-            return ParseRoutine(access, true) with { VirtualKind = virtualKind };
+            return ParseRoutine(access, true, signatureOnly) with { VirtualKind = virtualKind };
 
         bool readOnly = Match("ReadOnly");
         if (At("Property"))
-            return ParseProperty(access, readOnly) with { VirtualKind = virtualKind };
+            return ParseProperty(access, readOnly, signatureOnly) with { VirtualKind = virtualKind };
 
         if (readOnly)
             throw Error("Expected Property after ReadOnly.");
         if (virtualKind != VirtualKind.None)
-            throw Error("Fields cannot be Overridable or Overrides.");
+            throw Error("Fields cannot be Overridable, Overrides or Abstract.");
 
         Token name = Identifier();
         Expect("As");
@@ -663,6 +682,16 @@ public sealed class Parser
             return new NameExpr(token.Text, token.Span);
         if (Match("MyBase"))
             return new BaseExpr(token.Span);
+
+        if (Match("Cast") || Match("TryCast"))
+        {
+            Expect("(");
+            Expr value = ParseExpression();
+            Expect(",");
+            string type = ParseTypeName();
+            Expect(")");
+            return new CastExpr(value, type, IsToken(token, "TryCast"), token.Span);
+        }
 
         if (Match("New"))
         {

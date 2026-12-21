@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.4**
+**Language version 0.5**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.4 includes the procedural and object-oriented core, typed arrays, record value types, enumerations, a standard library, persistent interactive execution, single inheritance and interface contracts. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.5 includes abstract classes, inherited interface contracts and checked reference casts alongside the procedural and object-oriented core, typed collections and persistent interactive execution. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -45,7 +45,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor. Nothing is assignable to class, interface and array references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface and array references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -336,7 +336,7 @@ If there is no explicit base call, the direct base constructor must be accessibl
 
 ### Virtual methods and properties
 
-Public and Protected methods and properties can be marked Overridable. A derived class may supply a replacement implementation marked Overrides. The override must have the same access modifier, name, parameter types and count, and return type as the inherited method. For properties, the type and read-only status must agree. An override remains overridable by further descendants.
+Public and Protected methods and properties can be marked Overridable. A derived class may supply a replacement implementation marked Overrides. The override must have the same access modifier, name, parameter types and count, and return type as the inherited method. An abstract member is also overridable. For properties, the type and read-only status must agree. An override remains overridable by further descendants.
 
 A regular method or property without Overridable cannot be overridden. Inherited member names cannot be hidden or reused, including names of private members; the constructor name New is separate for each class. Fields cannot be virtual. Private members and constructors cannot use Overridable or Overrides.
 
@@ -344,7 +344,7 @@ Members selected through an ordinary object reference dispatch to the most deriv
 
 A derived instance routine or property accessor can use MyBase.member to deliberately select the member found in its lexical direct base class or that class's ancestors. This bypasses any overriding implementation in the derived class for that selection. MyBase is usable as the direct receiver of member selection only. The normal accessibility rules continue to apply.
 
-A virtual auto-property has separate backing storage for each declaration that supplies an auto-property implementation. If a derived override calls a base property's getter or setter via MyBase, it accesses the base implementation, including the base property's own storage.
+A virtual auto-property has separate backing storage for each declaration that supplies an auto-property implementation. If a derived override calls a base property's getter or setter via MyBase, it accesses the base implementation, including the base property's own storage. A direct MyBase selection of an abstract member is invalid because there is no implementation to invoke.
 
 ### Interfaces
 
@@ -376,13 +376,93 @@ A class can implement several interfaces by listing their names after Implements
 
 Interfaces are nominal reference types. Variables, fields, properties, parameters, return values and array elements may have interface types. Their default value is Nothing. A class that explicitly implements an interface, directly or through inheritance, can supply a value for a reference of that interface type. Matching member names alone are insufficient. A New expression requires a concrete class or value type.
 
-Access through an interface reference exposes the members declared by that interface; the runtime calls the appropriate implementation on the underlying object. The reference shares identity with any class-typed reference to the same object.
+Access through an interface reference exposes the members declared or inherited by that interface; the runtime calls the appropriate implementation on the underlying object. The reference shares identity with any class-typed reference to the same object.
 
-Interface inheritance, abstract classes and explicit downcasts are proposed extensions for a later language version.
+### Abstract classes and members
+
+An abstract class is declared using Abstract Class. It can declare fields, constructors, concrete methods and properties, and abstract member signatures. It defines a base type from which concrete classes can inherit. A New expression that names an abstract class is a static error.
+
+```basic
+Abstract Class RailVehicle
+    Protected label As String
+
+    Protected Sub New(name As String)
+        Me.label = name
+    End Sub
+
+    Public Abstract Function Seats() As Integer
+
+    Public Function Describe() As String
+        Return Me.label & ": " & ToStr(Me.Seats()) & " seats"
+    End Function
+End Class
+
+Class MultipleUnit Inherits RailVehicle
+    Public Sub New(name As String)
+        MyBase.New(name)
+    End Sub
+
+    Public Overrides Function Seats() As Integer
+        Return 216
+    End Function
+End Class
+
+Dim train As RailVehicle = New MultipleUnit("Three-car unit")
+Print train.Describe()
+```
+
+The abstract function is a signature without a body. Its implementation is supplied by an override in a descendant. Abstract members can be Public or Protected and can be Sub, Function or Property signatures, including ReadOnly Property. They have no executable body, getter, setter or backing storage. Constructors and fields cannot be abstract.
+
+An abstract subclass can introduce abstract members or retain inherited abstract obligations. An override of an abstract member must be a concrete implementation with the matching signature and access modifier. A concrete class must implement every effective abstract member inherited from its ancestors. These rules apply even if no object of that class is created in the program.
+
+An abstract class can explicitly implement an interface while deferring missing members to its descendants. Any member it does declare that would implement a contract must have a compatible public signature. A class cannot commit to conflicting same-name interface obligations even if it is abstract. The same typed property may satisfy both a read-only and a writable interface contract through a writable implementation. A concrete descendant must fulfil all of the interfaces declared by its class and its ancestors, as well as its inherited abstract members. Abstract methods and properties can participate in ordinary polymorphic dispatch through Me or a reference to the object.
+
+### Interface inheritance
+
+An interface can inherit one or several parent interfaces.
+
+```basic
+Interface INamed
+    ReadOnly Property Name As String
+End Interface
+
+Interface ICapacity
+    Function Seats() As Integer
+End Interface
+
+Interface ITrain Inherits INamed, ICapacity
+    Function Describe() As String
+End Interface
+```
+
+The effective contract of ITrain consists of its own members and the inherited members of INamed and ICapacity. Interface inheritance is nominal and transitive. A class that implements ITrain implements both parent interfaces. A reference of type ITrain can be assigned directly to INamed or ICapacity because every ITrain object fulfils those contracts. Assigning a reference in the other direction requires a checked cast.
+
+Each parent must be a declared interface. Repeating a parent in the same Inherits list or forming an inheritance cycle is a static error. Multiple paths to a parent form a single inherited contract. Identically typed same-name signatures can be merged, including an identical redeclaration by the child. Conflicting same-name method or property signatures, including differences in property read-only status, are rejected. Parameter names may differ; parameter types, count, return type, and property type and access mode must agree.
+
+Classes must implement the effective member set of every interface to which they commit, subject to the rules for abstract classes. Interface references expose the effective member set of their declared interface.
+
+### Checked reference casts
+
+Cast and TryCast are explicit conversions between class and interface reference types. They preserve object identity and evaluate their operand once.
+
+```basic
+Dim general As RailVehicle = New MultipleUnit("Unit")
+Dim unit As MultipleUnit = Cast(general, MultipleUnit)
+
+If TryCast(general, MultipleUnit) <> Nothing Then
+    Print unit.Describe()
+End If
+```
+
+The target type is supplied as the second part of the expression. The checker assigns that type to the cast expression. A source typed as Nothing, a class or an interface can be cast to a class or interface. Class-to-class casts require the classes to be related by inheritance. Class-to-interface, interface-to-class and interface-to-interface casts are allowed because a concrete object's dynamic type may fulfil both contracts.
+
+At runtime, the conversion succeeds if the actual object's class is the target class, a descendant of it, or implements the target interface directly or transitively. A successful conversion returns the original reference. If the operand is Nothing, both forms return Nothing. For an incompatible non-null reference, Cast raises a source-located runtime error; TryCast returns Nothing. A successful TryCast expression has the target's static type, including when it evaluates to Nothing.
+
+Scalar conversions continue to use ToInt, ToDbl, ToBool and ToStr. Arrays remain invariant, and casts between array or value types are outside the reference-cast grammar's permitted semantic types.
 
 ## 8. Formal grammar
 
-The following EBNF describes version 0.4. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.5. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = { class | interface | record | enumeration | routine | statement | EOL }, EOF ;
@@ -391,16 +471,17 @@ record        = "Type", identifier, EOL, { field | EOL },
 enumeration   = "Enum", identifier, EOL, { enumMember | EOL },
                 "End", "Enum", EOL ;
 enumMember    = identifier, [ "=", [ "+" | "-" ], integerLiteral ], EOL ;
-class         = "Class", identifier, [ "Inherits", identifier ],
+class         = [ "Abstract" ], "Class", identifier, [ "Inherits", identifier ],
                 [ "Implements", identifier, { ",", identifier } ], EOL,
                 { member | EOL }, "End", "Class", EOL ;
-interface     = "Interface", identifier, EOL,
+interface     = "Interface", identifier, [ "Inherits", identifier, { ",", identifier } ], EOL,
                 { interfaceMember | EOL }, "End", "Interface", EOL ;
-interfaceMember = [ "Public" ],
-                ( "Sub", identifier, parameters
-                | "Function", identifier, parameters, "As", type
-                | [ "ReadOnly" ], "Property", identifier, "As", type ), EOL ;
-member        = access, ( field | [ virtual ], ( property | routine ) ) ;
+interfaceMember = [ "Public" ], signature, EOL ;
+signature     = "Sub", identifier, parameters
+              | "Function", identifier, parameters, "As", type
+              | [ "ReadOnly" ], "Property", identifier, "As", type ;
+member        = access, ( field | [ virtual ], ( property | routine )
+              | "Abstract", signature, EOL ) ;
 virtual       = "Overridable" | "Overrides" ;
 access        = "Public" | "Private" | "Protected" ;
 field         = identifier, "As", type, EOL ;
@@ -444,7 +525,8 @@ product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
 postfix       = primary, { "." , ( identifier | "New" ) | arguments | index } ;
 primary       = literal | identifier | "Me" | "MyBase"
-              | "New", identifier, ( arguments | index ) | "(", expression, ")" ;
+              | "New", identifier, ( arguments | index ) | cast | "(", expression, ")" ;
+cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
 literal       = integerLiteral | doubleLiteral | stringLiteral
@@ -575,12 +657,13 @@ The following features are the proposed direction for later language versions. T
 | Feature | Proposed behaviour |
 |---|---|
 | Modules | Named units of source organisation and import |
-| Further object-oriented features | Abstract classes, interface inheritance and explicit checked downcasts |
 | Extended library | Collection utilities, richer dates and structured file operations |
 | Compilation | Bytecode or a .NET code generator implementing the same source semantics |
 
 Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
 
 Version 0.4 reserves Interface, Inherits, Implements, Protected, Overridable, Overrides and MyBase. Programs that previously used them as identifiers must rename them.
+
+Version 0.5 reserves Abstract, Cast and TryCast. Programs using these identifiers in earlier versions must rename them.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

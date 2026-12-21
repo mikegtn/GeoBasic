@@ -33,10 +33,11 @@ public sealed record ProgramSyntax(
 }
 
 public enum Access { Public, Private, Protected }
-public enum VirtualKind { None, Overridable, Overrides }
+public enum VirtualKind { None, Overridable, Overrides, Abstract }
 public sealed record Parameter(string Name, string TypeName, SourceSpan Span) : SyntaxNode(Span);
 public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span)
 {
+    public bool IsAbstract { get; init; }
     public string? BaseTypeName { get; init; }
     public IReadOnlyList<string> Interfaces { get; init; } = [];
 }
@@ -76,5 +77,9 @@ public sealed record EnumMemberDecl(string Name, long Value, SourceSpan Span) : 
 public sealed record NewArrayExpr(string ElementType, Expr Length, SourceSpan Span) : Expr(Span);
 public sealed record IndexExpr(Expr Receiver, Expr Index, SourceSpan Span) : Expr(Span);
 
-public sealed record InterfaceDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span);
+public sealed record InterfaceDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span)
+{
+    public IReadOnlyList<string> BaseInterfaces { get; init; } = [];
+}
 public sealed record BaseExpr(SourceSpan Span) : Expr(Span);
+public sealed record CastExpr(Expr Value, string TypeName, bool IsTry, SourceSpan Span) : Expr(Span);

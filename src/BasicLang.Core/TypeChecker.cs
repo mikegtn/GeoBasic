@@ -59,6 +59,7 @@ public static class TypeChecker
     {
         public InterfaceDecl Declaration { get; } = declaration;
         public Dictionary<string, MemberDecl> Members { get; } = new(Names);
+        public HashSet<string> Ancestors { get; } = new(Names);
     }
 
     private sealed record ResolvedMember(ClassInfo Owner, MemberDecl Declaration);
@@ -102,6 +103,8 @@ public static class TypeChecker
             {
                 foreach (var member in info.Members.Values)
                 {
+                    if (member.VirtualKind == VirtualKind.Abstract)
+                        continue;
                     switch (member)
                     {
                         case RoutineDecl routine:
@@ -168,6 +171,8 @@ public static class TypeChecker
                     }
                 }
             }
+
+            LinkInterfaceInheritance();
 
             foreach (var record in records.Values)
             {
@@ -269,6 +274,65 @@ public static class TypeChecker
             }
         }
 
+        private void LinkInterfaceInheritance()
+        {
+            var dependents = interfaces.Values.ToDictionary(info => info, _ => new List<InterfaceInfo>());
+            var remainingParents = new Dictionary<InterfaceInfo, int>();
+            var ready = new Queue<InterfaceInfo>();
+
+            foreach (var info in interfaces.Values)
+            {
+                var parents = new HashSet<InterfaceInfo>();
+                foreach (var parentName in info.Declaration.BaseInterfaces)
+                {
+                    if (!interfaces.TryGetValue(parentName, out var parent))
+                        throw new BasicException(info.Declaration.Span, $"Unknown base interface '{parentName}'.");
+                    if (!parents.Add(parent))
+                        throw new BasicException(info.Declaration.Span, $"Base interface '{parentName}' is listed more than once.");
+                    dependents[parent].Add(info);
+                }
+
+                remainingParents.Add(info, parents.Count);
+                if (parents.Count == 0)
+                    ready.Enqueue(info);
+            }
+
+            var completed = 0;
+            while (ready.TryDequeue(out var info))
+            {
+                completed++;
+                foreach (var child in dependents[info])
+                {
+                    child.Ancestors.Add(info.Declaration.Name);
+                    child.Ancestors.UnionWith(info.Ancestors);
+                    foreach (var inheritedMember in info.Members.Values)
+                    {
+                        if (child.Members.TryGetValue(inheritedMember.Name, out var existing))
+                        {
+                            if (!SignaturesMatch(existing, inheritedMember))
+                                throw new BasicException(child.Declaration.Span,
+                                    $"Conflicting signatures for member '{inheritedMember.Name}' in interface '{child.Declaration.Name}'.");
+                        }
+                        else
+                        {
+                            child.Members.Add(inheritedMember.Name, inheritedMember);
+                        }
+                    }
+
+                    remainingParents[child]--;
+                    if (remainingParents[child] == 0)
+                        ready.Enqueue(child);
+                }
+            }
+
+            if (completed != interfaces.Count)
+            {
+                var unresolved = remainingParents.First(pair => pair.Value != 0).Key;
+                throw new BasicException(unresolved.Declaration.Span,
+                    $"Interface inheritance cycle prevents resolving '{unresolved.Declaration.Name}'.");
+            }
+        }
+
         private static ResolvedMember? FindClassMember(ClassInfo? info, string name)
         {
             for (var current = info; current is not null; current = current.BaseClass)
@@ -289,12 +353,15 @@ public static class TypeChecker
             return false;
         }
 
-        private static bool Implements(ClassInfo info, string interfaceName)
+        private bool Implements(ClassInfo info, string interfaceName)
         {
             for (ClassInfo? current = info; current is not null; current = current.BaseClass)
             {
-                if (current.Interfaces.Contains(interfaceName))
-                    return true;
+                foreach (var implemented in current.Interfaces)
+                {
+                    if (NameIs(implemented, interfaceName) || interfaces[implemented].Ancestors.Contains(interfaceName))
+                        return true;
+                }
             }
             return false;
         }
@@ -307,7 +374,16 @@ public static class TypeChecker
 
                 if (member.VirtualKind != VirtualKind.None &&
                     (member.Access == Access.Private || isConstructor || member is FieldDecl))
-                    throw new BasicException(member.Span, $"Member '{member.Name}' cannot be overridable or override an inherited member.");
+                    throw new BasicException(member.Span, $"Member '{member.Name}' cannot be abstract, overridable or override an inherited member.");
+
+                if (member.VirtualKind == VirtualKind.Abstract)
+                {
+                    if (!info.Declaration.IsAbstract)
+                        throw new BasicException(member.Span, $"Abstract member '{member.Name}' requires an abstract class.");
+                    if (member is not RoutineDecl { Body.Count: 0 } &&
+                        member is not PropertyDecl { Getter: null, Setter: null })
+                        throw new BasicException(member.Span, $"Abstract member '{member.Name}' must be a method or property signature without a body.");
+                }
 
                 var inherited = isConstructor ? null : FindClassMember(info.BaseClass, member.Name);
                 if (member.VirtualKind == VirtualKind.Overrides)
@@ -327,18 +403,54 @@ public static class TypeChecker
             if (info.BaseClass is not null && !info.Members.ContainsKey("New"))
                 CheckBaseConstructor(info, [], info.Declaration.Span, new Context(new Scope(), null, VoidType));
 
-            foreach (var interfaceName in info.Interfaces)
+            if (!info.Declaration.IsAbstract)
+            {
+                var effectiveMemberNames = new HashSet<string>(Names);
+                for (ClassInfo? current = info; current is not null; current = current.BaseClass)
+                {
+                    foreach (var member in current.Members.Values)
+                    {
+                        if (effectiveMemberNames.Add(member.Name) && member.VirtualKind == VirtualKind.Abstract)
+                            throw new BasicException(info.Declaration.Span,
+                                $"Class '{info.Declaration.Name}' must implement abstract member '{member.Name}'.");
+                    }
+                }
+            }
+
+            var implementedInterfaces = new HashSet<string>(Names);
+            for (ClassInfo? current = info; current is not null; current = current.BaseClass)
+                implementedInterfaces.UnionWith(current.Interfaces);
+
+            var requirements = new Dictionary<string, (string InterfaceName, MemberDecl Member)>(Names);
+            foreach (var interfaceName in implementedInterfaces)
             {
                 var contract = interfaces[interfaceName];
                 foreach (var required in contract.Members.Values)
                 {
-                    var implementation = FindClassMember(info, required.Name);
-                    if (implementation is null || implementation.Declaration.Access != Access.Public ||
-                        !SignaturesMatch(required, implementation.Declaration, interfaceContract: true))
+                    if (!requirements.TryGetValue(required.Name, out var existing) ||
+                        SignaturesMatch(existing.Member, required, interfaceContract: true))
+                    {
+                        // Keep the stronger requirement when read-only and writable property contracts coincide.
+                        requirements[required.Name] = (interfaceName, required);
+                    }
+                    else if (!SignaturesMatch(required, existing.Member, interfaceContract: true))
                     {
                         throw new BasicException(info.Declaration.Span,
-                            $"Class '{info.Declaration.Name}' does not implement member '{required.Name}' of interface '{interfaceName}' with a matching public signature.");
+                            $"Conflicting interface contracts for member '{required.Name}' in class '{info.Declaration.Name}' from '{existing.InterfaceName}' and '{interfaceName}'.");
                     }
+                }
+            }
+
+            foreach (var (interfaceName, required) in requirements.Values)
+            {
+                var implementation = FindClassMember(info, required.Name);
+                if (implementation is null && info.Declaration.IsAbstract)
+                    continue;
+                if (implementation is null || implementation.Declaration.Access != Access.Public ||
+                    !SignaturesMatch(required, implementation.Declaration, interfaceContract: true))
+                {
+                    throw new BasicException(info.Declaration.Span,
+                        $"Class '{info.Declaration.Name}' does not implement member '{required.Name}' of interface '{interfaceName}' with a matching public signature.");
                 }
             }
         }
@@ -440,6 +552,9 @@ public static class TypeChecker
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected);
+
+            if (interfaces.TryGetValue(actual, out var actualInterface))
+                return actualInterface.Ancestors.Contains(expected);
 
             if (!classes.TryGetValue(actual, out var actualClass))
                 return false;
@@ -751,6 +866,7 @@ public static class TypeChecker
                 CallExpr call => CheckCall(call, context),
                 NewExpr creation => CheckCreation(creation, context),
                 NewArrayExpr creation => CheckArrayCreation(creation, context),
+                CastExpr cast => CheckCast(cast, context),
                 UnaryExpr unary => CheckUnary(unary, context),
                 BinaryExpr binary => CheckBinary(binary, context),
                 _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
@@ -766,6 +882,21 @@ public static class TypeChecker
                 string => StringType,
                 _ => throw new BasicException(literal.Span, "Invalid literal.")
             };
+
+        private string CheckCast(CastExpr cast, Context context)
+        {
+            var target = ResolveType(cast.TypeName, cast.Span);
+            var source = CheckValue(cast.Value, context);
+            if (!classes.ContainsKey(target) && !interfaces.ContainsKey(target))
+                throw new BasicException(cast.Span, $"Cannot cast to '{target}': a cast target must be a class or interface type.");
+            if (source != NothingType && !classes.ContainsKey(source) && !interfaces.ContainsKey(source))
+                throw new BasicException(cast.Span, $"Cannot cast from '{source}': casts require an object or Nothing.");
+            if (classes.ContainsKey(source) && classes.ContainsKey(target) &&
+                !IsAssignable(source, target) && !IsAssignable(target, source))
+                throw new BasicException(cast.Span, $"Cannot cast unrelated classes '{source}' and '{target}'.");
+
+            return target;
+        }
 
         private string CheckArrayCreation(NewArrayExpr creation, Context context)
         {
@@ -849,6 +980,8 @@ public static class TypeChecker
                 throw new BasicException(member.Span, $"Class '{receiverType}' has no member named '{member.Name}'.");
 
             CheckAccess(resolved.Owner, resolved.Declaration, member.Span, context);
+            if (member.Receiver is BaseExpr && resolved.Declaration.VirtualKind == VirtualKind.Abstract)
+                throw new BasicException(member.Span, $"Cannot access abstract member '{member.Name}' through MyBase.");
             return resolved.Declaration;
         }
 
@@ -913,6 +1046,8 @@ public static class TypeChecker
                 throw new BasicException(creation.Span, $"Interface '{creation.TypeName}' cannot be instantiated.");
             if (!classes.TryGetValue(creation.TypeName, out var info))
                 throw new BasicException(creation.Span, $"Unknown class '{creation.TypeName}'.");
+            if (info.Declaration.IsAbstract)
+                throw new BasicException(creation.Span, $"Abstract class '{info.Declaration.Name}' cannot be instantiated.");
 
             if (info.Members.TryGetValue("New", out var member) && member is RoutineDecl constructor)
             {
