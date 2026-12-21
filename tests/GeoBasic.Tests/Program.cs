@@ -1593,6 +1593,10 @@ var integrationTests = new (string Name, Action Run)[]
     ("For Each debugger iteration and scopes", ForEachRuntimeTests.DebuggerIterations),
     ("generic methods and inference in source and bytecode modules", GenericMethodTests.CompilationAndModules),
     ("generic method inference in interactive sessions and validation", GenericMethodTests.InteractiveAndValidation),
+    ("generic interface and constraint declaration syntax", ConstraintSyntaxTests.ParseDeclarations),
+    ("generic type constraints and checked specialization", GenericConstraintTests.ConstraintChecks),
+    ("generic interface and virtual/abstract method dispatch in source and bytecode", GenericPolymorphismTests.DispatchAndModules),
+    ("generic interface and override contract validation", GenericPolymorphismTests.ContractValidation),
     ("date strings", () =>
     {
         using var output = new StringWriter();

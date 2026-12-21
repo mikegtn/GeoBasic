@@ -391,3 +391,100 @@ test('For Each grammar and snippet follow the existing For block indentation', (
     assert.ok(new RegExp(indentation.increaseIndentPattern).test('    For Each item In collection'));
     assert.ok(new RegExp(indentation.decreaseIndentPattern).test('    Next item'));
 });
+
+
+test('generic interfaces specialize inherited members and generic method constraints', () => {
+    const source = ls.parseDocument([
+        'Interface IShape',
+        '    ReadOnly Property Name As String',
+        'End Interface',
+        'Interface IReader(Of T As IShape)',
+        '    Function Read() As T',
+        '    Function Echo(Of U As T)(value As U) As U',
+        'End Interface',
+        'Interface IChild(Of T As IShape) Inherits IReader(Of T)',
+        'End Interface',
+        'Class Shape Implements IShape',
+        '    Public ReadOnly Property Name As String',
+        'End Class',
+        'Dim reader As IChild(Of IShape)',
+        'Dim shape As Shape',
+        'Dim result = reader.Echo(shape)',
+        'Print result.Name'
+    ].join('\n'), entryPath);
+    const all = [source];
+    assert.ok(names(ls.completionSymbols(source, all, 15, 'reader.')).includes('Read'));
+    assert.equal(ls.hoverSymbol(source, all, 15, 'reader.Read').type, 'IShape');
+    const echo = ls.hoverSymbol(source, all, 15, 'reader.Echo');
+    assert.deepEqual(echo.typeParameters, ['U']);
+    assert.deepEqual(echo.typeConstraints.U, ['IShape']);
+    assert.match(ls.labelFor(echo), /Echo\(Of U As IShape\)/);
+    assert.equal(ls.hoverSymbol(source, all, 15, 'result.Name').type, 'String');
+    assert.match(ls.labelFor(ls.signatureAt(source, all, 15, 'reader.Echo(shape').symbol), /Echo\(Of Shape\)\(value As Shape\) As Shape/);
+});
+
+test('named and multiple constraints provide scoped members and suppress ineligible inferred receiver calls', () => {
+    const source = ls.parseDocument([
+        'Interface IShape',
+        '    ReadOnly Property Name As String',
+        'End Interface',
+        'Class Shape Implements IShape',
+        '    Public ReadOnly Property Name As String',
+        'End Class',
+        'Class Container(Of T As IShape)',
+        '    Public Overridable Function Make(Of U As {T, New})(value As U) As String',
+        '        Dim instance As U = New U()',
+        '        Return value.Name',
+        '    End Function',
+        'End Class',
+        'Function Describe(Of T As {IShape, New}, V As Structure)(value As T, count As V) As String',
+        '    Return value.Name',
+        'End Function',
+        'Dim shape = New Shape()',
+        'Dim n As Integer',
+        'Dim container As Container(Of IShape)',
+        'Print shape'
+    ].join('\n'), entryPath);
+    const all = [source];
+    assert.equal(ls.hoverSymbol(source, all, 9, 'value.Name').type, 'String');
+    assert.equal(ls.hoverSymbol(source, all, 9, 'instance.Name').type, 'String');
+    const constrained = ls.hoverSymbol(source, all, 9, 'U');
+    assert.deepEqual(constrained.constraints, ['T', 'New']);
+    assert.match(ls.labelFor(constrained), /U As \{T, New\}/);
+    assert.match(ls.labelFor(ls.signatureAt(source, all, 8, 'Dim instance As U = New U(').symbol), /New U\(\)/);
+    assert.equal(ls.hoverSymbol(source, all, 13, 'value.Name').type, 'String');
+    assert.ok(!names(ls.completionSymbols(source, all, 18, 'Print ')).includes('U'));
+    assert.ok(names(ls.completionSymbols(source, all, 18, 'shape.')).includes('Describe'));
+    assert.ok(!names(ls.completionSymbols(source, all, 18, 'n.')).includes('Describe'));
+    assert.match(ls.labelFor(ls.signatureAt(source, all, 18, 'Describe(').symbol), /T As \{IShape, New\},V As Structure/);
+    const method = ls.hoverSymbol(source, all, 18, 'container.Make');
+    assert.match(ls.labelFor(method), /Overridable Make\(Of U As \{IShape, New\}\)/);
+});
+
+test('compiled-only generic interface inheritance retains caller-defined argument types', () => {
+    const contract = ls.parseDocument([
+        'Module Contracts',
+        'Interface IBase(Of T)',
+        '    Function GetValue() As T',
+        '    Function Convert(Of U As Class)(value As U) As U',
+        'End Interface',
+        'Interface IReader(Of T) Inherits IBase(Of T)',
+        'End Interface',
+        'End Module'
+    ].join('\n'), path.resolve('Contracts.blc'));
+    const source = ls.parseDocument([
+        'Import Contracts',
+        'Class Place',
+        '    Public Property Label As String',
+        'End Class',
+        'Dim reader As Contracts.IReader(Of Place)',
+        'Dim place As Place',
+        'Dim converted = reader.Convert(place)',
+        'Print reader.GetValue().Label'
+    ].join('\n'), entryPath);
+    const all = [source, contract];
+    assert.equal(ls.hoverSymbol(source, all, 7, 'reader.GetValue().Label').type, 'String');
+    assert.ok(names(ls.completionSymbols(source, all, 7, 'reader.GetValue().')).includes('Label'));
+    assert.equal(ls.hoverSymbol(source, all, 7, 'converted.Label').type, 'String');
+    assert.match(ls.labelFor(ls.signatureAt(source, all, 7, 'reader.Convert(').symbol), /U As Class/);
+});

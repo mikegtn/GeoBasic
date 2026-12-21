@@ -134,7 +134,7 @@ internal static class GenericMethodTests
         ExpectError("Function Both(Of T)(x As T,y As T) As T\nReturn x\nEnd Function\nPrint Both(1,\"word\")", "Conflicting inferred types");
         ExpectError("Function Output(Of T)() As T\nDim value As T\nReturn value\nEnd Function\nPrint Output()", "Cannot infer");
         ExpectError("Class Maker(Of T)\nEnd Class\nDim result = New Maker()", "Cannot infer");
-        ExpectError("Class BaseClass\nPublic Overridable Function Identity(Of T)(value As T) As T\nReturn value\nEnd Function\nEnd Class", "non-virtual");
+        BasicEngine.Check("Class BaseClass\nPublic Overridable Function Identity(Of T)(value As T) As T\nReturn value\nEnd Function\nEnd Class");
         ExpectError("Class Holder\nPrivate Function Identity(Of T)(value As T) As T\nReturn value\nEnd Function\nEnd Class\nDim h = New Holder()\nPrint h.Identity(1)", "private");
         ExpectError("Class ParentClass\nPublic Sub Method(Of T)(value As T)\nEnd Sub\nEnd Class\nClass ChildClass Inherits ParentClass\nPublic Sub Method(value As Integer)\nEnd Sub\nEnd Class", "hide an inherited generic method");
     }

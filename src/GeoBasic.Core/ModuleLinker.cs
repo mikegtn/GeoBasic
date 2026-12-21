@@ -113,6 +113,7 @@ internal static class ModuleLinker
             declaration with
             {
                 Name = DeclareType(declaration.Name, declaration.Span),
+                TypeConstraints = RewriteConstraints(declaration.TypeParameters, declaration.TypeConstraints, declaration.Span),
                 BaseTypeName = OptionalTypeName(declaration.BaseTypeName, declaration.Span),
                 Interfaces = declaration.Interfaces.Select(name => TypeName(name, declaration.Span)).ToArray(),
                 Members = declaration.Members.Select(RewriteMember).ToArray()
@@ -129,7 +130,7 @@ internal static class ModuleLinker
             try
             {
                 foreach (string parameter in parameters)
-                    if (BuiltinTypes.Contains(parameter) || !activeTypeParameters.Add(parameter))
+                    if (BuiltinTypes.Contains(parameter) || ConstraintMarker(parameter) is not null || !activeTypeParameters.Add(parameter))
                         throw new BasicException(span, $"Duplicate or reserved generic type parameter '{parameter}'.");
                 return rewrite();
             }
@@ -139,18 +140,52 @@ internal static class ModuleLinker
             }
         }
 
+        private static string? ConstraintMarker(string requirement) => requirement.ToUpperInvariant() switch
+        {
+            "CLASS" => "Class",
+            "STRUCTURE" => "Structure",
+            "NEW" => "New",
+            _ => null
+        };
+
+        private IReadOnlyDictionary<string, IReadOnlyList<string>>? RewriteConstraints(IReadOnlyList<string>? parameters,
+            IReadOnlyDictionary<string, IReadOnlyList<string>>? constraints, SourceSpan span)
+        {
+            if (constraints is null)
+                return null;
+            if (parameters is null)
+                throw new BasicException(span, "Type constraints require generic type parameters.");
+
+            var rewritten = new Dictionary<string, IReadOnlyList<string>>(Names);
+            foreach (var (parameter, requirements) in constraints)
+            {
+                string? name = parameters.FirstOrDefault(candidate => Names.Equals(candidate, parameter));
+                if (name is null || requirements is null || requirements.Count == 0 || requirements.Any(string.IsNullOrWhiteSpace))
+                    throw new BasicException(span, $"Invalid type constraint for generic parameter '{parameter}'.");
+                var qualified = requirements.Select(requirement => ConstraintMarker(requirement) ?? TypeName(requirement, span)).ToArray();
+                var unique = qualified.ToHashSet(Names);
+                if (unique.Count != qualified.Length || !rewritten.TryAdd(name, qualified))
+                    throw new BasicException(span, $"Duplicate type constraint for '{parameter}'.");
+                if (unique.Contains("Class") && unique.Contains("Structure"))
+                    throw new BasicException(span, $"Class and Structure constraints cannot be combined for '{parameter}'.");
+            }
+            return rewritten;
+        }
+
         private RecordDecl RewriteRecord(RecordDecl declaration) => declaration with
         {
             Name = DeclareType(declaration.Name, declaration.Span),
             Fields = declaration.Fields.Select(RewriteField).ToArray()
         };
 
-        private InterfaceDecl RewriteInterface(InterfaceDecl declaration) => declaration with
-        {
-            Name = DeclareType(declaration.Name, declaration.Span),
-            BaseInterfaces = declaration.BaseInterfaces.Select(name => TypeName(name, declaration.Span)).ToArray(),
-            Members = declaration.Members.Select(RewriteMember).ToArray()
-        };
+        private InterfaceDecl RewriteInterface(InterfaceDecl declaration) => WithTypeParameters(declaration.TypeParameters, declaration.Span, () =>
+            declaration with
+            {
+                Name = DeclareType(declaration.Name, declaration.Span),
+                TypeConstraints = RewriteConstraints(declaration.TypeParameters, declaration.TypeConstraints, declaration.Span),
+                BaseInterfaces = declaration.BaseInterfaces.Select(name => TypeName(name, declaration.Span)).ToArray(),
+                Members = declaration.Members.Select(RewriteMember).ToArray()
+            });
 
         private MemberDecl RewriteMember(MemberDecl member) => member switch
         {
@@ -172,9 +207,8 @@ internal static class ModuleLinker
 
         private RoutineDecl RewriteRoutine(RoutineDecl routine, bool isMember)
         {
-            if (isMember && routine.TypeParameters is not null &&
-                (routine.VirtualKind != VirtualKind.None || Names.Equals(routine.Name, "New")))
-                throw new BasicException(routine.Span, "A generic method must be non-virtual and cannot be a constructor.");
+            if (isMember && routine.TypeParameters is not null && Names.Equals(routine.Name, "New"))
+                throw new BasicException(routine.Span, "A constructor cannot declare generic type parameters.");
             var locals = routine.Parameters.Select(parameter => parameter.Name).ToHashSet(Names);
             if (isMember)
                 locals.Add("Me");
@@ -182,6 +216,7 @@ internal static class ModuleLinker
             return WithTypeParameters(routine.TypeParameters, routine.Span, () => routine with
             {
                 Name = isMember ? routine.Name : Qualify(routine.Name),
+                TypeConstraints = RewriteConstraints(routine.TypeParameters, routine.TypeConstraints, routine.Span),
                 Parameters = routine.Parameters.Select(parameter => parameter with
                     { TypeName = TypeName(parameter.TypeName, parameter.Span) }).ToArray(),
                 ReturnType = OptionalTypeName(routine.ReturnType, routine.Span),

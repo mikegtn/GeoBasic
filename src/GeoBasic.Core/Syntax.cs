@@ -42,6 +42,8 @@ public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, S
     public IReadOnlyList<MemberDecl> Members { get; internal set; } = Members;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? TypeParameters { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? TypeConstraints { get; init; }
     public bool IsAbstract { get; init; }
     public string? BaseTypeName { get; init; }
     public IReadOnlyList<string> Interfaces { get; init; } = [];
@@ -58,6 +60,8 @@ public sealed record RoutineDecl(string Name, Access Access, IReadOnlyList<Param
 {
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? TypeParameters { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? TypeConstraints { get; init; }
 }
 
 public abstract record Stmt(SourceSpan Span) : SyntaxNode(Span);
@@ -119,6 +123,10 @@ public sealed record IndexExpr(Expr Receiver, Expr Index, SourceSpan Span) : Exp
 
 public sealed record InterfaceDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<string>? TypeParameters { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyDictionary<string, IReadOnlyList<string>>? TypeConstraints { get; init; }
     public IReadOnlyList<string> BaseInterfaces { get; init; } = [];
 }
 public sealed record BaseExpr(SourceSpan Span) : Expr(Span);

@@ -37,6 +37,7 @@ internal static class CompiledModuleSymbols
         {
             Members = declaration.Members.Select(Member).ToArray(),
             TypeParameters = declaration.TypeParameters,
+            TypeConstraints = declaration.TypeConstraints,
             Bases = bases,
             Abstract = declaration.IsAbstract,
             Description = declaration.IsAbstract ? "Abstract class." : null
@@ -47,6 +48,8 @@ internal static class CompiledModuleSymbols
         new(declaration.Name, "interface", "", Line(declaration))
         {
             Members = declaration.Members.Select(Member).ToArray(),
+            TypeParameters = declaration.TypeParameters,
+            TypeConstraints = declaration.TypeConstraints,
             Bases = declaration.BaseInterfaces
         };
 
@@ -84,6 +87,7 @@ internal static class CompiledModuleSymbols
             Access = AccessName(property.Access),
             ReadOnly = property.IsReadOnly,
             Abstract = property.VirtualKind == VirtualKind.Abstract,
+            VirtualKind = VirtualKindName(property.VirtualKind),
             Description = property.IsReadOnly ? "Read-only property." : null
         },
         _ => throw new InvalidOperationException($"Unhandled module member {declaration.GetType().Name}.")
@@ -94,13 +98,16 @@ internal static class CompiledModuleSymbols
         {
             Access = AccessName(declaration.Access),
             TypeParameters = declaration.TypeParameters,
+            TypeConstraints = declaration.TypeConstraints,
             Parameters = declaration.Parameters.Select(parameter => $"{parameter.Name} As {parameter.TypeName}").ToArray(),
             Abstract = declaration.VirtualKind == VirtualKind.Abstract,
+            VirtualKind = VirtualKindName(declaration.VirtualKind),
             Description = declaration.VirtualKind == VirtualKind.Abstract ? "Abstract routine." : null
         };
 
     private static int Line(SyntaxNode node) => Math.Max(0, node.Span.Line - 1);
     private static string AccessName(Access access) => access.ToString().ToLowerInvariant();
+    private static string? VirtualKindName(VirtualKind kind) => kind == VirtualKind.None ? null : kind.ToString().ToLowerInvariant();
 
     private sealed record Document(string FileName, string Name, IReadOnlyList<Symbol> Declarations,
         IReadOnlyList<Import> Imports, IReadOnlyList<object> Scopes, IReadOnlyList<object> Variables);
@@ -113,8 +120,10 @@ internal static class CompiledModuleSymbols
         public IReadOnlyList<string>? Bases { get; init; }
         public IReadOnlyList<string>? Parameters { get; init; }
         public IReadOnlyList<string>? TypeParameters { get; init; }
+        public IReadOnlyDictionary<string, IReadOnlyList<string>>? TypeConstraints { get; init; }
         public string? Access { get; init; }
         public bool? Abstract { get; init; }
+        public string? VirtualKind { get; init; }
         public bool? ReadOnly { get; init; }
         public string? Value { get; init; }
         public string? Description { get; init; }

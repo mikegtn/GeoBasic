@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.13**
+**Language version 0.14**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -90,7 +90,7 @@ End Function
 
 ### Generic declarations and constructed types
 
-A generic class, standalone routine or nonvirtual method declares one or more type parameters in an `(Of ...)` clause. Each explicit argument supplies a concrete GeoBasic type. Type parameters may appear wherever the declaration uses a type, including fields, parameters and result types, and can be used inside another constructed type.
+A generic class, interface, standalone routine or method declares one or more type parameters in an `(Of ...)` clause. Each explicit argument supplies a concrete GeoBasic type. Type parameters may appear wherever the declaration uses a type, including fields, parameters and result types, and can be used inside another constructed type.
 
 ```basic
 Class Box(Of T)
@@ -108,11 +108,47 @@ Dim box = New Box(Of String)(Identity(Of String)("Bath"))
 Print box.Value
 ```
 
-The compiler forms a distinct closed class, routine or method for each combination of type arguments and statically checks its substituted types. Instances of different closed generic classes have distinct nominal types. Generic class members can use the enclosing class's type parameters. Standalone Sub and Function declarations and nonvirtual class methods can introduce their own type parameters.
+The compiler forms a distinct closed class, interface, routine or method for each combination of type arguments and statically checks its substituted types. Distinct closed class and interface types have distinct nominal identities and are invariant in their type arguments. Generic class and interface members can use their enclosing type parameters. Standalone Sub and Function declarations, class methods and interface routine signatures can introduce their own type parameters.
 
 A call can supply explicit type arguments or allow the compiler to infer them from the statically known types of its arguments. For example, `Identity(42)` specialises `Identity(Of Integer)`, and `New Box("Bath")` specialises `Box(Of String)` when the constructor takes the class type parameter. Inference matches parameter types structurally, including array element types and nested generic arguments. Repeated occurrences of a type parameter must infer the same type. Nothing does not determine a type argument by itself. If one or more parameters cannot be inferred, an explicit argument list is required. Inference does not use the assignment target or return type context.
 
-Generic methods introduce their own type parameters, which are distinct from the enclosing class's parameters. For example, a class method declared as `Public Function Echo(Of U)(value As U) As U` can be called using `object.Echo(value)` or `object.Echo(Of String)(value)`. Generic methods are concrete and nonvirtual. Generic constructors, interface method signatures, abstract and virtual generic methods are outside this version's method declaration syntax. Generic class constructors can use their class's type parameters. The names and arity of generic declarations are checked, and a constructed type requires the correct number of concrete arguments. Generic declarations can be imported through their module qualifiers, including from compiled modules. Their templates are retained in compiled module metadata and can be specialised during linking without the original source files.
+Generic methods introduce their own type parameters, which are distinct from the enclosing class's parameters. For example, a class method declared as `Public Function Echo(Of U)(value As U) As U` can be called using `object.Echo(value)` or `object.Echo(Of String)(value)`. Generic methods may be ordinary, Overridable, Abstract or Overrides methods. Generic interface method signatures may declare independent type parameters. Constructors do not introduce independent type parameters, but generic class constructors can use their class's type parameters. The names and arity of generic declarations are checked, and a constructed type requires the correct number of concrete arguments. Generic declarations can be imported through their module qualifiers, including from compiled modules. Their templates are retained in compiled module metadata and can be specialised during linking without the original source files.
+
+### Generic interfaces and polymorphic methods
+
+An interface can declare type parameters and inherit one or more constructed generic interfaces. A class can implement one or more constructed interfaces alongside ordinary interfaces. Interface assignments, inheritance and checked casts follow the normal nominal type rules after type substitution. `IProvider(Of String)` and `IProvider(Of Integer)` are distinct types.
+
+```basic
+Interface IProvider(Of T)
+    Function GetValue() As T
+    Function Echo(Of U As Structure)(value As U) As U
+End Interface
+```
+
+An abstract class may declare a generic abstract method. Its concrete descendants must supply an implementation. An overridable generic method can supply a body and a derived class can override it. A call through a base or interface reference chooses the implementing or overriding method on the receiver's actual class. The selected type arguments are preserved through dispatch. `MyBase` selects the base implementation of an overridable or overridden generic method. It cannot select an abstract body.
+
+An implementation or override must have the same generic arity, parameter and return types, and constraints as the contract after substitution. Type parameter names may differ between declarations. Generic constraints form part of the contract, and the compiler validates the open signature even when no call instantiates that method. The runtime executes the corresponding closed method body using the ordinary call and dispatch instructions.
+
+### Type constraints
+
+A type parameter may include a constraint following `As`. One requirement can be written directly; multiple requirements are enclosed in braces. Each supplied or inferred type argument must satisfy every requirement.
+
+```basic
+Class Factory(Of T As {Class, IProvider(Of String), New})
+    Public Function Create() As T
+        Return New T()
+    End Function
+End Class
+```
+
+| Constraint | Required type |
+|---|---|
+| Named type | The same type, a derived class, or a class/interface implementing or inheriting the named interface; numeric widening is excluded |
+| `Class` | A class, interface, array or other reference type in GeoBasic |
+| `Structure` | A non-nullable scalar type, record or enumeration |
+| `New` | A concrete class with a public zero-argument or implicit default constructor, a record, or a native List or Dictionary with a default constructor |
+
+Named requirements can refer to other type parameters and constructed generic types. Constraints on generic classes, interfaces, standalone routines and methods are checked against the concrete types during specialisation, whether arguments are explicit or inferred. An unknown named constraint, duplicate constraint or combination of Class and Structure is invalid. Generic bodies are type-checked in their concrete specialisations.
 
 ### Lists and dictionaries
 
@@ -651,7 +687,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.13. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.14. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -668,13 +704,13 @@ enumeration   = "Enum", identifier, EOL, { enumMember | EOL },
                 "End", "Enum", EOL ;
 enumMember    = identifier, [ "=", [ "+" | "-" ], integerLiteral ], EOL ;
 class         = [ "Abstract" ], "Class", identifier, [ typeParameters ], [ "Inherits", type ],
-                [ "Implements", qualifiedName, { ",", qualifiedName } ], EOL,
+                [ "Implements", type, { ",", type } ], EOL,
                 { member | EOL }, "End", "Class", EOL ;
-interface     = "Interface", identifier, [ "Inherits", qualifiedName, { ",", qualifiedName } ], EOL,
+interface     = "Interface", identifier, [ typeParameters ], [ "Inherits", type, { ",", type } ], EOL,
                 { interfaceMember | EOL }, "End", "Interface", EOL ;
 interfaceMember = [ "Public" ], signature, EOL ;
-signature     = "Sub", identifier, parameters
-              | "Function", identifier, parameters, "As", type
+signature     = "Sub", identifier, [ typeParameters ], parameters
+              | "Function", identifier, [ typeParameters ], parameters, "As", type
               | [ "ReadOnly" ], "Property", identifier, "As", type ;
 member        = access, ( field | [ virtual ], ( property | routine )
               | "Abstract", signature, EOL ) ;
@@ -693,7 +729,9 @@ routine       = "Sub", ( identifier | "New" ), [ typeParameters ], parameters, E
 parameters    = "(", [ parameter, { ",", parameter } ], ")" ;
 parameter     = identifier, "As", type ;
 type          = qualifiedName, [ typeArguments ], [ "?" ], [ "[", "]" ] ;
-typeParameters = "(", "Of", identifier, { ",", identifier }, ")" ;
+typeParameters = "(", "Of", typeParameter, { ",", typeParameter }, ")" ;
+typeParameter = identifier, [ "As", ( constraint | "{", constraint, { ",", constraint }, "}" ) ] ;
+constraint    = type | "Class" | "Structure" | "New" ;
 typeArguments = "(", "Of", type, { ",", type }, ")" ;
 qualifiedName = identifier, [ ".", identifier ] ;
 
@@ -1015,7 +1053,7 @@ The `geobasic symbols <module.blc>` command reads the module's validated compile
 
 ### Generic bytecode
 
-Closed generic declarations, including inferred specialisations and generic methods, use the same instruction model as ordinary classes and routines. A named compiled module retains its generic template declarations, permitting the linker to instantiate specialised bodies from metadata when an importing program supplies type arguments. A compiled standalone program contains its closed bodies and linked dependencies. Native collection operations use the same typed storage, indexing and method-call semantics in both execution modes.
+Closed generic declarations, including inferred specialisations, constrained generic interfaces and polymorphic generic methods, use the same instruction model as ordinary classes, interfaces and routines. The compiler specialises corresponding virtual, override and interface-dispatched bodies for the selected type arguments. Module metadata retains template declarations, constraints and open contracts for linking. A named compiled module retains its generic template declarations, permitting the linker to instantiate specialised bodies from metadata when an importing program supplies type arguments. A compiled standalone program contains its closed bodies and linked dependencies. Native collection operations use the same typed storage, indexing and method-call semantics in both execution modes.
 
 ### Instruction model
 
@@ -1067,5 +1105,7 @@ Version 0.11 reserves Try, Catch, Finally and Throw as keywords and introduces E
 Version 0.12 reserves Of as a keyword, adds List and Dictionary built-in generic type names and introduces the nullable Integer? type. Existing strict array length operations retain their former behaviour.
 
 Version 0.13 reserves Each and In as keywords and adds KeyValuePair as a built-in generic type name. Previously valid explicit generic calls remain valid.
+
+Version 0.14 reserves Structure as a keyword in generic constraints. Generic interfaces and method constraints are retained in compiled module metadata. Previously compiled generic programs remain executable.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

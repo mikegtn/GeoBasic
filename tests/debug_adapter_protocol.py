@@ -413,6 +413,30 @@ def generic_method_stepping(runtime, directory, source, program):
         adapter.close()
 
 
+def polymorphic_method_stepping(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [10])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        adapter.resume("stepIn")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert frame["line"] == 6 and "train.echo" in frame["name"].lower(), frame
+        values = adapter.variables(frame)
+        assert values["value"]["type"] == "Integer" and values["value"]["value"] == "42", values
+        adapter.resume("stepOut")
+        adapter.event("stopped")
+        caller = adapter.stack()[0]
+        assert caller["line"] == 11, caller
+        assert adapter.variables(caller)["answer"]["value"] == "42"
+        adapter.resume()
+        assert "42\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
@@ -522,7 +546,24 @@ Print result
         generic_method_stepping(runtime, directory, method, method)
         generic_method_stepping(runtime, directory, method, compiled)
         print("PASS inferred generic method stepping in source and bytecode")
-        print("18/18 DAP protocol smoke tests passed")
+        polymorphic = write(directory, "polymorphic-method.bas", """Interface IProvider(Of T)
+    Function Echo(Of U As Structure)(value As U) As U
+End Interface
+Class Train Implements IProvider(Of String)
+    Public Function Echo(Of V As Structure)(value As V) As V
+        Return value
+    End Function
+End Class
+Dim provider As IProvider(Of String) = New Train()
+Dim answer = provider.Echo(42)
+Print answer
+""")
+        compiled = polymorphic.with_suffix(".blc")
+        compile_file(runtime, polymorphic, compiled)
+        polymorphic_method_stepping(runtime, directory, polymorphic, polymorphic)
+        polymorphic_method_stepping(runtime, directory, polymorphic, compiled)
+        print("PASS constrained generic interface dispatch and stepping in source and bytecode")
+        print("20/20 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

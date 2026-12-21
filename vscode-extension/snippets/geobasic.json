@@ -133,5 +133,30 @@
       "Dim ${1:items} = New Dictionary(Of ${2:String},${3:Integer})()",
       "$0"
     ]
+  },
+  "Generic interface": {
+    "prefix": "genericinterface",
+    "body": [
+      "Interface ${1:IBox}(Of ${2:T})",
+      "    Function ${3:Read}() As ${2:T}",
+      "End Interface",
+      "$0"
+    ]
+  },
+  "Constrained generic function": {
+    "prefix": "constrainedfunction",
+    "body": [
+      "Function ${1:Identity}(Of ${2:T} As ${3:Class})(${4:value} As ${2:T}) As ${2:T}",
+      "    Return ${4:value}$0",
+      "End Function"
+    ]
+  },
+  "Overridable generic method": {
+    "prefix": "virtualgenericfunction",
+    "body": [
+      "Public Overridable Function ${1:Identity}(Of ${2:T})(${3:value} As ${2:T}) As ${2:T}",
+      "    Return ${3:value}$0",
+      "End Function"
+    ]
   }
 }

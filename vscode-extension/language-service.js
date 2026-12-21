@@ -26,7 +26,8 @@ const cleanType = value => value.replace(/\s/g, '').replace(/\(of/gi, '(Of ');
 const keywords = {
     Dim: 'Declares a local variable with a type, an initial value or both.',
     As: 'Specifies the type of a variable, parameter, field, property or function result.',
-    Of: 'Introduces type parameters in a generic declaration or type arguments in a constructed type or routine call.',
+    Of: 'Introduces type parameters in a generic declaration or type arguments in a constructed type or routine call. Use As to constrain a parameter.',
+    Structure: 'Constrains a generic type parameter to a nonnullable value type.',
     Print: 'Writes values to the program output, followed by a newline.',
     If: 'Begins a conditional block, followed by a condition and Then.',
     Then: 'Introduces the statements executed when an If condition is True.',
@@ -43,7 +44,7 @@ const keywords = {
     To: 'Specifies the inclusive limit of a For loop.',
     Step: 'Specifies the Integer increment of a For loop.',
     Next: 'Ends a For loop; optionally names the iterator.',
-    Class: 'Declares an object type with reference semantics, fields, properties and routines.',
+    Class: 'Declares an object type with reference semantics, fields, properties and routines. As a generic constraint, requires a reference type.',
     Sub: 'Declares a routine with no return value. Sub New declares a constructor.',
     Function: 'Declares a routine with a typed return value.',
     Public: 'Makes a class member accessible to other code.',
@@ -53,7 +54,7 @@ const keywords = {
     ReadOnly: 'Declares a property which may be read but cannot be assigned.',
     Get: 'Begins a property getter, which returns the property value.',
     Set: 'Begins a property setter; the typed Value parameter is implicit.',
-    New: 'Allocates a class instance, record or fixed-length typed array.',
+    New: 'Allocates a class instance, record or fixed-length typed array. As a generic constraint, requires a public parameterless constructor.',
     Me: 'Refers to the current class instance.',
     MyBase: 'Accesses an immediate base class member or constructor.',
     Return: 'Returns from a routine, with an expression in a Function or Get accessor.',
@@ -129,8 +130,8 @@ function parseParameters(text) {
     let depth = 0;
     let start = 0;
     for (let i = 0; i < text.length; i++) {
-        if ('(['.includes(text[i])) depth++;
-        else if (')]'.includes(text[i])) depth--;
+        if ('([{'.includes(text[i])) depth++;
+        else if (')]}'.includes(text[i])) depth--;
         else if (text[i] === ',' && depth === 0) {
             parts.push(text.slice(start, i).trim());
             start = i + 1;
@@ -154,6 +155,42 @@ function typeParameters(suffix) {
     return suffix ? genericType('Type' + suffix).args : [];
 }
 
+function genericDeclaration(suffix) {
+    const contents = /^\(\s*Of\s+(.+)\)$/i.exec(suffix || '')?.[1] || '';
+    const typeParameters = [];
+    const typeConstraints = Object.create(null);
+    for (const parameter of parseParameters(contents)) {
+        const match = re(String.raw`^(${identifier})(?:\s+As\s+(.+))?$`).exec(parameter);
+        if (!match) continue;
+        const [, name, annotation] = match;
+        typeParameters.push(name);
+        if (!annotation) continue;
+        const text = annotation.trim();
+        const values = text.startsWith('{') && text.endsWith('}') ? parseParameters(text.slice(1, -1)) : [text];
+        typeConstraints[name] = values.map(cleanType);
+    }
+    return { typeParameters, typeConstraints };
+}
+
+function constraintsFor(symbol, parameter) {
+    const match = Object.keys(symbol?.typeConstraints || {}).find(name => sameName(name, parameter));
+    return match ? symbol.typeConstraints[match] : [];
+}
+
+function parameterLabel(name, constraints) {
+    if (!constraints.length) return name;
+    return `${name} As ${constraints.length === 1 ? constraints[0] : '{' + constraints.join(', ') + '}'}`;
+}
+
+function genericParametersLabel(symbol) {
+    return (symbol.typeParameters || []).map(name => parameterLabel(name, constraintsFor(symbol, name)));
+}
+
+function constraintDescription(symbol) {
+    const constrained = (symbol.typeParameters || []).filter(name => constraintsFor(symbol, name).length);
+    return constrained.length ? `Type constraints: ${constrained.map(name => parameterLabel(name, constraintsFor(symbol, name))).join('; ')}.` : '';
+}
+
 function substituteType(value, parameters, args) {
     const substitutions = new Map(parameters.map((parameter, index) => [key(parameter), args[index]]));
     return value.replace(new RegExp(identifier, 'gu'), word => substitutions.get(key(word)) || word);
@@ -167,6 +204,8 @@ function specializeSymbol(symbol, parameters, args) {
         ...(symbol.parameters ? { parameters: symbol.parameters.map(parameter =>
             parameter.replace(/(\s+As\s+)(.*)$/i, (_, prefix, type) => prefix + substitute(type))) } : {}),
         ...(symbol.bases ? { bases: symbol.bases.map(substitute) } : {}),
+        ...(symbol.typeConstraints ? { typeConstraints: Object.fromEntries(Object.entries(symbol.typeConstraints).map(
+            ([name, constraints]) => [name, constraints.map(substitute)])) } : {}),
         ...(symbol.members ? { members: symbol.members.map(member => specializeSymbol(member, parameters, args)) } : {})
     };
 }
@@ -246,7 +285,8 @@ function parseDocument(source, fileName = '') {
         if (type) {
             const generic = re(String.raw`^\s*(${genericSuffix})`).exec(type[3]);
             owner = newSymbol(type[2], key(type[1]), '', line, {
-                members: [], bases: [], end: lines.length - 1, typeParameters: typeParameters(generic?.[1])
+                members: [], bases: [], end: lines.length - 1, ...genericDeclaration(generic?.[1]),
+                abstract: /^Abstract\s/i.test(code)
             });
             const parents = /\bInherits\s+(.+?)(?=\s+Implements\b|$)/i.exec(type[3]);
             const contracts = /\bImplements\s+(.+)$/i.exec(type[3]);
@@ -260,12 +300,13 @@ function parseDocument(source, fileName = '') {
             property = undefined;
             const member = newSymbol(routine[3], 'routine', cleanType(routine[6] || ''), line, {
                 parameters: parseParameters(routine[5].slice(1, -1)),
-                typeParameters: typeParameters(routine[4]),
-                access: accessOf(routine[1])
+                ...genericDeclaration(routine[4]),
+                access: accessOf(routine[1]), abstract: /\bAbstract\b/i.test(routine[1]),
+                virtualKind: /\b(Abstract|Overridable|Overrides)\b/i.exec(routine[1])?.[1].toLowerCase()
             });
             (owner ? owner.members : doc.declarations).push(member);
             if (owner?.kind !== 'interface' && !/\bAbstract\b/i.test(routine[1])) {
-                scope = { start: line, end: lines.length - 1, owner, typeParameters: member.typeParameters,
+                scope = { start: line, end: lines.length - 1, owner, typeParameters: member.typeParameters, typeConstraints: member.typeConstraints,
                     variables: member.parameters.map(p => parameterSymbol(p, line)).filter(Boolean) };
                 doc.scopes.push(scope);
             }
@@ -361,14 +402,19 @@ function importedDocuments(doc, all) {
 function context(doc, all, line) {
     const scope = doc.scopes.find(scope => line >= scope.start && line <= scope.end);
     const imported = importedDocuments(doc, all);
-    const owner = scope?.owner || doc.declarations.find(symbol => symbol.kind === 'class' && symbol.line <= line && symbol.end >= line);
+    const owner = scope?.owner || doc.declarations.find(symbol => ['class', 'interface', 'type'].includes(symbol.kind) && symbol.line <= line && symbol.end >= line);
     const nestedVariables = [...(doc.exceptionScopes || []), ...(doc.loopScopes || [])]
         .filter(clause => line >= clause.start && line <= clause.end)
         .sort((a, b) => b.start - a.start).flatMap(clause => clause.variables.slice().reverse());
     const variables = [...nestedVariables, ...(scope?.variables || []), ...(!scope ? doc.variables : [])]
         .filter(symbol => symbol.line <= line);
-    const parameters = [...(owner?.typeParameters || []), ...(scope?.typeParameters || [])]
-        .map(name => ({ name, kind: 'type', description: 'Generic type parameter.' }));
+    const declarationOnLine = (owner?.members || doc.declarations).find(symbol => symbol.kind === 'routine' && symbol.line === line);
+    const parameterOwners = [owner, scope || declarationOnLine].filter(Boolean);
+    const parameters = parameterOwners.flatMap(declaration => (declaration.typeParameters || []).map(name => {
+        const constraints = constraintsFor(declaration, name);
+        return { name, kind: 'type', constraints, description: constraints.length
+            ? `Generic type parameter constrained by ${constraints.join(', ')}.` : 'Generic type parameter.' };
+    }));
     return { doc, all, line, owner, variables, imported, parameters };
 }
 
@@ -378,14 +424,41 @@ function declaredType(name, doc, all) {
     const parts = generic.definition.split('.');
     const source = parts.length === 2 ? [doc, ...importedDocuments(doc, all)].find(module => sameName(module.name, parts[0])) : doc;
     const symbol = source?.declarations.find(item => item.kind !== 'routine' && sameName(item.name, parts.at(-1)));
-    return symbol && { doc: source, symbol, args: generic.args, argumentDoc: doc };
+    return symbol && { doc: source, symbol, args: generic.args, argumentDoc: doc,
+        argumentTypes: generic.args.map(name => ({ name, doc })) };
+}
+
+function inferredDocument(expression, parameters, argumentTypes, fallback) {
+    const base = expression.replace(/\[\]$/, '');
+    const index = parameters.findIndex(parameter => sameName(parameter, base));
+    if (index >= 0 && argumentTypes[index]) return argumentTypes[index].doc;
+    const generic = genericType(base);
+    if (['list', 'dictionary', 'keyvaluepair'].includes(key(generic.definition))) {
+        const documents = generic.args.map(argument => inferredDocument(argument, parameters, argumentTypes, fallback));
+        if (documents.length && documents.every(doc => doc === documents[0])) return documents[0];
+    }
+    return fallback;
+}
+
+function inheritedTypes(type, current) {
+    const parameters = type.symbol.typeParameters || [];
+    const argumentsInContext = type.argumentTypes || [];
+    return (type.symbol.bases || []).flatMap(base => {
+        const name = parameters.length === type.args?.length ? substituteType(base, parameters, type.args) : base;
+        const resolved = declaredType(name, type.doc, current.all);
+        if (!resolved) return [];
+        resolved.argumentTypes = genericType(base).args.map((argument, index) => ({
+            name: resolved.args[index], doc: inferredDocument(argument, parameters, argumentsInContext, type.doc)
+        }));
+        return [resolved];
+    });
 }
 
 function isDescendant(type, target, all, seen = new Set()) {
     if (!type || seen.has(type.symbol)) return false;
     if (type.symbol === target) return true;
     seen.add(type.symbol);
-    return type.symbol.bases.some(base => isDescendant(declaredType(base, type.doc, all), target, all, seen));
+    return inheritedTypes(type, { all }).some(base => isDescendant(base, target, all, seen));
 }
 
 function getMembers(type, current, seen = new Set()) {
@@ -398,16 +471,26 @@ function getMembers(type, current, seen = new Set()) {
             isDescendant({ symbol: current.owner, doc: current.doc }, type.symbol, current.all))
         .map(member => {
             const specialized = specializeSymbol(member, type.symbol.typeParameters, type.args || []);
-            const argumentType = type.symbol.typeParameters?.some(parameter => sameName(parameter, member.type));
-            return { ...specialized, declarationDocument: argumentType ? type.argumentDoc : type.doc };
+            return { ...specialized, signatureDocument: type.doc, declarationDocument: inferredDocument(member.type || '', type.symbol.typeParameters || [],
+                type.argumentTypes || [], type.doc) };
         });
-    const bases = specializeSymbol(type.symbol, type.symbol.typeParameters, type.args || []).bases;
-    for (const name of bases) {
-        for (const member of getMembers(declaredType(name, type.doc, current.all), current, seen)) {
+    for (const base of inheritedTypes(type, current)) {
+        for (const member of getMembers(base, current, seen)) {
             if (!members.some(item => sameName(item.name, member.name))) members.push(member);
         }
     }
     return members;
+}
+
+function constrainedTypes(name, current, seen = new Set()) {
+    const parameter = current.parameters.find(parameter => sameName(parameter.name, name));
+    if (!parameter || seen.has(key(name))) return [];
+    seen.add(key(name));
+    return parameter.constraints.flatMap(constraint => {
+        if (['class', 'structure', 'new'].includes(key(constraint))) return [];
+        const named = declaredType(constraint, current.doc, current.all);
+        return named ? [named] : constrainedTypes(constraint, current, seen);
+    });
 }
 
 function iterationType(type) {
@@ -477,17 +560,31 @@ function asReceiver(symbol, doc, current, visited) {
     if (symbol.kind === 'module') return { module: symbol.module };
     if (symbol.kind === 'enum') return { type: { doc, symbol }, enum: true };
     const valueType = typeOf(symbol, doc, current, visited);
-    return { valueType, array: valueType.name.endsWith('[]'), type: declaredType(valueType.name, valueType.doc, current.all) };
+    const parameter = current.parameters.some(parameter => sameName(parameter.name, valueType.name));
+    return { valueType, array: valueType.name.endsWith('[]'), type: parameter ? undefined : declaredType(valueType.name, valueType.doc, current.all),
+        constraints: constrainedTypes(valueType.name, current) };
 }
 
 function actualMemberNames(type, current, seen = new Set()) {
     if (!type || seen.has(type.symbol) || type.symbol.kind === 'enum') return [];
     seen.add(type.symbol);
-    return [...type.symbol.members.map(member => member.name), ...type.symbol.bases.flatMap(base =>
-        actualMemberNames(declaredType(base, type.doc, current.all), current, seen))];
+    return [...type.symbol.members.map(member => member.name), ...inheritedTypes(type, current).flatMap(base =>
+        actualMemberNames(base, current, seen))];
 }
 
-function typeMatches(actual, expected, current, builtin) {
+function declaredIdentity(type, current) {
+    return formatGeneric(`${normalizedPath(type.doc.fileName)}:${key(type.symbol.name)}`,
+        (type.argumentTypes || []).map(argument => typeIdentity(argument, current)));
+}
+
+function inheritsType(from, expected, current, seen = new Set()) {
+    if (!from || seen.has(from.symbol)) return false;
+    if (declaredIdentity(from, current) === expected) return true;
+    seen.add(from.symbol);
+    return inheritedTypes(from, current).some(base => inheritsType(base, expected, current, seen));
+}
+
+function typeMatches(actual, expected, current, builtin, expectedDoc = current.doc) {
     const actualName = actual.name;
     if (!actualName || !expected) return false;
     if (builtin) {
@@ -499,16 +596,11 @@ function typeMatches(actual, expected, current, builtin) {
         });
     }
     if (sameName(actualName, 'Integer') && (sameName(expected, 'Double') || sameName(expected, 'Integer?'))) return true;
-    if (genericType(actualName).args.length || genericType(expected).args.length) return sameName(actualName, expected);
-    const actualArray = actualName.endsWith('[]');
-    const expectedArray = expected.endsWith('[]');
-    if (actualArray !== expectedArray) return false;
-    const actualElement = actualArray ? actualName.slice(0, -2) : actualName;
-    const expectedElement = expectedArray ? expected.slice(0, -2) : expected;
-    const from = declaredType(actualElement, actual.doc, current.all);
-    const to = declaredType(expectedElement, current.doc, current.all);
-    if (!from || !to) return !from && !to && sameName(actualElement, expectedElement);
-    return actualArray ? from.symbol === to.symbol : isDescendant(from, to.symbol, current.all);
+    const expectedIdentity = typeIdentity({ name: expected, doc: expectedDoc }, current);
+    if (typeIdentity(actual, current) === expectedIdentity) return true;
+    if (actualName.endsWith('[]') || expected.endsWith('[]')) return false;
+    const from = declaredType(actualName, actual.doc, current.all);
+    return [from, ...constrainedTypes(actualName, current)].some(type => inheritsType(type, expectedIdentity, current));
 }
 
 function parameterType(parameter) {
@@ -549,6 +641,51 @@ function inferFrom(pattern, actual, parameters, bindings, formalDoc, current) {
         parameters, bindings, formalDoc, current));
 }
 
+function knownArgumentKind(actual, current) {
+    const declared = declaredType(actual.name, actual.doc, current.all);
+    if (declared) return declared.symbol.kind;
+    if (actual.name.endsWith('[]')) return 'reference';
+    const name = key(genericType(actual.name).definition);
+    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue'].includes(name)) return 'reference';
+    if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
+    if (name === 'integer?') return 'nullable';
+}
+
+function hasDefaultConstructor(actual, current, kind) {
+    const name = key(genericType(actual.name).definition);
+    if (kind === 'type' || ['list', 'dictionary'].includes(name)) return true;
+    if (kind !== 'class') return false;
+    const declaration = declaredType(actual.name, actual.doc, current.all)?.symbol;
+    if (declaration.abstract) return false;
+    const constructor = declaration.members.find(member => sameName(member.name, 'New'));
+    return !constructor || (constructor.access === 'public' && constructor.parameters.length === 0);
+}
+
+function constraintsSatisfied(symbol, bindings, current) {
+    const parameters = symbol.typeParameters || [];
+    const names = new Set(parameters.map(key));
+    const types = parameters.map(name => bindings.get(key(name))?.name || name);
+    const unresolved = new Set([...names].filter(name => !bindings.has(name)));
+    const formalDoc = symbol.signatureDocument || symbol.declarationDocument || current.doc;
+    return parameters.every(parameter => {
+        const actual = bindings.get(key(parameter));
+        if (!actual) return true;
+        const kind = knownArgumentKind(actual, current);
+        if (!kind) return true; // editor cannot establish a concrete constraint violation
+        return constraintsFor(symbol, parameter).every(constraint => {
+            switch (key(constraint)) {
+                case 'class': return ['class', 'interface', 'reference'].includes(kind);
+                case 'structure': return ['type', 'enum', 'value'].includes(kind);
+                case 'new': return hasDefaultConstructor(actual, current, kind);
+                default:
+                    if (hasTypeParameter(constraint, unresolved)) return true;
+                    const expected = bindings.get(key(constraint));
+                    return typeMatches(actual, substituteType(constraint, parameters, types), current, false, expected?.doc || formalDoc);
+            }
+        });
+    });
+}
+
 function applyTypeArguments(symbol, bindings, current) {
     const parameters = symbol.typeParameters || [];
     if (!parameters.some(name => bindings.has(key(name)))) return symbol;
@@ -564,13 +701,14 @@ function applyTypeArguments(symbol, bindings, current) {
         if (documents.length && documents.every(doc => doc === documents[0])) document = documents[0];
     }
     return { ...result, name: formatGeneric(symbol.name, args), typeParameters: [],
+        description: [symbol.description, constraintDescription(symbol)].filter(Boolean).join('\n\n'),
         constructedType: formatGeneric(symbol.name, args), declarationDocument: document || symbol.declarationDocument };
 }
 
 function inferBindings(symbol, expressions, current, visited = new Set()) {
     const parameters = new Set(symbol.typeParameters.map(key));
     const bindings = new Map();
-    const formalDoc = symbol.declarationDocument || current.doc;
+    const formalDoc = symbol.signatureDocument || symbol.declarationDocument || current.doc;
     if (symbol.receiverFormal && !inferFrom(symbol.receiverFormal, symbol.receiverType, parameters, bindings, formalDoc, current)) {
         return;
     }
@@ -578,7 +716,7 @@ function inferBindings(symbol, expressions, current, visited = new Set()) {
         const actual = typeOfExpression(expressions[index], current, new Set(visited));
         if (!inferFrom(parameterType(symbol.parameters[index]), actual, parameters, bindings, formalDoc, current)) return;
     }
-    return bindings;
+    return constraintsSatisfied(symbol, bindings, current) ? bindings : undefined;
 }
 
 function inferRoutine(symbol, expressions, current, visited = new Set()) {
@@ -591,7 +729,7 @@ function inferConstructor(symbol, expressions, current, declarationDocument, vis
     if (!symbol.typeParameters?.length) return symbol;
     const constructor = symbol.members.find(member => sameName(member.name, 'New'));
     if (!constructor) return symbol;
-    const candidate = { ...constructor, typeParameters: symbol.typeParameters, declarationDocument };
+    const candidate = { ...constructor, typeParameters: symbol.typeParameters, typeConstraints: symbol.typeConstraints, declarationDocument };
     const bindings = inferBindings(candidate, expressions, current, visited);
     // The allocation needs complete class type arguments. Signature help still
     // displays the declared constructor when the user has not supplied enough.
@@ -619,7 +757,9 @@ function receiverRoutines(receiver, current, blocked) {
         const genericParameters = new Set((routine.typeParameters || []).map(key));
         const genericReceiver = !builtin && hasTypeParameter(expected, genericParameters);
         if (genericReceiver) {
-            if (!inferFrom(expected, receiver.valueType, genericParameters, new Map(), current.doc, current)) continue;
+            const bindings = new Map();
+            if (!inferFrom(expected, receiver.valueType, genericParameters, bindings, current.doc, current) ||
+                !constraintsSatisfied(routine, bindings, current)) continue;
         } else if (!typeMatches(receiver.valueType, expected, current, builtin)) continue;
         const element = receiver.array ? receiver.valueType.name.slice(0, -2) : receiver.valueType.name;
         if (builtin && routine.name === 'ArraySort' && !['integer', 'double', 'string', 'datetime', 'duration'].includes(key(element))) continue;
@@ -690,7 +830,13 @@ function memberList(receiver, current) {
             { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
             { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
         ] : receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
-    const blocked = new Set([...members.map(member => member.name), ...actualMemberNames(receiver.type, current)].map(key));
+    for (const constraint of receiver.constraints || []) {
+        for (const member of getMembers(constraint, current)) {
+            if (!members.some(item => sameName(item.name, member.name))) members.push(member);
+        }
+    }
+    const blocked = new Set([...members.map(member => member.name), ...actualMemberNames(receiver.type, current),
+        ...(receiver.constraints || []).flatMap(type => actualMemberNames(type, current))].map(key));
     return [...members, ...receiverRoutines(receiver, current, blocked)];
 }
 
@@ -847,6 +993,8 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'Exception')) {
         symbol = { name: 'New Exception', kind: 'routine', type: 'Exception', parameters: ['message As String'],
             description: 'Creates an exception value that can be raised using Throw.' };
+    } else if (call.constructor && symbol?.kind === 'type' && symbol.constraints?.some(constraint => sameName(constraint, 'New'))) {
+        symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name, parameters: [], description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'class') {
         symbol = inferConstructor(symbol, call.arguments, current, result.doc);
         const name = symbol.name;
@@ -858,10 +1006,12 @@ function signatureAt(doc, all, line, source) {
 
 function labelFor(symbol) {
     if (symbol.kind === 'routine') {
-        return formatGeneric(symbol.name, symbol.typeParameters || []) + '(' + symbol.parameters.join(', ') + ')' + (symbol.type ? ' As ' + symbol.type : '');
+        const modifier = symbol.virtualKind ? symbol.virtualKind[0].toUpperCase() + symbol.virtualKind.slice(1) + ' ' : '';
+        return modifier + formatGeneric(symbol.name, genericParametersLabel(symbol)) + '(' + symbol.parameters.join(', ') + ')' + (symbol.type ? ' As ' + symbol.type : '');
     }
     if (symbol.type) return symbol.name + ' As ' + symbol.type;
-    return symbol.kind === 'keyword' ? symbol.name : symbol.kind + ' ' + formatGeneric(symbol.name, symbol.typeParameters || []);
+    if (symbol.constraints?.length) return parameterLabel(symbol.name, symbol.constraints);
+    return symbol.kind === 'keyword' ? symbol.name : symbol.kind + ' ' + formatGeneric(symbol.name, genericParametersLabel(symbol));
 }
 
 function parseDiagnostics(text) {

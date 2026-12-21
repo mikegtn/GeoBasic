@@ -1265,6 +1265,16 @@ public static class TypeChecker
                                 return CheckCall(call, context);
                             }
                     }
+                    if (specializer is not null && interfaces.TryGetValue(receiverType, out var receiverInterface))
+                    {
+                        foreach (var owner in new[] { receiverInterface.Declaration.Name }.Concat(receiverInterface.Ancestors))
+                            if (specializer.HasMethod(owner, member.Name))
+                            {
+                                specializer.SpecializeMethodCall(call, owner,
+                                    call.Arguments.Select(argument => CheckValue(argument, context)).ToArray());
+                                return CheckCall(call, context);
+                            }
+                    }
                     if (member.Receiver is not BaseExpr && !HasDeclaredMember(receiverType, member.Name))
                     {
                         string localName = context.ModulePrefix + member.Name;

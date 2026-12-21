@@ -261,6 +261,98 @@ async function genericModuleSmoke(extension) {
     }
 }
 
+async function constrainedDispatchSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-constraints-'));
+    const modulePath = path.join(directory, 'Contracts.bas');
+    const artifact = path.join(directory, 'Contracts.blc');
+    const program = path.join(directory, 'main.bas');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    try {
+        await fs.writeFile(modulePath, [
+            'Module Contracts',
+            'Interface INamed',
+            '    Function Name() As String',
+            'End Interface',
+            'Interface IReader(Of T)',
+            '    Function Read() As T',
+            '    Function Echo(Of U As Class)(value As U) As U',
+            'End Interface',
+            'Interface IExtended(Of T) Inherits IReader(Of T)',
+            'End Interface',
+            'Class Named Implements INamed',
+            '    Public Function Name() As String',
+            '        Return "compiled"',
+            '    End Function',
+            'End Class',
+            'Abstract Class Base(Of T)',
+            '    Protected payload As T',
+            '    Protected Sub New(value As T)',
+            '        Me.payload = value',
+            '    End Sub',
+            '    Public Function Read() As T',
+            '        Return Me.payload',
+            '    End Function',
+            '    Public Abstract Function Echo(Of U As Class)(value As U) As U',
+            'End Class',
+            'Class Reader Inherits Base(Of Integer) Implements IExtended(Of Integer)',
+            '    Public Sub New()',
+            '        MyBase.New(7)',
+            '    End Sub',
+            '    Public Overrides Function Echo(Of V As Class)(value As V) As V',
+            '        Return value',
+            '    End Function',
+            'End Class',
+            'Function Caption(Of S As INamed)(value As S) As String',
+            '    Return value.Name()',
+            'End Function',
+            'End Module'
+        ].join('\n'));
+        execFileSync('dotnet', [runtime, 'compile', modulePath, artifact], { cwd: directory, windowsHide: true });
+        await fs.unlink(modulePath);
+        const lines = [
+            'Import Contracts',
+            'Dim named = New Contracts.Named()',
+            'Dim proxy As Contracts.IExtended(Of Integer) = New Contracts.Reader()',
+            'Dim result = proxy.Echo(named)',
+            'Print result.Name()',
+            'Print proxy.Read()',
+            'Print Contracts.Caption(named)',
+            'Dim viaBase As Contracts.Base(Of Integer) = New Contracts.Reader()',
+            'Dim mirrored = viaBase.Echo(named)',
+            'Print mirrored.Name()',
+            'Function Local(Of T As Contracts.INamed)(value As T) As String',
+            '    Return value.Name()',
+            'End Function'
+        ];
+        await fs.writeFile(program, lines.join('\n'));
+        const result = execFileSync('dotnet', [runtime, 'run', program], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+        assert.deepEqual(result.trim().split(/\r?\n/), ['compiled', '7', 'compiled', 'compiled']);
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, text, offset = 0) => new vscode.Position(line, lines[line].indexOf(text) + offset);
+        const complete = async (line, text) => (await vscode.commands.executeCommand(
+            'vscode.executeCompletionItemProvider', doc.uri, at(line, text))).items;
+        const hover = async (line, text) => (await vscode.commands.executeCommand(
+            'vscode.executeHoverProvider', doc.uri, at(line, text, 1)))
+            .flatMap(item => item.contents.map(content => String(content.value || content))).join('\n');
+        const signature = async (line, text, offset = 0) => (await vscode.commands.executeCommand(
+            'vscode.executeSignatureHelpProvider', doc.uri, at(line, text, offset))).signatures[0].label;
+        const members = await complete(3, 'Echo');
+        assert.ok(members.some(item => item.label === 'Read' && item.kind === vscode.CompletionItemKind.Function));
+        assert.ok(members.some(item => item.label === 'Echo' && item.kind === vscode.CompletionItemKind.Function));
+        assert.match(await signature(3, '(named)', 1), /Echo\(Of U As Class\)/);
+        assert.match(await signature(3, '(named)', 6), /Echo\(Of Contracts.Named\)/);
+        assert.match(await hover(4, 'Name'), /Name\(\) As String/);
+        assert.match(await hover(5, 'Read'), /Read\(\) As Integer/);
+        assert.match(await signature(6, '(named)', 1), /Caption\(Of S As INamed\)/);
+        assert.match(await hover(8, 'Echo'), /Abstract Echo\(Of Contracts.Named\)/);
+        assert.ok((await complete(11, 'Name')).some(item => item.label === 'Name' && item.kind === vscode.CompletionItemKind.Function));
+    } finally {
+        for (const file of [modulePath, artifact, program]) await fs.unlink(file).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function run() {
     const extension = vscode.extensions.getExtension('mikegtn.geobasic');
     assert.ok(extension, 'GeoBasic extension is registered');
@@ -313,6 +405,8 @@ async function run() {
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
     await genericModuleSmoke(extension);
     console.log('GeoBasic VS Code generic compiled-module and collection integration passed');
+    await constrainedDispatchSmoke(extension);
+    console.log('GeoBasic VS Code constrained generic interface and dispatch integration passed');
     await debuggerSmoke();
     console.log('GeoBasic VS Code debugger integration passed');
 }

@@ -11,7 +11,7 @@ public sealed class Parser
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
         "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast",
-        "Module", "Import", "Try", "Catch", "Finally", "Throw"
+        "Module", "Import", "Try", "Catch", "Finally", "Throw", "Structure"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -102,19 +102,65 @@ public sealed class Parser
         return types;
     }
 
-    private IReadOnlyList<string>? ParseTypeParameters()
+    private (IReadOnlyList<string>? Parameters, IReadOnlyDictionary<string, IReadOnlyList<string>>? Constraints) ParseTypeParameters()
     {
         if (!AtPair("(", "Of"))
-            return null;
+            return (null, null);
 
         Expect("(");
         Expect("Of");
         var names = new List<string>();
+        var uniqueNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var constraints = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase);
         do
-            names.Add(Identifier().Text);
+        {
+            Token parameter = Identifier();
+            if (!uniqueNames.Add(parameter.Text))
+                throw new BasicException(parameter.Span, $"Duplicate generic type parameter '{parameter.Text}'.");
+            names.Add(parameter.Text);
+            if (Match("As"))
+                constraints.Add(parameter.Text, ParseTypeConstraints(parameter));
+        }
         while (Match(","));
         Expect(")");
-        return names;
+        return (names, constraints.Count == 0 ? null : constraints);
+    }
+
+    private IReadOnlyList<string> ParseTypeConstraints(Token parameter)
+    {
+        var requirements = new List<string>();
+        if (Match("{"))
+        {
+            if (At("}"))
+                throw Error("Expected a type constraint.");
+            do
+                requirements.Add(ParseTypeConstraint());
+            while (Match(","));
+            Expect("}");
+        }
+        else
+            requirements.Add(ParseTypeConstraint());
+
+        var unique = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (string requirement in requirements)
+            if (!unique.Add(requirement))
+                throw new BasicException(parameter.Span, $"Duplicate type constraint '{requirement}' for '{parameter.Text}'.");
+        if (unique.Contains("Class") && unique.Contains("Structure"))
+            throw new BasicException(parameter.Span, $"Class and Structure constraints cannot be combined for '{parameter.Text}'.");
+        return requirements;
+    }
+
+    private string ParseTypeConstraint()
+    {
+        if (Match("Class"))
+            return "Class";
+        if (Match("Structure"))
+            return "Structure";
+        if (Match("New"))
+            return "New";
+        if (Current.Kind != TokenKind.Word || Keywords.Contains(Current.Text))
+            throw Error("Expected a type constraint.");
+        return ParseTypeName();
     }
 
     private string ParseQualifiedName()
@@ -294,14 +340,14 @@ public sealed class Parser
         bool isAbstract = Match("Abstract");
         Expect("Class");
         Token name = Identifier();
-        var typeParameters = ParseTypeParameters();
+        var (typeParameters, typeConstraints) = ParseTypeParameters();
         string? baseTypeName = Match("Inherits") ? ParseConstructedTypeName() : null;
         var interfaces = new List<string>();
         if (Match("Implements"))
         {
             do
             {
-                interfaces.Add(ParseQualifiedName());
+                interfaces.Add(ParseConstructedTypeName());
             }
             while (Match(","));
         }
@@ -321,6 +367,7 @@ public sealed class Parser
         {
             IsAbstract = isAbstract,
             TypeParameters = typeParameters,
+            TypeConstraints = typeConstraints,
             BaseTypeName = baseTypeName,
             Interfaces = interfaces
         };
@@ -330,12 +377,13 @@ public sealed class Parser
     {
         Token start = Expect("Interface");
         Token name = Identifier();
+        var (typeParameters, typeConstraints) = ParseTypeParameters();
         var baseInterfaces = new List<string>();
         if (Match("Inherits"))
         {
             do
             {
-                baseInterfaces.Add(ParseQualifiedName());
+                baseInterfaces.Add(ParseConstructedTypeName());
             }
             while (Match(","));
         }
@@ -362,6 +410,8 @@ public sealed class Parser
         CloseBlock("Interface");
         return new InterfaceDecl(name.Text, members, start.Span)
         {
+            TypeParameters = typeParameters,
+            TypeConstraints = typeConstraints,
             BaseInterfaces = baseInterfaces
         };
     }
@@ -477,9 +527,9 @@ public sealed class Parser
         Token start = Take();
         bool isFunction = IsToken(start, "Function");
         Token name = inClass && !isFunction && At("New") ? Take() : Identifier();
-        var typeParameters = ParseTypeParameters();
-        if (typeParameters is not null && (signatureOnly || IsToken(name, "New")))
-            throw new BasicException(name.Span, "Interface and abstract methods and constructors cannot declare generic type parameters.");
+        var (typeParameters, typeConstraints) = ParseTypeParameters();
+        if (typeParameters is not null && IsToken(name, "New"))
+            throw new BasicException(name.Span, "A constructor cannot declare generic type parameters.");
 
         Expect("(");
         var parameters = new List<Parameter>();
@@ -506,13 +556,21 @@ public sealed class Parser
         EndLine();
 
         if (signatureOnly)
-            return new RoutineDecl(name.Text, access, parameters, returnType, [], start.Span);
+            return new RoutineDecl(name.Text, access, parameters, returnType, [], start.Span)
+            {
+                TypeParameters = typeParameters,
+                TypeConstraints = typeConstraints
+            };
 
         string kind = isFunction ? "Function" : "Sub";
         var body = ParseBlock(() => AtPair("End", kind), $"End {kind}");
         CloseBlock(kind);
 
-        return new RoutineDecl(name.Text, access, parameters, returnType, body, start.Span) { TypeParameters = typeParameters };
+        return new RoutineDecl(name.Text, access, parameters, returnType, body, start.Span)
+        {
+            TypeParameters = typeParameters,
+            TypeConstraints = typeConstraints
+        };
     }
 
     private IReadOnlyList<Stmt> ParseBlock(Func<bool> finished, string expected)

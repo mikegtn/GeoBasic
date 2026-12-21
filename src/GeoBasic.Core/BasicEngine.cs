@@ -153,7 +153,7 @@ public static class BasicEngine
 
             if (artifact.Syntax.Classes.Any(item => item.TypeParameters is not null ||
                     item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
-                artifact.Syntax.Interfaces.Any(item => item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
+                artifact.Syntax.Interfaces.Any(item => item.TypeParameters is not null || item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
                 artifact.Syntax.Routines.Any(item => item.TypeParameters is not null))
                 throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved generic templates.");
             TypeChecker.Check(artifact.Syntax);

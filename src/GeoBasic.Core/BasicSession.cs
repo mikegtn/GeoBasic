@@ -12,6 +12,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
     private readonly HashSet<string> usedBuiltins = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> concreteClasses = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> concreteRoutines = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> concreteInterfaces = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> loadedBytecode = new(StringComparer.OrdinalIgnoreCase);
     private ModuleLoader moduleLoader = new();
     private IReadOnlySet<string> visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -79,13 +80,14 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
             Classes = expanded.Classes.Where(item => !concreteClasses.Contains(item.Name)).ToArray(),
             Routines = expanded.Routines.Where(item => !concreteRoutines.Contains(item.Name)).ToArray(),
             Records = expanded.Records.Skip(records.Count).ToArray(),
-            Interfaces = expanded.Interfaces.Skip(interfaces.Count).ToArray(),
+            Interfaces = expanded.Interfaces.Where(item => !concreteInterfaces.Contains(item.Name)).ToArray(),
             Statements = expanded.Statements.Skip(completedStatements.Count).ToArray()
         };
         execution.AddSpecializedMethods(expanded.Classes);
         execution.AddDeclarations(additions);
         concreteClasses.UnionWith(additions.Classes.Select(item => item.Name));
         concreteRoutines.UnionWith(additions.Routines.Select(item => item.Name));
+        concreteInterfaces.UnionWith(additions.Interfaces.Select(item => item.Name));
         if (candidateCode is not null)
         {
             var newBodies = candidateCode.Bodies.Where(body => !loadedBytecode.Contains(body.Key)).ToArray();
@@ -120,6 +122,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         usedBuiltins.Clear();
         concreteClasses.Clear();
         concreteRoutines.Clear();
+        concreteInterfaces.Clear();
         loadedBytecode.Clear();
         moduleLoader = new ModuleLoader();
         visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
