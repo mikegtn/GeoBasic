@@ -8,7 +8,7 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine("""
-        BasicLang 0.5.0
+        BasicLang 0.6.0
 
         Usage:
           basic run <file.bas>    Check and execute a BASIC program
@@ -31,15 +31,20 @@ if (args.Length != 2 || args[0] is not ("run" or "check"))
 var filename = args[1] == "-" ? "<stdin>" : args[1];
 try
 {
-    var source = args[1] == "-" ? Console.In.ReadToEnd() : File.ReadAllText(args[1]);
     if (args[0] == "check")
     {
-        BasicEngine.Check(source);
+        if (args[1] == "-")
+            BasicEngine.Check(Console.In.ReadToEnd());
+        else
+            BasicEngine.CheckFile(args[1]);
         Console.WriteLine("OK");
     }
     else
     {
-        BasicEngine.Run(source, Console.Out, Console.In);
+        if (args[1] == "-")
+            BasicEngine.Run(Console.In.ReadToEnd(), Console.Out, Console.In);
+        else
+            BasicEngine.RunFile(args[1], Console.Out, Console.In);
     }
     return 0;
 }
@@ -54,6 +59,11 @@ catch (IOException ex)
     return 2;
 }
 catch (UnauthorizedAccessException ex)
+{
+    Console.Error.WriteLine($"{filename}: error: {ex.Message}");
+    return 2;
+}
+catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
 {
     Console.Error.WriteLine($"{filename}: error: {ex.Message}");
     return 2;

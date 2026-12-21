@@ -365,6 +365,9 @@ public static class Interpreter
 
         private object? Call(CallExpr call, Scope scope)
         {
+            if (call.Callee is BuiltinNameExpr builtin)
+                return StandardLibrary.Invoke(builtin.Name, EvaluateArguments(call.Arguments, scope), call.Span, input);
+
             if (call.Callee is NameExpr name)
             {
                 var arguments = EvaluateArguments(call.Arguments, scope);

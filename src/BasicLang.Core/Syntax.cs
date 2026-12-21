@@ -30,6 +30,8 @@ public sealed record ProgramSyntax(
     public IReadOnlyList<RecordDecl> Records { get; init; } = [];
     public IReadOnlyList<EnumDecl> Enums { get; init; } = [];
     public IReadOnlyList<InterfaceDecl> Interfaces { get; init; } = [];
+    public string? ModuleName { get; init; }
+    public IReadOnlyList<ImportDecl> Imports { get; init; } = [];
 }
 
 public enum Access { Public, Private, Protected }
@@ -83,3 +85,6 @@ public sealed record InterfaceDecl(string Name, IReadOnlyList<MemberDecl> Member
 }
 public sealed record BaseExpr(SourceSpan Span) : Expr(Span);
 public sealed record CastExpr(Expr Value, string TypeName, bool IsTry, SourceSpan Span) : Expr(Span);
+
+public sealed record ImportDecl(string Target, bool IsPath, SourceSpan Span) : SyntaxNode(Span);
+internal sealed record BuiltinNameExpr(string Name, SourceSpan Span) : Expr(Span);

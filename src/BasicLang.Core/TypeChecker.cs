@@ -1006,6 +1006,9 @@ public static class TypeChecker
             RoutineDecl routine;
             switch (call.Callee)
             {
+                case BuiltinNameExpr builtin:
+                    var builtinArguments = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
+                    return StandardLibrary.CheckCall(builtin.Name, builtinArguments, call.Span, type => enums.ContainsKey(type));
                 case NameExpr name:
                     if (!routines.TryGetValue(name.Name, out var globalRoutine))
                     {

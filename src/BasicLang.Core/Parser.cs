@@ -10,7 +10,8 @@ public sealed class Parser
         "Step", "Next", "Class", "Sub", "Function", "Public", "Private", "Property",
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
-        "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast"
+        "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast",
+        "Module", "Import"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -71,12 +72,18 @@ public sealed class Parser
 
     private string ParseTypeName()
     {
-        var name = Identifier().Text;
+        var name = ParseQualifiedName();
         if (!Match("["))
             return name;
 
         Expect("]");
         return name + "[]";
+    }
+
+    private string ParseQualifiedName()
+    {
+        var name = Identifier().Text;
+        return Match(".") ? name + "." + Identifier().Text : name;
     }
 
     private BasicException Error(string message) => new(Current.Span, message);
@@ -110,9 +117,28 @@ public sealed class Parser
         var interfaces = new List<InterfaceDecl>();
         var routines = new List<RoutineDecl>();
         var statements = new List<Stmt>();
+        var imports = new List<ImportDecl>();
 
         SkipLines();
-        while (!AtEnd)
+        string? moduleName = null;
+        var sourceSpan = new SourceSpan(1, 1) { SourceName = sourceName };
+        if (At("Module"))
+        {
+            sourceSpan = Take().Span;
+            moduleName = Identifier().Text;
+            EndLine();
+        }
+
+        while (At("Import"))
+        {
+            var span = Take().Span;
+            bool isPath = Current.Kind == TokenKind.String;
+            var target = isPath ? Take().Text : Identifier().Text;
+            EndLine();
+            imports.Add(new ImportDecl(target, isPath, span));
+        }
+
+        while (!AtEnd && !(moduleName is not null && AtPair("End", "Module")))
         {
             if (At("Class") || At("Abstract"))
                 classes.Add(ParseClass());
@@ -124,15 +150,32 @@ public sealed class Parser
                 interfaces.Add(ParseInterface());
             else if (At("Sub") || At("Function"))
                 routines.Add(ParseRoutine(Access.Public, false));
+            else if (At("Import"))
+                throw Error("Import declarations must precede all other declarations and statements.");
+            else if (At("Module"))
+                throw Error("A module declaration must be the first declaration in its source file.");
+            else if (moduleName is not null)
+                throw Error("A module may contain declarations but no executable top-level statements.");
             else
                 statements.Add(ParseStatement());
         }
 
-        return new ProgramSyntax(classes, routines, statements, new SourceSpan(1, 1) { SourceName = sourceName })
+        if (moduleName is not null)
+        {
+            if (AtEnd)
+                throw Incomplete("Expected End Module.");
+            CloseBlock("Module");
+            if (!AtEnd)
+                throw Error("A module must be the only module or program in its source file.");
+        }
+
+        return new ProgramSyntax(classes, routines, statements, sourceSpan)
         {
             Records = records,
             Enums = enums,
-            Interfaces = interfaces
+            Interfaces = interfaces,
+            ModuleName = moduleName,
+            Imports = imports
         };
     }
 
@@ -214,13 +257,13 @@ public sealed class Parser
         bool isAbstract = Match("Abstract");
         Expect("Class");
         Token name = Identifier();
-        string? baseTypeName = Match("Inherits") ? Identifier().Text : null;
+        string? baseTypeName = Match("Inherits") ? ParseQualifiedName() : null;
         var interfaces = new List<string>();
         if (Match("Implements"))
         {
             do
             {
-                interfaces.Add(Identifier().Text);
+                interfaces.Add(ParseQualifiedName());
             }
             while (Match(","));
         }
@@ -253,7 +296,7 @@ public sealed class Parser
         {
             do
             {
-                baseInterfaces.Add(Identifier().Text);
+                baseInterfaces.Add(ParseQualifiedName());
             }
             while (Match(","));
         }
@@ -695,15 +738,15 @@ public sealed class Parser
 
         if (Match("New"))
         {
-            Token type = Identifier();
+            string type = ParseQualifiedName();
             if (Match("["))
             {
                 Expr length = ParseExpression();
                 Expect("]");
-                return new NewArrayExpr(type.Text, length, token.Span);
+                return new NewArrayExpr(type, length, token.Span);
             }
 
-            return new NewExpr(type.Text, ParseArguments(), token.Span);
+            return new NewExpr(type, ParseArguments(), token.Span);
         }
 
         if (Match("("))

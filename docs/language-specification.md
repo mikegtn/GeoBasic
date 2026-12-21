@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.5**
+**Language version 0.6**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.5 includes abstract classes, inherited interface contracts and checked reference casts alongside the procedural and object-oriented core, typed collections and persistent interactive execution. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.6 adds named source modules and file-relative imports to the procedural and object-oriented core, typed collections and persistent interactive execution. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -27,7 +27,7 @@ A leading sign is a unary operator. A Double literal contains a fractional part 
 
 ## 2. Types and values
 
-Every expression has a type determined before execution. The compiler resolves type names, members, parameter types, variables and function return types without evaluating expressions or executing code.
+Every expression has a type determined before execution. The compiler resolves type names, members, parameter types, variables and function return types without evaluating expressions or executing code. Imported declarations are included in the same static checks as declarations in the entry program.
 
 | Type | Representation | Default |
 |---|---|---|
@@ -41,7 +41,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | Any declared Enum | A member of the named enumeration | First declared member |
 | T[] | Reference to a fixed-length array of elements of type T | Nothing |
 
-Class, interface, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, interface, record and enumeration names share the type namespace. Type declarations may refer to types defined later in the source file.
+Class, interface, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, interface, record and enumeration names share the type namespace within a source unit. A module gives its declared types distinct qualified identities. Type declarations may refer to types defined later in the same source file or in a directly imported module.
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String.
 
@@ -460,21 +460,93 @@ At runtime, the conversion succeeds if the actual object's class is the target c
 
 Scalar conversions continue to use ToInt, ToDbl, ToBool and ToStr. Arrays remain invariant, and casts between array or value types are outside the reference-cast grammar's permitted semantic types.
 
-## 8. Formal grammar
+## 8. Modules and source files
 
-The following EBNF describes version 0.5. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+A named module groups type and routine declarations in a single source file. It begins with a Module declaration, optionally imports other modules and ends with End Module. Module declarations may contain classes, interfaces, record types, enumerations, functions and subroutines. All such module declarations are available to importers through qualified names. Class member accessibility follows the existing Public, Protected and Private rules.
+
+For example, a file named Arithmetic.bas can define the following module.
+
+```basic
+Module Arithmetic
+    Function Twice(value As Integer) As Integer
+        Return value * 2
+    End Function
+End Module
+```
+
+An entry program in the same directory can import it.
+
+```basic
+Import Arithmetic
+
+Print Arithmetic.Twice(21)
+```
+
+This prints 42. Each source file may contain one named module, or it may contain an ordinary entry program. Imports appear before all declarations and executable statements, or immediately after the Module header. Module bodies contain declarations only; executable top-level statements and module-level variables belong in ordinary entry programs. Checking or running a file consisting of a named module validates its declarations and dependencies, and produces no program output from the module itself.
+
+### Import resolution
+
+An import identifies a source file using either a module name or a quoted path.
+
+```basic
+Import Arithmetic
+Import "lib/vehicles.bas"
+```
+
+Import Arithmetic searches the importing file's own directory for Arithmetic.bas, matching its filename case-insensitively. An ambiguous case-insensitive match produces a diagnostic. The imported file must declare a module named Arithmetic, with case-insensitive matching. A quoted path refers to that file directly and uses its declared module name as the qualifier. A relative quoted path is resolved against the importing file's directory. A quoted absolute path is also accepted. Source provided directly through the API, standard input or an interactive entry has the process working directory as its base directory.
+
+Each imported file may declare further imports. They resolve relative to that imported file, rather than to the original entry program. The loader traverses the full dependency graph before static checking. Repeated references to the same normalised absolute file path share a single declaration set. Distinct files with the same declared module name and cyclic import graphs produce errors. Files referenced through imports must contain named module declarations.
+
+Only explicitly imported modules are visible as qualifiers in each source unit. Dependencies of a module are not automatically imported into its caller. A caller may nevertheless receive objects of other modules' types from exported routines and use those objects through their inferred or declared types. To name those types explicitly in source, the caller imports their declaring modules.
+
+### Qualified references
+
+Module and declaration names are case-insensitive. A module creates a separate namespace for its type and routine names, so different modules can declare similarly named classes or functions.
+
+```basic
+Import Railway
+Import Reporting
+
+Dim train As Railway.Train = New Railway.Train("Bath")
+Dim fleet = New Railway.IVehicle[2]
+fleet[0] = train
+Print Reporting.Total(fleet)
+```
+
+Use the qualified form ModuleName.DeclarationName wherever a type or module routine can appear, including parameter and return type declarations, class inheritance, interface implementation, interface inheritance, arrays, New expressions and Cast expressions.
+
+Inside a module, its own types and routines are available by their unqualified names. An unqualified routine call resolves within the module, with standard library routines available as a fallback. A similarly named entry-program routine does not alter the meaning of calls within a module. A module can refer to its own namespace explicitly or to directly imported module namespaces. Unqualified name references in a module cannot access declarations belonging only to the entry program.
+
+An in-scope variable or parameter takes priority over a module qualifier in member selection, so an expression such as Railway.Name refers to that variable's member when the variable Railway is available. Otherwise a visible module qualifier takes priority over a same-named enumeration. Qualified type names in type annotations use the module namespace directly.
+
+An enumeration defined in a module can be accessed as ModuleName.EnumName.MemberName. Printing its values produces the fully qualified member name. Printing a class or record value declared in a module displays its qualified type name.
+
+### Static checking and diagnostics
+
+Module loading, name resolution, and static type checking are completed for the entire dependency graph before any entry-program statement executes. A missing file, mismatched module declaration, duplicate module name, import cycle or invalid imported declaration terminates checking. Diagnostics identify the importing declaration or the failing source file and its line and column. A runtime error inside an imported routine or member identifies the source in which the operation occurs.
+
+## 9. Formal grammar
+
+The following EBNF describes version 0.6. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
-program       = { class | interface | record | enumeration | routine | statement | EOL }, EOF ;
+program       = ( ordinaryProgram | module ), EOF ;
+ordinaryProgram = { EOL }, { import | EOL },
+                { declarationUnit | statement | EOL } ;
+module        = { EOL }, "Module", identifier, EOL,
+                { import | EOL }, { declarationUnit | EOL },
+                "End", "Module", EOL ;
+import        = "Import", ( identifier | stringLiteral ), EOL ;
+declarationUnit = class | interface | record | enumeration | routine ;
 record        = "Type", identifier, EOL, { field | EOL },
                 "End", "Type", EOL ;
 enumeration   = "Enum", identifier, EOL, { enumMember | EOL },
                 "End", "Enum", EOL ;
 enumMember    = identifier, [ "=", [ "+" | "-" ], integerLiteral ], EOL ;
-class         = [ "Abstract" ], "Class", identifier, [ "Inherits", identifier ],
-                [ "Implements", identifier, { ",", identifier } ], EOL,
+class         = [ "Abstract" ], "Class", identifier, [ "Inherits", qualifiedName ],
+                [ "Implements", qualifiedName, { ",", qualifiedName } ], EOL,
                 { member | EOL }, "End", "Class", EOL ;
-interface     = "Interface", identifier, [ "Inherits", identifier, { ",", identifier } ], EOL,
+interface     = "Interface", identifier, [ "Inherits", qualifiedName, { ",", qualifiedName } ], EOL,
                 { interfaceMember | EOL }, "End", "Interface", EOL ;
 interfaceMember = [ "Public" ], signature, EOL ;
 signature     = "Sub", identifier, parameters
@@ -496,7 +568,8 @@ routine       = "Sub", ( identifier | "New" ), parameters, EOL,
                 block, "End", "Function", EOL ;
 parameters    = "(", [ parameter, { ",", parameter } ], ")" ;
 parameter     = identifier, "As", type ;
-type          = identifier, [ "[", "]" ] ;
+type          = qualifiedName, [ "[", "]" ] ;
+qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
 statement     = simple, EOL | ifStatement | whileStatement | forStatement ;
@@ -525,7 +598,7 @@ product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
 postfix       = primary, { "." , ( identifier | "New" ) | arguments | index } ;
 primary       = literal | identifier | "Me" | "MyBase"
-              | "New", identifier, ( arguments | index ) | cast | "(", expression, ")" ;
+              | "New", qualifiedName, ( arguments | index ) | cast | "(", expression, ")" ;
 cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
@@ -550,7 +623,7 @@ The lexical grammar uses Unicode letters for letter and Unicode decimal digits f
 
 Here memberExpression, callExpression and indexExpression are postfix expressions terminating in a member selection, a call and an index respectively. End-of-file may substitute for the last EOL. Routine declarations are permitted at top level and as class members; constructors require class scope. MyBase and the reserved member name New are subject to the base access and constructor restrictions in Section 7. Dim requires a type or initializer. The type checker restricts assignment targets, constructor calls, use of Me, property modes and return statements.
 
-## 9. Standard library
+## 10. Standard library
 
 The built-in routines are available by name in every scope. If a program declares a top-level routine with the same name, that routine takes precedence. All library calls participate in static argument and return-type checking. Invalid conversion values, invalid ranges and file or input failures are reported at the call site. FileExists is a Boolean probe that returns False for absent, invalid or inaccessible paths.
 
@@ -609,13 +682,13 @@ Min and Max return Integer when both operands are Integer and Double otherwise. 
 
 ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. Only WriteText has no return value. Today and Now return formatted Strings.
 
-## 10. Diagnostics and execution
+## 11. Diagnostics and execution
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
 
 The CLI provides separate checking and execution commands, as well as an interactive mode. Both run the same static checks. Successful execution returns status 0. A language error returns status 1. Command usage and file-access errors return status 2.
 
-## 11. Interactive execution
+## 12. Interactive execution
 
 The command `basic repl` starts an interactive BASIC session. It accepts complete statements, control-flow blocks, routine declarations and type declarations using the same syntax as a program file. When a block has an opening delimiter and awaits its closing delimiter, the shell continues reading lines until that block is complete.
 
@@ -634,6 +707,8 @@ Successful submissions install their declarations and then execute new statement
 
 A top-level routine may use a library routine's name if that library routine has never been bound in the current session. Once the session has accepted a call to a library routine, introducing a routine that would change that binding produces a static error. All other name and scope rules are the same as in file mode.
 
+Import submissions bring module qualifiers into the current session. A named Module block entered interactively or loaded with :load registers its declarations and makes that module visible. Named imports can also refer to an already registered inline module in the same session. Imports within loaded files resolve relative to those files. Imports and module definitions are committed only after static checking succeeds; subsequent submissions can use the accepted declarations. Repeated imports share the already loaded declarations until :reset clears module state.
+
 Interactive diagnostics identify the originating submission or loaded file together with line and column numbers. This includes failures inside routines and property accessors declared in earlier submissions.
 
 ### Session commands
@@ -650,13 +725,12 @@ Commands begin with a colon and are handled by the interactive shell.
 
 A path containing spaces may be enclosed in double quotation marks. The shell accepts commands between submissions; help, abort and quit can also be used while assembling a multiline submission. ReadLine consumes program input from the same input stream as the shell. When standard input is redirected the shell reads commands without displaying interactive prompts. End of input terminates the session; an unfinished block produces a diagnostic. Errors in redirected sessions produce exit status 1 while permitting subsequent complete submissions to run.
 
-## 12. Planned language extensions
+## 13. Planned language extensions
 
 The following features are the proposed direction for later language versions. Their detailed grammar and semantics will be added to a versioned specification during implementation.
 
 | Feature | Proposed behaviour |
 |---|---|
-| Modules | Named units of source organisation and import |
 | Extended library | Collection utilities, richer dates and structured file operations |
 | Compilation | Bytecode or a .NET code generator implementing the same source semantics |
 
@@ -665,5 +739,7 @@ Version 0.2 introduces Type and Enum as reserved keywords. Programs that used th
 Version 0.4 reserves Interface, Inherits, Implements, Protected, Overridable, Overrides and MyBase. Programs that previously used them as identifiers must rename them.
 
 Version 0.5 reserves Abstract, Cast and TryCast. Programs using these identifiers in earlier versions must rename them.
+
+Version 0.6 reserves Module and Import. Programs using them as identifiers in previous versions must rename them.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

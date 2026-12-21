@@ -63,7 +63,7 @@ internal static class Repl
 
             try
             {
-                session.Submit(File.ReadAllText(path), path);
+                session.LoadFile(path);
             }
             catch (BasicException ex)
             {
@@ -76,7 +76,7 @@ internal static class Repl
         }
 
         if (interactive)
-            output.WriteLine("BasicLang 0.5.0 interactive session. Type :help for commands.");
+            output.WriteLine("BasicLang 0.6.0 interactive session. Type :help for commands.");
 
         while (true)
         {

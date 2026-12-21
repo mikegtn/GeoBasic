@@ -1000,6 +1000,22 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
             Protected Abstract Sub Start()
         End Class
         """, null, "Start"),
+    ("named module declaration", """
+        Module Arithmetic
+            Function Twice(value As Integer) As Integer
+                Return value * 2
+            End Function
+        End Module
+        """, "", null),
+    ("module rejects executable top-level statements", """
+        Module Arithmetic
+            Print "should not execute"
+        End Module
+        """, null, "module"),
+    ("missing import is a language diagnostic", """
+        Import "no-such-basiclang-module-9ce4e242.bas"
+        Print 99
+        """, null, "import"),
     ("malformed block", """
         If True Then
             Print 1
@@ -1269,6 +1285,18 @@ var integrationTests = new (string Name, Action Run)[]
         session.Submit("Class Vehicle\nEnd Class\nPrint New Vehicle()");
         CheckOutput(output, "216\nTrue\nVehicle");
     }),
+    ("multiple source files with qualified interfaces and classes", ModuleTests.MultiFileTypes),
+    ("module namespaces, local shadowing and isolated built-ins", ModuleTests.NamespacesAndBuiltins),
+    ("diamond and repeated imports", ModuleTests.DiamondImports),
+    ("direct imports and module isolation", ModuleTests.DirectImportsAndIsolation),
+    ("missing duplicate and cyclic imports", ModuleTests.MissingDuplicateAndCyclicImports),
+    ("imported static and runtime source diagnostics", ModuleTests.SourceDiagnostics),
+    ("interactive file imports and session reset", ModuleTests.SessionImports),
+    ("interactive failed import rolls back visibility", ModuleTests.SessionImportRollback),
+    ("module enum and type namespace isolation", ModuleTests.ModuleEnumAndTypeIsolation),
+    ("interactive inline modules and imports", ModuleTests.SessionInlineModules),
+    ("interactive incomplete dependency recovery", ModuleTests.SessionIncompleteDependencyRecovery),
+    ("interactive module cache persists until reset", ModuleTests.SessionModuleCache),
     ("date strings", () =>
     {
         using var output = new StringWriter();

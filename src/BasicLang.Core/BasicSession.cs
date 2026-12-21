@@ -10,11 +10,33 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
     private readonly List<InterfaceDecl> interfaces = [];
     private readonly List<Stmt> completedStatements = [];
     private readonly HashSet<string> usedBuiltins = new(StringComparer.OrdinalIgnoreCase);
+    private ModuleLoader moduleLoader = new();
+    private IReadOnlySet<string> visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private Interpreter.Execution execution = NewExecution(output, input);
 
-    public void Submit(string source, string? sourceName = null)
+    public void Submit(string source, string? sourceName = null) =>
+        SubmitProgram(Parser.Parse(source, sourceName), null);
+
+    public void LoadFile(string path)
     {
-        var submission = Parser.Parse(source, sourceName);
+        var fullPath = Path.GetFullPath(path);
+        try
+        {
+            SubmitProgram(Parser.Parse(File.ReadAllText(fullPath), fullPath), fullPath);
+        }
+        catch (BasicException ex) when (ex.IsIncomplete)
+        {
+            throw new BasicException(ex.Span, ex.Message);
+        }
+    }
+
+    private void SubmitProgram(ProgramSyntax program, string? filePath)
+    {
+        var candidateLoader = moduleLoader.Clone();
+        var result = candidateLoader.Load(program, filePath, visibleImports);
+        var submission = ModuleLinker.Link(result, candidateLoader.ModuleNames,
+            completedStatements.OfType<DimStmt>().Select(declaration => declaration.Name),
+            enums.Select(declaration => declaration.Name).Where(name => !name.Contains('.')));
         CheckPreviouslyDeclaredTypes(submission);
         foreach (var routine in submission.Routines)
         {
@@ -44,6 +66,8 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         enums.AddRange(submission.Enums);
         interfaces.AddRange(submission.Interfaces);
         usedBuiltins.UnionWith(candidateBuiltins);
+        moduleLoader = candidateLoader;
+        visibleImports = result.Entry.Imports;
 
         foreach (var statement in submission.Statements)
         {
@@ -61,6 +85,8 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         interfaces.Clear();
         completedStatements.Clear();
         usedBuiltins.Clear();
+        moduleLoader = new ModuleLoader();
+        visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         execution = NewExecution(output, input);
     }
 
