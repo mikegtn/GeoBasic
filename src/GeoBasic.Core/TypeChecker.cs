@@ -5,6 +5,9 @@ public static class TypeChecker
 {
     public static void Check(ProgramSyntax program) => new Checker(program).Check();
 
+    internal static void CheckSpecializing(ProgramSyntax program, GenericSpecializer specializer) =>
+        new Checker(program, specializer).Check();
+
     internal static IReadOnlySet<string> CheckAndCollectBuiltins(ProgramSyntax program)
     {
         var checker = new Checker(program);
@@ -34,6 +37,9 @@ public static class TypeChecker
 
     private static bool TryCollectionType(string typeName, out string name, out IReadOnlyList<string> arguments) =>
         GenericTypeNames.TryParse(typeName, out name, out arguments) && IsCollectionDefinition(name);
+
+    private static bool TryPairType(string typeName, out IReadOnlyList<string> arguments) =>
+        GenericTypeNames.TryParse(typeName, out var name, out arguments) && NameIs(name, "KeyValuePair");
 
     private sealed record CollectionMethod(string ReturnType, params string[] Parameters);
 
@@ -131,7 +137,7 @@ public static class TypeChecker
         public Context Child() => this with { Scope = new Scope(Scope) };
     }
 
-    private sealed class Checker(ProgramSyntax program)
+    private sealed class Checker(ProgramSyntax program, GenericSpecializer? specializer = null)
     {
         private readonly Dictionary<string, ClassInfo> classes = new(Names);
         private readonly Dictionary<string, InterfaceInfo> interfaces = new(Names);
@@ -529,8 +535,8 @@ public static class TypeChecker
         private void DeclareType(string name, SourceSpan span, string kind)
         {
             if (BuiltinTypes.Any(type => NameIs(type, name)) ||
-                NameIs(name, NothingType) || NameIs(name, VoidType) || IsCollectionDefinition(name) ||
-                TryCollectionType(name, out _, out _))
+                NameIs(name, NothingType) || NameIs(name, VoidType) || IsCollectionDefinition(name) || NameIs(name, "KeyValuePair") ||
+                TryCollectionType(name, out _, out _) || TryPairType(name, out _))
             {
                 throw new BasicException(span, $"{kind} name '{name}' conflicts with a built-in type.");
             }
@@ -594,6 +600,14 @@ public static class TypeChecker
                 return enumInfo.Declaration.Name;
             if (IsCollectionDefinition(typeName))
                 throw new BasicException(span, $"Collection '{typeName}' requires type arguments.");
+            if (NameIs(typeName, "KeyValuePair"))
+                throw new BasicException(span, "KeyValuePair requires two type arguments.");
+            if (TryPairType(typeName, out var pairArguments))
+            {
+                if (pairArguments.Count != 2)
+                    throw new BasicException(span, "KeyValuePair requires two type arguments.");
+                return GenericTypeNames.Format("KeyValuePair", pairArguments.Select(type => ResolveType(type, span)));
+            }
             if (TryCollectionType(typeName, out var collection, out var arguments))
             {
                 bool isList = NameIs(collection, "List");
@@ -622,7 +636,7 @@ public static class TypeChecker
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
                     expected is CsvTableType or JsonValueType or ExceptionType or NullableIntegerType ||
-                    TryCollectionType(expected, out _, out _);
+                    TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -792,6 +806,9 @@ public static class TypeChecker
                 case ForStmt loop:
                     CheckFor(loop, context);
                     return false;
+                case ForEachStmt loop:
+                    CheckForEach(loop, context);
+                    return false;
                 case ThrowStmt thrown:
                     CheckThrow(thrown, context);
                     return true;
@@ -906,6 +923,25 @@ public static class TypeChecker
             CheckStatements(loop.Body, body);
         }
 
+        private void CheckForEach(ForEachStmt loop, Context context)
+        {
+            string collectionType = CheckValue(loop.Collection, context);
+            string elementType;
+            if (IsArray(collectionType))
+                elementType = collectionType[..^2];
+            else if (TryCollectionType(collectionType, out var definition, out var arguments))
+                elementType = NameIs(definition, "List") ? arguments[0] : GenericTypeNames.Format("KeyValuePair", arguments);
+            else
+                throw new BasicException(loop.Collection.Span, $"For Each requires an array, List or Dictionary, but received {collectionType}.");
+
+            string type = loop.TypeName is null ? elementType : ResolveType(loop.TypeName, loop.Span);
+            RequireAssignable(type, elementType, loop.Span, "For Each variable");
+            loop.InferredType = type;
+            var body = context.Child();
+            body.Scope.Declare(loop.Variable, type, loop.Span);
+            CheckStatements(loop.Body, body);
+        }
+
         private string CheckAssignmentTarget(Expr target, Context context)
         {
             switch (target)
@@ -934,6 +970,11 @@ public static class TypeChecker
             {
                 ExceptionMemberType(member);
                 throw new BasicException(member.Span, $"Exception property '{member.Name}' is read-only.");
+            }
+            if (TryPairType(receiverType, out var pairArguments))
+            {
+                PairPropertyType(member, pairArguments);
+                throw new BasicException(member.Span, $"KeyValuePair property '{member.Name}' is read-only.");
             }
             if (IsArray(receiverType))
             {
@@ -1067,6 +1108,8 @@ public static class TypeChecker
             var receiverType = CheckReceiverType(member.Receiver, context);
             if (receiverType == ExceptionType)
                 return ExceptionMemberType(member);
+            if (TryPairType(receiverType, out var pairArguments))
+                return PairPropertyType(member, pairArguments);
             member.IsNullableArrayLength = false;
             if (IsArray(receiverType))
                 return ArrayMemberType(member, receiverType);
@@ -1088,6 +1131,14 @@ public static class TypeChecker
                 throw new BasicException(member.Span, $"Enumeration '{enumeration.Declaration.Name}' has no member named '{member.Name}'.");
             return enumeration.Declaration.Name;
         }
+
+        private static string PairPropertyType(MemberExpr member, IReadOnlyList<string> arguments) =>
+            member.Name.ToUpperInvariant() switch
+            {
+                "KEY" => arguments[0],
+                "VALUE" => arguments[1],
+                _ => throw new BasicException(member.Span, $"KeyValuePair has no property named '{member.Name}'.")
+            };
 
         private static string? ExceptionPropertyType(string name) => name.ToUpperInvariant() switch
         {
@@ -1175,15 +1226,20 @@ public static class TypeChecker
         private string CheckCall(CallExpr call, Context context)
         {
             call.ReceiverRoutine = null;
-            if (call.TypeArguments is not null)
-                throw new BasicException(call.Span, "Generic routine call must be specialized before type checking.");
             RoutineDecl routine;
             switch (call.Callee)
             {
                 case BuiltinNameExpr builtin:
+                    RejectGenericArguments(call);
                     var builtinArguments = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
                     return StandardLibrary.CheckCall(builtin.Name, builtinArguments, call.Span, type => enums.ContainsKey(type), IsAssignable);
                 case NameExpr name:
+                    if (specializer is not null && specializer.HasRoutine(name.Name))
+                    {
+                        specializer.SpecializeRoutineCall(call, name.Name, call.Arguments.Select(argument => CheckValue(argument, context)).ToArray());
+                        return CheckCall(call, context);
+                    }
+                    RejectGenericArguments(call);
                     if (!routines.TryGetValue(name.Name, out var globalRoutine))
                     {
                         if (!StandardLibrary.IsBuiltIn(name.Name))
@@ -1199,12 +1255,31 @@ public static class TypeChecker
                         throw new BasicException(member.Span,
                             "A base constructor call MyBase.New must be the first statement of a derived constructor.");
                     var receiverType = CheckReceiverType(member.Receiver, context);
+                    if (specializer is not null && classes.TryGetValue(receiverType, out var receiverClass))
+                    {
+                        for (ClassInfo? owner = receiverClass; owner is not null; owner = owner.BaseClass)
+                            if (specializer.HasMethod(owner.Declaration.Name, member.Name))
+                            {
+                                specializer.SpecializeMethodCall(call, owner.Declaration.Name,
+                                    call.Arguments.Select(argument => CheckValue(argument, context)).ToArray());
+                                return CheckCall(call, context);
+                            }
+                    }
                     if (member.Receiver is not BaseExpr && !HasDeclaredMember(receiverType, member.Name))
                     {
+                        string localName = context.ModulePrefix + member.Name;
+                        if (specializer is not null && specializer.HasRoutine(localName))
+                        {
+                            specializer.SpecializeRoutineCall(call, localName,
+                                [receiverType, .. call.Arguments.Select(argument => CheckValue(argument, context))], receiverSyntax: true);
+                            return CheckCall(call, context);
+                        }
+                        RejectGenericArguments(call);
                         var result = CheckReceiverRoutine(call, member, receiverType, context);
                         if (result is not null)
                             return result;
                     }
+                    RejectGenericArguments(call);
                     if (TryCollectionType(receiverType, out _, out _))
                     {
                         if (IsCollectionCount(member.Name))
@@ -1235,6 +1310,12 @@ public static class TypeChecker
             return ReturnType(routine);
         }
 
+        private static void RejectGenericArguments(CallExpr call)
+        {
+            if (call.TypeArguments is not null)
+                throw new BasicException(call.Span, "Explicit generic arguments require a generic routine or method.");
+        }
+
         private bool HasDeclaredMember(string receiverType, string name)
         {
             if (classes.TryGetValue(receiverType, out var type))
@@ -1245,6 +1326,8 @@ public static class TypeChecker
                 return record.Fields.ContainsKey(name);
             if (receiverType == ExceptionType)
                 return ExceptionPropertyType(name) is not null;
+            if (TryPairType(receiverType, out _))
+                return NameIs(name, "Key") || NameIs(name, "Value");
             if (TryCollectionType(receiverType, out _, out _))
                 return IsCollectionCount(name) || FindCollectionMethod(receiverType, name) is not null;
             // Len() retains the existing strict receiver routine; Len without parentheses is the nullable property.
@@ -1280,6 +1363,10 @@ public static class TypeChecker
 
         private string CheckCreation(NewExpr creation, Context context)
         {
+            if (specializer is not null && specializer.HasClass(creation.TypeName))
+                specializer.SpecializeCreation(creation, creation.Arguments.Select(argument => CheckValue(argument, context)).ToArray());
+            if (TryPairType(creation.TypeName, out _) || NameIs(creation.TypeName, "KeyValuePair"))
+                throw new BasicException(creation.Span, "KeyValuePair cannot be constructed directly; it is produced by dictionary iteration.");
             if (NameIs(creation.TypeName, ExceptionType))
             {
                 if (creation.Arguments.Count != 1)

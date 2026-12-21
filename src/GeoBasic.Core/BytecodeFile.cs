@@ -171,6 +171,7 @@ internal static class BytecodeFile
         bool flag = reader.ReadBoolean();
 
         if (code is OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext or
+            OpCode.ForEachTest or OpCode.ForEachNext or
             OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart)
         {
             if (operand < 0 || operand >= count)
@@ -230,7 +231,7 @@ internal static class BytecodeFile
         {
             if (info.Type == typeof(Stmt))
                 SetDerivedTypes(info, typeof(DimStmt), typeof(AssignStmt), typeof(PrintStmt), typeof(ExprStmt),
-                    typeof(ReturnStmt), typeof(IfStmt), typeof(WhileStmt), typeof(ForStmt),
+                    typeof(ReturnStmt), typeof(IfStmt), typeof(WhileStmt), typeof(ForStmt), typeof(ForEachStmt),
                     typeof(TryStmt), typeof(ThrowStmt));
             else if (info.Type == typeof(Expr))
                 SetDerivedTypes(info, typeof(LiteralExpr), typeof(NameExpr), typeof(MemberExpr), typeof(CallExpr),

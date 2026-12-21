@@ -188,6 +188,9 @@ async function genericModuleSmoke(extension) {
             '    Public Sub New(value As T)',
             '        Me.Value = value',
             '    End Sub',
+            '    Public Function Convert(Of U)(value As U) As U',
+            '        Return value',
+            '    End Function',
             'End Class',
             'Function Identity(Of T)(value As T) As T',
             '    Return value',
@@ -207,7 +210,20 @@ async function genericModuleSmoke(extension) {
             'Dim map = New Dictionary(Of String,Integer)()',
             'map.Add("Bath", selected)',
             'Dim empty = New Integer[0]',
-            'Print empty.Len'
+            'Print empty.Len',
+            'Dim converted = boxed.Convert(42)',
+            'Print converted.Abs()',
+            'Dim another = New Boxes.Box(42)',
+            'Print another.Value',
+            'For Each word In list',
+            '    Print word.Len()',
+            'Next word',
+            'For Each pair In map',
+            '    Print pair.Key',
+            '    Print pair.Value',
+            'Next pair',
+            'Dim inferred = Boxes.Identity("Bath")',
+            'Print inferred.Len()'
         ].join('\n'));
         const doc = await vscode.workspace.openTextDocument(program);
         await vscode.window.showTextDocument(doc);
@@ -224,6 +240,21 @@ async function genericModuleSmoke(extension) {
         const dictionarySignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(7, 8));
         assert.ok(dictionarySignature.signatures[0].label.includes('key As String, value As Integer'));
         assert.match(await hover(9, 13), /Len As Integer\?/);
+        const inferredMethod = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at(10, doc.lineAt(10).text.indexOf('(42)') + 3));
+        assert.match(inferredMethod.signatures[0].label, /Convert\(Of Integer\)\(value As Integer\) As Integer/);
+        assert.match(await hover(10, doc.lineAt(10).text.indexOf('Convert') + 1), /Convert\(Of Integer\)/);
+        assert.match(await hover(11, doc.lineAt(11).text.indexOf('converted') + 2), /converted As Integer/);
+        const inferredConstructor = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at(12, doc.lineAt(12).text.indexOf('(42)') + 3));
+        assert.match(inferredConstructor.signatures[0].label, /New Box\(Of Integer\)\(value As Integer\)/);
+        assert.match(await hover(13, doc.lineAt(13).text.indexOf('Value') + 1), /Value As Integer/);
+        const loopCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            at(15, doc.lineAt(15).text.indexOf('Len')));
+        assert.ok(loopCompletion.items.some(item => item.label === 'Len' && item.kind === vscode.CompletionItemKind.Function));
+        assert.match(await hover(18, doc.lineAt(18).text.indexOf('Key') + 1), /Key As String/);
+        assert.match(await hover(19, doc.lineAt(19).text.indexOf('Value') + 1), /Value As Integer/);
+        assert.match(await hover(22, doc.lineAt(22).text.indexOf('inferred') + 1), /inferred As String/);
     } finally {
         for (const file of [modulePath, artifact, program]) await fs.unlink(file).catch(() => {});
         await fs.rmdir(directory).catch(() => {});

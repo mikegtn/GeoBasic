@@ -37,7 +37,9 @@ const keywords = {
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
     Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
-    For: 'Begins a counted loop with an Integer iterator.',
+    For: 'Begins a counted loop with an Integer iterator or a For Each collection loop.',
+    Each: 'Introduces a collection iterator in a For Each statement.',
+    In: 'Specifies the collection traversed by a For Each iterator.',
     To: 'Specifies the inclusive limit of a For loop.',
     Step: 'Specifies the Integer increment of a For loop.',
     Next: 'Ends a For loop; optionally names the iterator.',
@@ -88,7 +90,8 @@ const types = {
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',
     List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
-    Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().'
+    Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().',
+    KeyValuePair: 'Immutable pair yielded by dictionary iteration, with read-only Key and Value properties.'
 };
 const library = [
     ...Object.entries(keywords).map(([name, description]) => ({ name, description, kind: 'keyword' })),
@@ -174,12 +177,22 @@ function parameterSymbol(parameter, line) {
 }
 
 function parseDocument(source, fileName = '') {
-    const doc = { fileName, name: '', declarations: [], imports: [], scopes: [], variables: [], exceptionScopes: [] };
+    const doc = { fileName, name: '', declarations: [], imports: [], scopes: [], variables: [], exceptionScopes: [], loopScopes: [] };
     const lines = source.split(/\r?\n/);
     let owner;
     let scope;
     let property;
     const exceptionStack = [];
+    const loopStack = [];
+    const openLoop = (line, variable) => {
+        const body = { start: line + 1, end: lines.length - 1, variables: variable ? [variable] : [] };
+        doc.loopScopes.push(body);
+        loopStack.push(body);
+    };
+    const localVariables = () => {
+        const nested = [exceptionStack.at(-1), loopStack.at(-1)].filter(Boolean).sort((a, b) => b.start - a.start);
+        return nested[0]?.variables || scope?.variables || doc.variables;
+    };
     const openExceptionScope = (line, variable) => {
         const clause = { start: line, end: lines.length - 1, variables: [] };
         if (variable) clause.variables.push(newSymbol(variable, 'variable', 'Exception', line,
@@ -271,15 +284,32 @@ function parseDocument(source, fileName = '') {
             doc.scopes.push(scope);
             continue;
         }
+        const forEach = re(String.raw`^For\s+Each\s+(${identifier})(?:\s+As\s+(${typeName}))?\s+In\s+(.+)$`).exec(code);
+        if (forEach) {
+            // Use the original expression so literal arguments survive the lexical mask.
+            const expressionStart = code.length - forEach[3].length;
+            const raw = lines[line].trimStart();
+            const iterator = newSymbol(forEach[1], 'variable', cleanType(forEach[2] || ''), line, {
+                iteratorSource: expressionStart >= 0 ? raw.slice(expressionStart).trim() : forEach[3],
+                description: 'For Each iterator.'
+            });
+            openLoop(line, iterator);
+            continue;
+        }
+        if (loopStack.length && re(String.raw`^Next(?:\s+${identifier})?$`).test(code)) {
+            loopStack.pop().end = line;
+            continue;
+        }
         const variable = re(String.raw`^Dim\s+(${identifier})(?:\s+As\s+(${typeName}))?`).exec(code);
-        const iterator = re(String.raw`^For\s+(${identifier})(?:\s+As\s+Integer)?\s*=`).exec(code);
+        const iterator = re(String.raw`^For\s+(${identifier})(?:\s+(As\s+Integer))?\s*=`).exec(code);
         if (variable || iterator) {
             const sym = newSymbol((variable || iterator)[1], 'variable', variable?.[2] ? cleanType(variable[2]) : iterator ? 'Integer' : '', line);
             if (variable && !sym.type) {
                 const assignment = code.indexOf('=');
                 if (assignment >= 0) sym.initializer = lines[line].slice(lines[line].indexOf('=') + 1).trim();
             }
-            (exceptionStack.at(-1)?.variables || scope?.variables || doc.variables).push(sym);
+            if (iterator) openLoop(line, iterator[2] ? sym : undefined);
+            else localVariables().push(sym);
         } else if (owner && !scope && owner.kind === 'enum') {
             const member = re(String.raw`^(${identifier})(?:\s*=\s*[+-]?\d+)?$`).exec(code);
             if (member) owner.members.push(newSymbol(member[1], 'enumMember', owner.name, line));
@@ -332,9 +362,10 @@ function context(doc, all, line) {
     const scope = doc.scopes.find(scope => line >= scope.start && line <= scope.end);
     const imported = importedDocuments(doc, all);
     const owner = scope?.owner || doc.declarations.find(symbol => symbol.kind === 'class' && symbol.line <= line && symbol.end >= line);
-    const exceptionVariables = (doc.exceptionScopes || []).filter(clause => line >= clause.start && line <= clause.end)
-        .reverse().flatMap(clause => clause.variables);
-    const variables = [...exceptionVariables, ...(scope?.variables || []), ...(!scope ? doc.variables : [])]
+    const nestedVariables = [...(doc.exceptionScopes || []), ...(doc.loopScopes || [])]
+        .filter(clause => line >= clause.start && line <= clause.end)
+        .sort((a, b) => b.start - a.start).flatMap(clause => clause.variables.slice().reverse());
+    const variables = [...nestedVariables, ...(scope?.variables || []), ...(!scope ? doc.variables : [])]
         .filter(symbol => symbol.line <= line);
     const parameters = [...(owner?.typeParameters || []), ...(scope?.typeParameters || [])]
         .map(name => ({ name, kind: 'type', description: 'Generic type parameter.' }));
@@ -379,17 +410,56 @@ function getMembers(type, current, seen = new Set()) {
     return members;
 }
 
+function iterationType(type) {
+    if (type.name.endsWith('[]')) return { name: type.name.slice(0, -2), doc: type.doc };
+    const collection = genericType(type.name);
+    if (sameName(collection.definition, 'List') && collection.args.length === 1) {
+        return { name: collection.args[0], doc: type.doc };
+    }
+    if (sameName(collection.definition, 'Dictionary') && collection.args.length === 2) {
+        return { name: formatGeneric('KeyValuePair', collection.args), doc: type.doc };
+    }
+    return { name: '', doc: type.doc };
+}
+
 function typeOf(symbol, doc, current, visited = new Set()) {
     if (!symbol || visited.has(symbol)) return { name: '', doc };
     if (symbol.type) return { name: symbol.type, doc };
-    if (!symbol.initializer) return { name: '', doc };
     visited.add(symbol);
-    const expr = symbol.initializer;
+    try {
+        if (symbol.iteratorSource) {
+            const outer = context(current.doc, current.all, symbol.line);
+            return iterationType(typeOfExpression(symbol.iteratorSource, outer, visited));
+        }
+        return typeOfExpression(symbol.initializer || '', current, visited);
+    } finally {
+        visited.delete(symbol);
+    }
+}
+
+function typeOfExpression(expression, current, visited = new Set()) {
+    const doc = current.doc;
+    const expr = expression.trim();
+    if (!expr || /^Nothing$/i.test(expr)) return { name: '', doc };
     const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?)\s*(\(|\[)`).exec(expr);
-    if (allocation) return { name: cleanType(allocation[1]) + (allocation[2] === '[' ? '[]' : ''), doc };
+    if (allocation) {
+        const written = cleanType(allocation[1]);
+        if (allocation[2] === '[') return { name: written + '[]', doc };
+        const declared = declaredType(written, doc, current.all);
+        if (declared?.symbol.kind === 'class' && declared.symbol.typeParameters?.length && !declared.args.length) {
+            const call = re(String.raw`^(${callSuffix})\s*$`).exec(expressionCode(expr.slice(allocation[0].length - 1)));
+            if (call) {
+                const specialized = inferConstructor(declared.symbol, parseParameters(call[1].slice(1, -1)), current, declared.doc, visited);
+                if (specialized.constructedType && !specialized.typeParameters.length) {
+                    return { name: formatGeneric(written, genericType(specialized.constructedType).args), doc };
+                }
+            }
+        }
+        return { name: written, doc };
+    }
     if (/^[+-]\d+$/.test(expr)) return { name: 'Integer', doc };
     if (/^[+-]?(?:\d+\.\d+|\.\d+|\d+[eE][+-]?\d+)$/.test(expr)) return { name: 'Double', doc };
-    const reference = re(String.raw`^(${memberChain})\s*(?:\(|$)`).exec(expressionCode(expr));
+    const reference = re(String.raw`^(${memberChain})\s*$`).exec(expressionCode(expr));
     if (!reference) return { name: '', doc };
     const resolved = resolveChain(chainParts(reference[1]), current, visited);
     return typeOf(resolved?.symbol, resolved?.doc || doc, current, visited);
@@ -441,6 +511,94 @@ function typeMatches(actual, expected, current, builtin) {
     return actualArray ? from.symbol === to.symbol : isDescendant(from, to.symbol, current.all);
 }
 
+function parameterType(parameter) {
+    return /\s+As\s+(.+)$/i.exec(parameter || '')?.[1] || '';
+}
+
+function typeIdentity(type, current) {
+    if (type.name.endsWith('[]')) return typeIdentity({ name: type.name.slice(0, -2), doc: type.doc }, current) + '[]';
+    const generic = genericType(type.name);
+    const declared = declaredType(generic.definition, type.doc, current.all);
+    const definition = declared ? `${normalizedPath(declared.doc.fileName)}:${key(declared.symbol.name)}` : key(generic.definition);
+    return formatGeneric(definition, generic.args.map(name => typeIdentity({ name, doc: type.doc }, current)));
+}
+
+function hasTypeParameter(pattern, parameters) {
+    return [...pattern.matchAll(new RegExp(identifier, 'gu'))].some(match => parameters.has(key(match[0])));
+}
+
+function inferFrom(pattern, actual, parameters, bindings, formalDoc, current) {
+    pattern = cleanType(pattern);
+    if (!actual.name || !hasTypeParameter(pattern, parameters)) return true;
+    if (parameters.has(key(pattern))) {
+        const existing = bindings.get(key(pattern));
+        if (existing) return typeIdentity(existing, current) === typeIdentity(actual, current);
+        bindings.set(key(pattern), actual);
+        return true;
+    }
+    if (pattern.endsWith('[]')) {
+        return actual.name.endsWith('[]') && inferFrom(pattern.slice(0, -2),
+            { name: actual.name.slice(0, -2), doc: actual.doc }, parameters, bindings, formalDoc, current);
+    }
+    const expected = genericType(pattern);
+    const provided = genericType(actual.name);
+    if (!expected.args.length || expected.args.length !== provided.args.length ||
+        typeIdentity({ name: expected.definition, doc: formalDoc }, current) !==
+        typeIdentity({ name: provided.definition, doc: actual.doc }, current)) return false;
+    return expected.args.every((name, index) => inferFrom(name, { name: provided.args[index], doc: actual.doc },
+        parameters, bindings, formalDoc, current));
+}
+
+function applyTypeArguments(symbol, bindings, current) {
+    const parameters = symbol.typeParameters || [];
+    if (!parameters.some(name => bindings.has(key(name)))) return symbol;
+    const args = parameters.map(name => bindings.get(key(name))?.name || name);
+    const result = specializeSymbol(symbol, parameters, args);
+    // When a return type is the inferred parameter, or a collection of it, resolve
+    // its members in the argument's own declaration context.
+    const baseReturn = (symbol.type || '').replace(/\[\]$/, '');
+    let document = bindings.get(key(baseReturn))?.doc;
+    const collection = genericType(baseReturn);
+    if (['list', 'dictionary', 'keyvaluepair'].includes(key(collection.definition))) {
+        const documents = collection.args.map(name => bindings.get(key(name))?.doc).filter(Boolean);
+        if (documents.length && documents.every(doc => doc === documents[0])) document = documents[0];
+    }
+    return { ...result, name: formatGeneric(symbol.name, args), typeParameters: [],
+        constructedType: formatGeneric(symbol.name, args), declarationDocument: document || symbol.declarationDocument };
+}
+
+function inferBindings(symbol, expressions, current, visited = new Set()) {
+    const parameters = new Set(symbol.typeParameters.map(key));
+    const bindings = new Map();
+    const formalDoc = symbol.declarationDocument || current.doc;
+    if (symbol.receiverFormal && !inferFrom(symbol.receiverFormal, symbol.receiverType, parameters, bindings, formalDoc, current)) {
+        return;
+    }
+    for (let index = 0; index < Math.min(expressions.length, symbol.parameters.length); index++) {
+        const actual = typeOfExpression(expressions[index], current, new Set(visited));
+        if (!inferFrom(parameterType(symbol.parameters[index]), actual, parameters, bindings, formalDoc, current)) return;
+    }
+    return bindings;
+}
+
+function inferRoutine(symbol, expressions, current, visited = new Set()) {
+    if (symbol?.kind !== 'routine' || !symbol.typeParameters?.length) return symbol;
+    const bindings = inferBindings(symbol, expressions, current, visited);
+    return bindings ? applyTypeArguments(symbol, bindings, current) : symbol;
+}
+
+function inferConstructor(symbol, expressions, current, declarationDocument, visited = new Set()) {
+    if (!symbol.typeParameters?.length) return symbol;
+    const constructor = symbol.members.find(member => sameName(member.name, 'New'));
+    if (!constructor) return symbol;
+    const candidate = { ...constructor, typeParameters: symbol.typeParameters, declarationDocument };
+    const bindings = inferBindings(candidate, expressions, current, visited);
+    // The allocation needs complete class type arguments. Signature help still
+    // displays the declared constructor when the user has not supplied enough.
+    if (bindings?.size !== symbol.typeParameters.length) return symbol;
+    return applyTypeArguments(symbol, bindings, current);
+}
+
 function receiverRoutines(receiver, current, blocked) {
     if (!receiver.valueType?.name) return [];
     const available = current.doc.declarations.filter(symbol => symbol.kind === 'routine');
@@ -457,8 +615,12 @@ function receiverRoutines(receiver, current, blocked) {
     const results = [];
     for (const { name, routine, builtin } of candidates.values()) {
         if (blocked.has(key(name)) || !routine.parameters.length) continue;
-        const expected = routine.parameters[0].split(/\s+As\s+/i)[1];
-        if (!typeMatches(receiver.valueType, expected, current, builtin)) continue;
+        const expected = parameterType(routine.parameters[0]);
+        const genericParameters = new Set((routine.typeParameters || []).map(key));
+        const genericReceiver = !builtin && hasTypeParameter(expected, genericParameters);
+        if (genericReceiver) {
+            if (!inferFrom(expected, receiver.valueType, genericParameters, new Map(), current.doc, current)) continue;
+        } else if (!typeMatches(receiver.valueType, expected, current, builtin)) continue;
         const element = receiver.array ? receiver.valueType.name.slice(0, -2) : receiver.valueType.name;
         if (builtin && routine.name === 'ArraySort' && !['integer', 'double', 'string', 'datetime', 'duration'].includes(key(element))) continue;
         const specialize = value => builtin ? value.replace(/\bT\b/g, element) : value;
@@ -469,7 +631,8 @@ function receiverRoutines(receiver, current, blocked) {
             ...routine, name, type: numericResult ? element : specialize(routine.type),
             parameters: routine.parameters.slice(1).map(specialize),
             description: [routine.description, `Receiver syntax for ${routine.name}(${routine.parameters.join(', ')}).`].filter(Boolean).join('\n\n'),
-            declarationDocument: genericResult ? receiver.valueType.doc : current.doc
+            declarationDocument: genericResult ? receiver.valueType.doc : current.doc,
+            ...(genericReceiver ? { receiverFormal: expected, receiverType: receiver.valueType } : {})
         });
     }
     return results;
@@ -480,6 +643,12 @@ function collectionMembers(type) {
     const property = name => ({ name, kind: 'property', type: 'Integer', description: 'Read-only collection count.' });
     const routine = (name, parameters = [], result = '', description = '') =>
         ({ name, kind: 'routine', type: result, parameters, description });
+    if (sameName(definition, 'KeyValuePair') && args.length === 2) {
+        return [
+            { name: 'Key', kind: 'property', type: args[0], description: 'Read-only key of the entry.' },
+            { name: 'Value', kind: 'property', type: args[1], description: 'Read-only value of the entry.' }
+        ];
+    }
     if (sameName(definition, 'List') && args.length === 1) {
         const [element] = args;
         const value = `value As ${element}`;
@@ -552,18 +721,24 @@ function applyIndex(symbol, part, doc, current, visited) {
     return { symbol, doc };
 }
 
-function specializePart(symbol, part) {
+function specializePart(symbol, part, current, visited) {
     if (!symbol) return symbol;
     const name = partName(part);
     if (!name) return symbol;
-    const generic = re(String.raw`^\s*(${genericSuffix})`).exec(part.slice(name.length));
-    if (!generic) return symbol;
-    const args = typeParameters(generic[1]);
-    if (symbol.kind === 'type' && ['list', 'dictionary'].includes(key(symbol.name)))
-        return { ...symbol, name: formatGeneric(symbol.name, args), constructedType: formatGeneric(symbol.name, args) };
-    if (symbol.typeParameters?.length !== args.length) return symbol;
-    return { ...specializeSymbol(symbol, symbol.typeParameters, args),
-        name: formatGeneric(symbol.name, args), typeParameters: [], constructedType: formatGeneric(symbol.name, args) };
+    const suffixes = [...part.slice(name.length).matchAll(new RegExp(String.raw`(?:${callSuffix}|${indexSuffix})`, 'gu'))];
+    const generic = suffixes[0]?.[0];
+    if (generic && /^\(\s*Of\s+/i.test(generic)) {
+        const args = typeParameters(generic);
+        if (symbol.kind === 'type' && ['list', 'dictionary'].includes(key(symbol.name)))
+            return { ...symbol, name: formatGeneric(symbol.name, args), constructedType: formatGeneric(symbol.name, args) };
+        if (symbol.typeParameters?.length !== args.length) return symbol;
+        const bindings = new Map(symbol.typeParameters.map((parameter, index) => [key(parameter), { name: args[index], doc: current.doc }]));
+        return applyTypeArguments(symbol, bindings, current);
+    }
+    if (generic?.startsWith('(')) {
+        return inferRoutine(symbol, parseParameters(generic.slice(1, -1)), current, visited);
+    }
+    return symbol;
 }
 
 function resolveChain(parts, current, visited = new Set()) {
@@ -578,7 +753,8 @@ function resolveChain(parts, current, visited = new Set()) {
     else if (current.owner && sameName(first, 'Me')) symbol = { name: 'Me', kind: 'variable', type: current.owner.name };
     else if (current.owner && sameName(first, 'MyBase')) symbol = { name: 'MyBase', kind: 'variable', type: current.owner.bases[0] || '' };
     else symbol = globalSymbols(current).find(item => sameName(item.name, first));
-    symbol = specializePart(symbol, parts[0]);
+    symbol = specializePart(symbol, parts[0], current, visited);
+    doc = symbol?.declarationDocument || doc;
     ({ symbol, doc } = applyIndex(symbol, parts[0], doc, current, visited));
     if (!symbol) return undefined;
     for (let i = 1; i < parts.length; i++) {
@@ -588,7 +764,8 @@ function resolveChain(parts, current, visited = new Set()) {
         symbol = memberList(receiver, current).find(item => sameName(item.name, name));
         if (!symbol) return undefined;
         doc = symbol.declarationDocument || doc;
-        symbol = specializePart(symbol, parts[i]);
+        symbol = specializePart(symbol, parts[i], current, visited);
+        doc = symbol?.declarationDocument || doc;
         ({ symbol, doc } = applyIndex(symbol, parts[i], doc, current, visited));
         if (!symbol) return undefined;
     }
@@ -604,7 +781,8 @@ function expressionAt(line, column) {
             if (!name) continue;
             const start = match.index + part.index;
             if (column >= start && column <= start + name.length) {
-                return match[0].slice(0, part.index + name.length);
+                const calls = re(String.raw`^(?:\s*${callSuffix})*`).exec(part[0].slice(name.length))[0];
+                return match[0].slice(0, part.index + name.length + calls.length);
             }
             const endings = part[0].slice(name.length).matchAll(new RegExp(String.raw`(?:${callSuffix}|${indexSuffix})`, 'gu'));
             for (const ending of endings) {
@@ -649,25 +827,28 @@ function callAt(source) {
     for (let i = 0; i < code.length; i++) {
         if (code[i] === '(') {
             const callee = re(String.raw`(${memberChain})\s*$`).exec(code.slice(0, i));
-            stack.push({ bracket: '(', name: callee?.[1], activeParameter: 0, constructor: !!callee && /\bNew\s*$/i.test(code.slice(0, callee.index)) });
+            stack.push({ bracket: '(', name: callee?.[1], start: i + 1, activeParameter: 0, constructor: !!callee && /\bNew\s*$/i.test(code.slice(0, callee.index)) });
         } else if (code[i] === '[') stack.push({ bracket: '[' });
         else if (code[i] === ')' || code[i] === ']') stack.pop();
         else if (code[i] === ',' && stack.at(-1)?.bracket === '(') stack.at(-1).activeParameter++;
     }
-    return stack.findLast(frame => frame.name);
+    const frame = stack.findLast(frame => frame.name);
+    return frame && { ...frame, arguments: parseParameters(code.slice(frame.start)) };
 }
 
 function signatureAt(doc, all, line, source) {
     const call = callAt(source);
     if (!call) return;
-    const result = resolveChain(chainParts(call.name), context(doc, all, line));
-    let symbol = result?.symbol;
+    const current = context(doc, all, line);
+    const result = resolveChain(chainParts(call.name), current);
+    let symbol = inferRoutine(result?.symbol, call.arguments, current);
     if (call.constructor && symbol?.constructedType && ['list', 'dictionary'].includes(key(genericType(symbol.constructedType).definition))) {
         symbol = { name: 'New ' + symbol.constructedType, kind: 'routine', type: symbol.constructedType, parameters: [] };
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'Exception')) {
         symbol = { name: 'New Exception', kind: 'routine', type: 'Exception', parameters: ['message As String'],
             description: 'Creates an exception value that can be raised using Throw.' };
     } else if (call.constructor && symbol?.kind === 'class') {
+        symbol = inferConstructor(symbol, call.arguments, current, result.doc);
         const name = symbol.name;
         symbol = symbol.members.find(member => sameName(member.name, 'New')) || { name: 'New', parameters: [], kind: 'routine' };
         symbol = { ...symbol, name: 'New ' + name };

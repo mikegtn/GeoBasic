@@ -9,6 +9,7 @@ internal sealed class BasicList(string elementType)
     public string ElementType { get; } = elementType;
     public string TypeName => GenericTypeNames.Format("List", [ElementType]);
     public int Count => elements.Count;
+    public IEnumerable<object?> Values => elements.Select(cell => cell.Value);
 
     public Cell ElementAt(long index, SourceSpan span)
     {
@@ -70,6 +71,26 @@ internal sealed class BasicList(string elementType)
         if (Count == BasicArray.MaxLength)
             throw new BasicException(span, $"List count cannot exceed {BasicArray.MaxLength}.");
     }
+}
+
+/// <summary>A read-only snapshot of the key and value of a dictionary entry.</summary>
+internal sealed class BasicKeyValuePair(string keyType, string valueType, object key, object? value)
+{
+    public string KeyType { get; } = keyType;
+    public string ValueType { get; } = valueType;
+    public string TypeName => GenericTypeNames.Format("KeyValuePair", [KeyType, ValueType]);
+    private readonly object? keySnapshot = RuntimeValues.CopyValue(key);
+    private readonly object? valueSnapshot = RuntimeValues.CopyValue(value);
+
+    public object? Key => RuntimeValues.CopyValue(keySnapshot);
+    public object? Value => RuntimeValues.CopyValue(valueSnapshot);
+
+    public object? ReadMember(string name) => name.ToUpperInvariant() switch
+    {
+        "KEY" => Key,
+        "VALUE" => Value,
+        _ => throw new InvalidOperationException($"Unresolved pair member '{name}'.")
+    };
 }
 
 internal sealed class BasicDictionary(string keyType, string valueType)

@@ -175,6 +175,9 @@ internal static class BytecodeCompiler
                 case ForStmt loop:
                     For(loop);
                     break;
+                case ForEachStmt loop:
+                    ForEach(loop);
+                    break;
                 case TryStmt attempt:
                     Try(attempt);
                     break;
@@ -228,6 +231,17 @@ internal static class BytecodeCompiler
             Emit(OpCode.ForNext, loop.Span, operand: test);
             PatchJump(test);
             Emit(OpCode.ForEnd, loop.Span);
+        }
+
+        private void ForEach(ForEachStmt loop)
+        {
+            Expression(loop.Collection);
+            Emit(OpCode.ForEachStart, loop.Span, loop.Variable, loop.InferredType ?? loop.TypeName);
+            int test = Jump(OpCode.ForEachTest, loop.Span);
+            ScopedBlock(loop.Body, loop.Span);
+            Emit(OpCode.ForEachNext, loop.Span, operand: test);
+            PatchJump(test);
+            Emit(OpCode.ForEachEnd, loop.Span);
         }
 
         private void Try(TryStmt attempt)

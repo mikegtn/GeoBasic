@@ -11,7 +11,8 @@ internal enum OpCode : byte
     Jump, JumpIfTrue, JumpIfFalse, EnterScope, ExitScope,
     Declare, Print, Pop, Return,
     ForStart, ForTest, ForNext, ForEnd, PackArguments,
-    TryEnter, CatchStart, FinallyStart, EndTry, Throw, Rethrow
+    TryEnter, CatchStart, FinallyStart, EndTry, Throw, Rethrow,
+    ForEachStart, ForEachTest, ForEachNext, ForEachEnd
 }
 
 internal sealed record Instruction(

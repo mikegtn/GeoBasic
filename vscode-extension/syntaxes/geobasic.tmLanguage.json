@@ -69,7 +69,7 @@
     },
     {
       "name": "keyword.control.geobasic",
-      "match": "\\b(?i:If|Then|Else|End|While|For|To|Step|Next|Return|Try|Catch|Finally|Throw)\\b"
+      "match": "\\b(?i:If|Then|Else|End|While|For|Each|In|To|Step|Next|Return|Try|Catch|Finally|Throw)\\b"
     },
     {
       "name": "storage.modifier.geobasic",
@@ -81,7 +81,7 @@
     },
     {
       "name": "storage.type.geobasic",
-      "match": "\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|Exception|List|Dictionary|Of)\\b"
+      "match": "\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|Exception|List|Dictionary|KeyValuePair|Of)\\b"
     },
     {
       "name": "support.function.builtin.geobasic",

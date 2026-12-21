@@ -15,6 +15,14 @@
       "Next ${1:i}"
     ]
   },
+  "For Each loop": {
+    "prefix": "foreach",
+    "body": [
+      "For Each ${1:item} In ${2:collection}",
+      "    $0",
+      "Next ${1:item}"
+    ]
+  },
   "While loop": {
     "prefix": "while",
     "body": [

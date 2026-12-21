@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.4.0.vsix
+code --install-extension .\geobasic-0.5.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -40,7 +40,18 @@ The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(ext
 
 ## Generics and collections
 
-Use `Of` to specify a generic class or routine argument, for example `New Box(Of String)("Bath")`, `Identity(Of Integer)(42)`, `List(Of Integer)` or `Dictionary(Of String,Integer)`. The editor substitutes concrete types in generic member completions, constructor and routine signatures, including declarations from compiled-only modules. List and dictionary members and index types participate in completion and contextual help. `ArrayLen(array)` and `array.Len` expose a nullable Integer length, distinguishing zero from Nothing.
+Use `Of` to specify generic types and call arguments, for example `New Box(Of String)("Bath")`, `Identity(Of Integer)(42)` or `box.Convert(Of Integer)(42)`. When input argument types are known, the editor also infers type arguments for constructors, routines and generic instance methods, such as `New Box("Bath")`, `Identity(42)` and `box.Convert(42)`. The editor substitutes concrete types in member completions, signatures and hover help, including declarations from compiled-only modules. Inference covers straightforward known types, arrays and constructed types. List and dictionary members and index types participate in completion and contextual help. `ArrayLen(array)` and `array.Len` expose a nullable Integer length, distinguishing zero from Nothing.
+
+Use `For Each` to traverse arrays, lists and dictionaries. The `foreach` snippet inserts the loop structure. Within the loop body the editor offers completions and hover help for the inferred iterator type, or the type specified using `As`. Dictionary iteration exposes read-only `Key` and `Value` properties on the typed entry.
+
+```basic
+Dim places = New Dictionary(Of String,Integer)()
+places.Add("Bath", 42)
+For Each entry In places
+    Print entry.Key
+    Print entry.Value
+Next entry
+```
 
 ## Exceptions
 

@@ -1588,6 +1588,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("typed collection debugger inspection", CollectionRuntimeTests.DebuggerCollections),
     ("generic source and compiled module specialization", GenericTests.CompilationAndModules),
     ("generic interactive sessions and validation", GenericTests.InteractiveAndValidation),
+    ("For Each typed iteration and immutable entries", ForEachTypeTests.StaticChecking),
+    ("For Each source and bytecode execution parity", ForEachRuntimeTests.ExecutionParity),
+    ("For Each debugger iteration and scopes", ForEachRuntimeTests.DebuggerIterations),
+    ("generic methods and inference in source and bytecode modules", GenericMethodTests.CompilationAndModules),
+    ("generic method inference in interactive sessions and validation", GenericMethodTests.InteractiveAndValidation),
     ("date strings", () =>
     {
         using var output = new StringWriter();

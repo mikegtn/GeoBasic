@@ -87,6 +87,9 @@ public sealed class BasicDebugProgram
                     case ForStmt loop:
                         Collect(loop.Body);
                         break;
+                    case ForEachStmt loop:
+                        Collect(loop.Body);
+                        break;
                     case WhileStmt loop:
                         Collect(loop.Body);
                         break;
@@ -187,6 +190,15 @@ public static partial class Interpreter
                     return new DebugVariable(name, type, $"{dictionary.TypeName} ({dictionary.Count} entries)",
                         dictionary.Count, true,
                         (start, count) => DescribeDictionaryPage(dictionary, start, count));
+                case BasicKeyValuePair pair:
+                    var fields = new[]
+                    {
+                        DescribeValue("Key", pair.KeyType, pair.Key),
+                        DescribeValue("Value", pair.ValueType, pair.Value)
+                    };
+                    return new DebugVariable(name, type, pair.TypeName, fields.Length,
+                        ReadChildren: (start, count) => ReadPage(fields.Length, start, count,
+                            index => fields[index]));
                 case ObjectInstance instance:
                     return DescribeFields(name, type, instance.TypeName, instance.DebugStorage());
                 case BasicRecord record:

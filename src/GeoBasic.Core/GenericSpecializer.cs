@@ -7,7 +7,7 @@ internal sealed class GenericSpecializer
     private const int MaxTypeNameLength = 8192;
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly string[] BuiltinTypes =
-        ["Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Integer?", "List", "Dictionary"];
+        ["Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Integer?", "List", "Dictionary", "KeyValuePair"];
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>(Names);
 
     private readonly ProgramSyntax program;
@@ -18,6 +18,10 @@ internal sealed class GenericSpecializer
     private readonly Dictionary<string, string> specializedRoutines = new(Names);
     private readonly List<ClassDecl> generatedClasses = [];
     private readonly List<RoutineDecl> generatedRoutines = [];
+    private sealed record MethodTemplate(RoutineDecl Routine, IReadOnlyDictionary<string, string> ClassBindings);
+    private readonly Dictionary<string, Dictionary<string, MethodTemplate>> methodTemplates = new(Names);
+    private readonly Dictionary<string, List<RoutineDecl>> generatedMethods = new(Names);
+    private sealed class ExpansionPending : Exception;
 
     private GenericSpecializer(ProgramSyntax program)
     {
@@ -73,14 +77,27 @@ internal sealed class GenericSpecializer
             BaseInterfaces = item.BaseInterfaces.Select(name => TypeName(name, item.Span, Empty)).ToArray()
         }).ToArray();
         var statements = Statements(program.Statements, Empty);
-        return program with
+        // Check using the real type checker. When it discovers an inferred call or a
+        // generic method call, the call is rewritten and its closed declaration is added.
+        // Restart with the enlarged program so the checker sees the new declaration.
+        while (true)
         {
-            Classes = classes.Concat(generatedClasses).ToArray(),
-            Routines = routines.Concat(generatedRoutines).ToArray(),
-            Records = records,
-            Interfaces = interfaces,
-            Statements = statements
-        };
+            var closed = program with
+            {
+                Classes = classes.Concat(generatedClasses).Select(AttachMethods).ToArray(),
+                Routines = routines.Concat(generatedRoutines).ToArray(),
+                Records = records,
+                Interfaces = interfaces,
+                Statements = statements
+            };
+            ValidateMethodInheritance(closed.Classes);
+            try
+            {
+                TypeChecker.CheckSpecializing(closed, this);
+                return closed;
+            }
+            catch (ExpansionPending) { }
+        }
     }
 
     private static BasicException Error(SourceSpan span, string message) => new(span, message);
@@ -97,9 +114,9 @@ internal sealed class GenericSpecializer
         if (GenericTypeNames.TryParse(name, out var definition, out var arguments))
         {
             var concrete = arguments.Select(argument => TypeName(argument, span, bindings, strict: true)).ToArray();
-            if (Names.Equals(definition, "List") || Names.Equals(definition, "Dictionary"))
+            if (Names.Equals(definition, "List") || Names.Equals(definition, "Dictionary") || Names.Equals(definition, "KeyValuePair"))
             {
-                var builtin = Names.Equals(definition, "List") ? "List" : "Dictionary";
+                var builtin = Names.Equals(definition, "List") ? "List" : Names.Equals(definition, "Dictionary") ? "Dictionary" : "KeyValuePair";
                 int arity = builtin == "List" ? 1 : 2;
                 if (concrete.Length != arity)
                     throw Error(span, $"Generic type '{builtin}' expects {arity} type argument(s).");
@@ -114,7 +131,7 @@ internal sealed class GenericSpecializer
             throw Error(span, $"Generic class '{name}' requires explicit type arguments.");
         if (strict)
         {
-            if (!typeNames.TryGetValue(name, out var canonical) || Names.Equals(name, "List") || Names.Equals(name, "Dictionary"))
+            if (!typeNames.TryGetValue(name, out var canonical) || Names.Equals(name, "List") || Names.Equals(name, "Dictionary") || Names.Equals(name, "KeyValuePair"))
                 throw Error(span, $"Unknown or incomplete type '{name}'.");
             return canonical;
         }
@@ -126,7 +143,7 @@ internal sealed class GenericSpecializer
 
     private void CheckLimit(string name, SourceSpan span)
     {
-        if (name.Length > MaxTypeNameLength || specializedClasses.Count + specializedRoutines.Count >= MaxSpecializations)
+        if (name.Length > MaxTypeNameLength || specializedClasses.Count + specializedRoutines.Count + generatedMethods.Values.Sum(methods => methods.Count) >= MaxSpecializations)
             throw Error(span, "Generic specialization limit exceeded. Check for recursive instantiation with changing type arguments.");
     }
 
@@ -150,7 +167,7 @@ internal sealed class GenericSpecializer
         CheckLimit(name, span);
         var bindings = Bind(template.Name, template.TypeParameters!, arguments, span);
         specializedClasses.Add(name, name);
-        generatedClasses.Add(Class(template, bindings) with { Name = name, TypeParameters = null });
+        generatedClasses.Add(Class(template, bindings, name) with { TypeParameters = null });
         return name;
     }
 
@@ -166,12 +183,64 @@ internal sealed class GenericSpecializer
         return name;
     }
 
-    private ClassDecl Class(ClassDecl item, IReadOnlyDictionary<string, string> bindings) => item with
+    private ClassDecl Class(ClassDecl item, IReadOnlyDictionary<string, string> bindings, string? closedName = null)
     {
-        BaseTypeName = OptionalType(item.BaseTypeName, item.Span, bindings),
-        Interfaces = item.Interfaces.Select(name => TypeName(name, item.Span, bindings)).ToArray(),
-        Members = item.Members.Select(member => Member(member, bindings)).ToArray()
-    };
+        var templates = new Dictionary<string, MethodTemplate>(Names);
+        var names = new HashSet<string>(Names);
+        string owner = closedName ?? item.Name;
+        foreach (var member in item.Members)
+        {
+            if (!names.Add(member.Name))
+                throw Error(member.Span, $"Member '{member.Name}' is already declared in class '{owner}'.");
+            if (member is RoutineDecl { TypeParameters: not null } method)
+            {
+                if (method.VirtualKind != VirtualKind.None || Names.Equals(method.Name, "New"))
+                    throw Error(method.Span, "A generic method must be non-virtual and cannot be a constructor.");
+                templates.Add(method.Name, new MethodTemplate(method, bindings));
+            }
+        }
+        methodTemplates.Add(owner, templates);
+        return item with
+        {
+            Name = owner,
+            BaseTypeName = OptionalType(item.BaseTypeName, item.Span, bindings),
+            Interfaces = item.Interfaces.Select(name => TypeName(name, item.Span, bindings)).ToArray(),
+            Members = item.Members.Where(member => member is not RoutineDecl { TypeParameters: not null })
+                .Select(member => Member(member, bindings)).ToArray()
+        };
+    }
+
+    private ClassDecl AttachMethods(ClassDecl declaration) => generatedMethods.TryGetValue(declaration.Name, out var methods)
+        ? declaration with { Members = declaration.Members.Concat(methods).ToArray() }
+        : declaration;
+
+    private void ValidateMethodInheritance(IReadOnlyList<ClassDecl> classes)
+    {
+        var byName = new Dictionary<string, ClassDecl>(Names);
+        foreach (var declaration in classes)
+            byName.TryAdd(declaration.Name, declaration);
+        foreach (var declaration in classes)
+        {
+            if (!methodTemplates.TryGetValue(declaration.Name, out var own))
+                continue;
+            var seen = new HashSet<string>(Names) { declaration.Name };
+            string? baseName = declaration.BaseTypeName;
+            while (baseName is not null && seen.Add(baseName) && byName.TryGetValue(baseName, out var parent))
+            {
+                var inherited = methodTemplates[parent.Name];
+                foreach (var method in own.Values)
+                {
+                    string name = method.Routine.Name;
+                    if (inherited.ContainsKey(name) || parent.Members.Any(member => Names.Equals(member.Name, name)))
+                        throw Error(method.Routine.Span, $"Generic method '{name}' would hide an inherited member.");
+                }
+                foreach (var member in declaration.Members)
+                    if (inherited.ContainsKey(member.Name))
+                        throw Error(member.Span, $"Member '{member.Name}' would hide an inherited generic method.");
+                baseName = parent.BaseTypeName;
+            }
+        }
+    }
 
     private MemberDecl Member(MemberDecl item, IReadOnlyDictionary<string, string> bindings) => item switch
     {
@@ -223,6 +292,12 @@ internal sealed class GenericSpecializer
             Step = OptionalExpression(loop.Step, bindings),
             Body = Statements(loop.Body, bindings)
         },
+        ForEachStmt loop => loop with
+        {
+            TypeName = OptionalType(loop.TypeName, loop.Span, bindings),
+            Collection = Expression(loop.Collection, bindings),
+            Body = Statements(loop.Body, bindings)
+        },
         ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, bindings) },
         TryStmt attempt => attempt with
         {
@@ -247,7 +322,8 @@ internal sealed class GenericSpecializer
         CallExpr call => Call(call, bindings),
         NewExpr creation => creation with
         {
-            TypeName = TypeName(creation.TypeName, creation.Span, bindings),
+            TypeName = genericClasses.ContainsKey(creation.TypeName) && !bindings.ContainsKey(creation.TypeName)
+                ? creation.TypeName : TypeName(creation.TypeName, creation.Span, bindings),
             Arguments = Expressions(creation.Arguments, bindings)
         },
         NewArrayExpr creation => creation with
@@ -264,15 +340,121 @@ internal sealed class GenericSpecializer
     private CallExpr Call(CallExpr call, IReadOnlyDictionary<string, string> bindings)
     {
         Expr callee = Expression(call.Callee, bindings);
-        if (call.TypeArguments is not null)
+        var types = call.TypeArguments?.Select(argument => TypeName(argument, call.Span, bindings, strict: true)).ToArray();
+        if (types is not null && callee is NameExpr name && genericRoutines.TryGetValue(name.Name, out var template))
         {
-            if (callee is not NameExpr name || !genericRoutines.TryGetValue(name.Name, out var template))
-                throw Error(call.Span, "Explicit generic arguments require a generic standalone routine.");
-            var arguments = call.TypeArguments.Select(argument => TypeName(argument, call.Span, bindings, strict: true)).ToArray();
-            callee = name with { Name = InstantiateRoutine(template, arguments, call.Span) };
+            callee = name with { Name = InstantiateRoutine(template, types, call.Span) };
+            types = null;
         }
-        else if (callee is NameExpr name && genericRoutines.ContainsKey(name.Name))
-            throw Error(call.Span, $"Generic routine '{name.Name}' requires explicit type arguments.");
-        return new CallExpr(callee, Expressions(call.Arguments, bindings), call.Span);
+        return new CallExpr(callee, Expressions(call.Arguments, bindings), call.Span) { TypeArguments = types };
+    }
+
+    internal bool HasRoutine(string name) => genericRoutines.ContainsKey(name);
+    internal bool HasClass(string name) => genericClasses.ContainsKey(name);
+    internal bool HasMethod(string owner, string name) => methodTemplates.TryGetValue(owner, out var methods) && methods.ContainsKey(name);
+
+    internal void SpecializeRoutineCall(CallExpr call, string routineName, IReadOnlyList<string> actualTypes,
+        bool receiverSyntax = false)
+    {
+        var template = genericRoutines[routineName];
+        var types = CallTypes(template, call.TypeArguments, actualTypes, Empty, call.Span);
+        bool pending = !specializedRoutines.ContainsKey(GenericTypeNames.Format(template.Name, types));
+        string specialized = InstantiateRoutine(template, types, call.Span);
+        if (receiverSyntax)
+        {
+            var member = (MemberExpr)call.Callee;
+            // Keep the local identifier; the ordinary receiver binding qualifies it in the calling module.
+            string prefix = routineName[..(routineName.Length - member.Name.Length)];
+            call.Callee = member with { Name = specialized[prefix.Length..] };
+        }
+        else
+        {
+            call.Callee = ((NameExpr)call.Callee) with { Name = specialized };
+        }
+        call.TypeArguments = null;
+        if (pending)
+            throw new ExpansionPending();
+    }
+
+    internal void SpecializeMethodCall(CallExpr call, string owner, IReadOnlyList<string> actualTypes)
+    {
+        var member = (MemberExpr)call.Callee;
+        var template = methodTemplates[owner][member.Name];
+        var types = CallTypes(template.Routine, call.TypeArguments, actualTypes, template.ClassBindings, call.Span);
+        string name = GenericTypeNames.Format(template.Routine.Name, types);
+        if (!generatedMethods.TryGetValue(owner, out var methods))
+            generatedMethods.Add(owner, methods = []);
+        bool pending = !methods.Any(method => Names.Equals(method.Name, name));
+        if (pending)
+        {
+            CheckLimit(owner + "." + name, call.Span);
+            var combined = new Dictionary<string, string>(template.ClassBindings, Names);
+            foreach (var pair in Bind(template.Routine.Name, template.Routine.TypeParameters!, types, call.Span))
+                combined.Add(pair.Key, pair.Value);
+            methods.Add(Routine(template.Routine, combined) with { Name = name, TypeParameters = null });
+        }
+        call.Callee = member with { Name = name };
+        call.TypeArguments = null;
+        if (pending)
+            throw new ExpansionPending();
+    }
+
+    internal void SpecializeCreation(NewExpr creation, IReadOnlyList<string> actualTypes)
+    {
+        var template = genericClasses[creation.TypeName];
+        var constructor = template.Members.OfType<RoutineDecl>().FirstOrDefault(method => Names.Equals(method.Name, "New"));
+        var parameters = constructor?.Parameters ?? [];
+        var arguments = Infer(template.Name, template.TypeParameters!, parameters, actualTypes, Empty, creation.Span);
+        bool pending = !specializedClasses.ContainsKey(GenericTypeNames.Format(template.Name, arguments));
+        creation.TypeName = InstantiateClass(template, arguments, creation.Span);
+        if (pending)
+            throw new ExpansionPending();
+    }
+
+    private IReadOnlyList<string> CallTypes(RoutineDecl template, IReadOnlyList<string>? explicitTypes,
+        IReadOnlyList<string> actualTypes, IReadOnlyDictionary<string, string> outerBindings, SourceSpan span) =>
+        explicitTypes ?? Infer(template.Name, template.TypeParameters!, template.Parameters, actualTypes, outerBindings, span);
+
+    private IReadOnlyList<string> Infer(string name, IReadOnlyList<string> parameters,
+        IReadOnlyList<Parameter> formals, IReadOnlyList<string> actualTypes,
+        IReadOnlyDictionary<string, string> outerBindings, SourceSpan span)
+    {
+        if (formals.Count != actualTypes.Count)
+            throw Error(span, $"'{name}' expects {formals.Count} arguments, but received {actualTypes.Count}.");
+        var inferred = new Dictionary<string, string>(Names);
+        for (int i = 0; i < formals.Count; i++)
+            Match(formals[i].TypeName, actualTypes[i]);
+        var result = new List<string>(parameters.Count);
+        foreach (string parameter in parameters)
+        {
+            if (!inferred.TryGetValue(parameter, out var type))
+                throw Error(span, $"Cannot infer type argument '{parameter}' of '{name}'. Specify explicit type arguments.");
+            result.Add(TypeName(type, span, Empty, strict: true));
+        }
+        return result;
+
+        void Match(string formal, string actual)
+        {
+            if (Names.Equals(actual, "Nothing"))
+                return;
+            if (outerBindings.TryGetValue(formal, out _))
+                return;
+            if (parameters.Contains(formal, Names))
+            {
+                if (inferred.TryGetValue(formal, out var existing) && !Names.Equals(existing, actual))
+                    throw Error(span, $"Conflicting inferred types '{existing}' and '{actual}' for '{formal}' of '{name}'. Specify explicit type arguments.");
+                inferred[formal] = actual;
+                return;
+            }
+            if (formal.EndsWith("[]", StringComparison.Ordinal) && actual.EndsWith("[]", StringComparison.Ordinal))
+                Match(formal[..^2], actual[..^2]);
+            else if (formal.EndsWith('?'))
+                Match(formal[..^1], actual.EndsWith('?') ? actual[..^1] : actual);
+            else if (GenericTypeNames.TryParse(formal, out var formalName, out var formalArguments) &&
+                     GenericTypeNames.TryParse(actual, out var actualName, out var actualArguments) &&
+                     Names.Equals(formalName, actualName) && formalArguments.Count == actualArguments.Count)
+                for (int i = 0; i < formalArguments.Count; i++)
+                    Match(formalArguments[i], actualArguments[i]);
+        }
     }
 }

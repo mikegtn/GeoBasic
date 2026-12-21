@@ -30,6 +30,7 @@ public static partial class Interpreter
             var values = new Stack<StackValue>();
             var scopes = new Stack<Scope>();
             var loops = new Stack<ForFrame>();
+            var collections = new Stack<ForEachFrame>();
             int address = rangeStart;
             int previousAddress = -1;
             SourceSpan? previousLocation = null;
@@ -46,7 +47,7 @@ public static partial class Interpreter
                     // Ignore them, and notify once per source line or a repeated loop test.
                     if (currentAddress < body.Instructions.Count - 2 &&
                         instruction.Code is not (OpCode.Jump or OpCode.EnterScope or OpCode.ExitScope or
-                            OpCode.ForNext or OpCode.ForEnd) &&
+                            OpCode.ForNext or OpCode.ForEnd or OpCode.ForEachNext or OpCode.ForEachEnd) &&
                         debugLocations!.TryGetValue((span.SourceName, span.Line), out var location) &&
                         (location != previousLocation || currentAddress <= previousAddress))
                     {
@@ -242,6 +243,26 @@ public static partial class Interpreter
                             loops.Pop();
                             ExitScope();
                             break;
+                        case OpCode.ForEachStart:
+                        {
+                            var collection = Take();
+                            EnterScope();
+                            collections.Push(BeginForEach(collection, scope, instruction.Text!, instruction.TypeName!, span));
+                            break;
+                        }
+                        case OpCode.ForEachTest:
+                            if (!CurrentCollection().HasValue)
+                                Jump(instruction.Operand);
+                            break;
+                        case OpCode.ForEachNext:
+                            CurrentCollection().Advance();
+                            Jump(instruction.Operand);
+                            break;
+                        case OpCode.ForEachEnd:
+                            CurrentCollection();
+                            collections.Pop();
+                            ExitScope();
+                            break;
                         case OpCode.PackArguments:
                             Push(TakeArguments(instruction.Operand));
                             break;
@@ -319,6 +340,10 @@ public static partial class Interpreter
                     ? loop
                     : throw InvalidBytecode("loop stack underflow");
 
+                ForEachFrame CurrentCollection() => collections.TryPeek(out var loop)
+                    ? loop
+                    : throw InvalidBytecode("collection loop stack underflow");
+
                 void Jump(int target)
                 {
                     if (target < rangeStart || target > limit || target == body.Instructions.Count)
@@ -329,7 +354,7 @@ public static partial class Interpreter
                 BasicException InvalidBytecode(string message) => new(span, $"Invalid bytecode: {message}.");
             }
 
-            if (values.Count != 0 || scopes.Count != 0 || loops.Count != 0)
+            if (values.Count != 0 || scopes.Count != 0 || loops.Count != 0 || collections.Count != 0)
                 throw new BasicException(body.Instructions[limit - 1].Span, "Invalid bytecode: unbalanced stacks at region boundary.");
             return default;
         }

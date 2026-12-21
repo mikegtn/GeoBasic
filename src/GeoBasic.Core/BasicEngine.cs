@@ -114,6 +114,7 @@ public static class BasicEngine
             case OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext:
             case OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments:
             case OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart:
+            case OpCode.ForEachTest or OpCode.ForEachNext:
             case OpCode.ReadMember:
                 values.Add(instruction.Operand.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 break;
@@ -178,7 +179,11 @@ public static class BasicEngine
 
         var ordinary = linked with
         {
-            Classes = linked.Classes.Where(item => !GenericSpecializer.IsSpecialization(item.Name)).ToArray(),
+            Classes = linked.Classes.Where(item => !GenericSpecializer.IsSpecialization(item.Name))
+                .Select(item => item with
+                {
+                    Members = item.Members.Where(member => !GenericSpecializer.IsSpecialization(member.Name)).ToArray()
+                }).ToArray(),
             Routines = linked.Routines.Where(item => !GenericSpecializer.IsSpecialization(item.Name)).ToArray()
         };
         var bodies = new List<BytecodeBody>();

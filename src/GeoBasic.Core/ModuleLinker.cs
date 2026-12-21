@@ -9,7 +9,7 @@ internal static class ModuleLinker
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> BuiltinTypes = new(Names)
     {
-        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Nothing", "Void", "List", "Dictionary", "Integer?"
+        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?"
     };
 
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,
@@ -172,8 +172,9 @@ internal static class ModuleLinker
 
         private RoutineDecl RewriteRoutine(RoutineDecl routine, bool isMember)
         {
-            if (isMember && routine.TypeParameters is not null)
-                throw new BasicException(routine.Span, "Only standalone routines may declare generic type parameters.");
+            if (isMember && routine.TypeParameters is not null &&
+                (routine.VirtualKind != VirtualKind.None || Names.Equals(routine.Name, "New")))
+                throw new BasicException(routine.Span, "A generic method must be non-virtual and cannot be a constructor.");
             var locals = routine.Parameters.Select(parameter => parameter.Name).ToHashSet(Names);
             if (isMember)
                 locals.Add("Me");
@@ -232,6 +233,7 @@ internal static class ModuleLinker
                 Body = RewriteStatements(loop.Body, ChildScope(locals))
             },
             ForStmt loop => RewriteFor(loop, locals),
+            ForEachStmt loop => RewriteForEach(loop, locals),
             ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, locals) },
             TryStmt attempt => RewriteTry(attempt, locals),
             _ => throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.")
@@ -266,6 +268,18 @@ internal static class ModuleLinker
                 Start = RewriteExpression(loop.Start, locals),
                 End = RewriteExpression(loop.End, locals),
                 Step = OptionalExpression(loop.Step, locals),
+                Body = RewriteStatements(loop.Body, bodyLocals)
+            };
+        }
+
+        private ForEachStmt RewriteForEach(ForEachStmt loop, HashSet<string> locals)
+        {
+            var bodyLocals = ChildScope(locals);
+            bodyLocals.Add(loop.Variable);
+            return loop with
+            {
+                TypeName = OptionalTypeName(loop.TypeName, loop.Span),
+                Collection = RewriteExpression(loop.Collection, locals),
                 Body = RewriteStatements(loop.Body, bodyLocals)
             };
         }

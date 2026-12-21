@@ -368,6 +368,51 @@ def collection_inspection(runtime, directory, source, program):
         adapter.close()
 
 
+def foreach_inspection(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [5])[0]["verified"]
+        adapter.request("configurationDone")
+        for key, value in [("Bath", "2"), ("Bristol", "15")]:
+            event = adapter.event("stopped")
+            assert event["reason"] == "breakpoint", event
+            frame = adapter.stack()[0]
+            variables = adapter.variables(frame)
+            assert variables["entry"]["type"] == "KeyValuePair(Of String,Integer)", variables
+            children = adapter.request("variables", {"variablesReference": variables["entry"]["variablesReference"]})["variables"]
+            assert {item["name"]: item["value"] for item in children} == {"Key": key, "Value": value}, children
+            assert adapter.request("evaluate", {"expression": "entry.Value", "frameId": frame["id"]})["result"] == value
+            adapter.resume()
+        assert "2\n15\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def generic_method_stepping(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [7])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        adapter.resume("stepIn")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert frame["line"] == 3 and "echo" in frame["name"].lower(), frame
+        values = adapter.variables(frame)
+        assert values["value"]["type"] == "Integer" and values["value"]["value"] == "42", values
+        adapter.resume("stepOut")
+        adapter.event("stopped")
+        caller = adapter.stack()[0]
+        assert caller["line"] == 8, caller
+        assert adapter.variables(caller)["result"]["value"] == "42"
+        adapter.resume()
+        assert "42\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
@@ -451,7 +496,33 @@ Print items[0]
         collection_inspection(runtime, directory, collection, collection)
         collection_inspection(runtime, directory, collection, compiled)
         print("PASS typed collections and nullable length inspection in source and bytecode")
-        print("14/14 DAP protocol smoke tests passed")
+        iteration = write(directory, "iteration.bas", """Dim lookup = New Dictionary(Of String,Integer)()
+lookup.Add("Bath", 2)
+lookup.Add("Bristol", 15)
+For Each entry In lookup
+    Print entry.Value
+Next entry
+""")
+        compiled = iteration.with_suffix(".blc")
+        compile_file(runtime, iteration, compiled)
+        foreach_inspection(runtime, directory, iteration, iteration)
+        foreach_inspection(runtime, directory, iteration, compiled)
+        print("PASS For Each dictionary entry inspection in source and bytecode")
+        method = write(directory, "generic-method.bas", """Class Worker
+    Public Function Echo(Of T)(value As T) As T
+        Return value
+    End Function
+End Class
+Dim worker = New Worker()
+Dim result = worker.Echo(42)
+Print result
+""")
+        compiled = method.with_suffix(".blc")
+        compile_file(runtime, method, compiled)
+        generic_method_stepping(runtime, directory, method, method)
+        generic_method_stepping(runtime, directory, method, compiled)
+        print("PASS inferred generic method stepping in source and bytecode")
+        print("18/18 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

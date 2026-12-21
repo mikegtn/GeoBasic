@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.12 is implemented in C# on .NET 10 and adds generic classes and routines, mutable typed collections, and nullable array lengths to the interpreter, bytecode compiler and Visual Studio Code extension.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.13 is implemented in C# on .NET 10 and adds generic methods, type argument inference and typed For Each loops to interpreted and compiled programs and the Visual Studio Code extension.
 
 ## Run locally
 
@@ -17,6 +17,7 @@ dotnet run --project src/GeoBasic.Cli -- run examples/extended-library.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/receiver-routines.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/exceptions.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/generic-collections.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/generic-methods-and-iteration.bas
 dotnet run --project src/GeoBasic.Cli -- check examples/counter.bas
 dotnet run --project tests/GeoBasic.Tests
 dotnet run --project src/GeoBasic.Cli -- repl
@@ -94,7 +95,7 @@ End Try
 
 ## Generics and collections
 
-`Of` declares a type parameter or supplies a concrete type argument. Generic classes and standalone routines can be used from both source and compiled modules.
+`Of` declares a type parameter or supplies a concrete type argument. Generic classes, standalone routines and nonvirtual methods can be used from both source and compiled modules. Type arguments can also be inferred from the static types of routine, method and constructor arguments.
 
 ```basic
 Function First(Of T)(items As List(Of T)) As T
@@ -103,7 +104,7 @@ End Function
 
 Dim stations = New List(Of String)()
 stations.Add("Bath Spa")
-Print First(Of String)(stations)
+Print First(stations)
 
 Dim platforms = New Dictionary(Of String,Integer)()
 platforms.Add("Bath Spa", 2)
@@ -112,9 +113,25 @@ Print platforms["Bath Spa"]
 
 Lists and dictionaries are mutable and retain their declared element, key and value types. The `ArrayLen(array)` routine and `array.Len` property return `Integer?`. An allocated empty array returns zero and an absent array returns Nothing. Existing `Length` and `Len()` operations continue to require an allocated array.
 
+## For Each loops
+
+Use For Each to iterate an array, List or Dictionary. The loop variable is declared for the duration of the loop, with its type inferred from the collection unless an explicit As clause supplies a compatible type.
+
+```basic
+For Each station In stations
+    Print station
+Next station
+
+For Each entry In platforms
+    Print entry.Key & ": " & ToStr(entry.Value)
+Next entry
+```
+
+Dictionary iteration exposes immutable `KeyValuePair(Of K,V)` entries in insertion order. The sequence is captured when the loop begins, so mutating the collection during iteration does not change the sequence of the current loop.
+
 ## Visual Studio Code
 
-The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic type arguments and collection members participate in completion, signature hints and hover help.
+The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic methods, For Each variables and collection members participate in completion, signature hints and hover help.
 
 Build and package the extension from the repository root with .NET 10, Node.js and npm installed.
 
@@ -124,7 +141,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.4.0.vsix
+code --install-extension vscode-extension/geobasic-0.5.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -150,7 +167,8 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, directory operations and structured CSV/JSON.
 - Receiver-style calls to standard library and visible standalone routines, including short names for array methods.
 - Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type.
-- Generic classes and routines, typed List and Dictionary collections, and nullable Integer array lengths.
+- Generic classes, routines and nonvirtual methods, with type argument inference.
+- Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

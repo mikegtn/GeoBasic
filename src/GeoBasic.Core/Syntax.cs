@@ -39,6 +39,7 @@ public enum VirtualKind { None, Overridable, Overrides, Abstract }
 public sealed record Parameter(string Name, string TypeName, SourceSpan Span) : SyntaxNode(Span);
 public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span)
 {
+    public IReadOnlyList<MemberDecl> Members { get; internal set; } = Members;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? TypeParameters { get; init; }
     public bool IsAbstract { get; init; }
@@ -72,6 +73,12 @@ public sealed record IfStmt(Expr Condition, IReadOnlyList<Stmt> Then, IReadOnlyL
 public sealed record WhileStmt(Expr Condition, IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span);
 public sealed record ForStmt(string Variable, string? TypeName, Expr Start, Expr End, Expr? Step,
     IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span);
+public sealed record ForEachStmt(string Variable, string? TypeName, Expr Collection,
+    IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span)
+{
+    internal string? InferredType { get; set; }
+}
+
 
 public sealed record CatchClause(string? Variable, IReadOnlyList<Stmt> Body, SourceSpan Span) : SyntaxNode(Span);
 public sealed record FinallyClause(IReadOnlyList<Stmt> Body, SourceSpan Span) : SyntaxNode(Span);
@@ -88,15 +95,19 @@ public sealed record MemberExpr(Expr Receiver, string Name, SourceSpan Span) : E
 }
 public sealed record CallExpr(Expr Callee, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span)
 {
+    public Expr Callee { get; set; } = Callee;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
-    public IReadOnlyList<string>? TypeArguments { get; init; }
+    public IReadOnlyList<string>? TypeArguments { get; set; }
 
     // Rebound during type checking, including when compiled metadata is loaded.
     // This is deliberately excluded from the persisted source representation.
     internal ReceiverRoutineBinding? ReceiverRoutine { get; set; }
 }
 internal sealed record ReceiverRoutineBinding(string Name, bool IsBuiltin);
-public sealed record NewExpr(string TypeName, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span);
+public sealed record NewExpr(string TypeName, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span)
+{
+    public string TypeName { get; set; } = TypeName;
+}
 public sealed record UnaryExpr(string Operator, Expr Operand, SourceSpan Span) : Expr(Span);
 public sealed record BinaryExpr(Expr Left, string Operator, Expr Right, SourceSpan Span) : Expr(Span);
 

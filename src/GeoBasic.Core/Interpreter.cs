@@ -80,10 +80,12 @@ public static partial class Interpreter
 
         public BoundMember FindMember(string name, string? startType)
         {
-            if (startType is null)
-                return members[name];
+            if (startType is null && members.TryGetValue(name, out var existing))
+                return existing;
 
-            bool withinBase = false;
+            // A REPL can instantiate additional generic methods for an existing object.
+            // Its original declarations retain storage identity, but gain new method members.
+            bool withinBase = startType is null;
             for (int i = hierarchy.Count - 1; i >= 0; i--)
             {
                 var type = hierarchy[i];
@@ -95,7 +97,12 @@ public static partial class Interpreter
                 var member = type.Members.FirstOrDefault(candidate =>
                     candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (member is not null)
-                    return new BoundMember(type, member);
+                {
+                    var bound = new BoundMember(type, member);
+                    if (startType is null)
+                        members[name] = bound;
+                    return bound;
+                }
             }
             throw new InvalidOperationException($"Unresolved base member '{name}'.");
         }
@@ -204,6 +211,19 @@ public static partial class Interpreter
                 interfaces.Add(declaration.Name, declaration);
         }
 
+        internal void AddSpecializedMethods(IReadOnlyList<ClassDecl> declarations)
+        {
+            foreach (var declaration in declarations)
+            {
+                if (!classes.TryGetValue(declaration.Name, out var existing))
+                    continue;
+                var names = existing.Members.Select(member => member.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+                var additions = declaration.Members.Where(member => GenericSpecializer.IsSpecialization(member.Name) && names.Add(member.Name)).ToArray();
+                if (additions.Length > 0)
+                    existing.Members = existing.Members.Concat(additions).ToArray();
+            }
+        }
+
         internal void ExecuteTopLevel(Stmt statement) => ExecuteStatement(statement, topLevelScope);
 
         private void ExecuteBlock(IReadOnlyList<Stmt> statements, Scope scope)
@@ -269,6 +289,9 @@ public static partial class Interpreter
                 case ForStmt loop:
                     ExecuteFor(loop, scope);
                     break;
+                case ForEachStmt loop:
+                    ExecuteForEach(loop, scope);
+                    break;
                 case TryStmt handling:
                     ExecuteTry(handling, scope);
                     break;
@@ -306,6 +329,51 @@ public static partial class Interpreter
                     // Preserve the last counter value and complete the loop.
                     break;
                 }
+                DebugPoint(loop.Span, loopScope);
+            }
+        }
+
+        private sealed class ForEachFrame(Cell variable, object?[] values)
+        {
+            private int index;
+            public bool HasValue => index < values.Length;
+
+            public void Advance()
+            {
+                index++;
+                if (HasValue)
+                    variable.Assign(values[index]);
+            }
+        }
+
+        private static ForEachFrame BeginForEach(object? value, Scope scope, string name, string type, SourceSpan span)
+        {
+            // Capture the sequence before executing the first iteration. Copies of
+            // records preserve value semantics; object references retain identity.
+            object?[] elements = value switch
+            {
+                BasicArray array => array.Values.Select(RuntimeValues.CopyValue).ToArray(),
+                BasicList list => list.Values.Select(RuntimeValues.CopyValue).ToArray(),
+                BasicDictionary dictionary => dictionary.Entries.Select(entry => (object?)new BasicKeyValuePair(
+                    dictionary.KeyType, dictionary.ValueType, entry.Key, entry.Value.Value)).ToArray(),
+                null => throw new BasicException(span, "Cannot iterate Nothing."),
+                _ => throw new InvalidOperationException("Unresolved For Each collection.")
+            };
+
+            scope.Declare(name, type, elements.Length > 0 ? elements[0] : null);
+            return new ForEachFrame(scope.Find(name), elements);
+        }
+
+        private void ExecuteForEach(ForEachStmt loop, Scope scope)
+        {
+            var collection = Evaluate(loop.Collection, scope);
+            var loopScope = new Scope(scope);
+            var frame = BeginForEach(collection, loopScope, loop.Variable,
+                loop.InferredType ?? loop.TypeName!, loop.Span);
+            while (frame.HasValue)
+            {
+                ExecuteBlock(loop.Body, new Scope(loopScope));
+                frame.Advance();
                 DebugPoint(loop.Span, loopScope);
             }
         }
@@ -506,6 +574,8 @@ public static partial class Interpreter
                 return (long)list.Count;
             if (receiver is BasicDictionary dictionary)
                 return (long)dictionary.Count;
+            if (receiver is BasicKeyValuePair pair)
+                return pair.ReadMember(name);
             if (receiver is BasicRecord record)
                 return record.Fields[name].Value;
             if (receiver is BasicErrorValue error)
@@ -695,6 +765,7 @@ public static partial class Interpreter
                 {
                     "LIST" => "List",
                     "DICTIONARY" => "Dictionary",
+                    "KEYVALUEPAIR" => "KeyValuePair",
                     _ => definition
                 };
                 return GenericTypeNames.Format(root, arguments.Select(CanonicalTypeName));
@@ -967,6 +1038,7 @@ public static partial class Interpreter
         BasicArray array => array.ElementType + "[]",
         BasicList list => list.TypeName,
         BasicDictionary dictionary => dictionary.TypeName,
+        BasicKeyValuePair pair => pair.TypeName,
         BasicEnum enumeration => enumeration.TypeName,
         _ => "Nothing"
     };
@@ -979,6 +1051,7 @@ public static partial class Interpreter
         BasicArray array => array.ElementType + "[]",
         BasicList list => list.TypeName,
         BasicDictionary dictionary => dictionary.TypeName,
+        BasicKeyValuePair pair => pair.TypeName,
         BasicEnum enumeration => $"{enumeration.TypeName}.{enumeration.MemberName}",
         DateTimeOffset dateTime => dateTime.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
         TimeSpan duration => duration.ToString("c", CultureInfo.InvariantCulture),

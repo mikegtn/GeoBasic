@@ -7,7 +7,7 @@ public sealed class Parser
     private static readonly HashSet<string> Keywords = new(StringComparer.OrdinalIgnoreCase)
     {
         "Dim", "As", "Print", "If", "Then", "Else", "End", "While", "For", "To",
-        "Step", "Next", "Class", "Sub", "Function", "Public", "Private", "Property",
+        "Step", "Next", "Each", "In", "Class", "Sub", "Function", "Public", "Private", "Property",
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
         "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast",
@@ -478,8 +478,8 @@ public sealed class Parser
         bool isFunction = IsToken(start, "Function");
         Token name = inClass && !isFunction && At("New") ? Take() : Identifier();
         var typeParameters = ParseTypeParameters();
-        if (typeParameters is not null && (inClass || signatureOnly))
-            throw new BasicException(name.Span, "Only standalone routines may declare generic type parameters.");
+        if (typeParameters is not null && (signatureOnly || IsToken(name, "New")))
+            throw new BasicException(name.Span, "Interface and abstract methods and constructors cannot declare generic type parameters.");
 
         Expect("(");
         var parameters = new List<Parameter>();
@@ -669,8 +669,10 @@ public sealed class Parser
         return new WhileStmt(condition, body, start.Span);
     }
 
-    private ForStmt ParseFor(Token start)
+    private Stmt ParseFor(Token start)
     {
+        if (Match("Each"))
+            return ParseForEach(start);
         Token name = Identifier();
         string? type = Match("As") ? ParseTypeName() : null;
         Expect("=");
@@ -692,6 +694,25 @@ public sealed class Parser
 
         EndLine();
         return new ForStmt(name.Text, type, from, to, step, body, start.Span);
+    }
+
+    private ForEachStmt ParseForEach(Token start)
+    {
+        Token name = Identifier();
+        string? type = Match("As") ? ParseTypeName() : null;
+        Expect("In");
+        Expr collection = ParseExpression();
+        EndLine();
+        var body = ParseBlock(() => At("Next"), "Next");
+        Expect("Next");
+        if (!AtLineEnd)
+        {
+            Token closingName = Identifier();
+            if (!string.Equals(name.Text, closingName.Text, StringComparison.OrdinalIgnoreCase))
+                throw new BasicException(closingName.Span, $"Expected Next {name.Text}.");
+        }
+        EndLine();
+        return new ForEachStmt(name.Text, type, collection, body, start.Span);
     }
 
     private Expr ParseExpression(int minimumPrecedence = 1)

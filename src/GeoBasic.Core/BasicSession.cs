@@ -82,6 +82,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
             Interfaces = expanded.Interfaces.Skip(interfaces.Count).ToArray(),
             Statements = expanded.Statements.Skip(completedStatements.Count).ToArray()
         };
+        execution.AddSpecializedMethods(expanded.Classes);
         execution.AddDeclarations(additions);
         concreteClasses.UnionWith(additions.Classes.Select(item => item.Name));
         concreteRoutines.UnionWith(additions.Routines.Select(item => item.Name));

@@ -170,7 +170,7 @@ test('receiver-style builtins use the first argument, expose array aliases and i
     assert.deepEqual(call.symbol.parameters, ['value As Integer']);
     assert.equal(call.symbol.type, 'Integer[]');
     assert.deepEqual(ls.signatureAt(source, all, 6, 'text.Trim().Len(').symbol.parameters, []);
-    assert.equal(ls.expressionAt('Print text.Trim().Len()', 19), 'text.Trim().Len');
+    assert.equal(ls.expressionAt('Print text.Trim().Len()', 19), 'text.Trim().Len()');
 });
 
 test('receiver-style user routines use visible parameters and preserve actual member priority', () => {
@@ -267,4 +267,127 @@ test('generic types and routines, lists, dictionaries and nullable array lengths
     assert.deepEqual(ls.signatureAt(source, all, 14, 'Identity(Of String)(').symbol.parameters, ['value As String']);
     assert.equal(ls.hoverSymbol(source, all, 14, 'array.Len').type, 'Integer?');
     assert.equal(ls.hoverSymbol(source, all, 14, 'length').type, 'Integer?');
+});
+
+
+test('generic method and routine inference specialize known argument types and receiver calls', () => {
+    const source = ls.parseDocument([
+        'Class Box(Of T)',
+        '    Public Property Value As T',
+        '    Public Function Convert(Of U)(value As U) As U',
+        '        Return value',
+        '    End Function',
+        'End Class',
+        'Function Identity(Of T)(value As T) As T',
+        '    Return value',
+        'End Function',
+        'Function First(Of T)(items As List(Of T)) As T',
+        '    Return items[0]',
+        'End Function',
+        'Function Choose(Of T)(left As T, right As T) As T',
+        '    Return left',
+        'End Function',
+        'Dim boxed = New Box(Of Integer)()',
+        'Dim items = New List(Of String)()',
+        'Dim value = boxed.Convert("Bath")',
+        'Dim explicit = boxed.Convert(Of Boolean)(True)',
+        'Dim inferred = Identity(42)',
+        'Dim element = First(items)',
+        'Dim alternate = items.First()',
+        'Dim conflicting = Choose(1, "x")',
+        'Dim reference = boxed.Convert(boxed)',
+        'Print value'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const hover = expression => ls.hoverSymbol(source, all, 24, expression);
+    assert.equal(hover('value').type, 'String');
+    assert.equal(hover('explicit').type, 'Boolean');
+    assert.equal(hover('inferred').type, 'Integer');
+    assert.equal(hover('element').type, 'String');
+    assert.equal(hover('alternate').type, 'String');
+    assert.equal(hover('reference.Value').type, 'Integer');
+    assert.equal(hover('boxed.Convert(42)').type, 'Integer');
+    assert.equal(hover('Choose(1, "x")').typeParameters[0], 'T');
+    assert.deepEqual(ls.signatureAt(source, all, 24, 'boxed.Convert(42').symbol.parameters, ['value As Integer']);
+    assert.deepEqual(ls.signatureAt(source, all, 24, 'boxed.Convert(Of String)(').symbol.parameters, ['value As String']);
+    assert.deepEqual(ls.signatureAt(source, all, 24, 'Choose(1, ').symbol.parameters, ['left As Integer', 'right As Integer']);
+    assert.ok(names(ls.completionSymbols(source, all, 24, 'value.')).includes('Len'));
+    assert.ok(names(ls.completionSymbols(source, all, 24, 'items.')).includes('First'));
+    assert.equal(ls.expressionAt('Print boxed.Convert(42)', 15), 'boxed.Convert(42)');
+});
+
+test('For Each iterators use collection element or pair types and remain within loop scope', () => {
+    const source = ls.parseDocument([
+        'Class Box',
+        '    Public Property Label As String',
+        'End Class',
+        'Dim values = New Box[2]',
+        'Dim words = New List(Of String)()',
+        'Dim map = New Dictionary(Of String,Box)()',
+        'For Each item In values',
+        '    Print item.Label',
+        '    For Each word In words',
+        '        Print word.Len()',
+        '    Next word',
+        '    Print item.Label',
+        'Next item',
+        'For Each pair In map',
+        '    Print pair.Key',
+        '    Print pair.Value.Label',
+        'Next pair',
+        'For Each label As String In words',
+        '    Print label',
+        'Next label',
+        'Print "done"'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const hover = (line, expr) => ls.hoverSymbol(source, all, line, expr);
+    const complete = (line, before) => names(ls.completionSymbols(source, all, line, before));
+    assert.equal(hover(7, 'item').type, 'Box');
+    assert.equal(hover(7, 'item.Label').type, 'String');
+    assert.ok(complete(9, 'word.').includes('Len'));
+    assert.ok(complete(9, 'item.').includes('Label'));
+    assert.ok(!complete(11, 'Print ').includes('word'));
+    assert.ok(!complete(13, 'Print ').includes('item'));
+    assert.equal(hover(14, 'pair').type, 'KeyValuePair(Of String,Box)');
+    assert.equal(hover(14, 'pair.Key').type, 'String');
+    assert.equal(hover(15, 'pair.Value.Label').type, 'String');
+    assert.deepEqual(complete(14, 'pair.').filter(name => ['Key', 'Value'].includes(name)), ['Key', 'Value']);
+    assert.equal(hover(18, 'label').type, 'String');
+    assert.ok(!complete(20, 'Print ').includes('label'));
+    assert.ok(complete(20, 'Print ').includes('Each'));
+    assert.ok(complete(20, 'Print ').includes('In'));
+});
+
+
+test('inferred generic class constructors provide completed types and constructor hints', () => {
+    const source = ls.parseDocument([
+        'Class Crate(Of T)',
+        '    Public Property Value As T',
+        '    Public Sub New(value As T)',
+        '    End Sub',
+        'End Class',
+        'Dim inferred = New Crate(42)',
+        'Dim words = New List(Of String)()',
+        'Dim nested = New Crate(words)',
+        'Print inferred.Value'
+    ].join('\n'), entryPath);
+    const all = [source];
+    assert.equal(ls.hoverSymbol(source, all, 8, 'inferred').type, 'Crate(Of Integer)');
+    assert.equal(ls.hoverSymbol(source, all, 8, 'inferred.Value').type, 'Integer');
+    assert.ok(names(ls.completionSymbols(source, all, 8, 'nested.Value.')).includes('Add'));
+    const hint = ls.signatureAt(source, all, 8, 'Dim c = New Crate(42');
+    assert.equal(hint.symbol.name, 'New Crate(Of Integer)');
+    assert.deepEqual(hint.symbol.parameters, ['value As Integer']);
+});
+
+test('For Each grammar and snippet follow the existing For block indentation', () => {
+    const grammar = require('../syntaxes/geobasic.tmLanguage.json');
+    const control = grammar.patterns.find(pattern => pattern.name === 'keyword.control.geobasic');
+    assert.ok(control.match.includes('|Each|In|'));
+    const snippets = require('../snippets/geobasic.json');
+    assert.ok(snippets['For Each loop'].body[0].includes('For Each'));
+    const indentation = require('../language-configuration.json').indentationRules;
+    assert.ok(new RegExp(indentation.increaseIndentPattern).test('    For Each item In collection'));
+    assert.ok(new RegExp(indentation.decreaseIndentPattern).test('    Next item'));
 });
