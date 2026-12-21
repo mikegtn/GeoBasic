@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.10**
+**Language version 0.11**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -39,6 +39,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | Duration | Immutable signed interval, with 100 ns precision | Zero |
 | CsvTable | Reference to an immutable rectangular table of text fields | Nothing |
 | JsonValue | Reference to an immutable JSON value | Nothing |
+| Exception | Reference to an immutable runtime error value | Nothing |
 | Any declared class | Reference to an instance of that class or a derived class | Nothing |
 | Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
@@ -49,7 +50,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, CsvTable and JsonValue references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, CsvTable, JsonValue and Exception references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -159,7 +160,7 @@ Arithmetic requires numeric operands. Addition, subtraction and multiplication y
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable and JsonValue values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue and Exception values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
 
 DateTime and Duration values have additional arithmetic operators.
 
@@ -201,7 +202,27 @@ If and While require a Boolean condition. The Else block is optional. The condit
 
 The For statement requires an Integer loop variable, Integer initial and final bounds, and an optional Integer Step. The start, end and step expressions are evaluated once in the surrounding scope before iteration. The default step is 1. The final bound is inclusive. A negative Step traverses the range in descending order. A zero Step is a runtime error. With an As clause, the loop declares a new variable local to the loop. Without an As clause, a previously declared mutable Integer must be available. The optional name after Next must match the control variable. The control variable is incremented after each iteration, including the last. When the next value exceeds the representable Integer range, the loop terminates with the last representable control value.
 
-Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable and JsonValue references print their type names; CsvText and JsonText produce their data representations.
+Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable and JsonValue references print their type names; CsvText and JsonText produce their data representations. An Exception prints its message.
+
+### Structured exception handling
+
+A `Try` statement contains a protected block, an optional `Catch` block and an optional `Finally` block. At least one of Catch and Finally is required, and Catch precedes Finally when both are present. Each block has its own lexical scope. Catch may declare a read-only local variable of type Exception, with the `As Exception` clause optional. A bare Catch handles an error without declaring a variable. A Catch handles any language runtime exception raised by the protected block or a routine it calls.
+
+```basic
+Try
+    Dim invalid = New Integer[1]
+    Print invalid[5]
+Catch err As Exception
+    Print err.Message
+    Print err.Line
+Finally
+    Print "Cleanup complete"
+End Try
+```
+
+An Exception is an immutable reference with read-only properties `Message` and `Source` of type String, and `Line` and `Column` of type Integer. The source properties identify the exception's original failing location, using one-based coordinates. `New Exception(message)` constructs an exception with an empty source name and zero coordinates. `Throw message` and `Throw exception` raise an exception with the message at the Throw statement's source location. Raising Nothing produces a runtime exception. A bare `Throw` is permitted inside a Catch block and propagates the same caught exception, retaining its original location. A handler cannot catch errors raised by its own Catch or Finally block. These propagate to an enclosing handler or the program's caller.
+
+On normal completion, Return, or exceptional exit from a Try or Catch block, the associated Finally block executes before control leaves the statement. It also executes after a Catch successfully handles the exception. Return cannot transfer control directly out of a Finally block. A new exception raised during Finally supersedes any pending exception or return. Runtime effects that occurred before an exception remain in effect. A debugger stop or process cancellation can interrupt program execution. Syntax errors, type errors and import or bytecode-validation errors are reported before execution begins.
 
 ## 6. Procedures and functions
 
@@ -553,7 +574,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.8. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.11. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -598,13 +619,14 @@ type          = qualifiedName, [ "[", "]" ] ;
 qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
-statement     = simple, EOL | ifStatement | whileStatement | forStatement ;
-simple        = declaration | assignment | print | return | callStatement ;
+statement     = simple, EOL | ifStatement | whileStatement | forStatement | tryStatement ;
+simple        = declaration | assignment | print | return | throw | callStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
 target        = identifier | memberExpression | indexExpression ;
 print         = "Print", expression ;
 return        = "Return", [ expression ] ;
+throw         = "Throw", [ expression ] ;
 callStatement = callExpression ;
 ifStatement   = "If", expression, "Then", EOL, block,
                 [ "Else", EOL, block ], "End", "If", EOL ;
@@ -612,6 +634,10 @@ whileStatement = "While", expression, EOL, block, "End", "While", EOL ;
 forStatement  = "For", identifier, [ "As", type ], "=", expression,
                 "To", expression, [ "Step", expression ], EOL,
                 block, "Next", [ identifier ], EOL ;
+tryStatement  = "Try", EOL, block, ( catchBlock, [ finallyBlock ] | finallyBlock ),
+                "End", "Try", EOL ;
+catchBlock    = "Catch", [ identifier, [ "As", "Exception" ] ], EOL, block ;
+finallyBlock  = "Finally", EOL, block ;
 
 expression    = disjunction ;
 disjunction   = conjunction, { "Or", conjunction } ;
@@ -916,6 +942,7 @@ The virtual machine uses a stack of operand values and explicit instructions for
 - Invoke routines, constructors, methods and property accessors.
 - Branch conditionally or unconditionally, including short-circuit Boolean evaluation and structured loops.
 - Allocate objects and arrays, declare variables, print values and return from routines.
+- Enter protected instruction ranges, handle exceptions, raise or rethrow errors and execute cleanup ranges.
 
 Each routine, constructor and property accessor has its own instruction body. Instructions carry original source positions for runtime diagnostics. Routine nesting, object identity, numeric overflow, array bounds and property semantics follow the same rules as interpreted execution.
 
@@ -933,7 +960,7 @@ The runtime exposes source positions and suspended program state through a Debug
 
 Breakpoints identify an executable source line. The debugger suspends before executing the corresponding statement. Step-in can enter a called routine, method, constructor or property accessor. Step-over executes a statement and its nested calls before suspending at the next statement in the current or a calling frame. Step-out resumes execution until control returns to a calling frame. Loop iterations can be suspended individually. The debugger presents the call stack and variables visible in each frame, including parameters and the current object in instance members.
 
-Suspended values can be inspected, including array elements, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
+Suspended values can be inspected, including array elements, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
 
 ## 15. Version compatibility
 
@@ -948,5 +975,7 @@ Version 0.6 reserves Module and Import. Programs using them as identifiers in pr
 Version 0.7 introduces DateTime, Duration, CsvTable and JsonValue as built-in type names. Earlier declarations using these names as user-defined types must be renamed.
 
 Version 0.10 renames the language and tools to GeoBasic and adds receiver-style calls. Existing functional routine calls, `.bas` files and version 1 `.blc` artifacts remain supported. The CLI command is now `geobasic`, and new VS Code launch configurations use the `geobasic` debugger type.
+
+Version 0.11 reserves Try, Catch, Finally and Throw as keywords and introduces Exception as a built-in type name. Existing version 1 bytecode artifacts without these features remain executable; older runtimes cannot execute artifacts using the new exception instructions.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -53,7 +53,7 @@
     ]
   ],
   "indentationRules": {
-    "increaseIndentPattern": "^\\s*(?:(?:[Aa][Bb][Ss][Tt][Rr][Aa][Cc][Tt]\\s+)?(?:[Cc][Ll][Aa][Ss][Ss]|[Ii][Nn][Tt][Ee][Rr][Ff][Aa][Cc][Ee]|[Tt][Yy][Pp][Ee]|[Ee][Nn][Uu][Mm]|[Mm][Oo][Dd][Uu][Ll][Ee])\\b|(?:(?:[Pp][Uu][Bb][Ll][Ii][Cc]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Pp][Rr][Oo][Tt][Ee][Cc][Tt][Ee][Dd]|[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Aa][Bb][Ll][Ee]|[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee][Ss])\\s+)*(?:[Ss][Uu][Bb]|[Ff][Uu][Nn][Cc][Tt][Ii][Oo][Nn])\\b|[Ii][Ff]\\b.+\\b[Tt][Hh][Ee][Nn]|[Ff][Oo][Rr]\\b|[Ww][Hh][Ii][Ll][Ee]\\b|[Ee][Ll][Ss][Ee]\\b|[Gg][Ee][Tt]\\s*$|[Ss][Ee][Tt]\\s*$)",
-    "decreaseIndentPattern": "^\\s*(?:[Ee][Nn][Dd]\\b|[Ee][Ll][Ss][Ee]\\b|[Nn][Ee][Xx][Tt]\\b)"
+    "increaseIndentPattern": "^\\s*(?:(?:[Aa][Bb][Ss][Tt][Rr][Aa][Cc][Tt]\\s+)?(?:[Cc][Ll][Aa][Ss][Ss]|[Ii][Nn][Tt][Ee][Rr][Ff][Aa][Cc][Ee]|[Tt][Yy][Pp][Ee]|[Ee][Nn][Uu][Mm]|[Mm][Oo][Dd][Uu][Ll][Ee])\\b|(?:(?:[Pp][Uu][Bb][Ll][Ii][Cc]|[Pp][Rr][Ii][Vv][Aa][Tt][Ee]|[Pp][Rr][Oo][Tt][Ee][Cc][Tt][Ee][Dd]|[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Aa][Bb][Ll][Ee]|[Oo][Vv][Ee][Rr][Rr][Ii][Dd][Ee][Ss])\\s+)*(?:[Ss][Uu][Bb]|[Ff][Uu][Nn][Cc][Tt][Ii][Oo][Nn])\\b|[Ii][Ff]\\b.+\\b[Tt][Hh][Ee][Nn]|[Ff][Oo][Rr]\\b|[Ww][Hh][Ii][Ll][Ee]\\b|[Tt][Rr][Yy]\\b|[Cc][Aa][Tt][Cc][Hh]\\b|[Ff][Ii][Nn][Aa][Ll][Ll][Yy]\\b|[Ee][Ll][Ss][Ee]\\b|[Gg][Ee][Tt]\\s*$|[Ss][Ee][Tt]\\s*$)",
+    "decreaseIndentPattern": "^\\s*(?:[Ee][Nn][Dd]\\b|[Cc][Aa][Tt][Cc][Hh]\\b|[Ff][Ii][Nn][Aa][Ll][Ll][Yy]\\b|[Ee][Ll][Ss][Ee]\\b|[Nn][Ee][Xx][Tt]\\b)"
   }
 }

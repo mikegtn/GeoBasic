@@ -9,7 +9,7 @@ internal static class ModuleLinker
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> BuiltinTypes = new(Names)
     {
-        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Nothing", "Void"
+        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Nothing", "Void"
     };
 
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,
@@ -201,8 +201,27 @@ internal static class ModuleLinker
                 Body = RewriteStatements(loop.Body, ChildScope(locals))
             },
             ForStmt loop => RewriteFor(loop, locals),
+            ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, locals) },
+            TryStmt attempt => RewriteTry(attempt, locals),
             _ => throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.")
         };
+
+        private TryStmt RewriteTry(TryStmt attempt, HashSet<string> locals)
+        {
+            var body = RewriteStatements(attempt.Body, ChildScope(locals));
+            CatchClause? handler = null;
+            if (attempt.Catch is { } clause)
+            {
+                var catchLocals = ChildScope(locals);
+                if (clause.Variable is not null)
+                    catchLocals.Add(clause.Variable);
+                handler = clause with { Body = RewriteStatements(clause.Body, catchLocals) };
+            }
+            var cleanup = attempt.Finally is { } finalClause
+                ? finalClause with { Body = RewriteStatements(finalClause.Body, ChildScope(locals)) }
+                : null;
+            return attempt with { Body = body, Catch = handler, Finally = cleanup };
+        }
 
         private ForStmt RewriteFor(ForStmt loop, HashSet<string> locals)
         {

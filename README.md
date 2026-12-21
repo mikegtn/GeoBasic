@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.10 is implemented in C# on .NET 10 and adds receiver-style routine calls, source-independent compiled module declarations in the Visual Studio Code extension, and the new GeoBasic name.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.11 is implemented in C# on .NET 10 and adds structured exception handling to interpreted programs, compiled bytecode and the Visual Studio Code debugger.
 
 ## Run locally
 
@@ -15,6 +15,7 @@ dotnet run --project src/GeoBasic.Cli -- run examples/abstract-fleet.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/modules/main.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/extended-library.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/receiver-routines.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/exceptions.bas
 dotnet run --project src/GeoBasic.Cli -- check examples/counter.bas
 dotnet run --project tests/GeoBasic.Tests
 dotnet run --project src/GeoBasic.Cli -- repl
@@ -74,6 +75,22 @@ Print extended.Join(" ")
 
 Both forms use the same typed routine. Array routines can also be called without the `Array` prefix following an array receiver. `Append` adds a single element and `Concat` combines two arrays. Existing calls such as `ArrayAppend(names, "Station")` remain valid.
 
+## Structured exception handling
+
+A `Try` block can handle runtime exceptions with `Catch` and execute cleanup with `Finally`. Use `Throw` with a message or an `Exception` value to raise an error. Bare `Throw` inside a catch rethrows the original error.
+
+```basic
+Try
+    Throw New Exception("Invalid timetable")
+Catch err As Exception
+    Print err.Message
+Finally
+    Print "Finished"
+End Try
+```
+
+`Finally` also runs when a routine returns from a protected block. Exceptions that escape a procedure propagate to the calling procedure, including across source and compiled module boundaries.
+
 ## Visual Studio Code
 
 The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable.
@@ -86,10 +103,10 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.2.0.vsix
+code --install-extension vscode-extension/geobasic-0.3.0.vsix
 ```
 
-The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
+The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
 A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path.
 
@@ -111,6 +128,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
 - Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, directory operations and structured CSV/JSON.
 - Receiver-style calls to standard library and visible standalone routines, including short names for array methods.
+- Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

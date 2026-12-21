@@ -7,6 +7,9 @@ namespace GeoBasic.Core;
 public interface IBasicDebugger
 {
     void OnStatement(SourceSpan location, int depth, Func<IReadOnlyList<DebugFrame>> getFrames);
+
+    void OnException(BasicException error, SourceSpan location, int depth, bool willBeCaught,
+        Func<IReadOnlyList<DebugFrame>> getFrames) { }
 }
 
 /// <summary>A variable and, when expandable, a paged reader for its children while execution is paused.</summary>
@@ -86,6 +89,19 @@ public sealed class BasicDebugProgram
                         break;
                     case WhileStmt loop:
                         Collect(loop.Body);
+                        break;
+                    case TryStmt handling:
+                        Collect(handling.Body);
+                        if (handling.Catch is { } catcher)
+                        {
+                            locations.Add(catcher.Span);
+                            Collect(catcher.Body);
+                        }
+                        if (handling.Finally is { } finalizer)
+                        {
+                            locations.Add(finalizer.Span);
+                            Collect(finalizer.Body);
+                        }
                         break;
                 }
             }
@@ -167,6 +183,17 @@ public static partial class Interpreter
                     return DescribeFields(name, type, instance.TypeName, instance.DebugStorage());
                 case BasicRecord record:
                     return DescribeFields(name, type, record.TypeName, record.Fields.ToArray());
+                case BasicErrorValue error:
+                    var properties = new[]
+                    {
+                        DescribeValue("Message", "String", error.Message),
+                        DescribeValue("Source", "String", error.Source),
+                        DescribeValue("Line", "Integer", error.Line),
+                        DescribeValue("Column", "Integer", error.Column)
+                    };
+                    return new DebugVariable(name, type, error.Message, properties.Length,
+                        ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
+                            index => properties[index]));
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:

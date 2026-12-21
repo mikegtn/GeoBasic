@@ -11,7 +11,7 @@ public sealed class Parser
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
         "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast",
-        "Module", "Import"
+        "Module", "Import", "Try", "Catch", "Finally", "Throw"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -506,6 +506,15 @@ public sealed class Parser
             return new ReturnStmt(value, start.Span);
         }
 
+        if (Match("Throw"))
+        {
+            Expr? value = AtLineEnd ? null : ParseExpression();
+            EndLine();
+            return new ThrowStmt(value, start.Span);
+        }
+
+        if (Match("Try"))
+            return ParseTry(start);
         if (Match("If"))
             return ParseIf(start);
         if (Match("While"))
@@ -560,6 +569,52 @@ public sealed class Parser
 
         CloseBlock("If");
         return new IfStmt(condition, thenBody, elseBody, start.Span);
+    }
+
+    private bool AtTryBoundary() => At("Catch") || At("Finally") || AtPair("End", "Try");
+
+    private TryStmt ParseTry(Token start)
+    {
+        EndLine();
+        var body = ParseBlock(AtTryBoundary, "Catch, Finally or End Try");
+        CatchClause? handler = null;
+        FinallyClause? cleanup = null;
+
+        if (At("Catch"))
+        {
+            var span = Take().Span;
+            string? variable = null;
+            if (!AtLineEnd)
+            {
+                variable = Identifier().Text;
+                if (Match("As"))
+                {
+                    var typeSpan = Current.Span;
+                    if (!ParseTypeName().Equals("Exception", StringComparison.OrdinalIgnoreCase))
+                        throw new BasicException(typeSpan, "Catch requires the built-in Exception type.");
+                }
+            }
+            EndLine();
+            handler = new CatchClause(variable, ParseBlock(AtTryBoundary, "Finally or End Try"), span);
+            if (At("Catch"))
+                throw Error("Try permits only one Catch clause.");
+        }
+
+        if (At("Finally"))
+        {
+            var span = Take().Span;
+            EndLine();
+            cleanup = new FinallyClause(ParseBlock(AtTryBoundary, "End Try"), span);
+            if (At("Catch"))
+                throw Error("Catch must occur before Finally.");
+            if (At("Finally"))
+                throw Error("Try permits only one Finally clause.");
+        }
+
+        if (handler is null && cleanup is null)
+            throw Error("Try requires Catch or Finally.");
+        CloseBlock("Try");
+        return new TryStmt(body, handler, cleanup, start.Span);
     }
 
     private WhileStmt ParseWhile(Token start)

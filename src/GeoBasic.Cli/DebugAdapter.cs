@@ -20,6 +20,8 @@ internal sealed class DebugAdapter : IBasicDebugger
     private Task? worker;
     private bool stopOnEntry, noDebug, started, paused, cancelled, finished, pauseRequested;
     private bool linesStartAt1 = true, columnsStartAt1 = true;
+    private bool breakOnAllExceptions, breakOnUncaughtExceptions;
+    private (BasicException Error, bool WillBeCaught)? stoppedException;
     private StopMode stopMode;
     private int stoppedDepth, nextBreakpointId, nextReference;
     private string? programPath;
@@ -84,7 +86,13 @@ internal sealed class DebugAdapter : IBasicDebugger
                     {
                         supportsConfigurationDoneRequest = true,
                         supportsTerminateRequest = true,
-                        supportsEvaluateForHovers = true
+                        supportsEvaluateForHovers = true,
+                        supportsExceptionInfoRequest = true,
+                        exceptionBreakpointFilters = new[]
+                        {
+                            new { filter = "all", label = "All Exceptions", @default = false },
+                            new { filter = "uncaught", label = "Uncaught Exceptions", @default = true }
+                        }
                     });
                     break;
                 case "launch":
@@ -97,7 +105,17 @@ internal sealed class DebugAdapter : IBasicDebugger
                         transport.Response(sequence, command, SetBreakpoints(arguments));
                     break;
                 case "setExceptionBreakpoints":
-                    transport.Response(sequence, command, new { breakpoints = Array.Empty<object>() });
+                    lock (gate)
+                    {
+                        var filters = Property(arguments, "filters");
+                        var enabled = filters.ValueKind == JsonValueKind.Array
+                            ? filters.EnumerateArray().Where(filter => filter.ValueKind == JsonValueKind.String)
+                                .Select(filter => filter.GetString()).ToHashSet(StringComparer.Ordinal)
+                            : [];
+                        breakOnAllExceptions = enabled.Contains("all");
+                        breakOnUncaughtExceptions = enabled.Contains("uncaught");
+                        transport.Response(sequence, command);
+                    }
                     break;
                 case "configurationDone":
                     Start(sequence, command);
@@ -115,6 +133,7 @@ internal sealed class DebugAdapter : IBasicDebugger
                 case "scopes":
                 case "variables":
                 case "evaluate":
+                case "exceptionInfo":
                     lock (gate)
                         transport.Response(sequence, command, Inspect(command, arguments));
                     break;
@@ -346,24 +365,50 @@ internal sealed class DebugAdapter : IBasicDebugger
             if (reason is null)
                 return;
 
-            stopOnEntry = pauseRequested = false;
-            stopMode = StopMode.None;
-            stoppedDepth = depth;
-            ClearInspection();
-            frames = getFrames();
-            for (int index = 0; index < frames.Count; index++)
-                frameIndices.Add(++nextReference, index);
-            paused = true;
-            transport.Event("stopped", new
+            Suspend(depth, getFrames, new
             {
                 reason, threadId = ThreadId, allThreadsStopped = true,
                 hitBreakpointIds = breakpointId.HasValue ? new[] { breakpointId.Value } : Array.Empty<int>()
             });
-            while (paused && !cancelled)
-                Monitor.Wait(gate);
+        }
+    }
+
+    public void OnException(BasicException error, SourceSpan location, int depth, bool willBeCaught,
+        Func<IReadOnlyList<DebugFrame>> getFrames)
+    {
+        lock (gate)
+        {
             if (cancelled)
                 throw new OperationCanceledException();
+            if (noDebug || (!breakOnAllExceptions && (willBeCaught || !breakOnUncaughtExceptions)))
+                return;
+
+            Suspend(depth, getFrames, new
+            {
+                reason = "exception", threadId = ThreadId, allThreadsStopped = true,
+                description = willBeCaught ? "Exception thrown" : "Uncaught exception",
+                text = error.Message
+            }, (error, willBeCaught));
         }
+    }
+
+    private void Suspend(int depth, Func<IReadOnlyList<DebugFrame>> getFrames, object eventBody,
+        (BasicException Error, bool WillBeCaught)? exception = null)
+    {
+        stopOnEntry = pauseRequested = false;
+        stopMode = StopMode.None;
+        stoppedDepth = depth;
+        ClearInspection();
+        stoppedException = exception;
+        frames = getFrames();
+        for (int index = 0; index < frames.Count; index++)
+            frameIndices.Add(++nextReference, index);
+        paused = true;
+        transport.Event("stopped", eventBody);
+        while (paused && !cancelled)
+            Monitor.Wait(gate);
+        if (cancelled)
+            throw new OperationCanceledException();
     }
 
     private void Resume(int sequence, string command, StopMode mode)
@@ -400,6 +445,7 @@ internal sealed class DebugAdapter : IBasicDebugger
         childReferences.Clear();
         localReferences.Clear();
         evaluatedReferences.Clear();
+        stoppedException = null;
     }
 
     private object Inspect(string command, JsonElement arguments)
@@ -412,7 +458,30 @@ internal sealed class DebugAdapter : IBasicDebugger
             "scopes" => Scopes(arguments),
             "variables" => Variables(arguments),
             "evaluate" => Evaluate(arguments),
+            "exceptionInfo" => ExceptionInfo(),
             _ => throw new ArgumentException($"Unsupported inspection request '{command}'.")
+        };
+    }
+
+    private object ExceptionInfo()
+    {
+        if (stoppedException is not { } exception)
+            throw new InvalidOperationException("The program is not paused on an exception.");
+
+        var error = exception.Error;
+        return new
+        {
+            exceptionId = "GeoBasic.Exception",
+            description = error.Message,
+            breakMode = exception.WillBeCaught ? "always" : "unhandled",
+            details = new
+            {
+                message = error.Message,
+                typeName = "Exception",
+                fullTypeName = "Exception",
+                stackTrace = string.Join(Environment.NewLine, frames.Select(frame =>
+                    $"{frame.Name} ({frame.Location.SourceName ?? "<source>"}:{frame.Location.Line}:{frame.Location.Column})"))
+            }
         };
     }
 

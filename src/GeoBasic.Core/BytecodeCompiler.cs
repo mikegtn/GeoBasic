@@ -175,6 +175,18 @@ internal static class BytecodeCompiler
                 case ForStmt loop:
                     For(loop);
                     break;
+                case TryStmt attempt:
+                    Try(attempt);
+                    break;
+                case ThrowStmt thrown:
+                    if (thrown.Value is not null)
+                    {
+                        Expression(thrown.Value);
+                        Emit(OpCode.Throw, thrown.Span);
+                    }
+                    else
+                        Emit(OpCode.Rethrow, thrown.Span);
+                    break;
                 default:
                     throw new InvalidOperationException($"Unknown statement '{statement.GetType().Name}'.");
             }
@@ -216,6 +228,29 @@ internal static class BytecodeCompiler
             Emit(OpCode.ForNext, loop.Span, operand: test);
             PatchJump(test);
             Emit(OpCode.ForEnd, loop.Span);
+        }
+
+        private void Try(TryStmt attempt)
+        {
+            // Each region marker points to its boundary. The VM executes these
+            // ranges as nested activations, unwinding their local stacks on exit.
+            int protectedRegion = Jump(OpCode.TryEnter, attempt.Span);
+            Statements(attempt.Body);
+            PatchJump(protectedRegion);
+            if (attempt.Catch is { } handler)
+            {
+                int catchRegion = instructions.Count;
+                Emit(OpCode.CatchStart, handler.Span, text: handler.Variable);
+                Statements(handler.Body);
+                PatchJump(catchRegion);
+            }
+            if (attempt.Finally is { } cleanup)
+            {
+                int finallyRegion = Jump(OpCode.FinallyStart, cleanup.Span);
+                Statements(cleanup.Body);
+                PatchJump(finallyRegion);
+            }
+            Emit(OpCode.EndTry, attempt.Span);
         }
 
         private void Address(Expr target)

@@ -274,6 +274,77 @@ def pause_and_terminate(runtime, directory):
         adapter.close()
 
 
+def caught_exception(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        adapter.request("setExceptionBreakpoints", {"filters": ["all"]})
+        verified = adapter.breakpoints(source, [6, 8])
+        assert all(item["verified"] for item in verified), verified
+        adapter.request("configurationDone")
+        stop = adapter.event("stopped")
+        assert stop["reason"] == "exception", stop
+        stack = adapter.stack()
+        assert stack[0]["line"] == 2 and len(stack) == 2, stack
+        info = adapter.request("exceptionInfo", {"threadId": 1})
+        assert info["description"] == "broken" and info["breakMode"] == "always", info
+        adapter.resume()
+        stop = adapter.event("stopped")
+        assert stop["reason"] == "breakpoint", stop
+        frame = adapter.stack()[0]
+        assert frame["line"] == 6, frame
+        variables = adapter.variables(frame)
+        assert variables["err"]["type"] == "Exception", variables
+        value = adapter.request("evaluate", {"expression": "err.Message", "frameId": frame["id"], "context": "watch"})
+        assert value["result"] == "broken", value
+        adapter.resume()
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert frame["line"] == 8, frame
+        assert "err" not in adapter.variables(frame)
+        adapter.resume()
+        assert "broken\ncleanup\nfinished\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def uncaught_exception(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        adapter.request("setExceptionBreakpoints", {"filters": ["uncaught"]})
+        adapter.request("configurationDone")
+        stop = adapter.event("stopped")
+        assert stop["reason"] == "exception", stop
+        assert adapter.stack()[0]["line"] == 5, "Uncaught filter should stop on rethrow"
+        info = adapter.request("exceptionInfo", {"threadId": 1})
+        assert info["description"] == "initial" and info["breakMode"] == "unhandled", info
+        adapter.resume()
+        output = adapter.completed(expected_code=1)
+        assert "cleaned\n" in output and ":3:" in output and "initial" in output, output
+    finally:
+        adapter.close()
+
+
+def runtime_exception(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        adapter.request("setExceptionBreakpoints", {"filters": ["all"]})
+        adapter.request("configurationDone")
+        event = adapter.event("stopped")
+        assert event["reason"] == "exception", event
+        stack = adapter.stack()
+        assert stack[0]["line"] == 3 and len(stack) == 2, stack
+        info = adapter.request("exceptionInfo", {"threadId": 1})
+        assert "out of bounds" in info["description"], info
+        assert info["breakMode"] == "always", info
+        adapter.resume()
+        assert "recovered\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
@@ -305,7 +376,46 @@ Print total
         print("PASS configured program input")
         pause_and_terminate(runtime, directory)
         print("PASS pause and terminate")
-        print("6/6 DAP protocol smoke tests passed")
+        caught = write(directory, "caught.bas", """Sub Fail()
+    Throw "broken"
+End Sub
+Try
+    Fail()
+Catch err As Exception
+    Print err.Message
+Finally
+    Print "cleanup"
+End Try
+Print "finished"
+""")
+        uncaught = write(directory, "uncaught.bas", """Try
+    Try
+        Throw "initial"
+    Catch err
+        Throw
+    End Try
+Finally
+    Print "cleaned"
+End Try
+""")
+        fault = write(directory, "fault.bas", """Sub Fail()
+    Dim values = New Integer[1]
+    Print values[4]
+End Sub
+Try
+    Fail()
+Catch err
+    Print "recovered"
+End Try
+""")
+        for source, exercise in [(caught, caught_exception), (uncaught, uncaught_exception),
+                                 (fault, runtime_exception)]:
+            compiled = source.with_suffix(".blc")
+            compile_file(runtime, source, compiled)
+            exercise(runtime, directory, source, source)
+            exercise(runtime, directory, source, compiled)
+            print(f"PASS {source.stem} exception debugging in source and bytecode")
+        print("12/12 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

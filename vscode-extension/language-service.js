@@ -31,6 +31,10 @@ const keywords = {
     Else: 'Introduces the alternative branch of an If block.',
     End: 'Closes the current declaration or structured statement (for example, End If).',
     While: 'Repeats a block while its Boolean condition is True.',
+    Try: 'Begins a protected block with a Catch clause, a Finally clause, or both.',
+    Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
+    Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
+    Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
     For: 'Begins a counted loop with an Integer iterator.',
     To: 'Specifies the inclusive limit of a For loop.',
     Step: 'Specifies the Integer increment of a For loop.',
@@ -78,7 +82,8 @@ const types = {
     DateTime: 'Immutable UTC date and time with 100 ns precision.',
     Duration: 'Immutable signed interval with 100 ns precision.',
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
-    JsonValue: 'Reference to an immutable JSON value.'
+    JsonValue: 'Reference to an immutable JSON value.',
+    Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.'
 };
 const library = [
     ...Object.entries(keywords).map(([name, description]) => ({ name, description, kind: 'keyword' })),
@@ -120,11 +125,20 @@ function parameterSymbol(parameter, line) {
 }
 
 function parseDocument(source, fileName = '') {
-    const doc = { fileName, name: '', declarations: [], imports: [], scopes: [], variables: [] };
+    const doc = { fileName, name: '', declarations: [], imports: [], scopes: [], variables: [], exceptionScopes: [] };
     const lines = source.split(/\r?\n/);
     let owner;
     let scope;
     let property;
+    const exceptionStack = [];
+    const openExceptionScope = (line, variable) => {
+        const clause = { start: line, end: lines.length - 1, variables: [] };
+        if (variable) clause.variables.push(newSymbol(variable, 'variable', 'Exception', line,
+            { description: 'Read-only exception caught by this clause.' }));
+        doc.exceptionScopes.push(clause);
+        exceptionStack.push(clause);
+    };
+    const closeExceptionScope = line => { exceptionStack.pop().end = line; };
     const closeScope = line => {
         if (scope) {
             scope.end = line;
@@ -143,6 +157,7 @@ function parseDocument(source, fileName = '') {
         const end = /^End\s+(\w+)\b/i.exec(code);
         if (end) {
             const block = key(end[1]);
+            if (block === 'try' && exceptionStack.length) closeExceptionScope(line - 1);
             if (['sub', 'function', 'get', 'set'].includes(block)) closeScope(line);
             if (block === 'property') property = undefined;
             if (owner && block === owner.kind) {
@@ -150,6 +165,16 @@ function parseDocument(source, fileName = '') {
                 owner = undefined;
                 property = undefined;
             }
+            continue;
+        }
+        if (/^Try$/i.test(code)) {
+            openExceptionScope(line);
+            continue;
+        }
+        const caught = re(String.raw`^Catch(?:\s+(${identifier})(?:\s+As\s+Exception)?)?$`).exec(code);
+        if (exceptionStack.length && (caught || /^Finally$/i.test(code))) {
+            closeExceptionScope(line - 1);
+            openExceptionScope(line, caught?.[1]);
             continue;
         }
         const module = re(String.raw`^Module\s+(${identifier})\b`).exec(code);
@@ -200,7 +225,7 @@ function parseDocument(source, fileName = '') {
                 const assignment = code.indexOf('=');
                 if (assignment >= 0) sym.initializer = lines[line].slice(lines[line].indexOf('=') + 1).trim();
             }
-            (scope?.variables || doc.variables).push(sym);
+            (exceptionStack.at(-1)?.variables || scope?.variables || doc.variables).push(sym);
         } else if (owner && !scope && owner.kind === 'enum') {
             const member = re(String.raw`^(${identifier})(?:\s*=\s*[+-]?\d+)?$`).exec(code);
             if (member) owner.members.push(newSymbol(member[1], 'enumMember', owner.name, line));
@@ -253,7 +278,10 @@ function context(doc, all, line) {
     const scope = doc.scopes.find(scope => line >= scope.start && line <= scope.end);
     const imported = importedDocuments(doc, all);
     const owner = scope?.owner || doc.declarations.find(symbol => symbol.kind === 'class' && symbol.line <= line && symbol.end >= line);
-    const variables = [...(scope?.variables || []), ...(!scope ? doc.variables : [])].filter(symbol => symbol.line <= line);
+    const exceptionVariables = (doc.exceptionScopes || []).filter(clause => line >= clause.start && line <= clause.end)
+        .reverse().flatMap(clause => clause.variables);
+    const variables = [...exceptionVariables, ...(scope?.variables || []), ...(!scope ? doc.variables : [])]
+        .filter(symbol => symbol.line <= line);
     return { doc, all, line, owner, variables, imported };
 }
 
@@ -389,7 +417,12 @@ function memberList(receiver, current) {
     if (receiver.module) return receiver.module.declarations.map(symbol => ({ ...symbol, declarationDocument: receiver.module }));
     if (receiver.enum) return receiver.type.symbol.members.map(symbol => ({ ...symbol, declarationDocument: receiver.type.doc }));
     const members = receiver.array ? [{ name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' }] :
-        receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current);
+        sameName(receiver.valueType?.name || '', 'Exception') ? [
+            { name: 'Message', kind: 'property', type: 'String', description: 'Read-only exception message.' },
+            { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
+            { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
+            { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
+        ] : receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current);
     const blocked = new Set([...members.map(member => member.name), ...actualMemberNames(receiver.type, current)].map(key));
     return [...members, ...receiverRoutines(receiver, current, blocked)];
 }
@@ -511,7 +544,10 @@ function signatureAt(doc, all, line, source) {
     if (!call) return;
     const result = resolveChain(chainParts(call.name), context(doc, all, line));
     let symbol = result?.symbol;
-    if (call.constructor && symbol?.kind === 'class') {
+    if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'Exception')) {
+        symbol = { name: 'New Exception', kind: 'routine', type: 'Exception', parameters: ['message As String'],
+            description: 'Creates an exception value that can be raised using Throw.' };
+    } else if (call.constructor && symbol?.kind === 'class') {
         const name = symbol.name;
         symbol = symbol.members.find(member => sameName(member.name, 'New')) || { name: 'New', parameters: [], kind: 'routine' };
         symbol = { ...symbol, name: 'New ' + name };

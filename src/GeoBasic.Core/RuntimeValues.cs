@@ -91,6 +91,24 @@ internal sealed class BasicArray
 
 internal sealed record BasicEnum(string TypeName, string MemberName, long NumericValue);
 
+// A language exception value is immutable and has reference identity.
+internal sealed class BasicErrorValue(string message, SourceSpan origin = default)
+{
+    public string Message { get; } = message;
+    public string Source { get; } = origin.SourceName ?? string.Empty;
+    public long Line { get; } = origin.Line;
+    public long Column { get; } = origin.Column;
+
+    public object ReadMember(string name) => name.ToUpperInvariant() switch
+    {
+        "MESSAGE" => Message,
+        "SOURCE" => Source,
+        "LINE" => Line,
+        "COLUMN" => Column,
+        _ => throw new InvalidOperationException($"Unknown exception property '{name}'.")
+    };
+}
+
 internal static class RuntimeValues
 {
     public static bool AreEqual(object? left, object? right)

@@ -200,3 +200,37 @@ test('receiver-style user routines use visible parameters and preserve actual me
     assert.equal(ls.hoverSymbol(source, all, 13, 'c.Len').kind, 'property');
     assert.deepEqual(ls.signatureAt(source, all, 13, 'n.DoubleUp(').symbol.parameters, ['count As Integer']);
 });
+
+test('structured exception help includes scoped catch variables, properties and constructor', () => {
+    const source = ls.parseDocument([
+        'Try',
+        '    Dim hidden As Integer = 1',
+        '    Throw New Exception("failed")',
+        'Catch problem As Exception',
+        '    Print problem.Message',
+        '    Try',
+        '        Throw "inner"',
+        '    Catch problem',
+        '        Print problem.Line',
+        '    End Try',
+        '    Print problem.Source',
+        'Finally',
+        '    Print "cleanup"',
+        'End Try',
+        'Print "finished"'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const completion = (before, line) => names(ls.completionSymbols(source, all, line, before));
+    for (const word of ['Try', 'Catch', 'Finally', 'Throw', 'Exception']) {
+        assert.ok(completion('Print ', 14).includes(word));
+        assert.ok(ls.hoverSymbol(source, all, 14, word).description);
+    }
+    assert.ok(!completion('Print ', 4).includes('hidden'));
+    assert.ok(completion('problem.', 4).includes('Message'));
+    assert.ok(completion('problem.', 8).includes('Line'));
+    assert.equal(ls.hoverSymbol(source, all, 10, 'problem.Source').type, 'String');
+    assert.ok(!completion('Print ', 11).includes('problem'));
+    assert.ok(!completion('Print ', 14).includes('problem'));
+    assert.equal(ls.hoverSymbol(source, all, 4, 'problem').type, 'Exception');
+    assert.deepEqual(ls.signatureAt(source, all, 2, 'Throw New Exception(').symbol.parameters, ['message As String']);
+});

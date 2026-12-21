@@ -1,3 +1,5 @@
+using System.Runtime.CompilerServices;
+
 namespace GeoBasic.Core;
 
 public static partial class Interpreter
@@ -7,17 +9,33 @@ public static partial class Interpreter
         private readonly record struct StackValue(object? Value, SourceSpan Span);
 
         private sealed record ForFrame(Cell Variable, long End, long Step);
+        private readonly record struct BytecodeResult(bool HasReturned, object? Value);
 
         private object? ExecuteBytecode(BytecodeBody body, Scope scope, bool debugStatements = true)
+        {
+            var result = ExecuteBytecodeRange(body, scope, 0, body.Instructions.Count, null, debugStatements);
+            if (result.HasReturned)
+                return result.Value;
+
+            throw new BasicException(body.Instructions.LastOrDefault()?.Span ?? new SourceSpan(1, 1),
+                "Invalid bytecode: execution reached the end of a body without a return.");
+        }
+
+        // A recursively invoked VM frame has many instruction temporaries. JIT it
+        // with optimizations from the start to keep routine nesting safe.
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private BytecodeResult ExecuteBytecodeRange(BytecodeBody body, Scope scope, int rangeStart, int limit,
+            BasicException? caught, bool debugStatements)
         {
             var values = new Stack<StackValue>();
             var scopes = new Stack<Scope>();
             var loops = new Stack<ForFrame>();
-            int address = 0;
+            int address = rangeStart;
             int previousAddress = -1;
             SourceSpan? previousLocation = null;
-            // Each activation owns its operand stack and its lexical scope stack.
-            while (address < body.Instructions.Count)
+            // Each routine or protected range owns its transient stacks. A range
+            // shares the surrounding scope's cells, so completed writes persist.
+            while (address < limit)
             {
                 int currentAddress = address++;
                 var instruction = body.Instructions[currentAddress];
@@ -174,7 +192,7 @@ public static partial class Interpreter
                             var result = Take();
                             if (values.Count != 0)
                                 throw InvalidBytecode("unbalanced operand stack at return");
-                            return result;
+                            return new BytecodeResult(true, result);
                         }
                         case OpCode.ForStart:
                         {
@@ -223,17 +241,46 @@ public static partial class Interpreter
                         case OpCode.PackArguments:
                             Push(TakeArguments(instruction.Operand));
                             break;
+                        case OpCode.TryEnter:
+                        {
+                            var result = ExecuteTryRegion(body, scope, currentAddress, limit, caught,
+                                debugStatements, out int nextAddress);
+                            if (result.HasReturned)
+                                return result;
+                            address = nextAddress;
+                            break;
+                        }
+                        case OpCode.Throw:
+                            throw CreateThrownException(Take(), span);
+                        case OpCode.Rethrow:
+                            throw CreateRethrow(caught ?? throw InvalidBytecode("rethrow outside catch"));
                         default:
                             throw InvalidBytecode($"unknown instruction '{instruction.Code}'");
                     }
                 }
+                catch (BasicException error) when (debugger is not null && !State(error).Notified)
+                {
+                    ReportException(error);
+                    throw;
+                }
                 catch (OverflowException)
                 {
-                    throw new BasicException(span, "Integer overflow.");
+                    var error = new BasicException(span, "Integer overflow.");
+                    ReportException(error);
+                    throw error;
                 }
                 catch (DivideByZeroException)
                 {
-                    throw new BasicException(span, "Division by zero.");
+                    var error = new BasicException(span, "Division by zero.");
+                    ReportException(error);
+                    throw error;
+                }
+
+                void ReportException(BasicException error)
+                {
+                    var location = debugLocations is not null &&
+                        debugLocations.TryGetValue((span.SourceName, span.Line), out var statement) ? statement : span;
+                    NotifyException(error, location, scope);
                 }
 
                 void Push(object? value) => values.Push(new StackValue(value, span));
@@ -276,7 +323,7 @@ public static partial class Interpreter
 
                 void Jump(int target)
                 {
-                    if (target < 0 || target >= body.Instructions.Count)
+                    if (target < rangeStart || target > limit || target == body.Instructions.Count)
                         throw InvalidBytecode("invalid branch target");
                     address = target;
                 }
@@ -284,8 +331,88 @@ public static partial class Interpreter
                 BasicException InvalidBytecode(string message) => new(span, $"Invalid bytecode: {message}.");
             }
 
-            throw new BasicException(body.Instructions.LastOrDefault()?.Span ?? new SourceSpan(1, 1),
-                "Invalid bytecode: execution reached the end of a body without a return.");
+            if (values.Count != 0 || scopes.Count != 0 || loops.Count != 0)
+                throw new BasicException(body.Instructions[limit - 1].Span, "Invalid bytecode: unbalanced stacks at region boundary.");
+            return default;
+        }
+
+        private BytecodeResult ExecuteTryRegion(BytecodeBody body, Scope scope, int address, int limit,
+            BasicException? enclosingCatch, bool debugStatements, out int nextAddress)
+        {
+            var instructions = body.Instructions;
+            var entry = instructions[address];
+            int first = entry.Operand;
+            var firstMarker = Boundary(address, first);
+            int catchStart = firstMarker.Code == OpCode.CatchStart ? first : -1;
+            int afterCatch = catchStart >= 0 ? firstMarker.Operand : first;
+            var afterCatchMarker = Boundary(catchStart >= 0 ? catchStart : address, afterCatch);
+            int finallyStart = afterCatchMarker.Code == OpCode.FinallyStart ? afterCatch : -1;
+            int end = finallyStart >= 0 ? afterCatchMarker.Operand : afterCatch;
+            var endMarker = Boundary(finallyStart >= 0 ? finallyStart : (catchStart >= 0 ? catchStart : address), end);
+            if (endMarker.Code != OpCode.EndTry || (catchStart < 0 && finallyStart < 0))
+                throw InvalidRegion();
+            nextAddress = end + 1;
+
+            bool cancelled = false;
+            try
+            {
+                if (catchStart < 0)
+                    return ExecuteBytecodeRange(body, new Scope(scope), address + 1, first,
+                        enclosingCatch, debugStatements);
+
+                BasicException? error = null;
+                BytecodeResult protectedResult = default;
+                EnterExceptionHandler();
+                try
+                {
+                    protectedResult = ExecuteBytecodeRange(body, new Scope(scope), address + 1, first,
+                        enclosingCatch, debugStatements);
+                }
+                catch (BasicException caught)
+                {
+                    error = caught;
+                }
+                finally
+                {
+                    LeaveExceptionHandler();
+                }
+                if (error is null)
+                    return protectedResult;
+
+                var catchScope = new Scope(scope);
+                if (firstMarker.Text is { } variable)
+                    catchScope.Declare(variable, "Exception", ExceptionValue(error));
+                if (debugStatements)
+                    DebugPoint(firstMarker.Span, catchScope);
+                return ExecuteBytecodeRange(body, catchScope, catchStart + 1, afterCatch, error, debugStatements);
+            }
+            catch (OperationCanceledException)
+            {
+                cancelled = true;
+                throw;
+            }
+            finally
+            {
+                if (finallyStart >= 0 && !cancelled)
+                {
+                    var finallyScope = new Scope(scope);
+                    if (debugStatements)
+                        DebugPoint(afterCatchMarker.Span, finallyScope);
+                    var result = ExecuteBytecodeRange(body, finallyScope, finallyStart + 1, end,
+                        enclosingCatch, debugStatements);
+                    if (result.HasReturned)
+                        throw InvalidRegion();
+                }
+            }
+
+            Instruction Boundary(int previous, int target)
+            {
+                if (target <= previous || target >= limit)
+                    throw InvalidRegion();
+                return instructions[target];
+            }
+
+            BasicException InvalidRegion() => new(entry.Span, "Invalid bytecode: invalid exception region.");
         }
     }
 }

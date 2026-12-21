@@ -2,6 +2,24 @@ using GeoBasic.Core;
 
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
+    ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
+    ("try needs a handler or finally", "Try\nEnd Try", null, "Catch or Finally"),
+    ("try rejects duplicate catch", "Try\nCatch\nCatch\nEnd Try", null, "one Catch"),
+    ("try rejects catch after finally", "Try\nFinally\nCatch\nEnd Try", null, "before Finally"),
+    ("catch accepts only the built-in exception type", "Try\nCatch error As Integer\nEnd Try", null, "Exception"),
+    ("throw expression must be string or exception", "Throw 42", null, "String or Exception"),
+    ("bare throw requires a catch", "Throw", null, "Catch"),
+    ("catch variable is read-only", "Try\nCatch error\nerror = New Exception(\"bad\")\nEnd Try", null, "read-only"),
+    ("exception properties are read-only", "Dim error = New Exception(\"bad\")\nerror.Message = \"new\"", null, "read-only"),
+    ("catch variable has local scope", "Try\nCatch error\nEnd Try\nPrint error.Message", null, "Unknown variable"),
+    ("try locals are hidden from catch", "Try\nDim local = 1\nCatch\nPrint local\nEnd Try", null, "Unknown variable"),
+    ("finally locals are hidden after try", "Try\nFinally\nDim local = 1\nEnd Try\nPrint local", null, "Unknown variable"),
+    ("return in finally is forbidden", "Function Value() As Integer\nTry\nReturn 1\nFinally\nIf True Then\nReturn 2\nEnd If\nEnd Try\nEnd Function", null, "Finally"),
+    ("function with normal catch path needs return", "Function Value() As Integer\nTry\nReturn 1\nCatch\nPrint \"error\"\nEnd Try\nEnd Function", null, "return"),
+    ("exception names are reserved against custom type declarations", "Class Exception\nEnd Class", null, "built-in"),
+    ("exception constructor requires a message", "Dim error = New Exception()", null, "expects 1"),
+    ("exception constructor message must be a string", "Dim error = New Exception(123)", null, "String"),
+    ("exception member properties take precedence over routine calls", "Function Message(x As Exception) As Integer\nReturn 1\nEnd Function\nDim error = New Exception(\"test\")\nPrint error.Message()", null, "not a method"),
     ("receiver-style library calls and array aliases", """
         Dim text As String = " hello "
         Print text.Trim().UCase().Len()
@@ -1556,12 +1574,15 @@ var integrationTests = new (string Name, Action Run)[]
     ("bytecode receiver error evaluation order", BytecodeTests.EvaluationOrder),
     ("named compiled module preference and quoted exact imports", BytecodeTests.ImportPreference),
     ("bytecode instruction listing and mismatch validation", BytecodeTests.InstructionValidation),
+    ("bytecode exception region validation", BytecodeTests.ExceptionRegionValidation),
     ("compiled module symbols without source", CompiledSymbolTests.ModuleDeclarations),
     ("compiled module symbols reject invalid artifacts", CompiledSymbolTests.InvalidArtifact),
     ("source and bytecode debugger statements, scopes and property frames", DebuggingTests.StatementParity),
     ("source and bytecode debugger cancellation in empty loops", DebuggingTests.EmptyLoopCancellation),
     ("receiver-style call bindings persist in interactive sessions", ReceiverCallTests.InteractiveBindings),
     ("receiver-style call bindings survive compiled module linking", ReceiverCallTests.Modules),
+    ("structured exceptions, return and loop unwinding in source and bytecode", ExceptionTests.ExecutionParity),
+    ("exception handling across source and compiled modules and interactive sessions", ExceptionTests.ModulesAndInteractive),
     ("date strings", () =>
     {
         using var output = new StringWriter();

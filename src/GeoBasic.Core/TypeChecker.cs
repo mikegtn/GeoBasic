@@ -20,11 +20,12 @@ public static class TypeChecker
     private const string DurationType = "Duration";
     private const string CsvTableType = "CsvTable";
     private const string JsonValueType = "JsonValue";
+    private const string ExceptionType = "Exception";
     private const string NothingType = "Nothing";
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType];
+    private static readonly string[] BuiltinTypes = [IntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -80,7 +81,8 @@ public static class TypeChecker
         public Dictionary<string, EnumMemberDecl> Members { get; } = new(Names);
     }
 
-    private sealed record Context(Scope Scope, ClassInfo? Class, string? ReturnType, string ModulePrefix = "")
+    private sealed record Context(Scope Scope, ClassInfo? Class, string? ReturnType, string ModulePrefix = "",
+        bool InCatch = false, bool InFinally = false)
     {
         public Context Child() => this with { Scope = new Scope(Scope) };
     }
@@ -556,7 +558,7 @@ public static class TypeChecker
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
-                    expected is CsvTableType or JsonValueType;
+                    expected is CsvTableType or JsonValueType or ExceptionType;
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -724,9 +726,45 @@ public static class TypeChecker
                 case ForStmt loop:
                     CheckFor(loop, context);
                     return false;
+                case ThrowStmt thrown:
+                    CheckThrow(thrown, context);
+                    return true;
+                case TryStmt attempt:
+                    return CheckTry(attempt, context);
                 default:
                     throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.");
             }
+        }
+
+        private void CheckThrow(ThrowStmt thrown, Context context)
+        {
+            if (thrown.Value is null)
+            {
+                if (!context.InCatch)
+                    throw new BasicException(thrown.Span, "Throw without a value is only permitted inside Catch.");
+                return;
+            }
+            string type = CheckValue(thrown.Value, context);
+            if (type is not (StringType or ExceptionType))
+                throw new BasicException(thrown.Value.Span, $"Throw expects String or Exception, but received {type}.");
+        }
+
+        private bool CheckTry(TryStmt attempt, Context context)
+        {
+            if (attempt.Catch is null && attempt.Finally is null)
+                throw new BasicException(attempt.Span, "Try requires Catch or Finally.");
+            bool bodyExits = CheckStatements(attempt.Body, context.Child());
+            bool handlerExits = true;
+            if (attempt.Catch is { } handler)
+            {
+                var catchContext = context.Child() with { InCatch = true };
+                if (handler.Variable is not null)
+                    catchContext.Scope.Declare(handler.Variable, ExceptionType, handler.Span, mutable: false);
+                handlerExits = CheckStatements(handler.Body, catchContext);
+            }
+            bool cleanupExits = attempt.Finally is { } cleanup &&
+                CheckStatements(cleanup.Body, context.Child() with { InFinally = true });
+            return cleanupExits || bodyExits && handlerExits;
         }
 
         private void CheckDeclaration(DimStmt declaration, Context context)
@@ -753,6 +791,8 @@ public static class TypeChecker
 
         private void CheckReturn(ReturnStmt returned, Context context)
         {
+            if (context.InFinally)
+                throw new BasicException(returned.Span, "Return is not permitted inside Finally.");
             if (context.ReturnType is null)
                 throw new BasicException(returned.Span, "Return is only permitted inside a routine or property accessor.");
 
@@ -820,6 +860,11 @@ public static class TypeChecker
                 throw new BasicException(member.Span, $"Enumeration member '{member.Name}' is read-only.");
 
             var receiverType = CheckReceiverType(member.Receiver, context);
+            if (receiverType == ExceptionType)
+            {
+                ExceptionMemberType(member);
+                throw new BasicException(member.Span, $"Exception property '{member.Name}' is read-only.");
+            }
             if (IsArray(receiverType))
             {
                 ArrayMemberType(member, receiverType);
@@ -938,6 +983,8 @@ public static class TypeChecker
                 return enumType;
 
             var receiverType = CheckReceiverType(member.Receiver, context);
+            if (receiverType == ExceptionType)
+                return ExceptionMemberType(member);
             if (IsArray(receiverType))
                 return ArrayMemberType(member, receiverType);
             if (records.TryGetValue(receiverType, out var record))
@@ -956,6 +1003,16 @@ public static class TypeChecker
                 throw new BasicException(member.Span, $"Enumeration '{enumeration.Declaration.Name}' has no member named '{member.Name}'.");
             return enumeration.Declaration.Name;
         }
+
+        private static string? ExceptionPropertyType(string name) => name.ToUpperInvariant() switch
+        {
+            "MESSAGE" or "SOURCE" => StringType,
+            "LINE" or "COLUMN" => IntegerType,
+            _ => null
+        };
+
+        private static string ExceptionMemberType(MemberExpr member) => ExceptionPropertyType(member.Name) ??
+            throw new BasicException(member.Span, $"Exception has no property named '{member.Name}'.");
 
         private static string ArrayMemberType(MemberExpr member, string receiverType)
         {
@@ -1047,6 +1104,8 @@ public static class TypeChecker
                         if (result is not null)
                             return result;
                     }
+                    if (receiverType == ExceptionType && ExceptionPropertyType(member.Name) is not null)
+                        throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
                     if (ResolveReferenceMember(member, context, receiverType) is not RoutineDecl method)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
                     routine = method;
@@ -1067,6 +1126,8 @@ public static class TypeChecker
                 return contract.Members.ContainsKey(name);
             if (records.TryGetValue(receiverType, out var record))
                 return record.Fields.ContainsKey(name);
+            if (receiverType == ExceptionType)
+                return ExceptionPropertyType(name) is not null;
             return IsArray(receiverType) && NameIs(name, "Length");
         }
 
@@ -1099,6 +1160,14 @@ public static class TypeChecker
 
         private string CheckCreation(NewExpr creation, Context context)
         {
+            if (NameIs(creation.TypeName, ExceptionType))
+            {
+                if (creation.Arguments.Count != 1)
+                    throw new BasicException(creation.Span, $"Exception expects 1 argument, but received {creation.Arguments.Count}.");
+                var message = creation.Arguments[0];
+                RequireAssignable(StringType, CheckValue(message, context), message.Span, "Exception message");
+                return ExceptionType;
+            }
             if (records.TryGetValue(creation.TypeName, out var record))
             {
                 if (creation.Arguments.Count != 0)

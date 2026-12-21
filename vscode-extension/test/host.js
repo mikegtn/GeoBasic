@@ -11,12 +11,14 @@ const vscode = require('vscode');
 async function debuggerSmoke() {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-host-'));
     const program = path.join(directory, 'main.bas');
-    await fs.writeFile(program, 'Dim counter As Integer = 42\nPrint counter\n', 'utf8');
+    await fs.writeFile(program, 'Try\n    Throw "debug exception"\nCatch err\n    Print err.Message\nFinally\n    Print "cleanup"\nEnd Try\n', 'utf8');
     let session;
     let timer;
     let resolveStopped;
     let rejectStopped;
     let resolveExited;
+    let resolveException;
+    const exception = new Promise(resolve => { resolveException = resolve; });
     const exited = new Promise(resolve => { resolveExited = resolve; });
     const stopped = new Promise((resolve, reject) => {
         resolveStopped = resolve;
@@ -29,7 +31,10 @@ async function debuggerSmoke() {
             session = debugSession;
             return {
                 onDidSendMessage(message) {
-                    if (message.type === 'event' && message.event === 'stopped') resolveStopped(message.body);
+                    if (message.type === 'event' && message.event === 'stopped') {
+                        if (message.body.reason === 'exception') resolveException(message.body);
+                        else resolveStopped(message.body);
+                    }
                 },
                 onError(error) { rejectStopped(error); },
                 onExit(code) {
@@ -53,6 +58,16 @@ async function debuggerSmoke() {
         assert.ok(stack.stackFrames.some(frame => normalized(frame.source.path) === normalized(program) && frame.line === 1));
         const scopes = await session.customRequest('scopes', { frameId: stack.stackFrames[0].id });
         assert.ok(scopes.scopes.length > 0, 'VS Code session returned variable scopes');
+        await session.customRequest('setExceptionBreakpoints', { filters: ['all'] });
+        await session.customRequest('continue', { threadId: event.threadId });
+        const exceptionEvent = await Promise.race([exception, new Promise((_, reject) => {
+            setTimeout(() => reject(new Error('Timed out waiting for exception breakpoint')), 10000).unref();
+        })]);
+        const info = await session.customRequest('exceptionInfo', { threadId: exceptionEvent.threadId });
+        assert.equal(info.description, 'debug exception');
+        const exceptionStack = await session.customRequest('stackTrace', { threadId: exceptionEvent.threadId });
+        assert.equal(exceptionStack.stackFrames[0].line, 2);
+        console.log('GeoBasic VS Code exception breakpoint and exception details passed');
     } finally {
         clearTimeout(timer);
         if (session) {
@@ -175,7 +190,14 @@ async function run() {
             'Print ToInt(3.5)',
             'Print MakeDate(2026, 12, 21)',
             'Print "ToInt"',
-            "' ToInt"
+            "' ToInt",
+            'Try',
+            '    Throw New Exception("oops")',
+            'Catch err As Exception',
+            '    Print err.Message',
+            'Finally',
+            '    Print "cleanup"',
+            'End Try'
         ].join('\n')
     });
     await vscode.window.showTextDocument(doc);
@@ -196,6 +218,10 @@ async function run() {
         assert.ok(!completions?.items.some(item => item.label === 'MakeDate' && item.kind === vscode.CompletionItemKind.Function),
             'No GeoBasic completion inside a string or comment');
     }
+    const catchCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(12, 14));
+    assert.ok(catchCompletion.items.some(item => item.label === 'Message'), 'Exception property completion');
+    const catchHover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(12, 16));
+    assert.ok(catchHover.some(item => item.contents.some(content => String(content.value || content).includes('Message As String'))), 'Exception property contextual help');
     console.log('GeoBasic VS Code provider integration passed');
     await compiledModulesSmoke(extension);
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');

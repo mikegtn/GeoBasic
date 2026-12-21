@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Runtime.CompilerServices;
 
 namespace GeoBasic.Core;
 
@@ -208,9 +209,29 @@ public static partial class Interpreter
         private void ExecuteBlock(IReadOnlyList<Stmt> statements, Scope scope)
         {
             foreach (var statement in statements)
-                ExecuteStatement(statement, scope);
+            {
+                if (debugger is null)
+                    ExecuteStatement(statement, scope);
+                else
+                    ExecuteDebugStatement(statement, scope);
+            }
         }
 
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
+        private void ExecuteDebugStatement(Stmt statement, Scope scope)
+        {
+            try
+            {
+                ExecuteStatement(statement, scope);
+            }
+            catch (BasicException error) when (!State(error).Notified)
+            {
+                NotifyException(error, statement.Span, scope);
+                throw;
+            }
+        }
+
+        [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void ExecuteStatement(Stmt statement, Scope scope)
         {
             DebugPoint(statement.Span, scope);
@@ -248,6 +269,13 @@ public static partial class Interpreter
                 case ForStmt loop:
                     ExecuteFor(loop, scope);
                     break;
+                case TryStmt handling:
+                    ExecuteTry(handling, scope);
+                    break;
+                case ThrowStmt thrown:
+                    if (thrown.Value is null)
+                        throw CreateRethrow(caughtExceptions.Peek());
+                    throw CreateThrownException(Evaluate(thrown.Value, scope), thrown.Span);
             }
         }
 
@@ -449,6 +477,8 @@ public static partial class Interpreter
                 return array.Length;
             if (receiver is BasicRecord record)
                 return record.Fields[name].Value;
+            if (receiver is BasicErrorValue error)
+                return error.ReadMember(name);
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
@@ -504,6 +534,8 @@ public static partial class Interpreter
 
         private object CreateInstance(string typeName, object?[] arguments, SourceSpan span)
         {
+            if (typeName.Equals("Exception", StringComparison.OrdinalIgnoreCase))
+                return new BasicErrorValue((string)arguments[0]!);
             if (records.TryGetValue(typeName, out var record))
                 return CreateRecord(record);
 
@@ -559,9 +591,17 @@ public static partial class Interpreter
                         name.Equals("New", StringComparison.OrdinalIgnoreCase))
                     {
                         DebugPoint(body[0].Span, scope);
-                        baseArguments = compiledBodies.TryGetValue(BytecodeKeys.BaseArguments(declaration), out var baseCode)
-                            ? (object?[])ExecuteBytecode(baseCode, scope, debugStatements: false)!
-                            : EvaluateArguments(baseCall.Arguments, scope);
+                        try
+                        {
+                            baseArguments = compiledBodies.TryGetValue(BytecodeKeys.BaseArguments(declaration), out var baseCode)
+                                ? (object?[])ExecuteBytecode(baseCode, scope, debugStatements: false)!
+                                : EvaluateArguments(baseCall.Arguments, scope);
+                        }
+                        catch (BasicException error) when (debugger is not null && !State(error).Notified)
+                        {
+                            NotifyException(error, body[0].Span, scope);
+                            throw;
+                        }
                         baseCallSite = baseCall.Span;
                         bodyStart = 1;
                     }
@@ -612,6 +652,7 @@ public static partial class Interpreter
                 "DURATION" => "Duration",
                 "CSVTABLE" => "CsvTable",
                 "JSONVALUE" => "JsonValue",
+                "EXCEPTION" => "Exception",
                 _ => typeName
             };
         }
@@ -672,6 +713,8 @@ public static partial class Interpreter
         {
             if (routineDepth >= MaxRoutineDepth)
                 throw new BasicException(callSite, $"Routine nesting limit of {MaxRoutineDepth} exceeded.");
+            if (!RuntimeHelpers.TryEnsureSufficientExecutionStack())
+                throw new BasicException(callSite, "Routine nesting limit exceeded: insufficient execution stack.");
 
             routineDepth++;
         }
@@ -859,6 +902,7 @@ public static partial class Interpreter
         TimeSpan => "Duration",
         CsvTable => "CsvTable",
         JsonValue => "JsonValue",
+        BasicErrorValue => "Exception",
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
@@ -877,6 +921,7 @@ public static partial class Interpreter
         TimeSpan duration => duration.ToString("c", CultureInfo.InvariantCulture),
         CsvTable => "CsvTable",
         JsonValue => "JsonValue",
+        BasicErrorValue error => error.Message,
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

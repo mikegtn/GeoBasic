@@ -64,6 +64,12 @@ public sealed record WhileStmt(Expr Condition, IReadOnlyList<Stmt> Body, SourceS
 public sealed record ForStmt(string Variable, string? TypeName, Expr Start, Expr End, Expr? Step,
     IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span);
 
+public sealed record CatchClause(string? Variable, IReadOnlyList<Stmt> Body, SourceSpan Span) : SyntaxNode(Span);
+public sealed record FinallyClause(IReadOnlyList<Stmt> Body, SourceSpan Span) : SyntaxNode(Span);
+public sealed record TryStmt(IReadOnlyList<Stmt> Body, CatchClause? Catch, FinallyClause? Finally,
+    SourceSpan Span) : Stmt(Span);
+public sealed record ThrowStmt(Expr? Value, SourceSpan Span) : Stmt(Span);
+
 public abstract record Expr(SourceSpan Span) : SyntaxNode(Span);
 public sealed record LiteralExpr(object? Value, SourceSpan Span) : Expr(Span);
 public sealed record NameExpr(string Name, SourceSpan Span) : Expr(Span);

@@ -81,5 +81,18 @@
       "    $0",
       "End Module"
     ]
+  },
+  "Try / Catch / Finally": {
+    "prefix": "try",
+    "body": [
+      "Try",
+      "    ${1}",
+      "Catch ${2:err} As Exception",
+      "    Print ${2:err}.Message",
+      "Finally",
+      "    $0",
+      "End Try"
+    ],
+    "description": "Structured runtime exception handling and cleanup"
   }
 }

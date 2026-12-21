@@ -332,39 +332,79 @@ internal static class BytecodeTests
             // Change a bytecode operand while keeping the program metadata and
             // checksum valid. The verifier must detect the semantic mismatch.
             byte[] bytes = File.ReadAllBytes(artifact);
-            using (var stream = new MemoryStream(bytes))
-            using (var reader = new BinaryReader(stream))
-            {
-                reader.ReadBytes(4); // magic
-                reader.ReadInt32(); // version
-                reader.ReadByte(); // kind
-                int metadataLength = reader.ReadInt32();
-                stream.Position += metadataLength;
-                if (reader.ReadInt32() != 1)
-                    throw new InvalidOperationException("Expected only the main bytecode body.");
-                int keyLength = reader.ReadInt32();
-                stream.Position += keyLength;
-                int instructionCount = reader.ReadInt32();
-                if (instructionCount < 2)
-                    throw new InvalidOperationException("Expected a literal and print instruction.");
-                reader.ReadByte(); // opcode
-                reader.ReadInt32(); // source line
-                reader.ReadInt32(); // source column
-                for (int index = 0; index < 3; index++)
-                {
-                    int stringLength = reader.ReadInt32();
-                    if (stringLength >= 0)
-                        stream.Position += stringLength;
-                }
-                reader.ReadInt32(); // integer operand (jump/argument count)
-                int integerOffset = checked((int)stream.Position);
-                System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(integerOffset, 8), 73);
-            }
-            var digest = System.Security.Cryptography.SHA256.HashData(bytes.AsSpan(0, bytes.Length - 32));
-            digest.CopyTo(bytes.AsSpan(bytes.Length - 32));
-            File.WriteAllBytes(artifact, bytes);
+            int integerOffset = FirstInstructionOperandOffset(bytes) + sizeof(int);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(integerOffset, 8), 73);
+            WriteModifiedArtifact(artifact, bytes);
             ExpectError(() => BasicEngine.CheckFile(artifact), "instruction");
         });
+    }
+
+    public static void ExceptionRegionValidation()
+    {
+        WithDirectory(directory =>
+        {
+            var source = Write(directory, "main.bas", """
+                Try
+                    Throw "failure"
+                Catch caught
+                    Print caught.Message
+                Finally
+                    Print "complete"
+                End Try
+                """);
+            var artifact = Path.Combine(directory, "main.blc");
+            BasicEngine.CompileFile(source, artifact);
+            using var listing = new StringWriter();
+            BasicEngine.DisassembleFile(artifact, listing);
+            foreach (var opcode in new[] { "TryEnter", "Throw", "CatchStart", "FinallyStart", "EndTry" })
+                if (!listing.ToString().Contains(opcode, StringComparison.Ordinal))
+                    throw new InvalidOperationException($"Expected {opcode} in the disassembly.");
+
+            byte[] bytes = File.ReadAllBytes(artifact);
+            int operandOffset = FirstInstructionOperandOffset(bytes);
+            // A valid checksum and in-range target do not make the wrong region executable.
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(operandOffset, 4), 0);
+            WriteModifiedArtifact(artifact, bytes);
+            ExpectError(() => BasicEngine.CheckFile(artifact), "does not match");
+
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(operandOffset, 4), int.MaxValue);
+            WriteModifiedArtifact(artifact, bytes);
+            ExpectError(() => BasicEngine.CheckFile(artifact), "jump target");
+        });
+    }
+
+    private static int FirstInstructionOperandOffset(byte[] bytes)
+    {
+        using var stream = new MemoryStream(bytes);
+        using var reader = new BinaryReader(stream);
+        reader.ReadBytes(4); // magic
+        reader.ReadInt32(); // version
+        reader.ReadByte(); // kind
+        int metadataLength = reader.ReadInt32();
+        stream.Position += metadataLength;
+        if (reader.ReadInt32() != 1)
+            throw new InvalidOperationException("Expected only the main bytecode body.");
+        int keyLength = reader.ReadInt32();
+        stream.Position += keyLength;
+        if (reader.ReadInt32() < 2)
+            throw new InvalidOperationException("Expected executable instructions.");
+        reader.ReadByte(); // opcode
+        reader.ReadInt32(); // source line
+        reader.ReadInt32(); // source column
+        for (int index = 0; index < 3; index++)
+        {
+            int stringLength = reader.ReadInt32();
+            if (stringLength >= 0)
+                stream.Position += stringLength;
+        }
+        return checked((int)stream.Position);
+    }
+
+    private static void WriteModifiedArtifact(string artifact, byte[] bytes)
+    {
+        var digest = System.Security.Cryptography.SHA256.HashData(bytes.AsSpan(0, bytes.Length - 32));
+        digest.CopyTo(bytes.AsSpan(bytes.Length - 32));
+        File.WriteAllBytes(artifact, bytes);
     }
 
     private static void WithDirectory(Action<string> action)

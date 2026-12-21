@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.2.0.vsix
+code --install-extension .\geobasic-0.3.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -37,6 +37,10 @@ Print extended.Sum()
 ```
 
 The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(extended)` remain available. Existing class members take precedence.
+
+## Exceptions
+
+GeoBasic provides syntax highlighting, a `try` snippet, completion and contextual help for Try, Catch, Finally and Throw. Catch variables expose the immutable Exception properties `Message`, `Source`, `Line` and `Column`. They are available only within the Catch block.
 
 ## Debugging
 
@@ -71,6 +75,8 @@ The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(ext
 ```
 
 Both source programs and compiled bytecode are supported, including imported modules. Set `stopOnEntry` to false to continue to the first breakpoint. The working directory controls relative file operations. Source-file imports are still resolved relative to the importing file.
+
+Use the **All Exceptions** and **Uncaught Exceptions** checkboxes in the Breakpoints section to pause at runtime errors and explicit Throw statements. The debugger shows the exception details and the call stack at the throw point, before the handler or cleanup block runs. Breakpoints on Try, Catch and Finally headers and ordinary statements work in source and compiled code.
 
 Program output appears in the Debug Console. Programs using `ReadLine()` can receive predetermined input through the optional `input` array (one string per line) or `inputFile` path. Use the regular Run command for interactive terminal input.
 

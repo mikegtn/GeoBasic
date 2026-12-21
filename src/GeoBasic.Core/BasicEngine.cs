@@ -110,6 +110,7 @@ public static class BasicEngine
                 break;
             case OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext:
             case OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments:
+            case OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart:
             case OpCode.ReadMember:
                 values.Add(instruction.Operand.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 break;

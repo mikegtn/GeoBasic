@@ -10,7 +10,8 @@ internal enum OpCode : byte
     Unary, Binary,
     Jump, JumpIfTrue, JumpIfFalse, EnterScope, ExitScope,
     Declare, Print, Pop, Return,
-    ForStart, ForTest, ForNext, ForEnd, PackArguments
+    ForStart, ForTest, ForNext, ForEnd, PackArguments,
+    TryEnter, CatchStart, FinallyStart, EndTry, Throw, Rethrow
 }
 
 internal sealed record Instruction(
