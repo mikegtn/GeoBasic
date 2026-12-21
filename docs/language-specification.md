@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.16**
+**Language version 0.17**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -41,6 +41,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | CsvTable | Reference to an immutable rectangular table of text fields | Nothing |
 | JsonValue | Reference to an immutable JSON value | Nothing |
 | Exception | Reference to an immutable runtime error value | Nothing |
+| HttpResponse | Reference to an immutable HTTP response | Nothing |
 | Any declared class | Reference to an instance of that class or a derived class | Nothing |
 | Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
@@ -54,7 +55,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue and Exception references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception and HttpResponse references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -257,7 +258,7 @@ Arithmetic requires numeric operands. Addition, subtraction and multiplication y
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue and Exception values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue, Exception and HttpResponse values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
 
 DateTime and Duration values have additional arithmetic operators.
 
@@ -315,7 +316,7 @@ Next entry
 
 Arrays and lists are traversed in index order. Dictionaries produce `KeyValuePair(Of K,V)` values in insertion order. This immutable reference type exposes read-only Key and Value properties of its respective declared types and cannot be constructed directly. Its default value is Nothing. The runtime captures a snapshot of the sequence at loop entry, copying record values and retaining object references according to the normal value semantics. Collection mutations do not insert, remove or replace elements in the current iteration sequence. A Return or exception leaves the loop and unwinds its scope under normal structured control-flow rules.
 
-Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable and JsonValue references print their type names; CsvText and JsonText produce their data representations. An Exception prints its message.
+Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable, JsonValue and HttpResponse references print their type names; CsvText and JsonText produce their data representations. An Exception prints its message.
 
 ### Structured exception handling
 
@@ -712,7 +713,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.16. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.17. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -883,13 +884,50 @@ ReadLine excludes the line terminator and reports an error at end of input. When
 
 ### HTTP requests
 
-| Routine | Signature | Behaviour |
-|---|---|---|
-| HttpGet | (String) → String | Sends a GET request and returns the response text |
-| HttpPut | (String, String) → String | Sends a PUT request with a UTF-8 text body |
-| HttpPut | (String, String, String) → String | Sends a PUT request with the supplied content type |
+The HTTP library uses absolute HTTP or HTTPS URLs. H in the signatures below denotes `Dictionary(Of String,String)`, whose entries represent HTTP request headers. Optional arguments appear in brackets. When a content type is omitted, H may be supplied directly in its place.
 
-The URL must be an absolute HTTP or HTTPS URL. HttpPut defaults to `text/plain` with UTF-8 encoding and accepts content types that omit the charset or specify UTF-8. Successful requests return the response body decoded according to the response character set, with UTF-8 as the default. A successful empty response returns an empty String. Invalid URLs, transport failures, request timeouts and unsuccessful HTTP status codes are runtime errors. Requests time out after 30 seconds. HTTP redirects are reported as unsuccessful responses. HTTP routines block the calling execution until the response is available and can be scheduled on a worker with Async. Cancellation of that worker cancels its in-flight HTTP request.
+| Routine | Signature | Result |
+|---|---|---|
+| HttpGet | (String [, H]) | String |
+| HttpDelete | (String [, H]) | String |
+| HttpPost | (String, String [, String] [, H]) | String |
+| HttpPut | (String, String [, String] [, H]) | String |
+| HttpRequest | (String, String [, H]) | HttpResponse |
+| HttpRequest | (String, String, String [, String] [, H]) | HttpResponse |
+| HttpBasicAuth | (String, String) | String |
+| HttpBearerAuth | (String) | String |
+
+HttpGet and HttpDelete send GET and DELETE requests respectively. HttpPost and HttpPut send the specified String body as UTF-8. HttpRequest takes the HTTP method and URL as its first two arguments, and accepts any valid HTTP method token. Its optional body is UTF-8 text. A request body defaults to `text/plain`. An explicit content type or a Content-Type request header may override that default, and the charset, when supplied, must be UTF-8. Supplying both an explicit content type and a Content-Type header is an error.
+
+The headers dictionary is optional, and Nothing denotes an empty set of request headers. Header names are case-insensitive on the wire. Invalid names and values, duplicate names differing only in case and connection or framing headers managed by the HTTP runtime raise a language exception. Each request uses its own supplied headers. HttpBasicAuth encodes a username and password as UTF-8 and returns a Basic Authorization value. HttpBearerAuth returns a Bearer Authorization value. Assign the resulting String to the `Authorization` request header. Other authentication schemes and API keys may be supplied through ordinary request headers. The library does not follow redirects or persist cookies between requests.
+
+Successful verb-specific requests return the response body as a String, including an empty String for a successful empty response. Non-success HTTP status codes raise a language exception containing the status code. HttpRequest returns an HttpResponse for all received HTTP statuses, including unsuccessful and redirect responses. Invalid URLs, request construction failures, transport failures and timeouts raise language exceptions in either form. Response bodies are decoded according to their declared character set, defaulting to UTF-8. Requests time out after 30 seconds. The routines block the calling execution until the response is available and can be scheduled on a worker with Async. Cancellation of that worker cancels its in-flight HTTP request.
+
+### HTTP response values
+
+HttpResponse is an immutable native reference type produced by HttpRequest. Its default value is Nothing, and it cannot be constructed directly. It has the following read-only members.
+
+| Member | Type | Meaning |
+|---|---|---|
+| StatusCode | Integer | Numeric HTTP status code |
+| ReasonPhrase | String | Reason phrase supplied by the response |
+| Body | String | Decoded response text |
+| IsSuccess | Boolean | True for status codes from 200 to 299 inclusive |
+| Headers | Dictionary(Of String,String[]) | Snapshot of response and content headers, with lower-case keys |
+| HeaderValues(name As String) | String[] | All values for a case-insensitive header name, or an empty array if absent |
+
+Header values may occur more than once. They are retained as separate strings. The Headers property and HeaderValues method return independent collections, so changing a returned dictionary or array does not change the response.
+
+```basic
+Sub Complete(response As HttpResponse)
+    Print response.StatusCode
+    Print response.Body
+End Sub
+
+Dim headers = New Dictionary(Of String,String)()
+headers.Add("Accept", "application/json")
+Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpResponse, Complete)
+```
 
 ### Collections
 
@@ -1150,5 +1188,7 @@ Version 0.14 reserves Structure as a keyword in generic constraints. Generic int
 Version 0.15 reserves Async as a keyword. Earlier bytecode remains compatible with the new runtime.
 
 Version 0.16 extends Async to parameterised calls and instance methods and introduces HttpGet and HttpPut. Previously compiled parameterless Async calls remain executable.
+
+Version 0.17 introduces the HttpResponse native type name, HTTP POST and DELETE requests, custom headers, authentication and detailed response inspection. Existing HttpGet and HttpPut signatures and earlier compiled artifacts remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

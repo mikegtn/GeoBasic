@@ -1,0 +1,48 @@
+namespace GeoBasic.Core;
+
+/// <summary>An immutable HTTP response with reference identity.</summary>
+internal sealed class BasicHttpResponse
+{
+    internal const string HeadersTypeName = "Dictionary(Of String,String[])";
+    private readonly Dictionary<string, string[]> headers;
+
+    public BasicHttpResponse(long statusCode, string reasonPhrase, string body,
+        IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
+    {
+        StatusCode = statusCode;
+        ReasonPhrase = reasonPhrase;
+        Body = body;
+        this.headers = headers.GroupBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(group => group.Key.ToLowerInvariant(),
+                group => group.SelectMany(header => header.Value).ToArray(),
+                StringComparer.OrdinalIgnoreCase);
+    }
+
+    public long StatusCode { get; }
+    public string ReasonPhrase { get; }
+    public string Body { get; }
+    public bool IsSuccess => StatusCode is >= 200 and < 300;
+
+    // The language's arrays and dictionaries are mutable. Each read returns
+    // independent storage, preserving the response and all repeated values.
+    public BasicArray HeaderValues(string name, SourceSpan span) =>
+        BasicArray.FromValues("String", headers.TryGetValue(name, out var values) ? values : [], span);
+
+    public BasicDictionary HeadersSnapshot(SourceSpan span)
+    {
+        var snapshot = new BasicDictionary("String", "String[]");
+        foreach (var (name, values) in headers)
+            snapshot.Set(name, BasicArray.FromValues("String", values, span), span);
+        return snapshot;
+    }
+
+    public object ReadMember(string name, SourceSpan span) => name.ToUpperInvariant() switch
+    {
+        "STATUSCODE" => StatusCode,
+        "REASONPHRASE" => ReasonPhrase,
+        "BODY" => Body,
+        "ISSUCCESS" => IsSuccess,
+        "HEADERS" => HeadersSnapshot(span),
+        _ => throw new InvalidOperationException($"Unresolved HTTP response member '{name}'.")
+    };
+}

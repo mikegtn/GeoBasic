@@ -1606,6 +1606,10 @@ var integrationTests = new (string Name, Action Run)[]
     ("asynchronous sender validation and compiled modules", AsyncSenderTests.ValidationAndModules),
     ("shared asynchronous collection references", AsyncSenderTests.SharedCollections),
     ("native HTTP request and error handling", HttpTests.Requests),
+    ("HTTP POST, DELETE, custom headers and authentication", HttpTests.ExtendedRequests),
+    ("HTTP response metadata and asynchronous responses", HttpTests.ResponseMetadata),
+    ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
+    ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),
     ("date strings", () =>
     {

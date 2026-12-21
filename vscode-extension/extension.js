@@ -54,7 +54,7 @@ function completionKind(symbol) {
 
 function documentation(symbol) {
     const markdown = new vscode.MarkdownString();
-    markdown.appendCodeblock(ls.labelFor(symbol), 'geobasic');
+    markdown.appendCodeblock(ls.routineSignatures(symbol).map(ls.labelFor).join('\n'), 'geobasic');
     if (symbol.description) markdown.appendMarkdown('\n\n' + symbol.description);
     return markdown;
 }
@@ -168,7 +168,8 @@ function activate(context) {
                 return ls.completionSymbols(current, all, position.line, before).map(symbol => {
                     const item = new vscode.CompletionItem(symbol.name, completionKind(symbol));
                     item.detail = ls.labelFor(symbol);
-                    if (symbol.description) item.documentation = symbol.description;
+                    if (symbol.overloads?.length) item.documentation = documentation(symbol);
+                    else if (symbol.description) item.documentation = symbol.description;
                     return item;
                 });
             }
@@ -191,12 +192,15 @@ function activate(context) {
                 const { current, all } = await project(document);
                 const call = ls.signatureAt(current, all, position.line, line.slice(0, position.character));
                 if (!call) return;
-                const signature = new vscode.SignatureInformation(ls.labelFor(call.symbol), call.symbol.description);
-                signature.parameters = call.symbol.parameters.map(parameter => new vscode.ParameterInformation(parameter));
                 const help = new vscode.SignatureHelp();
-                help.signatures = [signature];
-                help.activeSignature = 0;
-                help.activeParameter = Math.min(call.activeParameter, Math.max(0, signature.parameters.length - 1));
+                help.signatures = (call.signatures || [call.symbol]).map(symbol => {
+                    const signature = new vscode.SignatureInformation(ls.labelFor(symbol), symbol.description);
+                    signature.parameters = symbol.parameters.map(parameter => new vscode.ParameterInformation(parameter));
+                    return signature;
+                });
+                help.activeSignature = call.activeSignature ?? 0;
+                const active = help.signatures[help.activeSignature];
+                help.activeParameter = Math.min(call.activeParameter, Math.max(0, active.parameters.length - 1));
                 return help;
             }
         }, '(', ','),

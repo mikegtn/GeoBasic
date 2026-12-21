@@ -9,7 +9,7 @@ internal static class ModuleLinker
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> BuiltinTypes = new(Names)
     {
-        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?"
+        "Integer", "Double", "Boolean", "String", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?"
     };
 
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,

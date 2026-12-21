@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.16 is implemented in C# on .NET 10 and adds parameterised asynchronous calls, instance-method senders, background-thread debugging and native HTTP routines.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.17 is implemented in C# on .NET 10 and extends native HTTP requests with POST, DELETE, custom headers, authentication and typed response inspection.
 
 ## Run locally
 
@@ -169,17 +169,32 @@ A Sub supplies Nothing to a compatible nullable or reference result type. A Func
 
 ## HTTP requests
 
-`HttpGet(url)` and `HttpPut(url, body[, contentType])` return the response body as a String. Both support HTTP and HTTPS. The PUT body is UTF-8, with `text/plain` as its default content type. Network failures and unsuccessful HTTP responses raise language exceptions.
+The text-returning HTTP functions support GET, POST, PUT and DELETE over HTTP or HTTPS. Each accepts an optional `Dictionary(Of String,String)` containing request headers. POST and PUT send UTF-8 text, with `text/plain` as the default content type.
+
+| Routine | Arguments |
+|---|---|
+| `HttpGet` | `url [, headers]` |
+| `HttpDelete` | `url [, headers]` |
+| `HttpPost` | `url, body [, contentType] [, headers]` |
+| `HttpPut` | `url, body [, contentType] [, headers]` |
+
+The convenience functions return the successful response body as a String and raise a language exception for unsuccessful HTTP responses. `HttpRequest(method, url, ...)` returns an immutable `HttpResponse` containing the status code, reason phrase, body and headers, including for unsuccessful status codes.
 
 ```basic
-Sub ShowResponse(response As String)
-    Print response
+Sub ShowResponse(response As HttpResponse)
+    Print response.StatusCode
+    Print response.Body
+    For Each value In response.HeaderValues("Content-Type")
+        Print value
+    Next value
 End Sub
 
-Async(HttpGet("http://localhost:8080/status") As String, ShowResponse)
+Dim headers = New Dictionary(Of String,String)()
+headers.Add("Accept", "application/json")
+Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpResponse, ShowResponse)
 ```
 
-Use the URL of your own service. `HttpPut` can also send JSON by supplying `"application/json"` as its third argument.
+Use the URL of your own service. Supply an `Authorization` header with `HttpBasicAuth(username, password)` or `HttpBearerAuth(token)` for Basic or Bearer authentication. Use the dictionary to supply other authentication schemes or API-key headers. `HttpPost` and `HttpPut` can send JSON by supplying `"application/json"` as the content type.
 
 ## Visual Studio Code
 
@@ -193,7 +208,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.8.0.vsix
+code --install-extension vscode-extension/geobasic-0.9.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -223,7 +238,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type.
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.
 - Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
-- Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP GET and PUT requests.
+- Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

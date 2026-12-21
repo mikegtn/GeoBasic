@@ -622,6 +622,8 @@ public static partial class Interpreter
                 return record.Fields[name].Value;
             if (receiver is BasicErrorValue error)
                 return error.ReadMember(name);
+            if (receiver is BasicHttpResponse response)
+                return response.ReadMember(name, span);
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
@@ -684,7 +686,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -694,6 +696,8 @@ public static partial class Interpreter
         {
             BasicList list => list.Invoke(prepared.Name, arguments, span),
             BasicDictionary dictionary => dictionary.Invoke(prepared.Name, arguments, span),
+            BasicHttpResponse response when prepared.Name.Equals("HeaderValues", StringComparison.OrdinalIgnoreCase) =>
+                response.HeaderValues((string)arguments[0]!, span),
             ObjectInstance instance => Invoke((RoutineDecl)prepared.Member!.Declaration, instance, arguments, span, prepared.Member.Owner),
             _ => throw new InvalidOperationException("Unresolved method receiver.")
         };
@@ -845,6 +849,7 @@ public static partial class Interpreter
                 "CSVTABLE" => "CsvTable",
                 "JSONVALUE" => "JsonValue",
                 "EXCEPTION" => "Exception",
+                "HTTPRESPONSE" => "HttpResponse",
                 _ => typeName
             };
         }
@@ -1095,6 +1100,7 @@ public static partial class Interpreter
         CsvTable => "CsvTable",
         JsonValue => "JsonValue",
         BasicErrorValue => "Exception",
+        BasicHttpResponse => "HttpResponse",
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
@@ -1120,6 +1126,7 @@ public static partial class Interpreter
         CsvTable => "CsvTable",
         JsonValue => "JsonValue",
         BasicErrorValue error => error.Message,
+        BasicHttpResponse => "HttpResponse",
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

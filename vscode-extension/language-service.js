@@ -62,7 +62,7 @@ const keywords = {
     Let: 'Optional prefix for an assignment.',
     True: 'Boolean truth value.',
     False: 'Boolean false value.',
-    Nothing: 'Absent object, array, CsvTable or JsonValue reference.',
+    Nothing: 'Absent object, array, CsvTable, JsonValue or HttpResponse reference.',
     And: 'Short-circuit Boolean conjunction.',
     Or: 'Short-circuit Boolean disjunction.',
     Not: 'Boolean negation.',
@@ -90,6 +90,7 @@ const types = {
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
+    HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup.',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',
     List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
     Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().',
@@ -647,7 +648,7 @@ function knownArgumentKind(actual, current) {
     if (declared) return declared.symbol.kind;
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
-    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue'].includes(name)) return 'reference';
+    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
     if (name === 'integer?') return 'nullable';
 }
@@ -771,6 +772,7 @@ function receiverRoutines(receiver, current, blocked) {
         results.push({
             ...routine, name, type: numericResult ? element : specialize(routine.type),
             parameters: routine.parameters.slice(1).map(specialize),
+            ...(routine.overloads ? { overloads: routine.overloads.map(parameters => parameters.slice(1).map(specialize)) } : {}),
             description: [routine.description, `Receiver syntax for ${routine.name}(${routine.parameters.join(', ')}).`].filter(Boolean).join('\n\n'),
             declarationDocument: genericResult ? receiver.valueType.doc : current.doc,
             ...(genericReceiver ? { receiverFormal: expected, receiverType: receiver.valueType } : {})
@@ -817,6 +819,19 @@ function collectionMembers(type) {
     }
 }
 
+function httpResponseMembers() {
+    return [
+        { name: 'StatusCode', kind: 'property', type: 'Integer', description: 'Read-only HTTP status code.' },
+        { name: 'ReasonPhrase', kind: 'property', type: 'String', description: 'Read-only HTTP reason phrase.' },
+        { name: 'Body', kind: 'property', type: 'String', description: 'Read-only response body as text.' },
+        { name: 'IsSuccess', kind: 'property', type: 'Boolean', description: 'True when StatusCode is between 200 and 299.' },
+        { name: 'Headers', kind: 'property', type: 'Dictionary(Of String,String[])',
+            description: 'A fresh snapshot of response headers with lower-case names and arrays of individual values.' },
+        { name: 'HeaderValues', kind: 'routine', type: 'String[]', parameters: ['name As String'],
+            description: 'Returns all values for the named response header using case-insensitive lookup, or an empty array when absent.' }
+    ];
+}
+
 function memberList(receiver, current) {
     if (!receiver) return [];
     if (receiver.module) return receiver.module.declarations.map(symbol => ({ ...symbol, declarationDocument: receiver.module }));
@@ -830,7 +845,8 @@ function memberList(receiver, current) {
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
             { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
             { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
-        ] : receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
+        ] : sameName(receiver.valueType?.name || '', 'HttpResponse') ? httpResponseMembers() :
+            receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
     for (const constraint of receiver.constraints || []) {
         for (const member of getMembers(constraint, current)) {
             if (!members.some(item => sameName(item.name, member.name))) members.push(member);
@@ -1036,6 +1052,42 @@ function callAt(source) {
     return frame && { ...frame, arguments: parseParameters(code.slice(frame.start)) };
 }
 
+function routineSignatures(symbol) {
+    if (!symbol.overloads?.length) return [symbol];
+    return [symbol.parameters, ...symbol.overloads].map(parameters =>
+        ({ ...symbol, overloads: undefined, parameters }));
+}
+
+function selectSignature(symbols, call, current) {
+    const argumentTypes = call.arguments.map(argument => typeOfExpression(argument, current));
+    const needed = call.activeParameter + 1;
+    const score = symbol => {
+        const count = symbol.parameters.length;
+        const missing = Math.max(0, needed - count);
+        let mismatches = 0;
+        for (let index = 0; index < Math.min(count, argumentTypes.length); index++) {
+            const actual = argumentTypes[index];
+            const expected = parameterType(symbol.parameters[index]);
+            if (sameName(call.arguments[index], 'Nothing')) {
+                const kind = knownArgumentKind({ name: expected, doc: current.doc }, current);
+                if (!['class', 'interface', 'reference', 'nullable'].includes(kind)) mismatches++;
+            } else if (actual.name && !typeMatches(actual, expected, current, false))
+                mismatches++;
+        }
+        // Prefer a signature that accepts the current argument and fits known types.
+        // When the next argument is still unwritten, select the shortest usable form.
+        return [missing, mismatches, count];
+    };
+    const scores = symbols.map(score);
+    const preferred = (a, b) => {
+        for (let index = 0; index < a.length; index++) {
+            if (a[index] !== b[index]) return a[index] < b[index];
+        }
+        return false;
+    };
+    return scores.reduce((best, score, index) => preferred(score, scores[best]) ? index : best, 0);
+}
+
 function signatureAt(doc, all, line, source) {
     const call = callAt(source);
     if (!call) return;
@@ -1060,7 +1112,11 @@ function signatureAt(doc, all, line, source) {
         symbol = symbol.members.find(member => sameName(member.name, 'New')) || { name: 'New', parameters: [], kind: 'routine' };
         symbol = { ...symbol, name: 'New ' + name };
     }
-    if (symbol?.kind === 'routine') return { symbol, activeParameter: call.activeParameter };
+    if (symbol?.kind === 'routine') {
+        const signatures = routineSignatures(symbol);
+        const activeSignature = signatures.length === 1 ? 0 : selectSignature(signatures, call, current);
+        return { symbol: signatures[activeSignature], signatures, activeSignature, activeParameter: call.activeParameter };
+    }
 }
 
 function labelFor(symbol) {
@@ -1080,4 +1136,4 @@ function parseDiagnostics(text) {
     });
 }
 
-module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, namedImportFile, expressionAt, library };
+module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, routineSignatures, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, namedImportFile, expressionAt, library };

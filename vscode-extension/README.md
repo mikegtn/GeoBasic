@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.8.0.vsix
+code --install-extension .\geobasic-0.9.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -17,7 +17,7 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 108 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 113 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures.
@@ -61,7 +61,9 @@ Use the `async` snippet for `Async(Sender(arguments) As Integer?, Handler)`. Com
 
 During debugging, Async senders appear as separate threads in Call Stack. Set a breakpoint inside a sender or method, then select the suspended thread to inspect its parameters, object and local variables. Step Into at the scheduling statement can enter the sender's first source statement. Step Over, Step Into and Step Out apply to the selected thread. Sender failures propagate to the scheduling execution as runtime exceptions.
 
-Native `HttpGet` and `HttpPut` routines have highlighting, completion, signature help and hover documentation. Both can be used as ordinary functions or scheduled directly with Async.
+## HTTP requests
+
+Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only status, body and header properties. Completion and contextual help expose these members in ordinary code and Async completion handlers.
 
 ## Exceptions
 

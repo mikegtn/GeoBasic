@@ -253,6 +253,18 @@ public static partial class Interpreter
                     return new DebugVariable(name, type, error.Message, properties.Length,
                         ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
                             index => properties[index]));
+                case BasicHttpResponse response:
+                    var responseProperties = new[]
+                    {
+                        DescribeValue("StatusCode", "Integer", response.StatusCode),
+                        DescribeValue("ReasonPhrase", "String", response.ReasonPhrase),
+                        DescribeValue("Body", "String", response.Body),
+                        DescribeValue("IsSuccess", "Boolean", response.IsSuccess),
+                        DescribeValue("Headers", BasicHttpResponse.HeadersTypeName, response.HeadersSnapshot(default))
+                    };
+                    return new DebugVariable(name, type, $"HttpResponse ({response.StatusCode} {response.ReasonPhrase})",
+                        responseProperties.Length, ReadChildren: (start, count) => ReadPage(responseProperties.Length,
+                            start, count, index => responseProperties[index]));
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:

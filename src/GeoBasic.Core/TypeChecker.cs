@@ -25,11 +25,12 @@ public static class TypeChecker
     private const string CsvTableType = "CsvTable";
     private const string JsonValueType = "JsonValue";
     private const string ExceptionType = "Exception";
+    private const string HttpResponseType = "HttpResponse";
     private const string NothingType = "Nothing";
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -635,7 +636,7 @@ public static class TypeChecker
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
-                    expected is CsvTableType or JsonValueType or ExceptionType or NullableIntegerType ||
+                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or NullableIntegerType ||
                     TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
@@ -1029,6 +1030,11 @@ public static class TypeChecker
                 ExceptionMemberType(member);
                 throw new BasicException(member.Span, $"Exception property '{member.Name}' is read-only.");
             }
+            if (receiverType == HttpResponseType)
+            {
+                HttpResponseMemberType(member);
+                throw new BasicException(member.Span, $"HttpResponse property '{member.Name}' is read-only.");
+            }
             if (TryPairType(receiverType, out var pairArguments))
             {
                 PairPropertyType(member, pairArguments);
@@ -1166,6 +1172,8 @@ public static class TypeChecker
             var receiverType = CheckReceiverType(member.Receiver, context);
             if (receiverType == ExceptionType)
                 return ExceptionMemberType(member);
+            if (receiverType == HttpResponseType)
+                return HttpResponseMemberType(member);
             if (TryPairType(receiverType, out var pairArguments))
                 return PairPropertyType(member, pairArguments);
             member.IsNullableArrayLength = false;
@@ -1207,6 +1215,20 @@ public static class TypeChecker
 
         private static string ExceptionMemberType(MemberExpr member) => ExceptionPropertyType(member.Name) ??
             throw new BasicException(member.Span, $"Exception has no property named '{member.Name}'.");
+
+        private static string? HttpResponsePropertyType(string name) => name.ToUpperInvariant() switch
+        {
+            "STATUSCODE" => IntegerType,
+            "REASONPHRASE" or "BODY" => StringType,
+            "ISSUCCESS" => BooleanType,
+            "HEADERS" => BasicHttpResponse.HeadersTypeName,
+            _ => null
+        };
+
+        private static string HttpResponseMemberType(MemberExpr member) =>
+            HttpResponsePropertyType(member.Name) ?? (NameIs(member.Name, "HeaderValues")
+                ? throw new BasicException(member.Span, $"Method '{member.Name}' must be called.")
+                : throw new BasicException(member.Span, $"HttpResponse has no property named '{member.Name}'."));
 
         private static string ArrayMemberType(MemberExpr member, string receiverType)
         {
@@ -1366,6 +1388,18 @@ public static class TypeChecker
                     }
                     if (receiverType == ExceptionType && ExceptionPropertyType(member.Name) is not null)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
+                    if (receiverType == HttpResponseType)
+                    {
+                        if (HttpResponsePropertyType(member.Name) is not null)
+                            throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
+                        if (!NameIs(member.Name, "HeaderValues"))
+                            throw new BasicException(member.Span, $"HttpResponse has no method '{member.Name}'.");
+                        if (call.Arguments.Count != 1)
+                            throw new BasicException(call.Span, $"'{member.Name}' expects 1 argument, but received {call.Arguments.Count}.");
+                        var argument = call.Arguments[0];
+                        RequireAssignable(StringType, CheckValue(argument, context), argument.Span, $"Argument 1 of '{member.Name}'");
+                        return "String[]";
+                    }
                     if (ResolveReferenceMember(member, context, receiverType) is not RoutineDecl method)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
                     routine = method;
@@ -1394,6 +1428,8 @@ public static class TypeChecker
                 return record.Fields.ContainsKey(name);
             if (receiverType == ExceptionType)
                 return ExceptionPropertyType(name) is not null;
+            if (receiverType == HttpResponseType)
+                return HttpResponsePropertyType(name) is not null || NameIs(name, "HeaderValues");
             if (TryPairType(receiverType, out _))
                 return NameIs(name, "Key") || NameIs(name, "Value");
             if (TryCollectionType(receiverType, out _, out _))
@@ -1443,6 +1479,8 @@ public static class TypeChecker
                 RequireAssignable(StringType, CheckValue(message, context), message.Span, "Exception message");
                 return ExceptionType;
             }
+            if (NameIs(creation.TypeName, HttpResponseType))
+                throw new BasicException(creation.Span, "HttpResponse cannot be constructed directly; it is produced by an HTTP request.");
             if (TryCollectionType(creation.TypeName, out _, out _) || IsCollectionDefinition(creation.TypeName))
             {
                 string collection = ResolveType(creation.TypeName, creation.Span);

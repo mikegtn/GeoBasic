@@ -64,13 +64,103 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 108);
-    for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut']) {
+    assert.equal(builtinList.length, 113);
+    for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
+        'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
     assert.ok(complete('Dim x As ').includes('CsvTable'));
+    assert.ok(complete('Dim x As ').includes('HttpResponse'));
     assert.ok(complete('Dim x As ').includes('Vehicles'));
+});
+
+test('HTTP response properties, header arrays and Async handlers resolve their types', () => {
+    const source = ls.parseDocument([
+        'Dim headers = New Dictionary(Of String,String)()',
+        'Dim response = HttpRequest("GET", "https://example.invalid", headers)',
+        'Dim body = response.Body',
+        'Dim code = response.StatusCode',
+        'Dim values = response.HeaderValues("set-cookie")',
+        'Sub Completed(result As HttpResponse)',
+        '    Print result.StatusCode',
+        'End Sub',
+        'Sub Unrelated(result As Integer)',
+        'End Sub',
+        'Async(HttpRequest("GET", "https://example.invalid") As HttpResponse, Completed)'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const complete = (before, line = 10) => names(ls.completionSymbols(source, all, line, before));
+    const hover = (expression, line = 10) => ls.hoverSymbol(source, all, line, expression);
+    for (const member of ['StatusCode', 'ReasonPhrase', 'Body', 'IsSuccess', 'Headers', 'HeaderValues']) {
+        assert.ok(complete('Print response.').includes(member), member);
+        assert.ok(complete('Print result.', 6).includes(member), member);
+    }
+    assert.equal(hover('response').type, 'HttpResponse');
+    assert.equal(hover('body').type, 'String');
+    assert.equal(hover('code').type, 'Integer');
+    assert.equal(hover('response.IsSuccess').type, 'Boolean');
+    assert.equal(hover('response.Headers').type, 'Dictionary(Of String,String[])');
+    assert.equal(hover('values').type, 'String[]');
+    assert.equal(hover('response.Headers["set-cookie"][0]').type, 'String');
+    assert.ok(complete('Print response.Headers.').includes('ContainsKey'));
+    assert.ok(complete('Print response.HeaderValues("set-cookie").').includes('Length'));
+    assert.deepEqual(ls.signatureAt(source, all, 10, 'Print response.HeaderValues(').symbol.parameters, ['name As String']);
+    assert.ok(complete('Async(HttpRequest("GET", "https://example.invalid") As ').includes('HttpResponse'));
+    assert.ok(complete('Async(HttpRequest("GET", "https://example.invalid") As HttpResponse, ').includes('Completed'));
+    assert.ok(!complete('Async(HttpRequest("GET", "https://example.invalid") As HttpResponse, ').includes('Unrelated'));
+});
+
+test('HTTP overload signature help follows optional content types and request headers', () => {
+    const source = ls.parseDocument([
+        'Dim url As String',
+        'Dim body As String',
+        'Dim headers = New Dictionary(Of String,String)()',
+        'Dim token As String',
+        'Print HttpPut(url, body, headers)'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const signature = before => ls.signatureAt(source, all, 4, before);
+    const headerParameter = 'headers As Dictionary(Of String,String)';
+    assert.equal(signature('HttpGet(url, ').symbol.parameters[1], headerParameter);
+    assert.equal(signature('HttpDelete(url, ').symbol.parameters[1], headerParameter);
+    assert.equal(signature('HttpPut(url, body, ').symbol.parameters[2], 'contentType As String');
+    assert.equal(signature('HttpPost(url, body, headers').symbol.parameters[2], headerParameter);
+    assert.equal(signature('HttpPost(url, body, Nothing').symbol.parameters[2], headerParameter);
+    assert.equal(signature('HttpPut(url, body, "application/json", ').symbol.parameters[3], headerParameter);
+    assert.equal(signature('HttpRequest("HEAD", url, headers').symbol.parameters[2], headerParameter);
+    assert.equal(signature('HttpRequest("PATCH", url, body').symbol.parameters[2], 'body As String');
+    assert.equal(signature('HttpRequest("POST", url, body, headers').symbol.parameters[3], headerParameter);
+    const request = signature('HttpRequest("POST", url, body, "application/json", ');
+    assert.equal(request.symbol.parameters[4], headerParameter);
+    assert.equal(request.signatures.length, 6);
+    assert.equal(request.signatures[request.activeSignature], request.symbol);
+    assert.equal(signature('url.HttpPost(body, headers').symbol.parameters[1], headerParameter);
+    assert.equal(signature('HttpBasicAuth("user", ').symbol.parameters[1], 'password As String');
+    assert.deepEqual(signature('HttpBearerAuth(').symbol.parameters, ['token As String']);
+});
+
+test('compiled declarations and generic reference constraints preserve HttpResponse members', () => {
+    const compiled = ls.parseDocument([
+        'Module Workers',
+        'Function Fetch(url As String) As HttpResponse',
+        '    Return Nothing',
+        'End Function',
+        'End Module'
+    ].join('\n'), path.resolve('Workers.blc'));
+    const source = ls.parseDocument([
+        'Import Workers',
+        'Function Identity(Of T As Class)(value As T) As T',
+        '    Return value',
+        'End Function',
+        'Dim response = Workers.Fetch("https://example.invalid")',
+        'Dim copied = Identity(response)',
+        'Print copied.StatusCode'
+    ].join('\n'), entryPath);
+    const all = [source, compiled];
+    assert.equal(ls.hoverSymbol(source, all, 6, 'response').type, 'HttpResponse');
+    assert.equal(ls.hoverSymbol(source, all, 6, 'copied').type, 'HttpResponse');
+    assert.ok(names(ls.completionSymbols(source, all, 6, 'copied.')).includes('Headers'));
 });
 
 test('completes direct imported modules, inherited and interface members, enum values and arrays', () => {

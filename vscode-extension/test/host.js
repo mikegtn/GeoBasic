@@ -552,6 +552,39 @@ async function run() {
     const catchHover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(12, 16));
     assert.ok(catchHover.some(item => item.contents.some(content => String(content.value || content).includes('Message As String'))), 'Exception property contextual help');
     console.log('GeoBasic VS Code provider integration passed');
+    const httpDoc = await vscode.workspace.openTextDocument({
+        language: 'geobasic',
+        content: [
+            'Dim url As String',
+            'Dim body As String',
+            'Dim headers = New Dictionary(Of String,String)()',
+            'Dim response = HttpRequest("GET", url, headers)',
+            'Print response.StatusCode',
+            'Print HttpPost(url, body, headers)',
+            'Sub Completed(value As HttpResponse)',
+            '    Print value.Body',
+            'End Sub',
+            'Async(HttpRequest("GET", url, headers) As HttpResponse, Completed)'
+        ].join('\n')
+    });
+    await vscode.window.showTextDocument(httpDoc);
+    const responseCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', httpDoc.uri,
+        at(4, 'Print response.'.length));
+    assert.ok(responseCompletion.items.some(item => item.label === 'HeaderValues' && item.kind === vscode.CompletionItemKind.Function));
+    assert.ok(responseCompletion.items.some(item => item.label === 'StatusCode' && item.kind === vscode.CompletionItemKind.Property));
+    assert.ok(responseCompletion.items.some(item => item.label === 'Headers'));
+    const responseHover = await vscode.commands.executeCommand('vscode.executeHoverProvider', httpDoc.uri,
+        at(4, 'Print response.St'.length));
+    assert.ok(responseHover.some(item => item.contents.some(content => String(content.value || content).includes('StatusCode As Integer'))));
+    const httpSignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', httpDoc.uri,
+        at(5, httpDoc.lineAt(5).text.indexOf('headers') + 'headers'.length));
+    assert.equal(httpSignature.signatures.length, 4);
+    assert.equal(httpSignature.activeParameter, 2);
+    assert.match(httpSignature.signatures[httpSignature.activeSignature].label, /headers As Dictionary\(Of String,String\)/);
+    const handlerCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', httpDoc.uri,
+        at(9, httpDoc.lineAt(9).text.indexOf('Completed')));
+    assert.ok(handlerCompletion.items.some(item => item.label === 'Completed' && item.kind === vscode.CompletionItemKind.Function));
+    console.log('GeoBasic VS Code HTTP response and overload integration passed');
     await compiledModulesSmoke(extension);
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
     await genericModuleSmoke(extension);
