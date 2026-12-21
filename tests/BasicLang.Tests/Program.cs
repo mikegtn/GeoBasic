@@ -1016,6 +1016,163 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
         Import "no-such-basiclang-module-9ce4e242.bas"
         Print 99
         """, null, "import"),
+    ("collection utilities preserve typed arrays", """
+        Dim items = New Integer[3]
+        items[0] = 3
+        items[1] = 1
+        items[2] = 2
+        Dim sorted As Integer[] = ArraySort(items)
+        Dim grown = ArrayAppend(sorted, 9)
+        Dim removed = ArrayRemoveAt(grown, 1)
+        Print items[0]
+        Print sorted[0]
+        Print Sum(removed)
+        Print ArrayIndexOf(grown, 9)
+        Print ArrayContains(grown, 8)
+        Print ArraySlice(grown, 1, 2).Length
+        """, "3\n1\n13\n3\nFalse\n2", null),
+    ("split join and array concatenation", """
+        Dim words = Split("Bath,,Bristol", ",")
+        Print words.Length
+        Print Join(ArrayReverse(words), "|")
+        Dim extra = Split("London", ",")
+        Print Join(ArrayConcat(words, extra), "/")
+        """, "3\nBristol||Bath\nBath//Bristol/London", null),
+    ("array append checks element type", """
+        Dim values = New Integer[1]
+        Print ArrayAppend(values, "wrong").Length
+        """, null, "Integer"),
+    ("date and duration arithmetic", """
+        Dim departure As DateTime = ParseDateTime("2026-12-21T14:15:00+01:00")
+        Dim arrival = departure + Minutes(90)
+        Dim elapsed As Duration = arrival - departure
+        Print FormatDateTime(departure, "yyyy-MM-dd HH:mm")
+        Print FormatDateTime(arrival, "HH:mm")
+        Print TotalMinutes(elapsed)
+        Print arrival > departure
+        Print Year(arrival)
+        """, "2026-12-21 13:15\n14:45\n90\nTrue\n2026", null),
+    ("date month arithmetic and duration comparison", """
+        Dim date = MakeDate(2024, 1, 31)
+        Print FormatDateTime(AddMonths(date, 1), "yyyy-MM-dd")
+        Print Days(1) = Hours(24)
+        Print TotalSeconds(-Minutes(2))
+        """, "2024-02-29\nTrue\n-120", null),
+    ("invalid date conversion", """
+        Print ParseDateTime("not a date")
+        """, null, "date"),
+    ("CSV parsing editing and typed rows", """
+        Dim table As CsvTable = ParseCsv("Name,Seats")
+        table = CsvAppendRow(table, Split("Bath,216", ","))
+        Print CsvRows(table)
+        Print CsvColumns(table)
+        Print CsvCell(table, 1, 1)
+        Print Join(CsvRow(table, 1), ":")
+        """, "2\n2\n216\nBath:216", null),
+    ("JSON structured values and construction", """
+        Dim data As JsonValue = JsonObject()
+        data = JsonSet(data, "name", JsonFromString("Bath"))
+        data = JsonSet(data, "seats", JsonFromInt(216))
+        Dim parsed = ParseJson(JsonText(data))
+        Print JsonString(JsonGet(parsed, "name"))
+        Print JsonInt(JsonGet(parsed, "seats"))
+        Print JsonKind(parsed)
+        """, "Bath\n216\nObject", null),
+    ("structured JSON rejects wrong kind", """
+        Print JsonInt(ParseJson("true"))
+        """, null, "Integer"),
+    ("array utility value copy and reference identity", """
+        Type Point
+            X As Integer
+        End Type
+        Class Marker
+            Public Property X As Integer
+        End Class
+        Dim points = New Point[1]
+        points[0].X = 5
+        Dim copy = ArrayCopy(points)
+        copy[0].X = 9
+        Print points[0].X
+        Print ArrayContains(points, points[0])
+        Dim markers = New Marker[1]
+        markers[0] = New Marker()
+        Dim aliases = ArrayAppend(markers, markers[0])
+        aliases[1].X = 8
+        Print markers[0].X
+        Print ArrayIndexOf(aliases, markers[0])
+        """, "5\nTrue\n8\n0", null),
+    ("collection insert and numeric widening", """
+        Dim numbers = New Double[1]
+        numbers[0] = 2.5
+        Dim expanded As Double[] = ArrayInsert(numbers, 0, 1)
+        Print Average(expanded)
+        Print ArrayIndexOf(expanded, 1)
+        Print ArraySlice(numbers, 1, 0).Length
+        """, "1.75\n0\n0", null),
+    ("array slice range error", """
+        Dim values = New Integer[1]
+        Print ArraySlice(values, 1, 1).Length
+        """, null, "bounds"),
+    ("average of empty array", """
+        Print Average(New Double[0])
+        """, null, "empty"),
+    ("checked Integer sum overflow", """
+        Dim values = New Integer[2]
+        values[0] = 9223372036854775807
+        values[1] = 1
+        Print Sum(values)
+        """, null, "overflow"),
+    ("temporal values default and sort", """
+        Dim dates = New DateTime[2]
+        dates[0] = MakeDate(2024, 2, 1)
+        dates[1] = MakeDate(2024, 1, 1)
+        Dim sorted = ArraySort(dates)
+        Print FormatDateTime(sorted[0], "yyyy-MM-dd")
+        Print DayOfWeek(sorted[0])
+        Dim interval As Duration
+        Print TotalSeconds(interval)
+        Print ParseDuration("01:30:00") = Minutes(90)
+        Print ToStr(interval)
+        """, "2024-01-01\n1\n0\nTrue\n00:00:00", null),
+    ("date arithmetic range error", """
+        Print MakeDate(1, 1, 1) - Days(1)
+        """, null, "range"),
+    ("invalid CSV quoted field", """
+        Print CsvRows(ParseCsv("a,""unterminated"))
+        """, null, "CSV"),
+    ("JSON arrays and explicit null", """
+        Dim list = JsonArray()
+        list = JsonAppend(list, JsonFromBool(True))
+        list = JsonAppend(list, JsonNull())
+        Print JsonLength(list)
+        Print JsonBool(JsonAt(list, 0))
+        Print JsonKind(JsonAt(list, 1))
+        Print JsonAt(list, 1) = Nothing
+        """, "2\nTrue\nNull\nFalse", null),
+    ("JSON object missing key diagnostic", """
+        Print JsonGet(JsonObject(), "missing")
+        """, null, "missing"),
+    ("JSON duplicate keys rejected", """
+        Print ParseJson("{""a"":1,""a"":2}")
+        """, null, "duplicate"),
+    ("JSON keys remain case sensitive", """
+        Dim object = ParseJson("{""a"":1,""A"":2}")
+        Print JsonLength(object)
+        Print JsonInt(JsonGet(object, "a"))
+        Print JsonInt(JsonGet(object, "A"))
+        """, "2\n1\n2", null),
+    ("fractional JSON number rejected as Integer", """
+        Print JsonInt(ParseJson("1.5"))
+        """, null, "Integer"),
+    ("invalid ISO offset rejected", """
+        Print ParseDateTime("2026-12-21T14:15:00+1:00")
+        """, null, "date"),
+    ("collection average finite despite overflowed sum", """
+        Dim values = New Double[2]
+        values[0] = 1.7e308
+        values[1] = 1.7e308
+        Print Average(values) = values[0]
+        """, "True", null),
     ("malformed block", """
         If True Then
             Print 1
@@ -1297,6 +1454,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("interactive inline modules and imports", ModuleTests.SessionInlineModules),
     ("interactive incomplete dependency recovery", ModuleTests.SessionIncompleteDependencyRecovery),
     ("interactive module cache persists until reset", ModuleTests.SessionModuleCache),
+    ("structured line and directory operations", ExtendedLibraryTests.TextFiles),
+    ("CSV file roundtrip with multiline quoted fields", ExtendedLibraryTests.CsvRoundTrip),
+    ("immutable JSON file roundtrip", ExtendedLibraryTests.JsonRoundTrip),
+    ("native temporal types in imported module", ExtendedLibraryTests.ModuleTemporalTypes),
+    ("CSV encoding failure preserves existing file", ExtendedLibraryTests.CsvEncodingFailure),
     ("date strings", () =>
     {
         using var output = new StringWriter();

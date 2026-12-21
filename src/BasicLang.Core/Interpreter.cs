@@ -475,6 +475,10 @@ public static class Interpreter
                 "DOUBLE" => "Double",
                 "BOOLEAN" => "Boolean",
                 "STRING" => "String",
+                "DATETIME" => "DateTime",
+                "DURATION" => "Duration",
+                "CSVTABLE" => "CsvTable",
+                "JSONVALUE" => "JsonValue",
                 _ => typeName
             };
         }
@@ -492,6 +496,8 @@ public static class Interpreter
                 "DOUBLE" => 0.0,
                 "BOOLEAN" => false,
                 "STRING" => string.Empty,
+                "DATETIME" => DateTimeOffset.MinValue,
+                "DURATION" => TimeSpan.Zero,
                 _ => null
             };
         }
@@ -570,6 +576,7 @@ public static class Interpreter
             {
                 "+" => operand,
                 "-" when operand is long integer => (object)checked(-integer),
+                "-" when operand is TimeSpan duration => NegateDuration(duration, unary.Span),
                 "-" => -(double)operand,
                 "NOT" => !(bool)operand,
                 _ => throw new InvalidOperationException($"Unknown unary operator '{unary.Operator}'.")
@@ -587,16 +594,50 @@ public static class Interpreter
             var right = Evaluate(binary.Right, scope);
             return binary.Operator switch
             {
-                "=" => AreEqual(left, right),
-                "<>" => !AreEqual(left, right),
+                "=" => RuntimeValues.AreEqual(left, right),
+                "<>" => !RuntimeValues.AreEqual(left, right),
                 "<" or "<=" or ">" or ">=" => Compare(binary.Operator, left!, right!),
                 "&" => (string)left! + (string)right!,
                 "/" => Divide(left!, right!),
                 "\\" => checked((long)left! / (long)right!),
                 "MOD" => Remainder((long)left!, (long)right!),
+                "+" or "-" when left is DateTimeOffset or TimeSpan => CalculateTemporal(binary.Operator, left, right!, binary.Span),
                 "+" or "-" or "*" => Calculate(binary.Operator, left!, right!),
                 _ => throw new InvalidOperationException($"Unknown binary operator '{binary.Operator}'.")
             };
+        }
+
+        private static TimeSpan NegateDuration(TimeSpan duration, SourceSpan span)
+        {
+            try
+            {
+                return duration.Negate();
+            }
+            catch (OverflowException)
+            {
+                throw new BasicException(span, "Duration result is outside the supported range.");
+            }
+        }
+
+        private static object CalculateTemporal(string operation, object left, object right, SourceSpan span)
+        {
+            try
+            {
+                return (left, right, operation) switch
+                {
+                    (DateTimeOffset date, TimeSpan duration, "+") => date.Add(duration),
+                    (TimeSpan duration, DateTimeOffset date, "+") => date.Add(duration),
+                    (DateTimeOffset date, TimeSpan duration, "-") => date.Subtract(duration),
+                    (DateTimeOffset first, DateTimeOffset second, "-") => first.Subtract(second),
+                    (TimeSpan first, TimeSpan second, "+") => first.Add(second),
+                    (TimeSpan first, TimeSpan second, "-") => first.Subtract(second),
+                    _ => throw new InvalidOperationException("Unsupported temporal operation.")
+                };
+            }
+            catch (Exception error) when (error is OverflowException or ArgumentOutOfRangeException)
+            {
+                throw new BasicException(span, "DateTime or Duration result is outside the supported range.");
+            }
         }
 
         private static object Calculate(string operation, object left, object right)
@@ -633,30 +674,14 @@ public static class Interpreter
 
         private static long Remainder(long dividend, long divisor) => divisor == -1 ? 0L : dividend % divisor;
 
-        private static bool AreEqual(object? left, object? right)
-        {
-            if (left is long leftInteger && right is long rightInteger)
-                return leftInteger == rightInteger;
-            if (left is long or double && right is long or double)
-                return AsDouble(left) == AsDouble(right);
-            if (left is BasicRecord leftRecord && right is BasicRecord rightRecord)
-            {
-                if (!leftRecord.TypeName.Equals(rightRecord.TypeName, StringComparison.OrdinalIgnoreCase))
-                    return false;
-                foreach (var (name, field) in leftRecord.Fields)
-                {
-                    if (!AreEqual(field.Value, rightRecord.Fields[name].Value))
-                        return false;
-                }
-                return true;
-            }
-            return Equals(left, right);
-        }
-
         private static bool Compare(string operation, object left, object right)
         {
             if (left is long leftInteger && right is long rightInteger)
                 return CompareOrder(operation, leftInteger.CompareTo(rightInteger));
+            if (left is DateTimeOffset leftDateTime && right is DateTimeOffset rightDateTime)
+                return CompareOrder(operation, leftDateTime.CompareTo(rightDateTime));
+            if (left is TimeSpan leftDuration && right is TimeSpan rightDuration)
+                return CompareOrder(operation, leftDuration.CompareTo(rightDuration));
             if (left is string leftString && right is string rightString)
                 return CompareOrder(operation, string.CompareOrdinal(leftString, rightString));
 
@@ -690,6 +715,10 @@ public static class Interpreter
         double => "Double",
         bool => "Boolean",
         string => "String",
+        DateTimeOffset => "DateTime",
+        TimeSpan => "Duration",
+        CsvTable => "CsvTable",
+        JsonValue => "JsonValue",
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
@@ -704,6 +733,10 @@ public static class Interpreter
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
         BasicEnum enumeration => $"{enumeration.TypeName}.{enumeration.MemberName}",
+        DateTimeOffset dateTime => dateTime.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+        TimeSpan duration => duration.ToString("c", CultureInfo.InvariantCulture),
+        CsvTable => "CsvTable",
+        JsonValue => "JsonValue",
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

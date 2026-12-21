@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.6**
+**Language version 0.7**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.6 adds named source modules and file-relative imports to the procedural and object-oriented core, typed collections and persistent interactive execution. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.7 adds typed array utilities, native temporal values, and text, directory, CSV and JSON operations to the standard library. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -35,6 +35,10 @@ Every expression has a type determined before execution. The compiler resolves t
 | Double | IEEE 754 binary64 floating point | 0.0 |
 | Boolean | Logical truth value | False |
 | String | Immutable Unicode text | Empty string |
+| DateTime | Immutable UTC date and time, with 100 ns precision | 0001-01-01T00:00:00.0000000+00:00 |
+| Duration | Immutable signed interval, with 100 ns precision | Zero |
+| CsvTable | Reference to an immutable rectangular table of text fields | Nothing |
+| JsonValue | Reference to an immutable JSON value | Nothing |
 | Any declared class | Reference to an instance of that class or a derived class | Nothing |
 | Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
@@ -43,9 +47,9 @@ Every expression has a type determined before execution. The compiler resolves t
 
 Class, interface, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, interface, record and enumeration names share the type namespace within a source unit. A module gives its declared types distinct qualified identities. Type declarations may refer to types defined later in the same source file or in a directly imported module.
 
-Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String.
+Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface and array references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, CsvTable and JsonValue references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -61,7 +65,7 @@ Print scores[0] + scores[1]
 
 Length and index expressions must be Integer. Each element is initialised to the default for its declared type, including a distinct default record value for each element of a record array. Element assignments use the same type rules as variable assignments. The read-only Length member returns Integer.
 
-An index outside the array's bounds is a runtime error. The current language supports one-dimensional arrays of primitive, class, interface, record or enumeration elements and limits an allocation to 1,000,000 elements. Each array type is invariant in its element type. Array assignment copies the reference, and comparing two compatible array references with equality or inequality compares identity. A reference can be Nothing.
+An index outside the array's bounds is a runtime error. The current language supports one-dimensional arrays of built-in, class, interface, record or enumeration elements and limits an allocation to 1,000,000 elements. Each array type is invariant in its element type. Array assignment copies the reference, and comparing two compatible array references with equality or inequality compares identity. A reference can be Nothing.
 
 ```basic
 Function Total(values As Integer[]) As Integer
@@ -155,7 +159,21 @@ Arithmetic requires numeric operands. Addition, subtraction and multiplication y
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable and JsonValue values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
+
+DateTime and Duration values have additional arithmetic operators.
+
+| Expression | Result |
+|---|---|
+| DateTime + Duration | DateTime |
+| Duration + DateTime | DateTime |
+| DateTime - Duration | DateTime |
+| DateTime - DateTime | Duration |
+| Duration + Duration | Duration |
+| Duration - Duration | Duration |
+| +Duration or -Duration | Duration |
+
+Temporal arithmetic reports a runtime error if a result falls outside the representable date or interval range. DateTime represents a UTC instant and Duration represents an elapsed time interval, each stored with 100 ns precision. DateTime spans years 1 through 9999, and Duration spans signed 64-bit ticks of 100 ns each.
 
 Expressions and argument lists evaluate from left to right, subject to operator precedence and the short-circuit rules.
 
@@ -183,7 +201,7 @@ If and While require a Boolean condition. The Else block is optional. The condit
 
 The For statement requires an Integer loop variable, Integer initial and final bounds, and an optional Integer Step. The start, end and step expressions are evaluated once in the surrounding scope before iteration. The default step is 1. The final bound is inclusive. A negative Step traverses the range in descending order. A zero Step is a runtime error. With an As clause, the loop declares a new variable local to the loop. Without an As clause, a previously declared mutable Integer must be available. The optional name after Next must match the control variable. The control variable is incremented after each iteration, including the last. When the next value exceeds the representable Integer range, the loop terminates with the last representable control value.
 
-Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing.
+Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable and JsonValue references print their type names; CsvText and JsonText produce their data representations.
 
 ## 6. Procedures and functions
 
@@ -527,7 +545,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.6. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.7. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -651,9 +669,9 @@ A requested substring length must be non-negative. Left and Right clamp length t
 | ToInt | Integer, Double, Boolean, String or Enum | Integer |
 | ToDbl | Integer, Double, Boolean or String | Double |
 | ToBool | Integer, Double, Boolean or String | Boolean |
-| ToStr | Integer, Double, Boolean, String or Enum | String |
+| ToStr | Integer, Double, Boolean, String, Enum, DateTime or Duration | String |
 
-ToInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. ToDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. ToInt and ToDbl convert Boolean False to 0 and True to 1. ToBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. ToStr produces culture-independent number text, True or False, the original string, or the qualified enum member. Unsupported conversions and out-of-range values are errors.
+ToInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. ToDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. ToInt and ToDbl convert Boolean False to 0 and True to 1. ToBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. ToStr produces culture-independent number text, True or False, the original string, the qualified enum member, an ISO UTC date/time string or an invariant constant duration string. Unsupported conversions and out-of-range values are errors.
 
 ### Mathematics
 
@@ -681,6 +699,128 @@ Min and Max return Integer when both operands are Integer and Double otherwise. 
 | Now | () → String | UTC date and time in ISO 8601 round-trip form |
 
 ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. Only WriteText has no return value. Today and Now return formatted Strings.
+
+### Collections
+
+Collection utilities operate on typed, one-dimensional arrays. T means the element type of the particular array. Operations that create arrays return a distinct array of the same element type. Record values are copied with their value semantics; object and array references retain identity. The source array is never modified by these routines.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| ArrayCopy | (T[]) → T[] | Copies the elements into a new array |
+| ArraySlice | (T[], Integer, Integer) → T[] | Extracts a zero-based start and count |
+| ArrayAppend | (T[], T) → T[] | Adds one element at the end |
+| ArrayInsert | (T[], Integer, T) → T[] | Inserts an element at a zero-based index |
+| ArrayRemoveAt | (T[], Integer) → T[] | Removes the element at the given index |
+| ArrayConcat | (T[], T[]) → T[] | Concatenates arrays of identical declared element type |
+| ArrayReverse | (T[]) → T[] | Reverses the element order |
+| ArraySort | (T[]) → T[] | Stable ascending sort for Integer, Double, String, DateTime or Duration arrays |
+| ArrayIndexOf | (T[], T) → Integer | First matching index, or -1 if absent |
+| ArrayContains | (T[], T) → Boolean | Tests whether a matching element exists |
+| Split | (String, String) → String[] | Splits literal text on a nonempty separator, preserving empty parts |
+| Join | (String[], String) → String | Joins strings with the supplied separator |
+| Sum | (Integer[] or Double[]) → Number | Sequential checked Integer sum or IEEE floating-point sum |
+| Average | (Integer[] or Double[]) → Double | Arithmetic mean |
+
+Array inserts, appended elements and search values follow the usual element assignment rules, including Integer-to-Double widening and compatible reference upcasts. ArraySlice requires non-negative start and count within the array's bounds, allowing an empty slice starting at Length. ArrayInsert accepts indices from 0 through Length. ArrayRemoveAt requires an existing index. Array operations on Nothing produce runtime errors. No returned array can exceed the 1,000,000-element limit.
+
+String sorting and splitting use ordinal comparison. DateTime and Duration sorting follows chronological and interval order. Double sorting places NaN before ordered numeric values. Element search uses the language's equality rules, including structural equality for records and reference identity for objects, arrays and immutable structured data. Sum of an empty numeric array is its type's zero; Average of an empty array produces a runtime error.
+
+### Temporal routines
+
+DateTime and Duration are built-in immutable value types. They can appear in declarations, record fields, arrays and routine signatures, including declarations inside modules. Native time values use UTC consistently.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| UtcNow | () → DateTime | Current UTC instant |
+| UtcToday | () → DateTime | Current UTC date at midnight |
+| MakeDate | (Integer, Integer, Integer) → DateTime | Year, month and day at UTC midnight |
+| MakeDateTime | (Integer, Integer, Integer, Integer, Integer, Integer) → DateTime | Year, month, day, hour, minute, second in UTC |
+| ParseDateTime | (String) → DateTime | Parses an ISO calendar date or timestamp |
+| FormatDateTime | (DateTime, String) → String | Invariant standard or custom date/time format |
+| Year, Month, Day | (DateTime) → Integer | Calendar components in UTC |
+| Hour, Minute, Second | (DateTime) → Integer | Clock components in UTC |
+| DayOfWeek | (DateTime) → Integer | ISO weekday, Monday = 1 through Sunday = 7 |
+| AddMonths, AddYears | (DateTime, Integer) → DateTime | Calendar arithmetic |
+| Days, Hours, Minutes, Seconds | (Number) → Duration | Creates a signed elapsed interval |
+| TotalDays, TotalHours, TotalMinutes, TotalSeconds | (Duration) → Double | Converts elapsed interval to total units |
+| ParseDuration | (String) → Duration | Invariant constant-format interval parser |
+| FormatDuration | (Duration, String) → String | Invariant standard or custom duration format |
+
+ParseDateTime accepts a date in yyyy-MM-dd form and timestamps in yyyy-MM-ddTHH:mm:ss form with optional fractional seconds of one to seven digits. A timestamp may end in Z or an offset of the form +HH:mm or -HH:mm. An absent offset is interpreted as UTC; an explicit offset is converted to UTC. Invalid calendar dates, out-of-range offsets, malformed inputs and invalid format strings produce language errors. AddMonths and AddYears use calendar arithmetic, clamping to the final day of the target month when necessary. Interval creation accepts finite Integer or Double values within the Duration range.
+
+The following program produces 90.
+
+```basic
+Dim departure = ParseDateTime("2026-12-21T08:15:00Z")
+Dim arrival = departure + Minutes(90)
+Dim elapsed As Duration = arrival - departure
+Print TotalMinutes(elapsed)
+```
+
+Today and Now continue to return formatted date/time Strings as documented in the previous table.
+
+### Additional file operations
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| ReadLines | (String) → String[] | Reads text as lines without their line terminators |
+| WriteLines | (String, String[]) → Sub | Replaces a text file, terminating each supplied line with LF |
+| AppendText | (String, String) → Sub | Appends exact text, creating the file when necessary |
+| FileSize | (String) → Integer | File length in bytes |
+| DirectoryExists | (String) → Boolean | Tests for a directory; returns False when absent, invalid or inaccessible |
+| ListFiles | (String) → String[] | Files directly within a directory, absolute paths sorted ordinally |
+| CreateDirectory | (String) → Sub | Creates the directory and missing parents |
+
+Paths are resolved relative to the process working directory. Text operations use UTF-8 by default and recognise Unicode byte-order marks on reads. Writes use UTF-8 without a byte-order mark and encode the text before opening a destination file, so an invalid Unicode string cannot truncate an existing file. ReadLines and ListFiles respect the array length limit.
+
+### CSV tables
+
+CsvTable is an immutable reference type containing rectangular text fields. Rows and columns are zero-based. A CSV file with no content has no rows or columns. A blank row contains one empty field. Parsing supports comma-delimited fields, quoted fields including line breaks, and doubled quotation marks. Outside quoted fields, CRLF and LF terminate a row. Ragged rows, malformed quoted fields and invalid indices are errors. A table may contain at most 1,000,000 rows and total fields.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| ParseCsv | (String) → CsvTable | Parses CSV text |
+| ReadCsv | (String) → CsvTable | Parses a CSV file |
+| WriteCsv | (String, CsvTable) → Sub | Writes CSV as UTF-8 |
+| CsvText | (CsvTable) → String | Serialises CSV text, with CRLF row endings |
+| CsvCreate | (Integer) → CsvTable | Creates an empty table with specified positive column count |
+| CsvAppendRow | (CsvTable, String[]) → CsvTable | Copies the table and appends a correctly sized row |
+| CsvSetCell | (CsvTable, Integer, Integer, String) → CsvTable | Copies the table with one field replaced |
+| CsvRows, CsvColumns | (CsvTable) → Integer | Reports table dimensions |
+| CsvCell | (CsvTable, Integer, Integer) → String | Reads one field |
+| CsvRow | (CsvTable, Integer) → String[] | Returns a copy of a row |
+
+An append to a zero-column parsed empty table establishes its width using the first nonempty row. A table created with a known width retains that width in memory even before rows are added; a serialised empty CSV has no rows from which to infer width. CsvAppendRow and CsvSetCell return new immutable table values. CsvTable variables default to Nothing, and operations on a Nothing table produce runtime errors.
+
+### JSON values
+
+JsonValue is an immutable reference type representing a JSON object, array, string, number, Boolean or null. JSON object keys are case-sensitive. Duplicate keys within an object are rejected. JsonNull creates a valid JSON null value, which is distinct from a Nothing reference. The JSON parser rejects malformed JSON, invalid Unicode and excessive nesting.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| ParseJson | (String) → JsonValue | Parses JSON text |
+| ReadJson | (String) → JsonValue | Parses a JSON file |
+| WriteJson | (String, JsonValue) → Sub | Writes UTF-8 JSON |
+| JsonText | (JsonValue) → String | Returns the JSON representation |
+| JsonKind | (JsonValue) → String | Object, Array, String, Number, True, False or Null |
+| JsonGet | (JsonValue, String) → JsonValue | Selects an object member by exact key |
+| JsonAt | (JsonValue, Integer) → JsonValue | Selects a zero-based array element |
+| JsonKeys | (JsonValue) → String[] | Returns the object's keys in document order |
+| JsonLength | (JsonValue) → Integer | Number of object members or array elements |
+| JsonString | (JsonValue) → String | Extracts a JSON string |
+| JsonInt | (JsonValue) → Integer | Extracts a JSON integer representable as Int64 |
+| JsonDbl | (JsonValue) → Double | Extracts a finite JSON number |
+| JsonBool | (JsonValue) → Boolean | Extracts a JSON Boolean |
+| JsonNull | () → JsonValue | Creates a JSON null |
+| JsonFromString | (String) → JsonValue | Creates a JSON string |
+| JsonFromInt | (Integer) → JsonValue | Creates a JSON integer |
+| JsonFromDbl | (Number) → JsonValue | Creates a finite JSON number |
+| JsonFromBool | (Boolean) → JsonValue | Creates a JSON Boolean |
+| JsonObject, JsonArray | () → JsonValue | Create empty objects or arrays |
+| JsonSet | (JsonValue, String, JsonValue) → JsonValue | Copies an object with the specified key added or replaced |
+| JsonAppend | (JsonValue, JsonValue) → JsonValue | Copies an array with one value appended |
+
+Extraction requires the corresponding JSON kind. JsonInt accepts integer number tokens within the Int64 range; fraction or exponent tokens are rejected. A missing key, invalid index, non-finite Double, wrong value kind or attempt to operate on a Nothing reference produces a runtime error. JsonValue objects are immutable; updates create new references while the original objects or arrays retain their contents.
 
 ## 11. Diagnostics and execution
 
@@ -731,7 +871,6 @@ The following features are the proposed direction for later language versions. T
 
 | Feature | Proposed behaviour |
 |---|---|
-| Extended library | Collection utilities, richer dates and structured file operations |
 | Compilation | Bytecode or a .NET code generator implementing the same source semantics |
 
 Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
@@ -741,5 +880,7 @@ Version 0.4 reserves Interface, Inherits, Implements, Protected, Overridable, Ov
 Version 0.5 reserves Abstract, Cast and TryCast. Programs using these identifiers in earlier versions must rename them.
 
 Version 0.6 reserves Module and Import. Programs using them as identifiers in previous versions must rename them.
+
+Version 0.7 introduces DateTime, Duration, CsvTable and JsonValue as built-in type names. Earlier declarations using these names as user-defined types must be renamed.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

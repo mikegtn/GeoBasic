@@ -48,7 +48,7 @@ internal sealed class BasicRecord(string typeName)
 
 internal sealed class BasicArray
 {
-    private const int MaxLength = 1_000_000;
+    internal const int MaxLength = 1_000_000;
     private readonly Cell[] elements;
 
     public string ElementType { get; }
@@ -65,6 +65,21 @@ internal sealed class BasicArray
             elements[i] = new Cell(elementType, defaultValue(elementType));
     }
 
+    private BasicArray(string elementType, IReadOnlyList<object?> values, SourceSpan span)
+    {
+        if (values.Count > MaxLength)
+            throw new BasicException(span, $"Array length must be between 0 and {MaxLength}.");
+        ElementType = elementType;
+        elements = new Cell[values.Count];
+        for (int i = 0; i < elements.Length; i++)
+            elements[i] = new Cell(elementType, values[i]);
+    }
+
+    public static BasicArray FromValues(string elementType, IReadOnlyList<object?> values, SourceSpan span) =>
+        new(elementType, values, span);
+
+    public IEnumerable<object?> Values => elements.Select(cell => cell.Value);
+
     public Cell ElementAt(long index, SourceSpan span)
     {
         if (index < 0 || index >= Length)
@@ -77,6 +92,31 @@ internal sealed record BasicEnum(string TypeName, string MemberName, long Numeri
 
 internal static class RuntimeValues
 {
+    public static bool AreEqual(object? left, object? right)
+    {
+        if (left is long leftInteger && right is long rightInteger)
+            return leftInteger == rightInteger;
+        if (left is long or double && right is long or double)
+        {
+            double leftNumber = left is long li ? li : (double)left;
+            double rightNumber = right is long ri ? ri : (double)right;
+            return leftNumber == rightNumber;
+        }
+
+        if (left is BasicRecord leftRecord && right is BasicRecord rightRecord)
+        {
+            if (!leftRecord.TypeName.Equals(rightRecord.TypeName, StringComparison.OrdinalIgnoreCase))
+                return false;
+            foreach (var (name, field) in leftRecord.Fields)
+            {
+                if (!AreEqual(field.Value, rightRecord.Fields[name].Value))
+                    return false;
+            }
+            return true;
+        }
+        return Equals(left, right);
+    }
+
     public static object? CopyValue(object? value) => value is BasicRecord record ? record.Copy() : value;
 
     public static object? ConvertValue(string typeName, object? value) =>

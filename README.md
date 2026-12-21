@@ -1,6 +1,6 @@
 # BasicLang
 
-BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.6 is implemented in C# on .NET 10 and adds named modules, file-relative imports and qualified type and routine references.
+BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.7 is implemented in C# on .NET 10 and expands the standard library with typed collection utilities, native temporal values, filesystem operations, CSV tables and JSON values.
 
 ## Run locally
 
@@ -13,6 +13,7 @@ dotnet run --project src/BasicLang.Cli -- run examples/timetable.bas
 dotnet run --project src/BasicLang.Cli -- run examples/rolling-stock.bas
 dotnet run --project src/BasicLang.Cli -- run examples/abstract-fleet.bas
 dotnet run --project src/BasicLang.Cli -- run examples/modules/main.bas
+dotnet run --project src/BasicLang.Cli -- run examples/extended-library.bas
 dotnet run --project src/BasicLang.Cli -- check examples/counter.bas
 dotnet run --project tests/BasicLang.Tests
 dotnet run --project src/BasicLang.Cli -- repl
@@ -43,7 +44,7 @@ basic> Print ToStr(passengers)
 
 Enter multiline control-flow blocks, routines and classes as ordinary BASIC. Use `:help` for shell commands, `:load examples/timetable.bas` to load a program into the session, `:reset` to clear state, and `:quit` to leave.
 
-The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `ToStr`.
+The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `ToStr`. The extended-library example reads a CSV timetable, calculates elapsed times using DateTime and Duration, uses typed array utilities, and constructs a JSON report.
 
 ## Current language
 
@@ -54,7 +55,7 @@ The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `To
 - Abstract classes and members, multiple interface inheritance, Cast and TryCast.
 - Named modules, qualified references and file-relative imports with dependency checking.
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
-- Standard library routines for strings, explicit conversions, mathematics, input, files and date strings.
+- Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, directory operations and structured CSV/JSON.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

@@ -16,11 +16,15 @@ public static class TypeChecker
     private const string DoubleType = "Double";
     private const string BooleanType = "Boolean";
     private const string StringType = "String";
+    private const string DateTimeType = "DateTime";
+    private const string DurationType = "Duration";
+    private const string CsvTableType = "CsvTable";
+    private const string JsonValueType = "JsonValue";
     private const string NothingType = "Nothing";
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] PrimitiveTypes = [IntegerType, DoubleType, BooleanType, StringType];
+    private static readonly string[] BuiltinTypes = [IntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -478,7 +482,7 @@ public static class TypeChecker
 
         private void DeclareType(string name, SourceSpan span, string kind)
         {
-            if (PrimitiveTypes.Any(type => NameIs(type, name)) ||
+            if (BuiltinTypes.Any(type => NameIs(type, name)) ||
                 NameIs(name, NothingType) || NameIs(name, VoidType))
             {
                 throw new BasicException(span, $"{kind} name '{name}' conflicts with a built-in type.");
@@ -530,7 +534,7 @@ public static class TypeChecker
                 return ResolveType(elementType, span) + "[]";
             }
 
-            var primitive = PrimitiveTypes.FirstOrDefault(type => NameIs(typeName, type));
+            var primitive = BuiltinTypes.FirstOrDefault(type => NameIs(typeName, type));
             if (primitive is not null)
                 return primitive;
             if (classes.TryGetValue(typeName, out var classInfo))
@@ -551,7 +555,8 @@ public static class TypeChecker
                 return true;
 
             if (actual == NothingType)
-                return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected);
+                return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
+                    expected is CsvTableType or JsonValueType;
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -1008,7 +1013,7 @@ public static class TypeChecker
             {
                 case BuiltinNameExpr builtin:
                     var builtinArguments = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
-                    return StandardLibrary.CheckCall(builtin.Name, builtinArguments, call.Span, type => enums.ContainsKey(type));
+                    return StandardLibrary.CheckCall(builtin.Name, builtinArguments, call.Span, type => enums.ContainsKey(type), IsAssignable);
                 case NameExpr name:
                     if (!routines.TryGetValue(name.Name, out var globalRoutine))
                     {
@@ -1016,7 +1021,7 @@ public static class TypeChecker
                             throw new BasicException(name.Span, $"Unknown routine '{name.Name}'.");
                         UsedBuiltins.Add(name.Name);
                         var argumentTypes = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
-                        return StandardLibrary.CheckCall(name.Name, argumentTypes, call.Span, type => enums.ContainsKey(type));
+                        return StandardLibrary.CheckCall(name.Name, argumentTypes, call.Span, type => enums.ContainsKey(type), IsAssignable);
                     }
                     routine = globalRoutine;
                     break;
@@ -1085,7 +1090,7 @@ public static class TypeChecker
             var operand = CheckValue(unary.Operand, context);
             if (NameIs(unary.Operator, "Not") && operand == BooleanType)
                 return BooleanType;
-            if (unary.Operator is "+" or "-" && IsNumeric(operand))
+            if (unary.Operator is "+" or "-" && (IsNumeric(operand) || operand == DurationType))
                 return operand;
 
             throw new BasicException(unary.Span, $"Operator '{unary.Operator}' does not accept {operand}.");
@@ -1103,6 +1108,13 @@ public static class TypeChecker
                     return BooleanType;
                 case "&" when left == StringType && right == StringType:
                     return StringType;
+                case "+" when left == DateTimeType && right == DurationType ||
+                    left == DurationType && right == DateTimeType:
+                case "-" when left == DateTimeType && right == DurationType:
+                    return DateTimeType;
+                case "-" when left == DateTimeType && right == DateTimeType:
+                case "+" or "-" when left == DurationType && right == DurationType:
+                    return DurationType;
                 case "+" or "-" or "*" when IsNumeric(left) && IsNumeric(right):
                     return left == DoubleType || right == DoubleType ? DoubleType : IntegerType;
                 case "/" when IsNumeric(left) && IsNumeric(right):
@@ -1112,7 +1124,8 @@ public static class TypeChecker
                 case "=" or "<>" when IsAssignable(left, right) || IsAssignable(right, left):
                     return BooleanType;
                 case "<" or "<=" or ">" or ">=" when
-                    (IsNumeric(left) && IsNumeric(right)) || (left == StringType && right == StringType):
+                    (IsNumeric(left) && IsNumeric(right)) ||
+                    (left == right && left is StringType or DateTimeType or DurationType):
                     return BooleanType;
                 default:
                     throw new BasicException(binary.Span, $"Operator '{binary.Operator}' does not accept {left} and {right}.");

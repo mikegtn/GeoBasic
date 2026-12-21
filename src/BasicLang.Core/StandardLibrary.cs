@@ -9,6 +9,7 @@ internal static class StandardLibrary
     private const string Numeric = "Number";
     private const string Scalar = "Scalar";
     private const string ScalarOrEnum = "Scalar or enum";
+    private const string TextConvertible = "Scalar, enum, DateTime or Duration";
     private const string StringOrArray = "String or array";
     private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
@@ -29,7 +30,7 @@ internal static class StandardLibrary
         ["ToInt"] = new("Integer", ScalarOrEnum),
         ["ToDbl"] = new("Double", Scalar),
         ["ToBool"] = new("Boolean", Scalar),
-        ["ToStr"] = new("String", ScalarOrEnum),
+        ["ToStr"] = new("String", TextConvertible),
         ["Abs"] = new(Numeric, Numeric),
         ["Min"] = new(Numeric, Numeric, Numeric),
         ["Max"] = new(Numeric, Numeric, Numeric),
@@ -45,11 +46,19 @@ internal static class StandardLibrary
         ["Now"] = new("String")
     };
 
-    internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name);
+    internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
+        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name);
 
     internal static string CheckCall(string name, IReadOnlyList<string> argumentTypes, SourceSpan span,
-        Func<string, bool> isEnum)
+        Func<string, bool> isEnum, Func<string, string, bool> isAssignable)
     {
+        if (CollectionLibrary.IsBuiltIn(name))
+            return CollectionLibrary.CheckCall(name, argumentTypes, span, isAssignable);
+        if (DateTimeLibrary.IsBuiltIn(name))
+            return DateTimeLibrary.CheckCall(name, argumentTypes, span);
+        if (StructuredFileLibrary.IsBuiltIn(name))
+            return StructuredFileLibrary.CheckCall(name, argumentTypes, span);
+
         var signature = Signatures[name];
 
         if (argumentTypes.Count != signature.Parameters.Length)
@@ -64,6 +73,7 @@ internal static class StandardLibrary
                 Numeric => IsNumeric(actual),
                 Scalar => IsScalar(actual),
                 ScalarOrEnum => IsScalar(actual) || isEnum(actual),
+                TextConvertible => IsScalar(actual) || isEnum(actual) || actual is "DateTime" or "Duration",
                 StringOrArray => actual == "String" || actual.EndsWith("[]", StringComparison.Ordinal),
                 _ => expected == actual
             };
@@ -83,6 +93,13 @@ internal static class StandardLibrary
     {
         try
         {
+            if (CollectionLibrary.IsBuiltIn(name))
+                return CollectionLibrary.Invoke(name, arguments, span);
+            if (DateTimeLibrary.IsBuiltIn(name))
+                return DateTimeLibrary.Invoke(name, arguments, span);
+            if (StructuredFileLibrary.IsBuiltIn(name))
+                return StructuredFileLibrary.Invoke(name, arguments, span);
+
             return name.ToUpperInvariant() switch
             {
                 "LEN" => Length(arguments[0], span),
@@ -118,7 +135,7 @@ internal static class StandardLibrary
         {
             throw new BasicException(span, $"'{name}' caused an Integer overflow.");
         }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
         {
             throw new BasicException(span, $"'{name}' failed: {error.Message}");
         }
@@ -199,6 +216,8 @@ internal static class StandardLibrary
     private static string Format(object? value) => value switch
     {
         BasicEnum member => $"{member.TypeName}.{member.MemberName}",
+        DateTimeOffset dateTime => dateTime.ToUniversalTime().ToString("O", Culture),
+        TimeSpan duration => duration.ToString("c", Culture),
         IFormattable number => number.ToString(null, Culture),
         _ => value!.ToString()!
     };
