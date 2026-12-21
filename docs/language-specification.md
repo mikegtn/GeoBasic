@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.3**
+**Language version 0.4**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.3 includes the procedural and object-oriented core, typed arrays, record value types, enumerations, a standard library and persistent interactive execution. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.4 includes the procedural and object-oriented core, typed arrays, record value types, enumerations, a standard library, persistent interactive execution, single inheritance and interface contracts. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -35,16 +35,17 @@ Every expression has a type determined before execution. The compiler resolves t
 | Double | IEEE 754 binary64 floating point | 0.0 |
 | Boolean | Logical truth value | False |
 | String | Immutable Unicode text | Empty string |
-| Any declared class | Reference to an instance of that class | Nothing |
+| Any declared class | Reference to an instance of that class or a derived class | Nothing |
+| Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
 | Any declared Enum | A member of the named enumeration | First declared member |
 | T[] | Reference to a fixed-length array of elements of type T | Nothing |
 
-Class, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, record and enumeration names share the type namespace. Type declarations may refer to types defined later in the source file.
+Class, interface, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, interface, record and enumeration names share the type namespace. Type declarations may refer to types defined later in the source file.
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String.
 
-Nothing is assignable to class and array references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor. Nothing is assignable to class, interface and array references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -60,7 +61,7 @@ Print scores[0] + scores[1]
 
 Length and index expressions must be Integer. Each element is initialised to the default for its declared type, including a distinct default record value for each element of a record array. Element assignments use the same type rules as variable assignments. The read-only Length member returns Integer.
 
-An index outside the array's bounds is a runtime error. The current language supports one-dimensional arrays of primitive, class, record or enumeration elements and limits an allocation to 1,000,000 elements. Each array type is invariant in its element type. Array assignment copies the reference, and comparing two compatible array references with equality or inequality compares identity. A reference can be Nothing.
+An index outside the array's bounds is a runtime error. The current language supports one-dimensional arrays of primitive, class, interface, record or enumeration elements and limits an allocation to 1,000,000 elements. Each array type is invariant in its element type. Array assignment copies the reference, and comparing two compatible array references with equality or inequality compares identity. A reference can be Nothing.
 
 ```basic
 Function Total(values As Integer[]) As Integer
@@ -90,13 +91,13 @@ second.Latitude = 50
 Print location.Latitude
 ```
 
-This prints 51.148. Copying a record copies its fields recursively for nested record fields. Array and class fields copy the reference they hold. Passing a record as an argument, returning one from a routine, reading one or assigning it to another storage location follows the same value semantics.
+This prints 51.148. Copying a record copies its fields recursively for nested record fields. Array, class and interface fields copy the reference they hold. Passing a record as an argument, returning one from a routine, reading one or assigning it to another storage location follows the same value semantics.
 
-A field's type can be any supported type. Direct and indirect cycles of record-valued fields are invalid because a record must have a finite default layout. A cycle through a class or array reference is valid because references default to Nothing.
+A field's type can be any supported type. Direct and indirect cycles of record-valued fields are invalid because a record must have a finite default layout. A cycle through a class, interface or array reference is valid because references default to Nothing.
 
 A record field can be mutated through a mutable variable, an accessible class field, another addressable record field or an array element. A class property, routine return or temporary record expression supplies a value copy. To modify a record-valued property, read it into a local variable, update that local and assign the whole record back through the setter.
 
-Two records of the same declared type can be compared for equality or inequality; this compares the corresponding field values recursively. Class and array fields are compared by reference identity.
+Two records of the same declared type can be compared for equality or inequality; this compares the corresponding field values recursively. Class, interface and array fields are compared by reference identity.
 
 ### Enumerations
 
@@ -154,7 +155,7 @@ Arithmetic requires numeric operands. Addition, subtraction and multiplication y
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class and array reference comparisons require compatible reference types. Records and enumeration values support equality and inequality with their own declared type. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. All comparisons yield Boolean.
 
 Expressions and argument lists evaluate from left to right, subject to operator precedence and the short-circuit rules.
 
@@ -201,7 +202,7 @@ Print Square(5)
 
 A Sub executes a sequence of statements and has no return value. A Function declares a result type and must return a compatible value on every control-flow path. The prototype can establish definite return from a Return statement or an If whose Then and Else branches both definitely return.
 
-Arguments are evaluated before the call and bound to the parameters by value. For class and array objects, the copied value is the reference, so the called routine can modify the referenced storage. Records have value-copy semantics, including when passed to routines. Parameter declarations are typed and names must be unique. Calls require the declared argument count and compatible types. Routines can call themselves and other top-level routines, including declarations later in the source file. Class and top-level routine names occupy distinct namespaces from local variables. The prototype supports at most 256 nested routine, constructor or property-accessor bodies. An attempted further call produces a source-located runtime error.
+Arguments are evaluated before the call and bound to the parameters by value. For class, interface and array references, the copied value is the reference, so the called routine can modify the referenced storage. Records have value-copy semantics, including when passed to routines. Parameter declarations are typed and names must be unique. Calls require the declared argument count and compatible types. Routines can call themselves and other top-level routines, including declarations later in the source file. Class and top-level routine names occupy distinct namespaces from local variables. The prototype supports at most 256 nested routine, constructor or property-accessor bodies. An attempted further call produces a source-located runtime error.
 
 Return exits the current routine immediately. In a Sub, it has no value. In a Function, its value is required. A routine call may be used as a statement. A Sub call cannot supply a value in an expression.
 
@@ -234,7 +235,7 @@ Print visits.Value
 
 An object is created by evaluating a New expression. Its class must be declared in the program. The runtime allocates distinct instance storage, initialises fields and auto-properties to their default values, and invokes the class constructor. Access to a member is expressed through a receiver followed by a period and the member name.
 
-Each member has an explicit Public or Private access modifier. Public members can be accessed by other code. Private member access is permitted inside the declaring class, including access to another instance of the same class. The member namespace of each class is case-insensitive and unique across fields, properties and routines.
+Each class member has an explicit Public, Protected or Private access modifier. Public members can be accessed by other code. Protected member access is permitted inside the declaring class and its descendants. Private member access is permitted inside the declaring class, including access to another instance of the same class. The member namespace of each class is case-insensitive and unique across fields, properties and routines.
 
 ### Fields
 
@@ -248,7 +249,7 @@ Fields initialise to their declared type's default. Class routines refer to fiel
 
 ### Constructors
 
-A constructor is declared as Sub New. A class can declare one constructor. The caller supplies its arguments in the New expression. A class with no declared constructor has an implicit public constructor requiring zero arguments. Constructors initialise the newly allocated object and are not ordinary callable members.
+A constructor is declared as Sub New. A class can declare one constructor. The caller supplies its arguments in the New expression. A class with no declared constructor has an implicit public constructor requiring zero arguments. Constructors initialise the newly allocated object. A constructor can be called through a New expression or through the special direct-base constructor call described below.
 
 ### Methods
 
@@ -292,21 +293,116 @@ Print second.Value
 
 This program prints 3 and 0 on separate lines.
 
+### Single inheritance
+
+A class declaration may specify one direct base class using Inherits. The base class must be a declared class. An inheritance hierarchy must be acyclic. A derived class inherits the fields, properties, methods and implemented interfaces of its ancestors. Access to an inherited member follows the access modifier in the class that declared it.
+
+```basic
+Class Vehicle
+    Protected name As String
+
+    Protected Sub New(name As String)
+        Me.name = name
+    End Sub
+
+    Public Overridable Function Describe() As String
+        Return Me.name
+    End Function
+End Class
+
+Class Express Inherits Vehicle
+    Public Sub New(name As String)
+        MyBase.New(name)
+    End Sub
+
+    Public Overrides Function Describe() As String
+        Return MyBase.Describe() & " express"
+    End Function
+End Class
+
+Dim service As Vehicle = New Express("Bath")
+Print service.Describe()
+```
+
+This program prints Bath express. A derived object can be assigned to a variable, field or property of any base class type, returned from a routine declared to return that base type, and passed to a parameter of that base type. The stored reference continues to identify the original object. Member availability and accessibility are checked against the receiver's declared type.
+
+### Construction of derived objects
+
+All instance fields and auto-properties in the hierarchy receive their type defaults when the object is allocated. The constructor chain then executes in order from the root base class to the most derived class. A virtual call made by a base constructor can therefore invoke a derived override while the derived instance fields still hold their default values.
+
+A derived constructor can explicitly call the direct base constructor using MyBase.New(arguments) as its first statement. The supplied arguments are checked against the direct base constructor's parameter types and count. They may refer to the derived constructor's parameters and call existing top-level routines. Instance references Me and MyBase are unavailable while evaluating these arguments.
+
+If there is no explicit base call, the direct base constructor must be accessible and accept zero arguments. This also applies when the derived class has an implicit public constructor. An inaccessible base constructor or absent required arguments is a static error. New uses the access modifier of the selected constructor. The constructor is available within its declaring class and, if Protected, within derived classes.
+
+### Virtual methods and properties
+
+Public and Protected methods and properties can be marked Overridable. A derived class may supply a replacement implementation marked Overrides. The override must have the same access modifier, name, parameter types and count, and return type as the inherited method. For properties, the type and read-only status must agree. An override remains overridable by further descendants.
+
+A regular method or property without Overridable cannot be overridden. Inherited member names cannot be hidden or reused, including names of private members; the constructor name New is separate for each class. Fields cannot be virtual. Private members and constructors cannot use Overridable or Overrides.
+
+Members selected through an ordinary object reference dispatch to the most derived override. This applies to calls within base-class code using Me, calls through a base-typed variable and calls through an interface. The selected implementation sees Me as the same object. The implicit runtime type of the object remains its original concrete class.
+
+A derived instance routine or property accessor can use MyBase.member to deliberately select the member found in its lexical direct base class or that class's ancestors. This bypasses any overriding implementation in the derived class for that selection. MyBase is usable as the direct receiver of member selection only. The normal accessibility rules continue to apply.
+
+A virtual auto-property has separate backing storage for each declaration that supplies an auto-property implementation. If a derived override calls a base property's getter or setter via MyBase, it accesses the base implementation, including the base property's own storage.
+
+### Interfaces
+
+An Interface declaration defines a named contract consisting of public method and property signatures. Signatures declare parameters, return types and property types. Their implementations are supplied by classes.
+
+```basic
+Interface IDisplay
+    ReadOnly Property Name As String
+    Function Describe() As String
+End Interface
+
+Class Station Implements IDisplay
+    Public Property Name As String
+
+    Public Sub New(name As String)
+        Me.Name = name
+    End Sub
+
+    Public Function Describe() As String
+        Return "Station: " & Me.Name
+    End Function
+End Class
+
+Dim place As IDisplay = New Station("Glastonbury")
+Print place.Describe()
+```
+
+A class can implement several interfaces by listing their names after Implements, separated by commas. A class that also inherits a base class places Inherits before Implements. The compiler verifies every declared contract. Interface methods require compatible public class methods with matching parameter and return types. Interface properties require public properties of the declared type. A writable property can fulfil a read-only interface property contract; a writable contract requires a writable implementation. An inherited public implementation can fulfil a contract. Interfaces implemented by base classes are automatically implemented by descendants.
+
+Interfaces are nominal reference types. Variables, fields, properties, parameters, return values and array elements may have interface types. Their default value is Nothing. A class that explicitly implements an interface, directly or through inheritance, can supply a value for a reference of that interface type. Matching member names alone are insufficient. A New expression requires a concrete class or value type.
+
+Access through an interface reference exposes the members declared by that interface; the runtime calls the appropriate implementation on the underlying object. The reference shares identity with any class-typed reference to the same object.
+
+Interface inheritance, abstract classes and explicit downcasts are proposed extensions for a later language version.
+
 ## 8. Formal grammar
 
-The following EBNF describes version 0.3. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.4. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
-program       = { class | record | enumeration | routine | statement | EOL }, EOF ;
+program       = { class | interface | record | enumeration | routine | statement | EOL }, EOF ;
 record        = "Type", identifier, EOL, { field | EOL },
                 "End", "Type", EOL ;
 enumeration   = "Enum", identifier, EOL, { enumMember | EOL },
                 "End", "Enum", EOL ;
 enumMember    = identifier, [ "=", [ "+" | "-" ], integerLiteral ], EOL ;
-class         = "Class", identifier, EOL,
+class         = "Class", identifier, [ "Inherits", identifier ],
+                [ "Implements", identifier, { ",", identifier } ], EOL,
                 { member | EOL }, "End", "Class", EOL ;
-member        = access, ( field | property | routine ) ;
-access        = "Public" | "Private" ;
+interface     = "Interface", identifier, EOL,
+                { interfaceMember | EOL }, "End", "Interface", EOL ;
+interfaceMember = [ "Public" ],
+                ( "Sub", identifier, parameters
+                | "Function", identifier, parameters, "As", type
+                | [ "ReadOnly" ], "Property", identifier, "As", type ), EOL ;
+member        = access, ( field | [ virtual ], ( property | routine ) ) ;
+virtual       = "Overridable" | "Overrides" ;
+access        = "Public" | "Private" | "Protected" ;
 field         = identifier, "As", type, EOL ;
 property      = [ "ReadOnly" ], "Property", identifier, "As", type, EOL,
                 [ ( getBlock, [ setBlock ] | setBlock, getBlock ),
@@ -346,8 +442,8 @@ concatenate   = sum, { "&", sum } ;
 sum           = product, { ( "+" | "-" ), product } ;
 product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
-postfix       = primary, { "." , identifier | arguments | index } ;
-primary       = literal | identifier | "Me"
+postfix       = primary, { "." , ( identifier | "New" ) | arguments | index } ;
+primary       = literal | identifier | "Me" | "MyBase"
               | "New", identifier, ( arguments | index ) | "(", expression, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
@@ -370,7 +466,7 @@ stringLiteral = quote, { nonQuoteCharacter | quote, quote }, quote ;
 
 The lexical grammar uses Unicode letters for letter and Unicode decimal digits for identifierDigit. The quote terminal is U+0022. A nonQuoteCharacter is any character except a quotation mark or line terminator. Integer and Double literal range constraints apply after parsing.
 
-Here memberExpression, callExpression and indexExpression are postfix expressions terminating in a member selection, a call and an index respectively. End-of-file may substitute for the last EOL. Routine declarations are permitted at top level and as class members; constructors require class scope. Dim requires a type or initializer. The type checker restricts assignment targets, constructor calls, use of Me, property modes and return statements.
+Here memberExpression, callExpression and indexExpression are postfix expressions terminating in a member selection, a call and an index respectively. End-of-file may substitute for the last EOL. Routine declarations are permitted at top level and as class members; constructors require class scope. MyBase and the reserved member name New are subject to the base access and constructor restrictions in Section 7. Dim requires a type or initializer. The type checker restricts assignment targets, constructor calls, use of Me, property modes and return statements.
 
 ## 9. Standard library
 
@@ -479,11 +575,12 @@ The following features are the proposed direction for later language versions. T
 | Feature | Proposed behaviour |
 |---|---|
 | Modules | Named units of source organisation and import |
+| Further object-oriented features | Abstract classes, interface inheritance and explicit checked downcasts |
 | Extended library | Collection utilities, richer dates and structured file operations |
-| Inheritance | Single base class, virtual methods and explicit overrides |
-| Interfaces | Named contracts for polymorphic use of objects |
 | Compilation | Bytecode or a .NET code generator implementing the same source semantics |
 
 Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
+
+Version 0.4 reserves Interface, Inherits, Implements, Protected, Overridable, Overrides and MyBase. Programs that previously used them as identifiers must rename them.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -7,7 +7,7 @@
     <Nullable>enable</Nullable>
     <AssemblyName>basic</AssemblyName>
     <RootNamespace>BasicLang.Cli</RootNamespace>
-    <Version>0.3.0</Version>
+    <Version>0.4.0</Version>
   </PropertyGroup>
 
   <ItemGroup>

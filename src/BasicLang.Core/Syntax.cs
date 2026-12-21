@@ -29,12 +29,21 @@ public sealed record ProgramSyntax(
 {
     public IReadOnlyList<RecordDecl> Records { get; init; } = [];
     public IReadOnlyList<EnumDecl> Enums { get; init; } = [];
+    public IReadOnlyList<InterfaceDecl> Interfaces { get; init; } = [];
 }
 
-public enum Access { Public, Private }
+public enum Access { Public, Private, Protected }
+public enum VirtualKind { None, Overridable, Overrides }
 public sealed record Parameter(string Name, string TypeName, SourceSpan Span) : SyntaxNode(Span);
-public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span);
-public abstract record MemberDecl(string Name, Access Access, SourceSpan Span) : SyntaxNode(Span);
+public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span)
+{
+    public string? BaseTypeName { get; init; }
+    public IReadOnlyList<string> Interfaces { get; init; } = [];
+}
+public abstract record MemberDecl(string Name, Access Access, SourceSpan Span) : SyntaxNode(Span)
+{
+    public VirtualKind VirtualKind { get; init; }
+}
 public sealed record FieldDecl(string Name, Access Access, string TypeName, SourceSpan Span) : MemberDecl(Name, Access, Span);
 public sealed record PropertyDecl(string Name, Access Access, string TypeName, bool IsReadOnly,
     IReadOnlyList<Stmt>? Getter, IReadOnlyList<Stmt>? Setter, SourceSpan Span) : MemberDecl(Name, Access, Span);
@@ -66,3 +75,6 @@ public sealed record EnumDecl(string Name, IReadOnlyList<EnumMemberDecl> Members
 public sealed record EnumMemberDecl(string Name, long Value, SourceSpan Span) : SyntaxNode(Span);
 public sealed record NewArrayExpr(string ElementType, Expr Length, SourceSpan Span) : Expr(Span);
 public sealed record IndexExpr(Expr Receiver, Expr Index, SourceSpan Span) : Expr(Span);
+
+public sealed record InterfaceDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span);
+public sealed record BaseExpr(SourceSpan Span) : Expr(Span);

@@ -8,7 +8,7 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine("""
-        BasicLang 0.3.0
+        BasicLang 0.4.0
 
         Usage:
           basic run <file.bas>    Check and execute a BASIC program

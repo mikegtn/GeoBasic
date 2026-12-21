@@ -51,7 +51,17 @@ public static class TypeChecker
     {
         public ClassDecl Declaration { get; } = declaration;
         public Dictionary<string, MemberDecl> Members { get; } = new(Names);
+        public ClassInfo? BaseClass { get; set; }
+        public HashSet<string> Interfaces { get; } = new(Names);
     }
+
+    private sealed class InterfaceInfo(InterfaceDecl declaration)
+    {
+        public InterfaceDecl Declaration { get; } = declaration;
+        public Dictionary<string, MemberDecl> Members { get; } = new(Names);
+    }
+
+    private sealed record ResolvedMember(ClassInfo Owner, MemberDecl Declaration);
 
     private sealed class RecordInfo(RecordDecl declaration)
     {
@@ -73,6 +83,7 @@ public static class TypeChecker
     private sealed class Checker(ProgramSyntax program)
     {
         private readonly Dictionary<string, ClassInfo> classes = new(Names);
+        private readonly Dictionary<string, InterfaceInfo> interfaces = new(Names);
         private readonly Dictionary<string, RecordInfo> records = new(Names);
         private readonly Dictionary<string, EnumInfo> enums = new(Names);
         private readonly Dictionary<string, RoutineDecl> routines = new(Names);
@@ -124,6 +135,38 @@ public static class TypeChecker
             {
                 DeclareType(declaration.Name, declaration.Span, "Enumeration");
                 enums.Add(declaration.Name, new EnumInfo(declaration));
+            }
+
+            foreach (var declaration in program.Interfaces)
+            {
+                DeclareType(declaration.Name, declaration.Span, "Interface");
+                interfaces.Add(declaration.Name, new InterfaceInfo(declaration));
+            }
+
+            LinkInheritance();
+
+            foreach (var contract in interfaces.Values)
+            {
+                foreach (var member in contract.Declaration.Members)
+                {
+                    if (!contract.Members.TryAdd(member.Name, member))
+                        throw new BasicException(member.Span, $"Member '{member.Name}' is already declared in interface '{contract.Declaration.Name}'.");
+                    if (member.Access != Access.Public || member.VirtualKind != VirtualKind.None ||
+                        NameIs(member.Name, "New"))
+                        throw new BasicException(member.Span, "An interface member must be a public method or property signature.");
+
+                    switch (member)
+                    {
+                        case RoutineDecl routine when routine.Body.Count == 0:
+                            ValidateSignature(routine);
+                            break;
+                        case PropertyDecl property when property.Getter is null && property.Setter is null:
+                            ResolveType(property.TypeName, property.Span);
+                            break;
+                        default:
+                            throw new BasicException(member.Span, "An interface member must be a method or property signature without a body.");
+                    }
+                }
             }
 
             foreach (var record in records.Values)
@@ -189,6 +232,136 @@ public static class TypeChecker
                     }
                 }
             }
+            foreach (var info in classes.Values)
+                ValidateClassContracts(info);
+        }
+
+        private void LinkInheritance()
+        {
+            foreach (var info in classes.Values)
+            {
+                if (info.Declaration.BaseTypeName is { } baseName)
+                {
+                    if (!classes.TryGetValue(baseName, out var baseClass))
+                        throw new BasicException(info.Declaration.Span, $"Unknown base class '{baseName}'.");
+                    info.BaseClass = baseClass;
+                }
+
+                foreach (var interfaceName in info.Declaration.Interfaces)
+                {
+                    if (!interfaces.TryGetValue(interfaceName, out var contract))
+                        throw new BasicException(info.Declaration.Span, $"Unknown interface '{interfaceName}'.");
+                    if (!info.Interfaces.Add(contract.Declaration.Name))
+                        throw new BasicException(info.Declaration.Span, $"Interface '{interfaceName}' is listed more than once.");
+                }
+            }
+
+            var complete = new HashSet<ClassInfo>();
+            foreach (var info in classes.Values)
+            {
+                var active = new HashSet<ClassInfo>();
+                for (ClassInfo? current = info; current is not null && !complete.Contains(current); current = current.BaseClass)
+                {
+                    if (!active.Add(current))
+                        throw new BasicException(info.Declaration.Span, $"Inheritance cycle involving class '{current.Declaration.Name}'.");
+                }
+                complete.UnionWith(active);
+            }
+        }
+
+        private static ResolvedMember? FindClassMember(ClassInfo? info, string name)
+        {
+            for (var current = info; current is not null; current = current.BaseClass)
+            {
+                if (current.Members.TryGetValue(name, out var member))
+                    return new ResolvedMember(current, member);
+            }
+            return null;
+        }
+
+        private static bool IsSameOrDerived(ClassInfo? info, ClassInfo expected)
+        {
+            for (var current = info; current is not null; current = current.BaseClass)
+            {
+                if (current == expected)
+                    return true;
+            }
+            return false;
+        }
+
+        private static bool Implements(ClassInfo info, string interfaceName)
+        {
+            for (ClassInfo? current = info; current is not null; current = current.BaseClass)
+            {
+                if (current.Interfaces.Contains(interfaceName))
+                    return true;
+            }
+            return false;
+        }
+
+        private void ValidateClassContracts(ClassInfo info)
+        {
+            foreach (var member in info.Members.Values)
+            {
+                var isConstructor = NameIs(member.Name, "New");
+
+                if (member.VirtualKind != VirtualKind.None &&
+                    (member.Access == Access.Private || isConstructor || member is FieldDecl))
+                    throw new BasicException(member.Span, $"Member '{member.Name}' cannot be overridable or override an inherited member.");
+
+                var inherited = isConstructor ? null : FindClassMember(info.BaseClass, member.Name);
+                if (member.VirtualKind == VirtualKind.Overrides)
+                {
+                    if (inherited is null || inherited.Declaration.VirtualKind == VirtualKind.None)
+                        throw new BasicException(member.Span, $"Cannot override '{member.Name}': no overridable base member exists.");
+                    if (member.Access != inherited.Declaration.Access || !SignaturesMatch(inherited.Declaration, member))
+                        throw new BasicException(member.Span, $"Override of '{member.Name}' must match the base member signature and access.");
+                }
+                else if (inherited is not null)
+                {
+                    throw new BasicException(member.Span,
+                        $"Member '{member.Name}' would hide an inherited member; only an explicit override of an overridable member is permitted.");
+                }
+            }
+
+            if (info.BaseClass is not null && !info.Members.ContainsKey("New"))
+                CheckBaseConstructor(info, [], info.Declaration.Span, new Context(new Scope(), null, VoidType));
+
+            foreach (var interfaceName in info.Interfaces)
+            {
+                var contract = interfaces[interfaceName];
+                foreach (var required in contract.Members.Values)
+                {
+                    var implementation = FindClassMember(info, required.Name);
+                    if (implementation is null || implementation.Declaration.Access != Access.Public ||
+                        !SignaturesMatch(required, implementation.Declaration, interfaceContract: true))
+                    {
+                        throw new BasicException(info.Declaration.Span,
+                            $"Class '{info.Declaration.Name}' does not implement member '{required.Name}' of interface '{interfaceName}' with a matching public signature.");
+                    }
+                }
+            }
+        }
+
+        private bool SignaturesMatch(MemberDecl required, MemberDecl actual, bool interfaceContract = false)
+        {
+            if (required is RoutineDecl expectedRoutine && actual is RoutineDecl actualRoutine)
+            {
+                return ReturnType(expectedRoutine) == ReturnType(actualRoutine) &&
+                    expectedRoutine.Parameters.Count == actualRoutine.Parameters.Count &&
+                    expectedRoutine.Parameters.Zip(actualRoutine.Parameters).All(pair =>
+                        ResolveType(pair.First.TypeName, pair.First.Span) == ResolveType(pair.Second.TypeName, pair.Second.Span));
+            }
+
+            if (required is PropertyDecl expectedProperty && actual is PropertyDecl actualProperty)
+            {
+                return ResolveType(expectedProperty.TypeName, expectedProperty.Span) ==
+                    ResolveType(actualProperty.TypeName, actualProperty.Span) &&
+                    (expectedProperty.IsReadOnly == actualProperty.IsReadOnly ||
+                     interfaceContract && expectedProperty.IsReadOnly);
+            }
+
+            return false;
         }
 
         private void DeclareType(string name, SourceSpan span, string kind)
@@ -250,6 +423,8 @@ public static class TypeChecker
                 return primitive;
             if (classes.TryGetValue(typeName, out var classInfo))
                 return classInfo.Declaration.Name;
+            if (interfaces.TryGetValue(typeName, out var interfaceInfo))
+                return interfaceInfo.Declaration.Name;
             if (records.TryGetValue(typeName, out var recordInfo))
                 return recordInfo.Declaration.Name;
             if (enums.TryGetValue(typeName, out var enumInfo))
@@ -258,10 +433,20 @@ public static class TypeChecker
             throw new BasicException(span, $"Unknown type '{typeName}'.");
         }
 
-        private bool IsAssignable(string expected, string actual) =>
-            expected == actual ||
-            (expected == DoubleType && actual == IntegerType) ||
-            (actual == NothingType && (classes.ContainsKey(expected) || IsArray(expected)));
+        private bool IsAssignable(string expected, string actual)
+        {
+            if (expected == actual || expected == DoubleType && actual == IntegerType)
+                return true;
+
+            if (actual == NothingType)
+                return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected);
+
+            if (!classes.TryGetValue(actual, out var actualClass))
+                return false;
+
+            return (classes.TryGetValue(expected, out var expectedClass) && IsSameOrDerived(actualClass, expectedClass)) ||
+                (interfaces.ContainsKey(expected) && Implements(actualClass, expected));
+        }
 
         private void RequireAssignable(string expected, string actual, SourceSpan span, string subject)
         {
@@ -296,8 +481,42 @@ public static class TypeChecker
             foreach (var parameter in routine.Parameters)
                 context.Scope.Declare(parameter.Name, ResolveType(parameter.TypeName, parameter.Span), parameter.Span);
 
-            if (!CheckStatements(routine.Body, context) && returnType != VoidType)
+            var statements = routine.Body;
+            if (NameIs(routine.Name, "New") && info?.BaseClass is not null)
+            {
+                var argumentScope = new Scope();
+                foreach (var parameter in routine.Parameters)
+                    argumentScope.Declare(parameter.Name, ResolveType(parameter.TypeName, parameter.Span), parameter.Span);
+
+                var explicitCall = statements.Count > 0 ? AsBaseConstructorCall(statements[0]) : null;
+                CheckBaseConstructor(info, explicitCall?.Arguments ?? [], explicitCall?.Span ?? routine.Span,
+                    new Context(argumentScope, null, VoidType));
+                if (explicitCall is not null)
+                    statements = statements.Skip(1).ToArray();
+            }
+
+            if (!CheckStatements(statements, context) && returnType != VoidType)
                 throw new BasicException(routine.Span, $"Function '{routine.Name}' must return a value on every path.");
+        }
+
+        private static CallExpr? AsBaseConstructorCall(Stmt statement) =>
+            statement is ExprStmt { Expression: CallExpr { Callee: MemberExpr
+                { Receiver: BaseExpr, Name: var name } } call } && NameIs(name, "New")
+                ? call : null;
+
+        private void CheckBaseConstructor(ClassInfo info, IReadOnlyList<Expr> arguments, SourceSpan span, Context argumentContext)
+        {
+            var baseClass = info.BaseClass!;
+            if (baseClass.Members.TryGetValue("New", out var member) && member is RoutineDecl constructor)
+            {
+                if (constructor.Access == Access.Private)
+                    throw new BasicException(span, $"Base constructor of '{baseClass.Declaration.Name}' is private.");
+                CheckArguments($"Base constructor of {baseClass.Declaration.Name}", constructor.Parameters, arguments, span, argumentContext);
+            }
+            else if (arguments.Count != 0)
+            {
+                throw new BasicException(span, $"Base class '{baseClass.Declaration.Name}' has a zero-argument default constructor.");
+            }
         }
 
         private void CheckProperty(PropertyDecl property, ClassInfo info)
@@ -470,7 +689,7 @@ public static class TypeChecker
             if (EnumMemberType(member, context) is not null)
                 throw new BasicException(member.Span, $"Enumeration member '{member.Name}' is read-only.");
 
-            var receiverType = CheckValue(member.Receiver, context);
+            var receiverType = CheckReceiverType(member.Receiver, context);
             if (IsArray(receiverType))
             {
                 ArrayMemberType(member, receiverType);
@@ -484,7 +703,7 @@ public static class TypeChecker
                 return ResolveType(field.TypeName, member.Span);
             }
 
-            var declaration = ResolveClassMember(member, context, receiverType);
+            var declaration = ResolveReferenceMember(member, context, receiverType);
             if (declaration is PropertyDecl { IsReadOnly: true })
                 throw new BasicException(member.Span, $"Property '{member.Name}' is read-only.");
             return MemberValueType(declaration, member.Span);
@@ -498,14 +717,14 @@ public static class TypeChecker
                 case IndexExpr:
                     return;
                 case MemberExpr member:
-                    var receiverType = CheckValue(member.Receiver, context);
+                    var receiverType = CheckReceiverType(member.Receiver, context);
                     if (records.ContainsKey(receiverType))
                     {
                         RequireWritableRecordStorage(member.Receiver, context);
                         return;
                     }
                     if (classes.ContainsKey(receiverType) &&
-                        ResolveClassMember(member, context, receiverType) is FieldDecl)
+                        ResolveReferenceMember(member, context, receiverType) is FieldDecl)
                         return;
                     break;
             }
@@ -526,6 +745,7 @@ public static class TypeChecker
             {
                 LiteralExpr literal => LiteralType(literal),
                 NameExpr name => context.Scope.Lookup(name.Name, name.Span).Type,
+                BaseExpr baseExpression => throw new BasicException(baseExpression.Span, "MyBase can only be used as the receiver of a base member."),
                 MemberExpr member => CheckMemberValue(member, context),
                 IndexExpr index => CheckIndex(index, context),
                 CallExpr call => CheckCall(call, context),
@@ -571,12 +791,12 @@ public static class TypeChecker
             if (enumType is not null)
                 return enumType;
 
-            var receiverType = CheckValue(member.Receiver, context);
+            var receiverType = CheckReceiverType(member.Receiver, context);
             if (IsArray(receiverType))
                 return ArrayMemberType(member, receiverType);
             if (records.TryGetValue(receiverType, out var record))
                 return ResolveType(ResolveRecordField(member, record).TypeName, member.Span);
-            return MemberValueType(ResolveClassMember(member, context, receiverType), member.Span);
+            return MemberValueType(ResolveReferenceMember(member, context, receiverType), member.Span);
         }
 
         private string? EnumMemberType(MemberExpr member, Context context)
@@ -605,21 +825,39 @@ public static class TypeChecker
             return field;
         }
 
-        private MemberDecl ResolveClassMember(MemberExpr member, Context context, string receiverType)
+        private string CheckReceiverType(Expr receiver, Context context)
         {
+            if (receiver is BaseExpr)
+                return context.Class?.BaseClass?.Declaration.Name ??
+                    throw new BasicException(receiver.Span, "MyBase requires an instance member of a derived class.");
+
+            return CheckValue(receiver, context);
+        }
+
+        private MemberDecl ResolveReferenceMember(MemberExpr member, Context context, string receiverType)
+        {
+            if (interfaces.TryGetValue(receiverType, out var contract))
+            {
+                if (!contract.Members.TryGetValue(member.Name, out var signature))
+                    throw new BasicException(member.Span, $"Interface '{receiverType}' has no member named '{member.Name}'.");
+                return signature;
+            }
+
             if (!classes.TryGetValue(receiverType, out var info))
                 throw new BasicException(member.Span, $"Type {receiverType} has no class members.");
-            if (!info.Members.TryGetValue(member.Name, out var declaration))
+            var resolved = FindClassMember(info, member.Name) ??
                 throw new BasicException(member.Span, $"Class '{receiverType}' has no member named '{member.Name}'.");
 
-            CheckAccess(info, declaration, member.Span, context);
-            return declaration;
+            CheckAccess(resolved.Owner, resolved.Declaration, member.Span, context);
+            return resolved.Declaration;
         }
 
         private static void CheckAccess(ClassInfo info, MemberDecl declaration, SourceSpan span, Context context)
         {
             if (declaration.Access == Access.Private && context.Class != info)
                 throw new BasicException(span, $"Member '{declaration.Name}' of class '{info.Declaration.Name}' is private.");
+            if (declaration.Access == Access.Protected && !IsSameOrDerived(context.Class, info))
+                throw new BasicException(span, $"Member '{declaration.Name}' of class '{info.Declaration.Name}' is protected.");
         }
 
         private string MemberValueType(MemberDecl declaration, SourceSpan span) =>
@@ -647,10 +885,11 @@ public static class TypeChecker
                     routine = globalRoutine;
                     break;
                 case MemberExpr member:
-                    if (ResolveClassMember(member, context, CheckValue(member.Receiver, context)) is not RoutineDecl method)
+                    if (NameIs(member.Name, "New"))
+                        throw new BasicException(member.Span,
+                            "A base constructor call MyBase.New must be the first statement of a derived constructor.");
+                    if (ResolveReferenceMember(member, context, CheckReceiverType(member.Receiver, context)) is not RoutineDecl method)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
-                    if (NameIs(method.Name, "New"))
-                        throw new BasicException(member.Span, "Use New ClassName(...) to invoke a constructor.");
                     routine = method;
                     break;
                 default:
@@ -670,6 +909,8 @@ public static class TypeChecker
                 return record.Declaration.Name;
             }
 
+            if (interfaces.ContainsKey(creation.TypeName))
+                throw new BasicException(creation.Span, $"Interface '{creation.TypeName}' cannot be instantiated.");
             if (!classes.TryGetValue(creation.TypeName, out var info))
                 throw new BasicException(creation.Span, $"Unknown class '{creation.TypeName}'.");
 

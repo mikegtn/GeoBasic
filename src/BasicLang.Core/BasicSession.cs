@@ -7,6 +7,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
     private readonly List<RoutineDecl> routines = [];
     private readonly List<RecordDecl> records = [];
     private readonly List<EnumDecl> enums = [];
+    private readonly List<InterfaceDecl> interfaces = [];
     private readonly List<Stmt> completedStatements = [];
     private readonly HashSet<string> usedBuiltins = new(StringComparer.OrdinalIgnoreCase);
     private Interpreter.Execution execution = NewExecution(output, input);
@@ -29,7 +30,8 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
             submission.Span)
         {
             Records = records.Concat(submission.Records).ToArray(),
-            Enums = enums.Concat(submission.Enums).ToArray()
+            Enums = enums.Concat(submission.Enums).ToArray(),
+            Interfaces = interfaces.Concat(submission.Interfaces).ToArray()
         };
 
         // Recheck the accumulated source before changing runtime state.
@@ -40,6 +42,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         routines.AddRange(submission.Routines);
         records.AddRange(submission.Records);
         enums.AddRange(submission.Enums);
+        interfaces.AddRange(submission.Interfaces);
         usedBuiltins.UnionWith(candidateBuiltins);
 
         foreach (var statement in submission.Statements)
@@ -55,6 +58,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         routines.Clear();
         records.Clear();
         enums.Clear();
+        interfaces.Clear();
         completedStatements.Clear();
         usedBuiltins.Clear();
         execution = NewExecution(output, input);
@@ -65,11 +69,13 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         var existingNames = classes.Select(declaration => declaration.Name)
             .Concat(records.Select(declaration => declaration.Name))
             .Concat(enums.Select(declaration => declaration.Name))
+            .Concat(interfaces.Select(declaration => declaration.Name))
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
         var newTypes = submission.Classes.Select(declaration => (declaration.Name, declaration.Span))
             .Concat(submission.Records.Select(declaration => (declaration.Name, declaration.Span)))
-            .Concat(submission.Enums.Select(declaration => (declaration.Name, declaration.Span)));
+            .Concat(submission.Enums.Select(declaration => (declaration.Name, declaration.Span)))
+            .Concat(submission.Interfaces.Select(declaration => (declaration.Name, declaration.Span)));
 
         foreach (var declaration in newTypes)
         {

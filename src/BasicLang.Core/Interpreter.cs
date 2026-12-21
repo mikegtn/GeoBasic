@@ -9,9 +9,10 @@ public static class Interpreter
     public static void Execute(ProgramSyntax program, TextWriter output, TextReader? input) =>
         new Execution(program, output, input ?? TextReader.Null).Run();
 
-    private sealed class Scope(Scope? parent = null)
+    private sealed class Scope(Scope? parent = null, ClassDecl? declaringClass = null)
     {
         private readonly Dictionary<string, Cell> variables = new(StringComparer.OrdinalIgnoreCase);
+        public ClassDecl? DeclaringClass { get; } = declaringClass ?? parent?.DeclaringClass;
 
         public void Declare(string name, string typeName, object? value) =>
             variables.Add(name, new Cell(typeName, value));
@@ -24,31 +25,59 @@ public static class Interpreter
             throw new InvalidOperationException($"Unresolved variable '{name}'.");
     }
 
+    private sealed record BoundMember(ClassDecl Owner, MemberDecl Declaration);
+
     private sealed class ObjectInstance
     {
-        private readonly Dictionary<string, MemberDecl> members;
-        public string TypeName { get; }
-        public Dictionary<string, Cell> Storage { get; } = new(StringComparer.OrdinalIgnoreCase);
+        private readonly IReadOnlyList<ClassDecl> hierarchy;
+        private readonly Dictionary<string, BoundMember> members = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<MemberDecl, Cell> storage = new(ReferenceEqualityComparer.Instance);
+        public string TypeName => hierarchy[^1].Name;
 
-        public ObjectInstance(ClassDecl declaration, Func<string, object?> defaultValue)
+        public ObjectInstance(IReadOnlyList<ClassDecl> hierarchy, Func<string, object?> defaultValue)
         {
-            TypeName = declaration.Name;
-            members = declaration.Members.ToDictionary(member => member.Name, StringComparer.OrdinalIgnoreCase);
-            foreach (var member in declaration.Members)
+            this.hierarchy = hierarchy;
+            foreach (var type in hierarchy)
             {
-                switch (member)
+                foreach (var member in type.Members)
                 {
-                    case FieldDecl field:
-                        Storage.Add(field.Name, new Cell(field.TypeName, defaultValue(field.TypeName)));
-                        break;
-                    case PropertyDecl { Getter: null, Setter: null } property:
-                        Storage.Add(property.Name, new Cell(property.TypeName, defaultValue(property.TypeName)));
-                        break;
+                    members[member.Name] = new BoundMember(type, member);
+                    switch (member)
+                    {
+                        case FieldDecl field:
+                            storage.Add(field, new Cell(field.TypeName, defaultValue(field.TypeName)));
+                            break;
+                        case PropertyDecl { Getter: null, Setter: null } property:
+                            storage.Add(property, new Cell(property.TypeName, defaultValue(property.TypeName)));
+                            break;
+                    }
                 }
             }
         }
 
-        public MemberDecl FindMember(string name) => members[name];
+        public BoundMember FindMember(string name, string? startType)
+        {
+            if (startType is null)
+                return members[name];
+
+            bool withinBase = false;
+            for (int i = hierarchy.Count - 1; i >= 0; i--)
+            {
+                var type = hierarchy[i];
+                if (type.Name.Equals(startType, StringComparison.OrdinalIgnoreCase))
+                    withinBase = true;
+                if (!withinBase)
+                    continue;
+
+                var member = type.Members.FirstOrDefault(candidate =>
+                    candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
+                if (member is not null)
+                    return new BoundMember(type, member);
+            }
+            throw new InvalidOperationException($"Unresolved base member '{name}'.");
+        }
+
+        public Cell FindStorage(MemberDecl declaration) => storage[declaration];
     }
 
     private sealed class ReturnSignal(object? value) : Exception
@@ -69,6 +98,8 @@ public static class Interpreter
             program.Records.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, EnumDecl> enums =
             program.Enums.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, InterfaceDecl> interfaces =
+            program.Interfaces.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
 
         public void Run() => ExecuteBlock(program.Statements, topLevelScope);
 
@@ -82,6 +113,8 @@ public static class Interpreter
                 records.Add(declaration.Name, declaration);
             foreach (var declaration in submission.Enums)
                 enums.Add(declaration.Name, declaration);
+            foreach (var declaration in submission.Interfaces)
+                interfaces.Add(declaration.Name, declaration);
         }
 
         internal void ExecuteTopLevel(Stmt statement) => ExecuteStatement(statement, topLevelScope);
@@ -187,16 +220,17 @@ public static class Interpreter
 
             var instance = receiver as ObjectInstance ??
                 throw new BasicException(member.Receiver.Span, "Cannot access a member of Nothing.");
+            var bound = ResolveMember(instance, member, scope);
             var newValue = Evaluate(value, scope);
-            if (instance.FindMember(member.Name) is PropertyDecl { Setter: not null } property)
+            if (bound.Declaration is PropertyDecl { Setter: not null } property)
             {
-                var setterScope = InstanceScope(instance);
+                var setterScope = InstanceScope(instance, bound.Owner);
                 setterScope.Declare("Value", property.TypeName, newValue);
                 ExecuteRoutineBody(property.Setter, setterScope, member.Span);
                 return;
             }
 
-            instance.Storage[member.Name].Assign(newValue);
+            instance.FindStorage(bound.Declaration).Assign(newValue);
         }
 
         // Assignment through nested record fields must reach the original storage cells.
@@ -204,6 +238,7 @@ public static class Interpreter
         private object? ReadRawValue(Expr expression, Scope scope) => expression switch
         {
             NameExpr name => scope.Find(name.Name).Value,
+            BaseExpr => scope.Find("Me").Value,
             MemberExpr member => ReadMember(member, scope),
             IndexExpr index => GetArrayElement(index, scope).Value,
             _ => Evaluate(expression, scope)
@@ -248,8 +283,14 @@ public static class Interpreter
         }
 
         private ObjectInstance GetInstance(Expr receiver, Scope scope) =>
-            Evaluate(receiver, scope) as ObjectInstance ??
+            ReadRawValue(receiver, scope) as ObjectInstance ??
             throw new BasicException(receiver.Span, "Cannot access a member of Nothing.");
+
+        private static BoundMember ResolveMember(ObjectInstance instance, MemberExpr member, Scope scope)
+        {
+            var startType = member.Receiver is BaseExpr ? scope.DeclaringClass!.BaseTypeName : null;
+            return instance.FindMember(member.Name, startType);
+        }
 
         private object? ReadMember(MemberExpr member, Scope scope)
         {
@@ -269,15 +310,15 @@ public static class Interpreter
 
             var instance = receiver as ObjectInstance ??
                 throw new BasicException(member.Receiver.Span, "Cannot access a member of Nothing.");
-            var declaration = instance.FindMember(member.Name);
-            if (declaration is PropertyDecl { Getter: not null } property)
+            var bound = ResolveMember(instance, member, scope);
+            if (bound.Declaration is PropertyDecl { Getter: not null } property)
             {
-                var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance), member.Span);
+                var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance, bound.Owner), member.Span);
                 return RuntimeValues.ConvertValue(property.TypeName, value);
             }
 
-            var storedValue = instance.Storage[member.Name].Value;
-            return declaration is PropertyDecl ? RuntimeValues.CopyValue(storedValue) : storedValue;
+            var storedValue = instance.FindStorage(bound.Declaration).Value;
+            return bound.Declaration is PropertyDecl ? RuntimeValues.CopyValue(storedValue) : storedValue;
         }
 
         private object? Call(CallExpr call, Scope scope)
@@ -292,8 +333,9 @@ public static class Interpreter
 
             var member = (MemberExpr)call.Callee;
             var instance = GetInstance(member.Receiver, scope);
-            var method = (RoutineDecl)instance.FindMember(member.Name);
-            return Invoke(method, instance, EvaluateArguments(call.Arguments, scope), call.Span);
+            var bound = ResolveMember(instance, member, scope);
+            var method = (RoutineDecl)bound.Declaration;
+            return Invoke(method, instance, EvaluateArguments(call.Arguments, scope), call.Span, bound.Owner);
         }
 
         private object CreateInstance(NewExpr creation, Scope scope)
@@ -303,12 +345,61 @@ public static class Interpreter
 
             var declaration = classes[creation.TypeName];
             var arguments = EvaluateArguments(creation.Arguments, scope);
-            var instance = new ObjectInstance(declaration, DefaultValue);
-            var constructor = declaration.Members.OfType<RoutineDecl>()
-                .SingleOrDefault(method => method.Name.Equals("New", StringComparison.OrdinalIgnoreCase));
-            if (constructor is not null)
-                Invoke(constructor, instance, arguments, creation.Span);
+            var hierarchy = GetHierarchy(declaration);
+            var instance = new ObjectInstance(hierarchy, DefaultValue);
+            InvokeConstructor(declaration, instance, arguments, creation.Span);
             return instance;
+        }
+
+        private IReadOnlyList<ClassDecl> GetHierarchy(ClassDecl declaration)
+        {
+            var hierarchy = new Stack<ClassDecl>();
+            for (ClassDecl? type = declaration; type is not null;
+                 type = type.BaseTypeName is null ? null : classes[type.BaseTypeName])
+                hierarchy.Push(type);
+            return hierarchy.ToArray();
+        }
+
+        private static RoutineDecl? FindConstructor(ClassDecl declaration) =>
+            declaration.Members.OfType<RoutineDecl>()
+                .SingleOrDefault(method => method.Name.Equals("New", StringComparison.OrdinalIgnoreCase));
+
+        private void InvokeConstructor(ClassDecl declaration, ObjectInstance instance, object?[] arguments, SourceSpan callSite)
+        {
+            EnterRoutine(callSite);
+            try
+            {
+                var constructor = FindConstructor(declaration);
+                var scope = InstanceScope(instance, declaration);
+                if (constructor is not null)
+                    DeclareParameters(scope, constructor, arguments);
+
+                var body = constructor?.Body ?? [];
+                var bodyStart = 0;
+                if (declaration.BaseTypeName is not null)
+                {
+                    object?[] baseArguments = [];
+                    var baseCallSite = callSite;
+                    if (body.Count > 0 &&
+                        body[0] is ExprStmt { Expression: CallExpr {
+                            Callee: MemberExpr { Receiver: BaseExpr, Name: var name }
+                        } baseCall } &&
+                        name.Equals("New", StringComparison.OrdinalIgnoreCase))
+                    {
+                        baseArguments = EvaluateArguments(baseCall.Arguments, scope);
+                        baseCallSite = baseCall.Span;
+                        bodyStart = 1;
+                    }
+
+                    InvokeConstructor(classes[declaration.BaseTypeName], instance, baseArguments, baseCallSite);
+                }
+
+                ExecuteBody(bodyStart == 0 ? body : body.Skip(bodyStart).ToArray(), scope);
+            }
+            finally
+            {
+                routineDepth--;
+            }
         }
 
         private BasicRecord CreateRecord(RecordDecl declaration)
@@ -327,6 +418,8 @@ public static class Interpreter
                 return record.Name;
             if (enums.TryGetValue(typeName, out var enumeration))
                 return enumeration.Name;
+            if (interfaces.TryGetValue(typeName, out var interfaceDeclaration))
+                return interfaceDeclaration.Name;
 
             return typeName.ToUpperInvariant() switch
             {
@@ -361,33 +454,43 @@ public static class Interpreter
         private object?[] EvaluateArguments(IReadOnlyList<Expr> arguments, Scope scope) =>
             arguments.Select(argument => Evaluate(argument, scope)).ToArray();
 
-        private static Scope InstanceScope(ObjectInstance? instance)
+        private static Scope InstanceScope(ObjectInstance? instance, ClassDecl? owner = null)
         {
-            var scope = new Scope();
+            var scope = new Scope(declaringClass: owner);
             if (instance is not null)
-                scope.Declare("Me", instance.TypeName, instance);
+                scope.Declare("Me", owner?.Name ?? instance.TypeName, instance);
             return scope;
         }
 
-        private object? Invoke(RoutineDecl routine, ObjectInstance? instance, object?[] arguments, SourceSpan callSite)
+        private static void DeclareParameters(Scope scope, RoutineDecl routine, object?[] arguments)
         {
-            var scope = InstanceScope(instance);
             for (int i = 0; i < routine.Parameters.Count; i++)
             {
                 var parameter = routine.Parameters[i];
                 scope.Declare(parameter.Name, parameter.TypeName, arguments[i]);
             }
+        }
+
+        private object? Invoke(RoutineDecl routine, ObjectInstance? instance, object?[] arguments,
+            SourceSpan callSite, ClassDecl? owner = null)
+        {
+            var scope = InstanceScope(instance, owner);
+            DeclareParameters(scope, routine, arguments);
 
             var value = ExecuteRoutineBody(routine.Body, scope, callSite);
             return routine.ReturnType is null ? null : RuntimeValues.ConvertValue(routine.ReturnType, value);
         }
 
-        private object? ExecuteRoutineBody(IReadOnlyList<Stmt> body, Scope scope, SourceSpan callSite)
+        private void EnterRoutine(SourceSpan callSite)
         {
             if (routineDepth >= MaxRoutineDepth)
                 throw new BasicException(callSite, $"Routine nesting limit of {MaxRoutineDepth} exceeded.");
 
             routineDepth++;
+        }
+
+        private object? ExecuteBody(IReadOnlyList<Stmt> body, Scope scope)
+        {
             try
             {
                 ExecuteBlock(body, scope);
@@ -396,6 +499,15 @@ public static class Interpreter
             catch (ReturnSignal result)
             {
                 return result.Value;
+            }
+        }
+
+        private object? ExecuteRoutineBody(IReadOnlyList<Stmt> body, Scope scope, SourceSpan callSite)
+        {
+            EnterRoutine(callSite);
+            try
+            {
+                return ExecuteBody(body, scope);
             }
             finally
             {

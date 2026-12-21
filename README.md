@@ -1,6 +1,6 @@
 # BasicLang
 
-BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.3 is implemented in C# on .NET 10 and adds persistent interactive execution to the typed procedural and object-oriented language.
+BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.4 is implemented in C# on .NET 10 and adds single inheritance, virtual members, interfaces and polymorphic reference types.
 
 ## Run locally
 
@@ -10,6 +10,7 @@ Install the .NET 10 SDK and use the following commands from the project's root.
 dotnet build BasicLang.sln
 dotnet run --project src/BasicLang.Cli -- run examples/counter.bas
 dotnet run --project src/BasicLang.Cli -- run examples/timetable.bas
+dotnet run --project src/BasicLang.Cli -- run examples/rolling-stock.bas
 dotnet run --project src/BasicLang.Cli -- check examples/counter.bas
 dotnet run --project tests/BasicLang.Tests
 dotnet run --project src/BasicLang.Cli -- repl
@@ -23,7 +24,7 @@ Website visits
 0
 ```
 
-The timetable example demonstrates an array of structured service records with enum status and library calls.
+The timetable example demonstrates an array of structured service records with enum status and library calls. The rolling-stock example demonstrates a mixed fleet through an interface-typed array and overridden methods.
 
 For an example of a diagnostic, run `check examples/type-error.bas` through the same CLI.
 
@@ -47,6 +48,7 @@ The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `To
 - Typed declarations, optional inference and numeric, Boolean and String expressions.
 - Assignment, Print, If, While, For, Sub and Function.
 - Classes, constructors, typed fields, methods, properties, read-only properties and custom accessors.
+- Single inheritance, protected members, virtual method and property overrides, base constructors and multiple interface contracts.
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
 - Standard library routines for strings, explicit conversions, mathematics, input, files and date strings.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
