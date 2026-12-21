@@ -6,8 +6,8 @@ const { execFile } = require('node:child_process');
 const ls = require('./language-service');
 
 function runtime(context, resource) {
-    const configured = vscode.workspace.getConfiguration('basiclang', resource).get('runtimePath', '').trim();
-    const target = configured || path.join(context.extensionPath, 'runtime', 'basic.dll');
+    const configured = vscode.workspace.getConfiguration('geobasic', resource).get('runtimePath', '').trim();
+    const target = configured || path.join(context.extensionPath, 'runtime', 'geobasic.dll');
     return /\.dll$/i.test(target) ? { command: 'dotnet', args: [target] } : { command: target, args: [] };
 }
 
@@ -28,8 +28,8 @@ function inNonCode(line, column) {
 
 async function activeSource() {
     const document = vscode.window.activeTextEditor?.document;
-    if (!document || document.languageId !== 'basiclang' || document.uri.scheme !== 'file') {
-        vscode.window.showInformationMessage('Open a saved BasicLang source file first.');
+    if (!document || document.languageId !== 'geobasic' || document.uri.scheme !== 'file') {
+        vscode.window.showInformationMessage('Open a saved GeoBasic source file first.');
         return;
     }
     if (document.isDirty && !await document.save()) return;
@@ -54,28 +54,18 @@ function completionKind(symbol) {
 
 function documentation(symbol) {
     const markdown = new vscode.MarkdownString();
-    markdown.appendCodeblock(ls.labelFor(symbol), 'basiclang');
+    markdown.appendCodeblock(ls.labelFor(symbol), 'geobasic');
     if (symbol.description) markdown.appendMarkdown('\n\n' + symbol.description);
     return markdown;
 }
 
-function expressionAt(line, column) {
-    const chain = /[\p{L}_][\p{L}\p{N}_]*(?:\s*\[[^\]]*\])?(?:\s*\.\s*[\p{L}_][\p{L}\p{N}_]*(?:\s*\[[^\]]*\])?)*/gu;
-    const code = ls.codeLine(line);
-    for (const match of code.matchAll(chain)) {
-        if (column < match.index || column > match.index + match[0].length) continue;
-        const words = [...match[0].matchAll(/[\p{L}_][\p{L}\p{N}_]*(?:\s*\[[^\]]*\])?/gu)];
-        const selected = words.find(word => column >= match.index + word.index
-            && column <= match.index + word.index + word[0].length);
-        if (selected) return match[0].slice(0, selected.index + selected[0].length);
-    }
-}
 
 function activate(context) {
-    const selector = { language: 'basiclang' };
-    const diagnosticCollection = vscode.languages.createDiagnosticCollection('basiclang');
-    const output = vscode.window.createOutputChannel('BasicLang');
+    const selector = { language: 'geobasic' };
+    const diagnosticCollection = vscode.languages.createDiagnosticCollection('geobasic');
+    const output = vscode.window.createOutputChannel('GeoBasic');
     const parsed = new Map();
+    const compiledMetadata = new Map();
     const checks = new Map();
     const generations = new Map();
     let sequence = 0;
@@ -89,37 +79,74 @@ function activate(context) {
         return index;
     }
 
+    async function readCompiled(uri, importingDocument) {
+        const stat = await vscode.workspace.fs.stat(uri);
+        const { command, args } = runtime(context, importingDocument.uri);
+        const id = uri.toString();
+        const stamp = JSON.stringify([stat.mtime, stat.size, command, args]);
+        const cached = compiledMetadata.get(id);
+        if (cached?.stamp === stamp) return cached.result;
+        const result = new Promise((resolve, reject) => execFile(command,
+            [...args, 'symbols', uri.fsPath], {
+                cwd: path.dirname(uri.fsPath), windowsHide: true, encoding: 'utf8',
+                maxBuffer: 16 * 1024 * 1024, timeout: 15000
+            }, (error, stdout) => {
+                if (error) return reject(error);
+                try { resolve(JSON.parse(stdout)); }
+                catch (parseError) { reject(parseError); }
+            }));
+        compiledMetadata.set(id, { stamp, result });
+        try { return await result; }
+        catch (error) {
+            if (compiledMetadata.get(id)?.result === result) compiledMetadata.delete(id);
+            throw error;
+        }
+    }
+
     async function project(document) {
-        const current = parse(document);
+        // Resolved import locations belong to this traversal, not the cached index.
+        const copyIndex = index => ({ ...index, imports: index.imports.map(item => ({ ...item })) });
+        const current = copyIndex(parse(document));
         const pathKey = value => process.platform === 'win32' ? value.toLowerCase() : value;
-        const visited = new Set([pathKey(current.fileName)]);
+        const visited = new Map([[pathKey(current.fileName), current]]);
         const sources = [current];
-        // Import resolution is relative to the importing source, not the workspace.
-        // Only reachable modules are indexed; files are read without opening editors.
+        // Import resolution and compiled-first priority mirror the language runtime.
         for (let i = 0; i < sources.length; i++) {
             for (const item of sources[i].imports) {
                 const directory = path.dirname(sources[i].fileName);
                 try {
                     let sourcePath;
-                    if (item.path) sourcePath = path.resolve(directory, item.path.replace(/\.blc$/i, '.bas'));
+                    if (item.path) sourcePath = path.resolve(directory, item.path);
                     else {
                         const entries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(directory));
-                        const names = entries.filter(([name, kind]) => (kind & vscode.FileType.File) &&
-                            name.toLowerCase() === (item.name + '.bas').toLowerCase());
-                        if (names.length !== 1) continue;
-                        sourcePath = path.join(directory, names[0][0]);
+                        const selected = ls.namedImportFile(item.name,
+                            entries.filter(([, kind]) => kind & vscode.FileType.File).map(([name]) => name));
+                        if (!selected) { item.unresolved = true; continue; }
+                        sourcePath = path.join(directory, selected);
                     }
                     const uri = vscode.Uri.file(sourcePath);
-                    if (visited.has(pathKey(uri.fsPath))) continue;
-                    visited.add(pathKey(uri.fsPath));
-                    const open = vscode.workspace.textDocuments.find(doc => pathKey(doc.uri.fsPath) === pathKey(uri.fsPath));
-                    if (open) sources.push(parse(open));
-                    else {
-                        const bytes = await vscode.workspace.fs.readFile(uri);
-                        sources.push(ls.parseDocument(Buffer.from(bytes).toString('utf8'), uri.fsPath));
+                    item.resolvedPath = uri.fsPath;
+                    const id = pathKey(uri.fsPath);
+                    let indexed = visited.get(id);
+                    if (!indexed) {
+                        if (path.extname(sourcePath).toLowerCase() === '.blc') {
+                            indexed = copyIndex(await readCompiled(uri, document));
+                        } else {
+                            const open = vscode.workspace.textDocuments.find(doc => pathKey(doc.uri.fsPath) === id);
+                            if (open) indexed = copyIndex(parse(open));
+                            else {
+                                const bytes = await vscode.workspace.fs.readFile(uri);
+                                indexed = ls.parseDocument(Buffer.from(bytes).toString('utf8'), uri.fsPath);
+                            }
+                        }
+                        visited.set(id, indexed);
+                        sources.push(indexed);
+                    }
+                    if (!indexed.name || (item.name && item.name.toLowerCase() !== indexed.name.toLowerCase())) {
+                        item.unresolved = true;
                     }
                 }
-                catch { /* The imported module may only exist as bytecode. */ }
+                catch { item.unresolved = true; /* Runtime diagnostics report unreadable or invalid artifacts. */ }
             }
         }
         return { current, all: sources };
@@ -150,7 +177,7 @@ function activate(context) {
             async provideHover(document, position) {
                 const line = document.lineAt(position.line).text;
                 if (inNonCode(line, position.character)) return;
-                const expression = expressionAt(line, position.character);
+                const expression = ls.expressionAt(line, position.character);
                 if (!expression) return;
                 const { current, all } = await project(document);
                 const symbol = ls.hoverSymbol(current, all, position.line, expression);
@@ -173,7 +200,7 @@ function activate(context) {
                 return help;
             }
         }, '(', ','),
-        vscode.commands.registerCommand('basiclang.run', async () => {
+        vscode.commands.registerCommand('geobasic.run', async () => {
             const document = await activeSource();
             if (!document) return;
             const { command, args } = runtime(context, document.uri);
@@ -181,11 +208,11 @@ function activate(context) {
                 cwd: workingDirectory(document)
             });
             const scope = vscode.workspace.getWorkspaceFolder(document.uri) || vscode.TaskScope.Global;
-            const task = new vscode.Task({ type: 'basiclang', file: document.uri.fsPath }, scope,
-                'Run ' + path.basename(document.uri.fsPath), 'BasicLang', execution);
+            const task = new vscode.Task({ type: 'geobasic', file: document.uri.fsPath }, scope,
+                'Run ' + path.basename(document.uri.fsPath), 'GeoBasic', execution);
             await vscode.tasks.executeTask(task);
         }),
-        vscode.commands.registerCommand('basiclang.check', async () => {
+        vscode.commands.registerCommand('geobasic.check', async () => {
             const document = await activeSource();
             if (document) await check(document, true);
         }),
@@ -215,7 +242,7 @@ function activate(context) {
                 const start = new vscode.Position(Math.max(0, entry.line - 1), Math.max(0, entry.column - 1));
                 const end = start.translate(0, 1);
                 const diagnostic = new vscode.Diagnostic(new vscode.Range(start, end), entry.message, vscode.DiagnosticSeverity.Error);
-                diagnostic.source = 'BasicLang';
+                diagnostic.source = 'GeoBasic';
                 if (!diagnostics.some(item => item.message === diagnostic.message && item.range.isEqual(diagnostic.range))) {
                     diagnostics.push(diagnostic);
                 }
@@ -225,11 +252,11 @@ function activate(context) {
     }
 
     function eligible(document) {
-        return document.languageId === 'basiclang' && document.uri.scheme === 'file' && !document.isDirty;
+        return document.languageId === 'geobasic' && document.uri.scheme === 'file' && !document.isDirty;
     }
 
     function scheduleCheck(document) {
-        if (eligible(document) && vscode.workspace.getConfiguration('basiclang', document.uri).get('checkOnSave', true)) {
+        if (eligible(document) && vscode.workspace.getConfiguration('geobasic', document.uri).get('checkOnSave', true)) {
             void check(document, false);
         }
     }
@@ -248,12 +275,12 @@ function activate(context) {
                 checks.set(id, entries);
                 publishDiagnostics();
                 if (interactive) {
-                    if (entries.length) vscode.window.showWarningMessage('BasicLang reported an error. See the Problems panel.');
-                    else if (!error) vscode.window.showInformationMessage('BasicLang check passed.');
+                    if (entries.length) vscode.window.showWarningMessage('GeoBasic reported an error. See the Problems panel.');
+                    else if (!error) vscode.window.showInformationMessage('GeoBasic check passed.');
                     else {
                         output.appendLine(stderr || error.message);
                         output.show(true);
-                        vscode.window.showErrorMessage('Could not check the BasicLang file. See the BasicLang output channel.');
+                        vscode.window.showErrorMessage('Could not check the GeoBasic file. See the GeoBasic output channel.');
                     }
                 }
                 resolve();
@@ -263,12 +290,12 @@ function activate(context) {
     for (const document of vscode.workspace.textDocuments) scheduleCheck(document);
 
     context.subscriptions.push(
-        vscode.debug.registerDebugConfigurationProvider('basiclang', {
+        vscode.debug.registerDebugConfigurationProvider('geobasic', {
             resolveDebugConfiguration(folder, config) {
                 if (!config.type && !config.request && !config.name) {
                     const document = vscode.window.activeTextEditor?.document;
-                    if (!document || document.languageId !== 'basiclang' || document.uri.scheme !== 'file') return;
-                    return { type: 'basiclang', request: 'launch', name: 'Debug BasicLang',
+                    if (!document || document.languageId !== 'geobasic' || document.uri.scheme !== 'file') return;
+                    return { type: 'geobasic', request: 'launch', name: 'Debug GeoBasic',
                         program: document.uri.fsPath, cwd: path.dirname(document.uri.fsPath), stopOnEntry: true };
                 }
                 return config;
@@ -281,7 +308,7 @@ function activate(context) {
                 return config;
             }
         }),
-        vscode.debug.registerDebugAdapterDescriptorFactory('basiclang', {
+        vscode.debug.registerDebugAdapterDescriptorFactory('geobasic', {
             createDebugAdapterDescriptor(session) {
                 const { command, args } = runtime(context, session.workspaceFolder?.uri);
                 return new vscode.DebugAdapterExecutable(command, [...args, 'debug-adapter']);

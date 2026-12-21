@@ -1,8 +1,8 @@
-# BasicLang language specification
+# GeoBasic language specification
 
-**Language version 0.9**
+**Language version 0.10**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -223,6 +223,14 @@ A Sub executes a sequence of statements and has no return value. A Function decl
 Arguments are evaluated before the call and bound to the parameters by value. For class, interface and array references, the copied value is the reference, so the called routine can modify the referenced storage. Records have value-copy semantics, including when passed to routines. Parameter declarations are typed and names must be unique. Calls require the declared argument count and compatible types. Routines can call themselves and other top-level routines, including declarations later in the source file. Class and top-level routine names occupy distinct namespaces from local variables. The prototype supports at most 256 nested routine, constructor or property-accessor bodies. An attempted further call produces a source-located runtime error.
 
 Return exits the current routine immediately. In a Sub, it has no value. In a Function, its value is required. A routine call may be used as a statement. A Sub call cannot supply a value in an expression.
+
+### Receiver-style routine calls
+
+A call can pass its first argument before a dot. For example, `text.Len()` is equivalent to `Len(text)`, and `numbers.Append(42)` is equivalent to `ArrayAppend(numbers, 42)`. A receiver-style call evaluates its receiver once, before evaluating the remaining arguments in order. The call uses the routine's existing parameter types, conversions, return type, side effects and error behaviour.
+
+A declared member of the receiver's static type takes precedence over an alternative routine call. When the receiver has no such member, the compiler looks for a visible standalone routine or standard library routine with the selected name. Unqualified standalone routines in the current program or module can be selected in this way. Imported routines continue to use their module qualifiers. The first parameter must accept the receiver's type. Member syntax uses parentheses even for a routine whose only argument is the receiver.
+
+On arrays, the initial `Array` in a standard library routine name is optional in receiver-style syntax. For example, `values.Slice(1, 3)`, `values.Sort()` and `values.Concat(other)` use the same signatures as `ArraySlice`, `ArraySort` and `ArrayConcat`. Both forms remain available. The `Length` property is also available on allocated arrays.
 
 ## 7. Classes and objects
 
@@ -830,14 +838,14 @@ The CLI provides separate checking, execution, compilation and disassembly comma
 
 ## 12. Interactive execution
 
-The command `basic repl` starts an interactive BASIC session. It accepts complete statements, control-flow blocks, routine declarations and type declarations using the same syntax as a program file. When a block has an opening delimiter and awaits its closing delimiter, the shell continues reading lines until that block is complete.
+The command `geobasic repl` starts an interactive BASIC session. It accepts complete statements, control-flow blocks, routine declarations and type declarations using the same syntax as a program file. When a block has an opening delimiter and awaits its closing delimiter, the shell continues reading lines until that block is complete.
 
 For example, the following transcript creates a variable, changes its value and prints the result.
 
 ```text
-basic> Dim seats As Integer = 4
-basic> seats = seats + 3
-basic> Print seats
+geobasic> Dim seats As Integer = 4
+geobasic> seats = seats + 3
+geobasic> Print seats
 7
 ```
 
@@ -867,32 +875,36 @@ A path containing spaces may be enclosed in double quotation marks. The shell ac
 
 ## 13. Compilation and bytecode
 
-BasicLang can compile a complete source program or an individual named module into a binary file conventionally using the extension .blc. The compiler lowers executable statements and expressions to an instruction sequence for a portable stack-based virtual machine.
+GeoBasic can compile a complete source program or an individual named module into a binary file conventionally using the extension .blc. The compiler lowers executable statements and expressions to an instruction sequence for a portable stack-based virtual machine.
 
 ### Compiling and running a program
 
 ```text
-basic compile example.bas example.blc
-basic check example.blc
-basic disassemble example.blc
-basic run example.blc
+geobasic compile example.bas example.blc
+geobasic check example.blc
+geobasic disassemble example.blc
+geobasic run example.blc
 ```
 
 The compile command accepts a .bas source file and an optional .blc output path. If no output path is supplied, it replaces the source filename extension with .blc. Compilation performs the same complete dependency and static semantic checks used by source execution. The source file remains available for ordinary interpreted execution. A successful compilation publishes the new output atomically.
 
-For an ordinary entry program the compiler links the entire dependency graph, including source and compiled modules, into a self-contained compiled program. Execution of that program requires the BasicLang runtime and its bytecode file. The program's source and imported source or compiled module files are unnecessary at execution time. Ordinary application data files accessed by the program are still required. The compiled representation preserves object-oriented dispatch, constructors, properties, lexical scopes, control flow, value types, interfaces, arrays, temporal operations and standard library calls.
+For an ordinary entry program the compiler links the entire dependency graph, including source and compiled modules, into a self-contained compiled program. Execution of that program requires the GeoBasic runtime and its bytecode file. The program's source and imported source or compiled module files are unnecessary at execution time. Ordinary application data files accessed by the program are still required. The compiled representation preserves object-oriented dispatch, constructors, properties, lexical scopes, control flow, value types, interfaces, arrays, temporal operations and standard library calls.
 
 ### Compiling and importing a module
 
 Given a named module declared in Vehicles.bas, compile it using the same command.
 
 ```text
-basic compile Vehicles.bas Vehicles.blc
+geobasic compile Vehicles.bas Vehicles.blc
 ```
 
 An entry program can then use Import Vehicles or the explicit quoted path Import "Vehicles.blc". A compiled module exposes the same qualified type and routine names as its source declaration. It includes its own executable bodies, declarations and import requirements. Its dependencies remain separately resolvable relative to the location of the compiled module file. They can be source modules or compiled modules. A quoted import naming a .bas file continues to require that file; named imports prefer the compiled file automatically.
 
 Compiled modules and source modules can coexist in a dependency graph and call each other's routines and members. Within a source program that imports a compiled module, the source's ordinary statements use the interpreter and the compiled module bodies use the virtual machine. A standalone compiled program executes its compiled top-level body and compiled routines throughout the linked program.
+
+### Compiled module symbols
+
+The `geobasic symbols <module.blc>` command reads the module's validated compiled metadata and emits machine-readable JSON describing its declarations and import requirements. Its original source file is unnecessary. Editor completion, hover help and parameter hints can use these declarations following the same import-resolution rules as execution. Imported modules retain their separate namespaces and type identities.
 
 ### Instruction model
 
@@ -917,7 +929,7 @@ Before executing compiled code, the runtime checks the artifact's format, checks
 
 ## 14. Source-level debugging
 
-The runtime exposes source positions and suspended program state through a Debug Adapter Protocol server. The `basic debug-adapter` command starts the server using standard input and output for protocol messages. Program output is forwarded to the debug client. A debug launch may select a source entry program or a compiled program, with access to its imported source and compiled modules.
+The runtime exposes source positions and suspended program state through a Debug Adapter Protocol server. The `geobasic debug-adapter` command starts the server using standard input and output for protocol messages. Program output is forwarded to the debug client. A debug launch may select a source entry program or a compiled program, with access to its imported source and compiled modules.
 
 Breakpoints identify an executable source line. The debugger suspends before executing the corresponding statement. Step-in can enter a called routine, method, constructor or property accessor. Step-over executes a statement and its nested calls before suspending at the next statement in the current or a calling frame. Step-out resumes execution until control returns to a calling frame. Loop iterations can be suspended individually. The debugger presents the call stack and variables visible in each frame, including parameters and the current object in instance members.
 
@@ -934,5 +946,7 @@ Version 0.5 reserves Abstract, Cast and TryCast. Programs using these identifier
 Version 0.6 reserves Module and Import. Programs using them as identifiers in previous versions must rename them.
 
 Version 0.7 introduces DateTime, Duration, CsvTable and JsonValue as built-in type names. Earlier declarations using these names as user-defined types must be renamed.
+
+Version 0.10 renames the language and tools to GeoBasic and adds receiver-style calls. Existing functional routine calls, `.bas` files and version 1 `.blc` artifacts remain supported. The CLI command is now `geobasic`, and new VS Code launch configurations use the `geobasic` debugger type.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

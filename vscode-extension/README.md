@@ -1,36 +1,48 @@
-# BasicLang for Visual Studio Code
+# GeoBasic for Visual Studio Code
 
-This extension provides editing, IntelliSense and source-level debugging for BasicLang `.bas` files. The packaged extension includes the BasicLang command line runtime.
+This extension provides editing, IntelliSense and source-level debugging for GeoBasic `.bas` files. The packaged extension includes the GeoBasic command line runtime.
 
 ## Installation
 
-Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged BasicLang VSIX. Alternatively, use:
+Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\basiclang-0.1.0.vsix
+code --install-extension .\geobasic-0.2.0.vsix
 ```
 
-The default runtime is the included `runtime/basic.dll`, launched with `dotnet`. To use a separately installed BasicLang executable or DLL, set **BasicLang: Runtime Path** in VS Code settings.
+The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
 
 ## Editing and running
 
-Open a `.bas` file. VS Code selects BasicLang as the language mode.
+Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 105 standard library routines, local variables, routines, user types and imported source module declarations.
-- Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members and simple array element selection.
+- Completion (Ctrl+Space) for keywords, types, all 105 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures.
-- **BasicLang: Run Active File** executes a saved source file in an integrated task terminal.
-- **BasicLang: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `basiclang.checkOnSave`.
+- **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
+- **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
 
-The editor infers straightforward declarations, such as `Dim train = New Train()` and simple routine-result assignments. Completion is based on a lexical index of live source and imported source files. Automatic type inference for complex expressions and symbols from bytecode-only modules requires further language service development. For compiled modules with corresponding source, the source index provides help. The runtime's own checks apply to the actual imported module.
+The editor infers straightforward declarations, such as `Dim train = New Train()` and `Dim values = numbers.Append(4)`. Completion is based on a lexical index of live source and validated declaration metadata from compiled modules. Named imports use the compiled `.blc` file first and quoted imports select the exact file requested. Compiled modules and their imported dependencies can provide completion, hover help and signatures without their original source files. Incomplete or invalid imported files may be reported by the runtime in the Problems panel. Complex expression inference remains limited.
+
+Routines that accept a first argument can also be called using receiver syntax. Type a dot after a known receiver to see compatible routines, including shortened array names. The receiver is omitted from the displayed parameter list.
+
+```basic
+Dim greeting = "Hello"
+Print greeting.Len()
+Dim numbers = New Integer[2]
+Dim extended = numbers.Append(42)
+Print extended.Sum()
+```
+
+The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(extended)` remain available. Existing class members take precedence.
 
 ## Debugging
 
 1. Save the program and its imported source files.
 2. Set breakpoints in the VS Code editor gutter or press F9 on the relevant line.
-3. Open Run and Debug and select BasicLang, or create a `launch.json` entry as shown below.
+3. Open Run and Debug and select GeoBasic, or create a `launch.json` entry as shown below.
 4. Start debugging with F5. Use Continue, Step Over, Step Into or Step Out. Inspect scoped variables and the call stack in the Run and Debug view. Expand stored object fields, records and array elements in the Variables panel.
 
 ```json
@@ -38,15 +50,15 @@ The editor infers straightforward declarations, such as `Dim train = New Train()
     "version": "0.2.0",
     "configurations": [
         {
-            "type": "basiclang",
+            "type": "geobasic",
             "request": "launch",
-            "name": "Debug current BasicLang source",
+            "name": "Debug current GeoBasic source",
             "program": "${file}",
             "cwd": "${fileDirname}",
             "stopOnEntry": true
         },
         {
-            "type": "basiclang",
+            "type": "geobasic",
             "request": "launch",
             "name": "Debug compiled program",
             "program": "${workspaceFolder}/main.blc",
@@ -66,10 +78,10 @@ Watch expressions are limited to visible stored variables, fields and constant a
 
 ## Build from the repository
 
-From the BasicLang repository root, publish the framework-dependent runtime:
+From the GeoBasic repository root, publish the framework-dependent runtime:
 
 ```powershell
-dotnet publish src/BasicLang.Cli/BasicLang.Cli.csproj -c Release -o vscode-extension/runtime --self-contained false -p:UseAppHost=false
+dotnet publish src/GeoBasic.Cli/GeoBasic.Cli.csproj -c Release -o vscode-extension/runtime --self-contained false -p:UseAppHost=false
 cd vscode-extension
 npm test
 npx @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository

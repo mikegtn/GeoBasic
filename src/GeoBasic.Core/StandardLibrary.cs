@@ -1,0 +1,250 @@
+using System.Globalization;
+using System.Text;
+
+namespace GeoBasic.Core;
+
+/// <summary>The signatures and execution of the language's built-in routines.</summary>
+internal static class StandardLibrary
+{
+    private const string Numeric = "Number";
+    private const string Scalar = "Scalar";
+    private const string ScalarOrEnum = "Scalar or enum";
+    private const string TextConvertible = "Scalar, enum, DateTime or Duration";
+    private const string StringOrArray = "String or array";
+    private static readonly CultureInfo Culture = CultureInfo.InvariantCulture;
+    private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
+
+    private sealed record Signature(string Result, params string[] Parameters);
+
+    private static readonly Dictionary<string, Signature> Signatures = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["Len"] = new("Integer", StringOrArray),
+        ["Left"] = new("String", "String", "Integer"),
+        ["Right"] = new("String", "String", "Integer"),
+        ["Mid"] = new("String", "String", "Integer", "Integer"),
+        ["Trim"] = new("String", "String"),
+        ["UCase"] = new("String", "String"),
+        ["LCase"] = new("String", "String"),
+        ["InStr"] = new("Integer", "String", "String"),
+        ["Replace"] = new("String", "String", "String", "String"),
+        ["ToInt"] = new("Integer", ScalarOrEnum),
+        ["ToDbl"] = new("Double", Scalar),
+        ["ToBool"] = new("Boolean", Scalar),
+        ["ToStr"] = new("String", TextConvertible),
+        ["Abs"] = new(Numeric, Numeric),
+        ["Min"] = new(Numeric, Numeric, Numeric),
+        ["Max"] = new(Numeric, Numeric, Numeric),
+        ["Sqrt"] = new("Double", Numeric),
+        ["Round"] = new("Double", Numeric),
+        ["Floor"] = new("Double", Numeric),
+        ["Ceiling"] = new("Double", Numeric),
+        ["ReadLine"] = new("String"),
+        ["ReadText"] = new("String", "String"),
+        ["WriteText"] = new("Void", "String", "String"),
+        ["FileExists"] = new("Boolean", "String"),
+        ["Today"] = new("String"),
+        ["Now"] = new("String")
+    };
+
+    internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
+        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name);
+
+    internal static string CheckCall(string name, IReadOnlyList<string> argumentTypes, SourceSpan span,
+        Func<string, bool> isEnum, Func<string, string, bool> isAssignable)
+    {
+        if (CollectionLibrary.IsBuiltIn(name))
+            return CollectionLibrary.CheckCall(name, argumentTypes, span, isAssignable);
+        if (DateTimeLibrary.IsBuiltIn(name))
+            return DateTimeLibrary.CheckCall(name, argumentTypes, span);
+        if (StructuredFileLibrary.IsBuiltIn(name))
+            return StructuredFileLibrary.CheckCall(name, argumentTypes, span);
+
+        var signature = Signatures[name];
+
+        if (argumentTypes.Count != signature.Parameters.Length)
+            throw new BasicException(span, $"'{name}' expects {signature.Parameters.Length} arguments, but received {argumentTypes.Count}.");
+
+        for (int index = 0; index < argumentTypes.Count; index++)
+        {
+            var expected = signature.Parameters[index];
+            var actual = argumentTypes[index];
+            bool matches = expected switch
+            {
+                Numeric => IsNumeric(actual),
+                Scalar => IsScalar(actual),
+                ScalarOrEnum => IsScalar(actual) || isEnum(actual),
+                TextConvertible => IsScalar(actual) || isEnum(actual) || actual is "DateTime" or "Duration",
+                StringOrArray => actual == "String" || actual.EndsWith("[]", StringComparison.Ordinal),
+                _ => expected == actual
+            };
+            if (!matches)
+                throw new BasicException(span, $"'{name}' expects {expected} for argument {index + 1}, but received {actual}.");
+        }
+
+        return signature.Result == Numeric
+            ? argumentTypes.Contains("Double") ? "Double" : "Integer"
+            : signature.Result;
+    }
+
+    private static bool IsNumeric(string type) => type is "Integer" or "Double";
+    private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String";
+
+    internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, TextReader input)
+    {
+        try
+        {
+            if (CollectionLibrary.IsBuiltIn(name))
+                return CollectionLibrary.Invoke(name, arguments, span);
+            if (DateTimeLibrary.IsBuiltIn(name))
+                return DateTimeLibrary.Invoke(name, arguments, span);
+            if (StructuredFileLibrary.IsBuiltIn(name))
+                return StructuredFileLibrary.Invoke(name, arguments, span);
+
+            return name.ToUpperInvariant() switch
+            {
+                "LEN" => Length(arguments[0], span),
+                "LEFT" => Left(Text(arguments[0]), (long)arguments[1]!, span),
+                "RIGHT" => Right(Text(arguments[0]), (long)arguments[1]!, span),
+                "MID" => Mid(Text(arguments[0]), (long)arguments[1]!, (long)arguments[2]!, span),
+                "TRIM" => Text(arguments[0]).Trim(),
+                "UCASE" => Text(arguments[0]).ToUpperInvariant(),
+                "LCASE" => Text(arguments[0]).ToLowerInvariant(),
+                "INSTR" => (long)Text(arguments[0]).IndexOf(Text(arguments[1]), StringComparison.Ordinal) + 1,
+                "REPLACE" => Text(arguments[0]).Replace(Text(arguments[1]), Text(arguments[2]), StringComparison.Ordinal),
+                "TOINT" => ToInteger(arguments[0], span),
+                "TODBL" => ToDouble(arguments[0], span),
+                "TOBOOL" => ToBoolean(arguments[0], span),
+                "TOSTR" => Format(arguments[0]),
+                "ABS" => Absolute(arguments[0]),
+                "MIN" => Extremum(arguments[0], arguments[1], minimum: true),
+                "MAX" => Extremum(arguments[0], arguments[1], minimum: false),
+                "SQRT" => SquareRoot(arguments[0], span),
+                "ROUND" => Math.Round(Number(arguments[0]), MidpointRounding.ToEven),
+                "FLOOR" => Math.Floor(Number(arguments[0])),
+                "CEILING" => Math.Ceiling(Number(arguments[0])),
+                "READLINE" => input.ReadLine() ?? throw new BasicException(span, "ReadLine reached the end of input."),
+                "READTEXT" => File.ReadAllText(Text(arguments[0]), Utf8),
+                "WRITETEXT" => WriteText(Text(arguments[0]), Text(arguments[1])),
+                "FILEEXISTS" => File.Exists(Text(arguments[0])),
+                "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
+                "NOW" => DateTime.UtcNow.ToString("O", Culture),
+                _ => throw new InvalidOperationException($"Unknown built-in routine '{name}'.")
+            };
+        }
+        catch (OverflowException)
+        {
+            throw new BasicException(span, $"'{name}' caused an Integer overflow.");
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException or System.Security.SecurityException)
+        {
+            throw new BasicException(span, $"'{name}' failed: {error.Message}");
+        }
+    }
+
+    private static string Text(object? value) => (string)value!;
+    private static double Number(object? value) => value is long integer ? integer : (double)value!;
+
+    private static long Length(object? value, SourceSpan span) => value switch
+    {
+        string text => text.Length,
+        BasicArray array => array.Length,
+        null => throw new BasicException(span, "Len cannot read the length of Nothing."),
+        _ => throw new InvalidOperationException("Len received another value type.")
+    };
+
+    private static int Count(string text, long count, SourceSpan span)
+    {
+        if (count < 0)
+            throw new BasicException(span, "String length must be non-negative.");
+        return (int)Math.Min(count, text.Length);
+    }
+
+    private static string Left(string text, long count, SourceSpan span) => text[..Count(text, count, span)];
+    private static string Right(string text, long count, SourceSpan span) => text[(text.Length - Count(text, count, span))..];
+
+    private static string Mid(string text, long start, long count, SourceSpan span)
+    {
+        if (start < 1)
+            throw new BasicException(span, "Mid start position must be at least 1.");
+        if (count < 0)
+            throw new BasicException(span, "String length must be non-negative.");
+        if (start > text.Length)
+            return string.Empty;
+
+        int offset = (int)(start - 1);
+        return text.Substring(offset, (int)Math.Min(count, text.Length - offset));
+    }
+
+    private static long ToInteger(object? value, SourceSpan span)
+    {
+        try
+        {
+            return value switch
+            {
+                long integer => integer,
+                double number when double.IsFinite(number) => checked((long)Math.Truncate(number)),
+                bool boolean => boolean ? 1L : 0L,
+                BasicEnum member => member.NumericValue,
+                string text when long.TryParse(text, NumberStyles.Integer, Culture, out var result) => result,
+                _ => throw new BasicException(span, "Cannot convert value to Integer.")
+            };
+        }
+        catch (OverflowException)
+        {
+            throw new BasicException(span, "Cannot convert value to Integer: value is outside the Integer range.");
+        }
+    }
+
+    private static double ToDouble(object? value, SourceSpan span) => value switch
+    {
+        long integer => integer,
+        double number => number,
+        bool boolean => boolean ? 1.0 : 0.0,
+        string text when double.TryParse(text, NumberStyles.Float, Culture, out var result) && double.IsFinite(result) => result,
+        _ => throw new BasicException(span, "Cannot convert value to Double.")
+    };
+
+    private static bool ToBoolean(object? value, SourceSpan span) => value switch
+    {
+        bool boolean => boolean,
+        long integer => integer != 0,
+        double number when double.IsFinite(number) => number != 0,
+        string text when bool.TryParse(text, out var result) => result,
+        _ => throw new BasicException(span, "Cannot convert value to Boolean.")
+    };
+
+    private static string Format(object? value) => value switch
+    {
+        BasicEnum member => $"{member.TypeName}.{member.MemberName}",
+        DateTimeOffset dateTime => dateTime.ToUniversalTime().ToString("O", Culture),
+        TimeSpan duration => duration.ToString("c", Culture),
+        IFormattable number => number.ToString(null, Culture),
+        _ => value!.ToString()!
+    };
+
+    private static object Absolute(object? value) => value is long integer
+        ? (object)Math.Abs(integer)
+        : Math.Abs((double)value!);
+
+    private static object Extremum(object? first, object? second, bool minimum)
+    {
+        if (first is long a && second is long b)
+            return minimum ? Math.Min(a, b) : Math.Max(a, b);
+        return minimum ? Math.Min(Number(first), Number(second)) : Math.Max(Number(first), Number(second));
+    }
+
+    private static double SquareRoot(object? value, SourceSpan span)
+    {
+        double number = Number(value);
+        if (!(number >= 0))
+            throw new BasicException(span, "Sqrt requires a non-negative number.");
+        return Math.Sqrt(number);
+    }
+
+    private static object? WriteText(string path, string text)
+    {
+        byte[] encoded = Utf8.GetBytes(text);
+        File.WriteAllBytes(path, encoded);
+        return null;
+    }
+}

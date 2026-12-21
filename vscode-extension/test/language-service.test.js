@@ -84,7 +84,9 @@ test('completes direct imported modules, inherited and interface members, enum v
     assert.ok(complete('copy.').includes('Destination'));
     assert.ok(complete('fleet[0].').includes('Destination'));
     assert.deepEqual(complete('fleet[1].Position.'), ['Latitude']);
-    assert.deepEqual(complete('numbers.'), ['Length']);
+    assert.ok(complete('numbers.').includes('Length'));
+    assert.ok(complete('numbers.').includes('Append'));
+    assert.ok(!complete('numbers.').includes('Trim'));
     assert.ok(complete('parameter.', 8).includes('Destination'));
     assert.ok(!complete('Print parameter.').includes('Destination'));
 });
@@ -121,4 +123,80 @@ test('preserves comment and string offsets and parses Windows paths with diagnos
     assert.deepEqual(ls.parseDiagnostics('C:\\Work Space\\main.bas:12:3: error: Type mismatch.'), [
         { file: 'C:\\Work Space\\main.bas', line: 12, column: 3, message: 'Type mismatch.' }
     ]);
+});
+
+
+test('compiled metadata is preferred for named imports, and quoted paths stay exact', () => {
+    const compiled = { ...moduleDoc, fileName: path.resolve('Vehicles.blc'), declarations: [
+        { name: 'CompiledOnly', kind: 'routine', type: 'Integer', parameters: ['n As Integer'], line: 1 },
+        ...moduleDoc.declarations
+    ] };
+    const alternatives = [doc, moduleDoc, compiled];
+    assert.ok(names(ls.completionSymbols(doc, alternatives, 10, 'vehicles.')).includes('CompiledOnly'));
+    const explicitSource = ls.parseDocument('Import "Vehicles.bas"', entryPath);
+    assert.ok(!names(ls.completionSymbols(explicitSource, [explicitSource, moduleDoc, compiled], 0, 'vehicles.')).includes('CompiledOnly'));
+    const explicitCompiled = ls.parseDocument('Import "Vehicles.blc"', entryPath);
+    assert.equal(ls.hoverSymbol(explicitCompiled, [explicitCompiled, compiled], 0, 'vehicles.CompiledOnly').type, 'Integer');
+    assert.equal(ls.signatureAt(explicitCompiled, [explicitCompiled, compiled], 0, 'vehicles.CompiledOnly(').symbol.parameters[0], 'n As Integer');
+    assert.equal(ls.hoverSymbol(explicitCompiled, [explicitCompiled, moduleDoc], 0, 'vehicles.CreateTrain'), undefined);
+    assert.equal(ls.namedImportFile('Vehicles', ['Vehicles.bas', 'VEHICLES.BLC']), 'VEHICLES.BLC');
+    assert.equal(ls.namedImportFile('Vehicles', ['Vehicles.blc', 'VEHICLES.BLC', 'Vehicles.bas']), undefined);
+});
+
+test('receiver-style builtins use the first argument, expose array aliases and infer result types', () => {
+    const source = ls.parseDocument([
+        'Dim text As String = "hello"',
+        'Dim numbers = New Integer[2]',
+        'Dim more = numbers.Append(3)',
+        'Dim words = text.Split(",")',
+        'Dim length = text.Trim().Len()',
+        'Dim dt As DateTime',
+        'Print text'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const completion = before => names(ls.completionSymbols(source, all, 6, before));
+    assert.ok(completion('text.').includes('Len'));
+    assert.ok(!completion('text.').includes('Append'));
+    assert.ok(completion('numbers.').includes('Append'));
+    assert.ok(completion('more.').includes('Concat'));
+    assert.ok(completion('words.').includes('Join'));
+    assert.ok(completion('dt.').includes('AddYears'));
+    assert.ok(completion('"hello".').includes('Len'));
+    assert.ok(completion('text.Trim().').includes('Len'));
+    assert.equal(ls.hoverSymbol(source, all, 6, 'length').type, 'Integer');
+    assert.equal(ls.hoverSymbol(source, all, 6, 'more').type, 'Integer[]');
+    assert.equal(ls.hoverSymbol(source, all, 6, 'numbers.Append').description.includes('ArrayAppend'), true);
+    const call = ls.signatureAt(source, all, 6, 'numbers.Append(');
+    assert.deepEqual(call.symbol.parameters, ['value As Integer']);
+    assert.equal(call.symbol.type, 'Integer[]');
+    assert.deepEqual(ls.signatureAt(source, all, 6, 'text.Trim().Len(').symbol.parameters, []);
+    assert.equal(ls.expressionAt('Print text.Trim().Len()', 19), 'text.Trim().Len');
+});
+
+test('receiver-style user routines use visible parameters and preserve actual member priority', () => {
+    const source = ls.parseDocument([
+        'Class Counter',
+        '    Public Property Len As Integer',
+        'End Class',
+        'Function Len(counter As Counter) As String',
+        'End Function',
+        'Function DoubleUp(n As Double, count As Integer) As Double',
+        'End Function',
+        'Function Append(n As String) As Integer',
+        'End Function',
+        'Dim n As Integer',
+        'Dim text As String',
+        'Dim values As Integer[]',
+        'Dim c As Counter',
+        'Print n'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const completion = before => names(ls.completionSymbols(source, all, 13, before));
+    assert.ok(completion('n.').includes('DoubleUp'));
+    assert.ok(!completion('text.').includes('DoubleUp'));
+    assert.ok(!completion('text.').includes('Len'));
+    assert.ok(!completion('values.').includes('Append'));
+    assert.ok(completion('values.').includes('ArrayAppend'));
+    assert.equal(ls.hoverSymbol(source, all, 13, 'c.Len').kind, 'property');
+    assert.deepEqual(ls.signatureAt(source, all, 13, 'n.DoubleUp(').symbol.parameters, ['count As Integer']);
 });

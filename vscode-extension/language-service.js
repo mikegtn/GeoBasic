@@ -6,8 +6,19 @@ const builtins = require('./builtins.json');
 const key = value => value.toLowerCase();
 const identifier = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
 const typeName = String.raw`${identifier}(?:\s*\.\s*${identifier})?(?:\s*\[\s*\])?`;
-const memberPart = String.raw`${identifier}(?:\s*\[[^\]\r\n]*\])?`;
-const memberChain = String.raw`${memberPart}(?:\s*\.\s*${memberPart})*`;
+// Accept complete call/index suffixes while scanning a member chain. Nested calls
+// are bounded here because this is a lightweight lexical service, not a parser.
+const balanced = (open, close, levels) => {
+    const inner = `[^\\${open}\\${close}\\r\\n]`;
+    return `\\${open}(?:${inner}${levels ? '|' + balanced(open, close, levels - 1) : ''})*\\${close}`;
+};
+const callSuffix = balanced('(', ')', 3);
+const indexSuffix = balanced('[', ']', 2);
+const suffix = String.raw`(?:\s*(?:${callSuffix}|${indexSuffix}))*`;
+const memberPart = String.raw`${identifier}${suffix}`;
+const literalPart = String.raw`(?:"[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`;
+const firstPart = String.raw`(?:${memberPart}|${literalPart})`;
+const memberChain = String.raw`${firstPart}(?:\s*\.\s*${memberPart})*`;
 const modifiers = String.raw`(?:(?:Public|Protected|Private|Abstract|Overridable|Overrides|ReadOnly)\s+)*`;
 const re = pattern => new RegExp(pattern, 'iu');
 const cleanType = value => value.replace(/\s/g, '');
@@ -82,6 +93,17 @@ function codeLine(line) {
 
 function cleanCode(source) {
     return source.split(/\r?\n/).map(codeLine).join('\n');
+}
+
+// Preserve the delimiters of string literals for receiver recognition while
+// masking quote escapes, commas and parentheses inside their text.
+function expressionCode(line) {
+    return line.replace(/"(?:[^"]|"")*(?:"|$)|'.*$/g, match => {
+        if (match.startsWith('"') && match.endsWith('"') && match.length > 1) {
+            return '"' + ' '.repeat(match.length - 2) + '"';
+        }
+        return ' '.repeat(match.length);
+    });
 }
 
 function newSymbol(name, kind, type, line, extra = {}) {
@@ -197,17 +219,34 @@ function accessOf(text) {
 function sameName(a, b) { return key(a) === key(b); }
 const normalizedPath = name => process.platform === 'win32' ? key(path.resolve(name)) : path.resolve(name);
 
+// Match the runtime's named-module resolution: check .blc before .bas,
+// rejecting multiple case-insensitive names rather than choosing arbitrarily.
+function namedImportFile(name, entries) {
+    for (const extension of ['.blc', '.bas']) {
+        const matches = entries.filter(entry => sameName(entry, name + extension));
+        if (matches.length) return matches.length === 1 ? matches[0] : undefined;
+    }
+}
+
 function importedDocuments(doc, all) {
-    return all.filter(candidate => candidate.name && candidate !== doc && doc.imports.some(item => {
-        if (item.name) {
-            return sameName(item.name, candidate.name) && normalizedPath(path.dirname(doc.fileName)) === normalizedPath(path.dirname(candidate.fileName))
-                && sameName(path.basename(candidate.fileName, path.extname(candidate.fileName)), item.name);
+    const documents = [];
+    for (const item of doc.imports) {
+        let target = item.resolvedPath;
+        if (!target && item.path) target = path.resolve(path.dirname(doc.fileName), item.path);
+        if (!target && !item.path) {
+            const siblings = all.filter(candidate => candidate !== doc &&
+                normalizedPath(path.dirname(candidate.fileName)) === normalizedPath(path.dirname(doc.fileName)));
+            const selected = namedImportFile(item.name, siblings.map(candidate => path.basename(candidate.fileName)));
+            if (selected) target = path.join(path.dirname(doc.fileName), selected);
         }
-        const target = path.resolve(path.dirname(doc.fileName), item.path);
-        return normalizedPath(target) === normalizedPath(candidate.fileName) ||
-            (path.extname(target).toLowerCase() === '.blc' &&
-                normalizedPath(target.replace(/\.blc$/i, '.bas')) === normalizedPath(candidate.fileName));
-    }));
+        if (!target || item.unresolved) continue;
+        const candidate = all.find(candidate => candidate !== doc && candidate.name &&
+            normalizedPath(candidate.fileName) === normalizedPath(target));
+        if (candidate && (!item.name || sameName(item.name, candidate.name)) && !documents.includes(candidate)) {
+            documents.push(candidate);
+        }
+    }
+    return documents;
 }
 
 function context(doc, all, line) {
@@ -258,11 +297,9 @@ function typeOf(symbol, doc, current, visited = new Set()) {
     const expr = symbol.initializer;
     const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?)\s*(\(|\[)`).exec(expr);
     if (allocation) return { name: cleanType(allocation[1]) + (allocation[2] === '[' ? '[]' : ''), doc };
-    if (/^"/.test(expr)) return { name: 'String', doc };
-    if (/^(True|False)$/i.test(expr)) return { name: 'Boolean', doc };
-    if (/^[+-]?\d+$/.test(expr)) return { name: 'Integer', doc };
-    if (/^[+-]?(?:\d+\.\d+|\.\d+|\d+[eE][+-]?\d+)/.test(expr)) return { name: 'Double', doc };
-    const reference = re(String.raw`^(${memberChain})\s*(?:\(|$)`).exec(expr);
+    if (/^[+-]\d+$/.test(expr)) return { name: 'Integer', doc };
+    if (/^[+-]?(?:\d+\.\d+|\.\d+|\d+[eE][+-]?\d+)$/.test(expr)) return { name: 'Double', doc };
+    const reference = re(String.raw`^(${memberChain})\s*(?:\(|$)`).exec(expressionCode(expr));
     if (!reference) return { name: '', doc };
     const resolved = resolveChain(chainParts(reference[1]), current, visited);
     return typeOf(resolved?.symbol, resolved?.doc || doc, current, visited);
@@ -279,45 +316,125 @@ function asReceiver(symbol, doc, current, visited) {
     if (!symbol) return undefined;
     if (symbol.kind === 'module') return { module: symbol.module };
     if (symbol.kind === 'enum') return { type: { doc, symbol }, enum: true };
-    const type = typeOf(symbol, doc, current, visited);
-    if (type.name.endsWith('[]')) return { array: true };
-    return { type: declaredType(type.name, type.doc, current.all) };
+    const valueType = typeOf(symbol, doc, current, visited);
+    return { valueType, array: valueType.name.endsWith('[]'), type: declaredType(valueType.name, valueType.doc, current.all) };
+}
+
+function actualMemberNames(type, current, seen = new Set()) {
+    if (!type || seen.has(type.symbol) || type.symbol.kind === 'enum') return [];
+    seen.add(type.symbol);
+    return [...type.symbol.members.map(member => member.name), ...type.symbol.bases.flatMap(base =>
+        actualMemberNames(declaredType(base, type.doc, current.all), current, seen))];
+}
+
+function typeMatches(actual, expected, current, builtin) {
+    const actualName = actual.name;
+    if (!actualName || !expected) return false;
+    if (builtin) {
+        return expected.split(/,\s*|\s+or\s+/i).some(option => {
+            if (sameName(option, 'T[]')) return actualName.endsWith('[]');
+            if (sameName(option, 'Number')) return ['integer', 'double', 'number'].includes(key(actualName));
+            if (sameName(option, 'Enum')) return declaredType(actualName, actual.doc, current.all)?.symbol.kind === 'enum';
+            return sameName(actualName, option);
+        });
+    }
+    if (sameName(actualName, 'Integer') && sameName(expected, 'Double')) return true;
+    const actualArray = actualName.endsWith('[]');
+    const expectedArray = expected.endsWith('[]');
+    if (actualArray !== expectedArray) return false;
+    const actualElement = actualArray ? actualName.slice(0, -2) : actualName;
+    const expectedElement = expectedArray ? expected.slice(0, -2) : expected;
+    const from = declaredType(actualElement, actual.doc, current.all);
+    const to = declaredType(expectedElement, current.doc, current.all);
+    if (!from || !to) return !from && !to && sameName(actualElement, expectedElement);
+    return actualArray ? from.symbol === to.symbol : isDescendant(from, to.symbol, current.all);
+}
+
+function receiverRoutines(receiver, current, blocked) {
+    if (!receiver.valueType?.name) return [];
+    const available = current.doc.declarations.filter(symbol => symbol.kind === 'routine');
+    const candidates = new Map(available.map(symbol => [key(symbol.name), { name: symbol.name, routine: symbol, builtin: false }]));
+    for (const routine of builtins) {
+        if (!candidates.has(key(routine.name))) candidates.set(key(routine.name), { name: routine.name, routine, builtin: true });
+    }
+    if (receiver.array) {
+        for (const routine of builtins.filter(symbol => symbol.name.startsWith('Array'))) {
+            const alias = routine.name.slice('Array'.length);
+            if (!candidates.has(key(alias))) candidates.set(key(alias), { name: alias, routine, builtin: true });
+        }
+    }
+    const results = [];
+    for (const { name, routine, builtin } of candidates.values()) {
+        if (blocked.has(key(name)) || !routine.parameters.length) continue;
+        const expected = routine.parameters[0].split(/\s+As\s+/i)[1];
+        if (!typeMatches(receiver.valueType, expected, current, builtin)) continue;
+        const element = receiver.array ? receiver.valueType.name.slice(0, -2) : receiver.valueType.name;
+        if (builtin && routine.name === 'ArraySort' && !['integer', 'double', 'string', 'datetime', 'duration'].includes(key(element))) continue;
+        const specialize = value => builtin ? value.replace(/\bT\b/g, element) : value;
+        const genericResult = builtin && routine.type === 'T[]';
+        const numericResult = builtin && routine.type === 'Number' &&
+            (routine.name === 'Abs' || routine.name === 'Sum' || sameName(element, 'Double'));
+        results.push({
+            ...routine, name, type: numericResult ? element : specialize(routine.type),
+            parameters: routine.parameters.slice(1).map(specialize),
+            description: [routine.description, `Receiver syntax for ${routine.name}(${routine.parameters.join(', ')}).`].filter(Boolean).join('\n\n'),
+            declarationDocument: genericResult ? receiver.valueType.doc : current.doc
+        });
+    }
+    return results;
 }
 
 function memberList(receiver, current) {
     if (!receiver) return [];
     if (receiver.module) return receiver.module.declarations.map(symbol => ({ ...symbol, declarationDocument: receiver.module }));
-    if (receiver.array) return [{ name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' }];
     if (receiver.enum) return receiver.type.symbol.members.map(symbol => ({ ...symbol, declarationDocument: receiver.type.doc }));
-    if (receiver.type?.symbol.kind === 'enum') return [];
-    return getMembers(receiver.type, current);
+    const members = receiver.array ? [{ name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' }] :
+        receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current);
+    const blocked = new Set([...members.map(member => member.name), ...actualMemberNames(receiver.type, current)].map(key));
+    return [...members, ...receiverRoutines(receiver, current, blocked)];
 }
 
 function chainParts(expression) {
-    return [...expression.matchAll(new RegExp(memberPart, 'gu'))].map(match => match[0]);
+    return [...expressionCode(expression).matchAll(new RegExp(firstPart, 'gu'))].map(match => match[0]);
+}
+
+function partName(part) {
+    return re(String.raw`^${identifier}`).exec(part.trim())?.[0];
 }
 
 function applyIndex(symbol, part, doc, current, visited) {
-    if (!symbol || !part.includes('[')) return { symbol, doc };
-    const type = typeOf(symbol, doc, current, visited);
-    return {
-        symbol: type.name.endsWith('[]') ? { name: part, kind: 'variable', type: type.name.slice(0, -2) } : undefined,
-        doc: type.doc
-    };
+    if (!symbol) return { symbol, doc };
+    const name = partName(part);
+    if (!name) return { symbol, doc };
+    const endings = part.slice(name.length).matchAll(new RegExp(String.raw`(?:${callSuffix}|${indexSuffix})`, 'gu'));
+    for (const ending of endings) {
+        if (!ending[0].startsWith('[')) continue;
+        const type = typeOf(symbol, doc, current, visited);
+        if (!type.name.endsWith('[]')) return { symbol: undefined, doc: type.doc };
+        symbol = { name: part, kind: 'variable', type: type.name.slice(0, -2) };
+        doc = type.doc;
+    }
+    return { symbol, doc };
 }
 
 function resolveChain(parts, current, visited = new Set()) {
-    const first = parts[0].split('[')[0].trim();
+    if (!parts.length) return undefined;
+    const first = partName(parts[0]);
     let symbol;
     let doc = current.doc;
-    if (current.owner && sameName(first, 'Me')) symbol = { name: 'Me', kind: 'variable', type: current.owner.name };
+    if (!first) {
+        const type = parts[0].startsWith('"') ? 'String' : /[.eE]/.test(parts[0]) ? 'Double' : 'Integer';
+        symbol = { name: parts[0], kind: 'variable', type };
+    } else if (['true', 'false'].includes(key(first))) symbol = { name: first, kind: 'variable', type: 'Boolean' };
+    else if (current.owner && sameName(first, 'Me')) symbol = { name: 'Me', kind: 'variable', type: current.owner.name };
     else if (current.owner && sameName(first, 'MyBase')) symbol = { name: 'MyBase', kind: 'variable', type: current.owner.bases[0] || '' };
     else symbol = globalSymbols(current).find(item => sameName(item.name, first));
     ({ symbol, doc } = applyIndex(symbol, parts[0], doc, current, visited));
     if (!symbol) return undefined;
     for (let i = 1; i < parts.length; i++) {
         const receiver = asReceiver(symbol, doc, current, visited);
-        const name = parts[i].split('[')[0].trim();
+        const name = partName(parts[i]);
+        if (!name) return undefined;
         symbol = memberList(receiver, current).find(item => sameName(item.name, name));
         if (!symbol) return undefined;
         doc = symbol.declarationDocument || doc;
@@ -327,9 +444,31 @@ function resolveChain(parts, current, visited = new Set()) {
     return { symbol, doc };
 }
 
+function expressionAt(line, column) {
+    const code = expressionCode(line);
+    for (const match of code.matchAll(new RegExp(memberChain, 'gu'))) {
+        if (column < match.index || column > match.index + match[0].length) continue;
+        for (const part of match[0].matchAll(new RegExp(firstPart, 'gu'))) {
+            const name = partName(part[0]);
+            if (!name) continue;
+            const start = match.index + part.index;
+            if (column >= start && column <= start + name.length) {
+                return match[0].slice(0, part.index + name.length);
+            }
+            const endings = part[0].slice(name.length).matchAll(new RegExp(String.raw`(?:${callSuffix}|${indexSuffix})`, 'gu'));
+            for (const ending of endings) {
+                const offset = start + name.length + ending.index + 1;
+                if (column >= offset && column <= offset + ending[0].length - 2) {
+                    return expressionAt(ending[0].slice(1, -1), column - offset);
+                }
+            }
+        }
+    }
+}
+
 function completionSymbols(doc, all, line, before) {
     const current = context(doc, all, line);
-    const match = re(String.raw`(${memberChain})\s*\.\s*(${identifier})?$`).exec(codeLine(before));
+    const match = re(String.raw`(${memberChain})\s*\.\s*(${identifier})?$`).exec(expressionCode(before));
     if (match) {
         const result = resolveChain(chainParts(match[1]), current);
         return memberList(asReceiver(result?.symbol, result?.doc, current), current);
@@ -354,7 +493,7 @@ function hoverSymbol(doc, all, line, expression) {
 }
 
 function callAt(source) {
-    const code = cleanCode(source);
+    const code = source.split(/\r?\n/).map(expressionCode).join('\n');
     const stack = [];
     for (let i = 0; i < code.length; i++) {
         if (code[i] === '(') {
@@ -395,4 +534,4 @@ function parseDiagnostics(text) {
     });
 }
 
-module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, library };
+module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, namedImportFile, expressionAt, library };

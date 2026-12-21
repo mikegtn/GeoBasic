@@ -5,10 +5,11 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { execFileSync } = require('node:child_process');
 const vscode = require('vscode');
 
 async function debuggerSmoke() {
-    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'basiclang-host-'));
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-host-'));
     const program = path.join(directory, 'main.bas');
     await fs.writeFile(program, 'Dim counter As Integer = 42\nPrint counter\n', 'utf8');
     let session;
@@ -20,10 +21,10 @@ async function debuggerSmoke() {
     const stopped = new Promise((resolve, reject) => {
         resolveStopped = resolve;
         rejectStopped = reject;
-        timer = setTimeout(() => reject(new Error('Timed out waiting for BasicLang debugger stop')), 20000);
+        timer = setTimeout(() => reject(new Error('Timed out waiting for GeoBasic debugger stop')), 20000);
     });
     // Observe the actual adapter messages arriving in VS Code.
-    const tracker = vscode.debug.registerDebugAdapterTrackerFactory('basiclang', {
+    const tracker = vscode.debug.registerDebugAdapterTrackerFactory('geobasic', {
         createDebugAdapterTracker(debugSession) {
             session = debugSession;
             return {
@@ -41,10 +42,10 @@ async function debuggerSmoke() {
     try {
         await vscode.window.showTextDocument(await vscode.workspace.openTextDocument(program));
         const launched = await vscode.debug.startDebugging(undefined, {
-            type: 'basiclang', request: 'launch', name: 'BasicLang host smoke',
+            type: 'geobasic', request: 'launch', name: 'GeoBasic host smoke',
             program, cwd: directory, stopOnEntry: true
         });
-        assert.ok(launched, 'VS Code started BasicLang debugging');
+        assert.ok(launched, 'VS Code started GeoBasic debugging');
         const event = await stopped;
         assert.equal(event.reason, 'entry');
         const stack = await session.customRequest('stackTrace', { threadId: event.threadId });
@@ -73,12 +74,98 @@ async function debuggerSmoke() {
     }
 }
 
+async function compiledModulesSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-symbols-'));
+    const here = name => path.join(directory, name);
+    const compile = name => execFileSync('dotnet', [
+        path.join(extension.extensionPath, 'runtime', 'geobasic.dll'), 'compile', here(name + '.bas'), here(name + '.blc')
+    ], { cwd: directory, windowsHide: true });
+    try {
+        await fs.writeFile(here('Stops.bas'), [
+            'Module Stops',
+            '    Class Place',
+            '        Public Property Name As String',
+            '        Public Sub New(name As String)',
+            '            Me.Name = name',
+            '        End Sub',
+            '    End Class',
+            'End Module'
+        ].join('\n'));
+        compile('Stops');
+        await fs.unlink(here('Stops.bas'));
+        await fs.writeFile(here('Routes.bas'), [
+            'Module Routes',
+            '    Import Stops',
+            '    Function CreatePlace(name As String) As Stops.Place',
+            '        Return New Stops.Place(name)',
+            '    End Function',
+            'End Module'
+        ].join('\n'));
+        compile('Routes');
+        await fs.unlink(here('Routes.bas'));
+        await fs.writeFile(here('main.bas'), [
+            'Import Routes',
+            'Dim place = Routes.CreatePlace("Bath")',
+            'Print place.Name',
+            'Dim label = "Bath"',
+            'Print label.Len()',
+            'Dim values = New Integer[2]',
+            'Dim expanded = values.Append(4)',
+            'Print expanded.Length'
+        ].join('\n'));
+        const doc = await vscode.workspace.openTextDocument(here('main.bas'));
+        await vscode.window.showTextDocument(doc);
+        const position = (line, character) => new vscode.Position(line, character);
+        const complete = async (line, character) => (await vscode.commands.executeCommand(
+            'vscode.executeCompletionItemProvider', doc.uri, position(line, character))).items;
+        const hover = async (line, character) => (await vscode.commands.executeCommand(
+            'vscode.executeHoverProvider', doc.uri, position(line, character)))
+            .flatMap(item => item.contents.map(content => String(content.value || content))).join('\n');
+        const signature = (line, character) => vscode.commands.executeCommand(
+            'vscode.executeSignatureHelpProvider', doc.uri, position(line, character));
+        assert.ok((await complete(1, 19)).some(item => item.label === 'CreatePlace' && item.kind === vscode.CompletionItemKind.Function));
+        assert.ok((await complete(2, 12)).some(item => item.label === 'Name' && item.kind === vscode.CompletionItemKind.Property));
+        assert.match(await hover(2, 14), /Name As String/);
+        assert.ok((await signature(1, 31)).signatures[0].label.includes('name As String'));
+        assert.ok((await complete(4, 12)).some(item => item.label === 'Len' && item.kind === vscode.CompletionItemKind.Function));
+        assert.match(await hover(4, 14), /Len\(\) As Integer/);
+        assert.ok((await complete(6, 22)).some(item => item.label === 'Append' && item.kind === vscode.CompletionItemKind.Function));
+        assert.match(await hover(6, 24), /ArrayAppend/);
+        assert.ok((await signature(6, 29)).signatures[0].label.includes('value As Integer'));
+        assert.ok((await complete(7, 15)).some(item => item.label === 'Concat' && item.kind === vscode.CompletionItemKind.Function));
+
+        // A newly created source file must not silently override the compiled import.
+        await fs.writeFile(here('Routes.bas'), 'Module Routes\nFunction SourceOnly() As Integer\nReturn 1\nEnd Function\nEnd Module');
+        const compiledMembers = await complete(1, 19);
+        assert.ok(compiledMembers.some(item => item.label === 'CreatePlace'));
+        assert.ok(!compiledMembers.some(item => item.label === 'SourceOnly' && item.kind === vscode.CompletionItemKind.Function));
+        const edit = new vscode.WorkspaceEdit();
+        edit.replace(doc.uri, doc.lineAt(0).range, 'Import "Routes.bas"');
+        assert.ok(await vscode.workspace.applyEdit(edit));
+        const sourceMembers = await complete(1, 19);
+        assert.ok(sourceMembers.some(item => item.label === 'SourceOnly' && item.kind === vscode.CompletionItemKind.Function));
+        assert.ok(!sourceMembers.some(item => item.label === 'CreatePlace' && item.kind === vscode.CompletionItemKind.Function));
+        await vscode.workspace.saveAll(false);
+    } finally {
+        for (const name of ['Stops.bas', 'Stops.blc', 'Routes.bas', 'Routes.blc', 'main.bas']) {
+            await fs.rm(here(name), { force: true });
+        }
+        for (let attempt = 0; ; attempt++) {
+            try { await fs.rmdir(directory); break; }
+            catch (error) {
+                if (attempt === 9 || !['EBUSY', 'EPERM'].includes(error.code)) throw error;
+                await new Promise(resolve => setTimeout(resolve, 200));
+            }
+        }
+    }
+}
+
 async function run() {
-    const extension = vscode.extensions.getExtension('mikegtn.basiclang');
-    assert.ok(extension, 'BasicLang extension is registered');
+    const extension = vscode.extensions.getExtension('mikegtn.geobasic');
+    assert.ok(extension, 'GeoBasic extension is registered');
     await extension.activate();
     const doc = await vscode.workspace.openTextDocument({
-        language: 'basiclang',
+        language: 'geobasic',
         content: [
             'Class Counter',
             '    Public Property Value As Integer',
@@ -107,11 +194,13 @@ async function run() {
         assert.equal(hovers.length, 0, 'No hover in a quoted string or comment');
         const completions = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, position);
         assert.ok(!completions?.items.some(item => item.label === 'MakeDate' && item.kind === vscode.CompletionItemKind.Function),
-            'No BasicLang completion inside a string or comment');
+            'No GeoBasic completion inside a string or comment');
     }
-    console.log('BasicLang VS Code provider integration passed');
+    console.log('GeoBasic VS Code provider integration passed');
+    await compiledModulesSmoke(extension);
+    console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
     await debuggerSmoke();
-    console.log('BasicLang VS Code debugger integration passed');
+    console.log('GeoBasic VS Code debugger integration passed');
 }
 
 module.exports = { run };

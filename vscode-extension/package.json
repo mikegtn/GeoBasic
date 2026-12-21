@@ -1,8 +1,8 @@
 {
-  "name": "basiclang",
-  "displayName": "BasicLang",
-  "description": "Language support and debugger for BasicLang",
-  "version": "0.1.0",
+  "name": "geobasic",
+  "displayName": "GeoBasic",
+  "description": "Language support and debugger for GeoBasic",
+  "version": "0.2.0",
   "publisher": "mikegtn",
   "engines": {
     "vscode": "^1.85.0"
@@ -13,10 +13,10 @@
   ],
   "main": "./extension.js",
   "activationEvents": [
-    "onLanguage:basiclang",
-    "onDebugResolve:basiclang",
-    "onCommand:basiclang.run",
-    "onCommand:basiclang.check"
+    "onLanguage:geobasic",
+    "onDebugResolve:geobasic",
+    "onCommand:geobasic.run",
+    "onCommand:geobasic.check"
   ],
   "scripts": {
     "test": "node --test test/*.test.js"
@@ -24,9 +24,9 @@
   "contributes": {
     "languages": [
       {
-        "id": "basiclang",
+        "id": "geobasic",
         "aliases": [
-          "BasicLang",
+          "GeoBasic",
           "BASIC"
         ],
         "extensions": [
@@ -37,50 +37,50 @@
     ],
     "grammars": [
       {
-        "language": "basiclang",
-        "scopeName": "source.basiclang",
-        "path": "./syntaxes/basiclang.tmLanguage.json"
+        "language": "geobasic",
+        "scopeName": "source.geobasic",
+        "path": "./syntaxes/geobasic.tmLanguage.json"
       }
     ],
     "snippets": [
       {
-        "language": "basiclang",
-        "path": "./snippets/basiclang.json"
+        "language": "geobasic",
+        "path": "./snippets/geobasic.json"
       }
     ],
     "commands": [
       {
-        "command": "basiclang.run",
+        "command": "geobasic.run",
         "title": "Run Active File",
-        "category": "BasicLang"
+        "category": "GeoBasic"
       },
       {
-        "command": "basiclang.check",
+        "command": "geobasic.check",
         "title": "Check Active File",
-        "category": "BasicLang"
+        "category": "GeoBasic"
       }
     ],
     "configuration": {
-      "title": "BasicLang",
+      "title": "GeoBasic",
       "properties": {
-        "basiclang.runtimePath": {
+        "geobasic.runtimePath": {
           "type": "string",
           "default": "",
-          "description": "Path to a BasicLang executable or basic.dll. Leave blank to use the bundled runtime with dotnet."
+          "description": "Path to a GeoBasic executable or geobasic.dll. Leave blank to use the bundled runtime with dotnet."
         },
-        "basiclang.checkOnSave": {
+        "geobasic.checkOnSave": {
           "type": "boolean",
           "default": true,
-          "description": "Check BasicLang source files when opened or saved and show diagnostics in the Problems panel."
+          "description": "Check GeoBasic source files when opened or saved and show diagnostics in the Problems panel."
         }
       }
     },
     "debuggers": [
       {
-        "type": "basiclang",
-        "label": "BasicLang",
+        "type": "geobasic",
+        "label": "GeoBasic",
         "languages": [
-          "basiclang"
+          "geobasic"
         ],
         "configurationAttributes": {
           "launch": {
@@ -90,7 +90,7 @@
             "properties": {
               "program": {
                 "type": "string",
-                "description": "BasicLang source (.bas) or compiled program (.blc) to run",
+                "description": "GeoBasic source (.bas) or compiled program (.blc) to run",
                 "default": "${file}"
               },
               "cwd": {
@@ -119,9 +119,9 @@
         },
         "initialConfigurations": [
           {
-            "type": "basiclang",
+            "type": "geobasic",
             "request": "launch",
-            "name": "Debug BasicLang",
+            "name": "Debug GeoBasic",
             "program": "${file}",
             "cwd": "${fileDirname}",
             "stopOnEntry": true
@@ -129,12 +129,12 @@
         ],
         "configurationSnippets": [
           {
-            "label": "BasicLang: Debug program",
-            "description": "Launch BasicLang source or bytecode",
+            "label": "GeoBasic: Debug program",
+            "description": "Launch GeoBasic source or bytecode",
             "body": {
-              "type": "basiclang",
+              "type": "geobasic",
               "request": "launch",
-              "name": "Debug BasicLang",
+              "name": "Debug GeoBasic",
               "program": "${file}",
               "cwd": "${fileDirname}",
               "stopOnEntry": true
@@ -146,20 +146,20 @@
     "menus": {
       "editor/title": [
         {
-          "command": "basiclang.run",
-          "when": "editorLangId == basiclang",
+          "command": "geobasic.run",
+          "when": "editorLangId == geobasic",
           "group": "navigation@20"
         }
       ],
       "editor/context": [
         {
-          "command": "basiclang.run",
-          "when": "editorLangId == basiclang",
+          "command": "geobasic.run",
+          "when": "editorLangId == geobasic",
           "group": "navigation"
         },
         {
-          "command": "basiclang.check",
-          "when": "editorLangId == basiclang",
+          "command": "geobasic.check",
+          "when": "editorLangId == geobasic",
           "group": "navigation"
         }
       ]

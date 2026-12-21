@@ -1,4 +1,4 @@
-"""Protocol smoke tests for the real BasicLang debug adapter.
+"""Protocol smoke tests for the real GeoBasic debug adapter.
 
 Run against the Debug or Release CLI DLL after building the solution.
 Requires Python 3; the tests use only the standard library.
@@ -81,7 +81,7 @@ class Client:
 
     def launch(self, program, *, stop_on_entry=False, input_lines=None):
         self.request("initialize", {
-            "adapterID": "basiclang", "clientID": "protocol-test",
+            "adapterID": "geobasic", "clientID": "protocol-test",
             "linesStartAt1": True, "columnsStartAt1": True,
             "pathFormat": "path", "supportsVariableType": True, "supportsVariablePaging": True,
         })
@@ -248,7 +248,7 @@ Print "done"
 
 
 def input_program(runtime, directory):
-    source = write(directory, "input.bas", "Dim name = ReadLine()\nPrint UCase(name)\n")
+    source = write(directory, "input.bas", "Dim name = ReadLine()\nPrint name.UCase()\n")
     adapter = Client(runtime, directory)
     try:
         adapter.launch(source, input_lines=["Glastonbury"])
@@ -276,11 +276,11 @@ def pause_and_terminate(runtime, directory):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--runtime", required=True, help="Path to basic.exe or basic.dll")
+    parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
     args = parser.parse_args()
     path = Path(args.runtime).resolve()
     runtime = ["dotnet", str(path)] if path.suffix.lower() == ".dll" else [str(path)]
-    with tempfile.TemporaryDirectory(prefix="basiclang-dap-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="geobasic-dap-") as temporary:
         directory = Path(temporary)
         source = write(directory, "stepping.bas", """Function Multiply(n As Integer) As Integer
     Dim result As Integer = n * 2
@@ -288,7 +288,7 @@ def main():
 End Function
 Dim values = New Integer[2]
 values[0] = 3
-Dim total = Multiply(values[0])
+Dim total = values[0].Multiply()
 Print total
 """)
         compiled = directory / "stepping.blc"

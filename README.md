@@ -1,22 +1,23 @@
-# BasicLang
+# GeoBasic
 
-BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.9 is implemented in C# on .NET 10 and adds source-level debugging and a Visual Studio Code extension to the language and bytecode runtime.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.10 is implemented in C# on .NET 10 and adds receiver-style routine calls, source-independent compiled module declarations in the Visual Studio Code extension, and the new GeoBasic name.
 
 ## Run locally
 
 Install the .NET 10 SDK and use the following commands from the project's root.
 
 ```powershell
-dotnet build BasicLang.sln
-dotnet run --project src/BasicLang.Cli -- run examples/counter.bas
-dotnet run --project src/BasicLang.Cli -- run examples/timetable.bas
-dotnet run --project src/BasicLang.Cli -- run examples/rolling-stock.bas
-dotnet run --project src/BasicLang.Cli -- run examples/abstract-fleet.bas
-dotnet run --project src/BasicLang.Cli -- run examples/modules/main.bas
-dotnet run --project src/BasicLang.Cli -- run examples/extended-library.bas
-dotnet run --project src/BasicLang.Cli -- check examples/counter.bas
-dotnet run --project tests/BasicLang.Tests
-dotnet run --project src/BasicLang.Cli -- repl
+dotnet build GeoBasic.sln
+dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/timetable.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/rolling-stock.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/abstract-fleet.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/modules/main.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/extended-library.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/receiver-routines.bas
+dotnet run --project src/GeoBasic.Cli -- check examples/counter.bas
+dotnet run --project tests/GeoBasic.Tests
+dotnet run --project src/GeoBasic.Cli -- repl
 ```
 
 The counter example prints:
@@ -36,21 +37,21 @@ For an example of a diagnostic, run `check examples/type-error.bas` through the 
 Compile and execute a self-contained program using the same runtime.
 
 ```powershell
-dotnet run --project src/BasicLang.Cli -- compile examples/modules/main.bas fleet.blc
-dotnet run --project src/BasicLang.Cli -- run fleet.blc
-dotnet run --project src/BasicLang.Cli -- disassemble fleet.blc
+dotnet run --project src/GeoBasic.Cli -- compile examples/modules/main.bas fleet.blc
+dotnet run --project src/GeoBasic.Cli -- run fleet.blc
+dotnet run --project src/GeoBasic.Cli -- disassemble fleet.blc
 ```
 
-A named module can also be compiled to a .blc file. An import by name will prefer a .blc module before its .bas counterpart. Quoted import paths select the specified file directly. A compiled module retains its relative dependencies, while an ordinary compiled program contains the full linked dependency graph.
+A named module can also be compiled to a .blc file. An import by name will prefer a .blc module before its .bas counterpart. Quoted import paths select the specified file directly. A compiled module retains its relative dependencies, while an ordinary compiled program contains the full linked dependency graph. Use `geobasic symbols <module.blc>` to inspect the declarations and imports in a compiled module as JSON.
 
 ## Interactive BASIC
 
-Start `basic repl` (or the equivalent dotnet run command above). Variables and declarations remain available between entries.
+Start `geobasic repl` (or the equivalent dotnet run command above). Variables and declarations remain available between entries.
 
 ```text
-basic> Dim passengers As Integer = 15
-basic> passengers = passengers + 5
-basic> Print ToStr(passengers)
+geobasic> Dim passengers As Integer = 15
+geobasic> passengers = passengers + 5
+geobasic> Print ToStr(passengers)
 20
 ```
 
@@ -58,29 +59,44 @@ Enter multiline control-flow blocks, routines and classes as ordinary BASIC. Use
 
 The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `ToStr`. The extended-library example reads a CSV timetable, calculates elapsed times using DateTime and Duration, uses typed array utilities, and constructs a JSON report.
 
+## Receiver-style routine calls
+
+The first argument of a routine can be written as a receiver, using the same syntax as a method call.
+
+```basic
+Dim station = "Bath Spa"
+Print station.Len()
+Print Len(station)
+Dim names = station.Split(" ")
+Dim extended = names.Append("Station")
+Print extended.Join(" ")
+```
+
+Both forms use the same typed routine. Array routines can also be called without the `Array` prefix following an array receiver. `Append` adds a single element and `Concat` combines two arrays. Existing calls such as `ArrayAppend(names, "Station")` remain valid.
+
 ## Visual Studio Code
 
-The [BasicLang extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging.
+The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable.
 
 Build and package the extension from the repository root with .NET 10, Node.js and npm installed.
 
 ```powershell
-dotnet publish src/BasicLang.Cli --configuration Release --output vscode-extension/runtime -p:UseAppHost=false --self-contained false
+dotnet publish src/GeoBasic.Cli --configuration Release --output vscode-extension/runtime -p:UseAppHost=false --self-contained false
 Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/basiclang-0.1.0.vsix
+code --install-extension vscode-extension/geobasic-0.2.0.vsix
 ```
 
-The packaged extension uses the included BasicLang runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **BasicLang: Run Active File** and **BasicLang: Check Active File**.
+The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
 A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path.
 
 After building the CLI, run the independent Debug Adapter Protocol integration tests with Python 3.
 
 ```powershell
-python tests/debug_adapter_protocol.py --runtime src/BasicLang.Cli/bin/Release/net10.0/basic.dll
+python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
 ## Current language
@@ -94,6 +110,7 @@ python tests/debug_adapter_protocol.py --runtime src/BasicLang.Cli/bin/Release/n
 - Stack bytecode compilation, virtual machine execution and compiled modules.
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
 - Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, directory operations and structured CSV/JSON.
+- Receiver-style calls to standard library and visible standalone routines, including short names for array methods.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
@@ -102,10 +119,10 @@ The [language specification](docs/language-specification.md) defines the grammar
 
 | Directory | Purpose |
 |---|---|
-| `src/BasicLang.Core` | Syntax, parser, semantic checker, interpreter, compiler, bytecode VM and debug inspection |
-| `src/BasicLang.Cli` | Command-line runner, checker, compiler and debug adapter |
+| `src/GeoBasic.Core` | Syntax, parser, semantic checker, interpreter, compiler, bytecode VM and debug inspection |
+| `src/GeoBasic.Cli` | Command-line runner, checker, compiler and debug adapter |
 | `vscode-extension` | VS Code language support and debugger integration |
-| `tests/BasicLang.Tests` | Automated executable language-conformance tests |
+| `tests/GeoBasic.Tests` | Automated executable language-conformance tests |
 | `examples` | Example BASIC programs |
 | `docs` | Language specification |
 
