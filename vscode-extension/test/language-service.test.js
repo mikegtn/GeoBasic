@@ -488,3 +488,45 @@ test('compiled-only generic interface inheritance retains caller-defined argumen
     assert.equal(ls.hoverSymbol(source, all, 7, 'converted.Label').type, 'String');
     assert.match(ls.labelFor(ls.signatureAt(source, all, 7, 'reader.Convert(').symbol), /U As Class/);
 });
+
+test('Async syntax provides typed result signature and contextual sender and handler completion', () => {
+    const doc = ls.parseDocument([
+        'Function Sender() As Integer',
+        '    Return 42',
+        'End Function',
+        'Sub Notify()',
+        'End Sub',
+        'Sub Handler(value As Integer?)',
+        '    Print value',
+        'End Sub',
+        'Sub Incompatible(value As String)',
+        'End Sub',
+        'Class Receiver',
+        '    Public Sub Complete(value As Integer?)',
+        '    End Sub',
+        '    Public Sub Bad(value As String)',
+        '    End Sub',
+        'End Class',
+        'Dim target = New Receiver()',
+        'Async(Sender As Integer?, Handler)'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = before => names(ls.completionSymbols(doc, all, 17, before));
+    assert.match(ls.hoverSymbol(doc, all, 17, 'Async').description, /handler/i);
+    const sender = complete('Async(');
+    assert.ok(sender.includes('Sender'));
+    assert.ok(sender.includes('Notify'));
+    assert.ok(!sender.includes('Handler'));
+    const resultType = complete('Async(Sender As ');
+    assert.ok(resultType.includes('Integer?'));
+    const handler = complete('Async(Sender As Integer?, ');
+    assert.ok(handler.includes('Handler'));
+    assert.ok(!handler.includes('Incompatible'));
+    assert.ok(handler.includes('target'));
+    const member = complete('Async(Sender As Integer?, target.');
+    assert.ok(member.includes('Complete'));
+    assert.ok(!member.includes('Bad'));
+    const signature = ls.signatureAt(doc, all, 17, 'Async(Sender As Integer?, ');
+    assert.equal(signature.symbol.name, 'Async');
+    assert.equal(signature.activeParameter, 1);
+});

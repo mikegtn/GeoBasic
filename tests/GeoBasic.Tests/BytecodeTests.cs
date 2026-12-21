@@ -332,7 +332,7 @@ internal static class BytecodeTests
             // Change a bytecode operand while keeping the program metadata and
             // checksum valid. The verifier must detect the semantic mismatch.
             byte[] bytes = File.ReadAllBytes(artifact);
-            int integerOffset = FirstInstructionOperandOffset(bytes) + sizeof(int);
+            int integerOffset = MainInstructionOperandOffset(bytes) + sizeof(int);
             System.Buffers.Binary.BinaryPrimitives.WriteInt64LittleEndian(bytes.AsSpan(integerOffset, 8), 73);
             WriteModifiedArtifact(artifact, bytes);
             ExpectError(() => BasicEngine.CheckFile(artifact), "instruction");
@@ -361,7 +361,7 @@ internal static class BytecodeTests
                     throw new InvalidOperationException($"Expected {opcode} in the disassembly.");
 
             byte[] bytes = File.ReadAllBytes(artifact);
-            int operandOffset = FirstInstructionOperandOffset(bytes);
+            int operandOffset = MainInstructionOperandOffset(bytes);
             // A valid checksum and in-range target do not make the wrong region executable.
             System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(operandOffset, 4), 0);
             WriteModifiedArtifact(artifact, bytes);
@@ -373,7 +373,37 @@ internal static class BytecodeTests
         });
     }
 
-    private static int FirstInstructionOperandOffset(byte[] bytes)
+    public static void AsyncInstructionValidation()
+    {
+        WithDirectory(directory =>
+        {
+            var source = Write(directory, "main.bas", """
+                Function Sender() As Integer
+                    Return 42
+                End Function
+                Sub Handler(value As Integer?)
+                    Print value
+                End Sub
+                Async(Sender As Integer?, Handler)
+                """);
+            var artifact = Path.Combine(directory, "main.blc");
+            BasicEngine.CompileFile(source, artifact);
+            using var listing = new StringWriter();
+            BasicEngine.DisassembleFile(artifact, listing);
+            if (!listing.ToString().Contains("AsyncStart \"Sender\" Integer?", StringComparison.Ordinal))
+                throw new InvalidOperationException("Expected a typed AsyncStart instruction in the disassembly.");
+
+            // The scheduling instruction follows PushString for the named handler.
+            // Reject tampered instructions even when the checksum is valid.
+            byte[] bytes = File.ReadAllBytes(artifact);
+            int operandOffset = MainInstructionOperandOffset(bytes, 1);
+            System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(bytes.AsSpan(operandOffset, 4), 1);
+            WriteModifiedArtifact(artifact, bytes);
+            ExpectError(() => BasicEngine.CheckFile(artifact), "does not match");
+        });
+    }
+
+    private static int MainInstructionOperandOffset(byte[] bytes, int target = 0)
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
@@ -382,22 +412,30 @@ internal static class BytecodeTests
         reader.ReadByte(); // kind
         int metadataLength = reader.ReadInt32();
         stream.Position += metadataLength;
-        if (reader.ReadInt32() != 1)
-            throw new InvalidOperationException("Expected only the main bytecode body.");
+        if (reader.ReadInt32() < 1)
+            throw new InvalidOperationException("Expected a main bytecode body.");
         int keyLength = reader.ReadInt32();
-        stream.Position += keyLength;
-        if (reader.ReadInt32() < 2)
+        string key = System.Text.Encoding.UTF8.GetString(reader.ReadBytes(keyLength));
+        if (key != "main" || reader.ReadInt32() <= target)
             throw new InvalidOperationException("Expected executable instructions.");
-        reader.ReadByte(); // opcode
-        reader.ReadInt32(); // source line
-        reader.ReadInt32(); // source column
-        for (int index = 0; index < 3; index++)
+
+        for (int instruction = 0; instruction <= target; instruction++)
         {
-            int stringLength = reader.ReadInt32();
-            if (stringLength >= 0)
-                stream.Position += stringLength;
+            reader.ReadByte(); // opcode
+            reader.ReadInt32(); // source line
+            reader.ReadInt32(); // source column
+            for (int index = 0; index < 3; index++)
+            {
+                int stringLength = reader.ReadInt32();
+                if (stringLength >= 0)
+                    stream.Position += stringLength;
+            }
+            if (instruction == target)
+                return checked((int)stream.Position);
+            stream.Position += sizeof(int) + sizeof(long) + sizeof(double) + sizeof(bool);
         }
-        return checked((int)stream.Position);
+
+        throw new InvalidOperationException("Missing bytecode instruction.");
     }
 
     private static void WriteModifiedArtifact(string artifact, byte[] bytes)

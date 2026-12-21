@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.6.0.vsix
+code --install-extension .\geobasic-0.7.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -54,6 +54,12 @@ For Each entry In places
     Print entry.Value
 Next entry
 ```
+
+## Asynchronous routines
+
+Use the `async` snippet for `Async(Sender As Integer?, Handler)`. Completion suggests parameterless sender routines, result types and compatible handlers, including methods on an allocated object. The sender runs on a worker, and the completion handler receives the result on the program execution thread. A Sub supplies Nothing to a compatible result type. Syntax, signature help and contextual help are available in source and compiled-module imports.
+
+During debugging, Async scheduling statements and completion handlers support normal source breakpoints and stepping. Background sender execution is currently outside debugger stepping and breakpoint support. Sender failures propagate to the main execution as runtime exceptions.
 
 ## Exceptions
 

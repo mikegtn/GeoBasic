@@ -104,15 +104,25 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         moduleLoader = candidateLoader;
         visibleImports = result.Entry.Imports;
 
-        for (int i = 0; i < additions.Statements.Count; i++)
+        try
         {
-            execution.ExecuteTopLevel(additions.Statements[i]);
-            completedStatements.Add(submission.Statements[i]);
+            for (int i = 0; i < additions.Statements.Count; i++)
+            {
+                execution.ExecuteTopLevel(additions.Statements[i]);
+                completedStatements.Add(submission.Statements[i]);
+            }
+            execution.CompleteAsync();
+        }
+        catch
+        {
+            execution.CancelAsync();
+            throw;
         }
     }
 
     public void Reset()
     {
+        execution.CancelAsync();
         classes.Clear();
         routines.Clear();
         records.Clear();

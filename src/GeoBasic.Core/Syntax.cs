@@ -89,6 +89,7 @@ public sealed record FinallyClause(IReadOnlyList<Stmt> Body, SourceSpan Span) : 
 public sealed record TryStmt(IReadOnlyList<Stmt> Body, CatchClause? Catch, FinallyClause? Finally,
     SourceSpan Span) : Stmt(Span);
 public sealed record ThrowStmt(Expr? Value, SourceSpan Span) : Stmt(Span);
+public sealed record AsyncStmt(Expr Sender, string ResultType, Expr Handler, SourceSpan Span) : Stmt(Span);
 
 public abstract record Expr(SourceSpan Span) : SyntaxNode(Span);
 public sealed record LiteralExpr(object? Value, SourceSpan Span) : Expr(Span);

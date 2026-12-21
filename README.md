@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.14 is implemented in C# on .NET 10 and adds generic interfaces, type constraints and polymorphic generic methods to interpreted programs, compiled bytecode and the Visual Studio Code extension.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.15 is implemented in C# on .NET 10 and adds typed asynchronous routines and completion handlers to interpreted programs, compiled bytecode and the Visual Studio Code extension.
 
 ## Run locally
 
@@ -19,6 +19,7 @@ dotnet run --project src/GeoBasic.Cli -- run examples/exceptions.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/generic-collections.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/generic-methods-and-iteration.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/generic-interfaces.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/async.bas
 dotnet run --project src/GeoBasic.Cli -- check examples/counter.bas
 dotnet run --project tests/GeoBasic.Tests
 dotnet run --project src/GeoBasic.Cli -- repl
@@ -147,9 +148,28 @@ Next entry
 
 Dictionary iteration exposes immutable `KeyValuePair(Of K,V)` entries in insertion order. The sequence is captured when the loop begins, so mutating the collection during iteration does not change the sequence of the current loop.
 
+## Asynchronous routines
+
+`Async(Sender As Type, Handler)` schedules a parameterless user Function or Sub on a background worker. The program continues while the sender runs. When it completes, the handler receives the result using the declared type.
+
+```basic
+Function Sender() As Integer
+    Return 42
+End Function
+
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+
+Async(Sender As Integer?, Handler)
+Print "Main program continues"
+```
+
+A Sub supplies Nothing to a compatible nullable or reference result type. A Function can also return Nothing when its declared result type permits it. The handler may be a standalone routine or a bound instance method taking one compatible parameter. Completion handlers run serially on the program's execution thread. Pending completions are processed before the program exits or the interactive prompt returns. Sender errors propagate as language exceptions.
+
 ## Visual Studio Code
 
-The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables and collection members participate in completion, signature hints and hover help.
+The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members and Async sender/handler references participate in completion, signature hints and hover help.
 
 Build and package the extension from the repository root with .NET 10, Node.js and npm installed.
 
@@ -159,7 +179,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.6.0.vsix
+code --install-extension vscode-extension/geobasic-0.7.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -187,6 +207,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type.
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.
 - Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
+- Background Sub and Function execution with typed Async completion handlers.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

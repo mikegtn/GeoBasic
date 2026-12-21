@@ -8,6 +8,8 @@ public interface IBasicDebugger
 {
     void OnStatement(SourceSpan location, int depth, Func<IReadOnlyList<DebugFrame>> getFrames);
 
+    void CheckCancellation() { }
+
     void OnException(BasicException error, SourceSpan location, int depth, bool willBeCaught,
         Func<IReadOnlyList<DebugFrame>> getFrames) { }
 }
@@ -44,7 +46,7 @@ public sealed class BasicDebugProgram
         execution.Run();
     }
 
-    private static IReadOnlyList<SourceSpan> CollectLocations(ProgramSyntax program)
+    internal static IReadOnlyList<SourceSpan> CollectLocations(ProgramSyntax program)
     {
         var locations = new List<SourceSpan>();
         Collect(program.Statements);

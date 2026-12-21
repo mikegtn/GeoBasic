@@ -174,6 +174,16 @@ public static partial class Interpreter
         private readonly Dictionary<string, InterfaceDecl> interfaces =
             program.Interfaces.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, BytecodeBody> compiledBodies = new(StringComparer.OrdinalIgnoreCase);
+        private readonly TextWriter sharedOutput = TextWriter.Synchronized(output);
+        private readonly TextReader sharedInput = TextReader.Synchronized(input);
+
+        private ProgramSyntax SnapshotDeclarations(bool includeMainStatements) => new(
+            classes.Values.ToArray(), routines.Values.ToArray(), includeMainStatements ? program.Statements : [], program.Span)
+        {
+            Records = records.Values.ToArray(),
+            Enums = enums.Values.ToArray(),
+            Interfaces = interfaces.Values.ToArray()
+        };
 
         public void Run()
         {
@@ -184,6 +194,20 @@ public static partial class Interpreter
                     ExecuteBytecode(body, topLevelScope);
                 else
                     ExecuteBlock(program.Statements, topLevelScope);
+                try
+                {
+                    CompleteAsync();
+                }
+                catch (BasicException error) when (debugger is not null && !State(error).Notified)
+                {
+                    NotifyException(error, debugFrames!.Peek().Location, topLevelScope);
+                    throw;
+                }
+            }
+            catch
+            {
+                CancelAsync();
+                throw;
             }
             finally
             {
@@ -199,6 +223,7 @@ public static partial class Interpreter
 
         internal void AddDeclarations(ProgramSyntax submission)
         {
+            asyncStatementLocations = null;
             foreach (var declaration in submission.Classes)
                 classes.Add(declaration.Name, declaration);
             foreach (var declaration in submission.Routines)
@@ -213,6 +238,7 @@ public static partial class Interpreter
 
         internal void AddSpecializedMethods(IReadOnlyList<ClassDecl> declarations)
         {
+            asyncStatementLocations = null;
             foreach (var declaration in declarations)
             {
                 if (!classes.TryGetValue(declaration.Name, out var existing))
@@ -255,6 +281,7 @@ public static partial class Interpreter
         private void ExecuteStatement(Stmt statement, Scope scope)
         {
             DebugPoint(statement.Span, scope);
+            AsyncStatementBoundary();
             switch (statement)
             {
                 case DimStmt declaration:
@@ -273,6 +300,16 @@ public static partial class Interpreter
                 case ExprStmt expression:
                     Evaluate(expression.Expression, scope);
                     break;
+                case AsyncStmt asynchronous:
+                    var handler = asynchronous.Handler switch
+                    {
+                        NameExpr name => (object)name.Name,
+                        MemberExpr member => PrepareMethod(ReadRawValue(member.Receiver, scope), member.Name,
+                            member.Receiver is BaseExpr, scope, member.Span, member.Receiver.Span),
+                        _ => throw new InvalidOperationException("Unresolved Async handler.")
+                    };
+                    ScheduleAsync(((NameExpr)asynchronous.Sender).Name, asynchronous.ResultType, handler, asynchronous.Span);
+                    break;
                 case ReturnStmt result:
                     throw new ReturnSignal(result.Value is null ? null : Evaluate(result.Value, scope));
                 case IfStmt conditional:
@@ -284,6 +321,7 @@ public static partial class Interpreter
                     {
                         ExecuteBlock(loop.Body, new Scope(scope));
                         DebugPoint(loop.Span, scope);
+                        AsyncStatementBoundary();
                     }
                     break;
                 case ForStmt loop:
@@ -330,6 +368,7 @@ public static partial class Interpreter
                     break;
                 }
                 DebugPoint(loop.Span, loopScope);
+                AsyncStatementBoundary();
             }
         }
 
@@ -375,6 +414,7 @@ public static partial class Interpreter
                 ExecuteBlock(loop.Body, new Scope(loopScope));
                 frame.Advance();
                 DebugPoint(loop.Span, loopScope);
+                AsyncStatementBoundary();
             }
         }
 
@@ -613,10 +653,17 @@ public static partial class Interpreter
             return CallMethod(prepared, EvaluateArguments(call.Arguments, scope), call.Span);
         }
 
-        private object? CallRoutine(string name, object?[] arguments, bool forceBuiltin, SourceSpan span) =>
-            !forceBuiltin && routines.TryGetValue(name, out var routine)
-                ? Invoke(routine, null, arguments, span)
-                : StandardLibrary.Invoke(name, arguments, span, input);
+        private object? CallRoutine(string name, object?[] arguments, bool forceBuiltin, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            if (!forceBuiltin && routines.TryGetValue(name, out var routine))
+                return Invoke(routine, null, arguments, span);
+
+            var result = StandardLibrary.Invoke(name, arguments, span, sharedInput);
+            // A synchronous library operation may have been blocked when its worker was cancelled.
+            CheckAsyncCancellation();
+            return result;
+        }
 
         private sealed record PreparedMethod(object Receiver, string Name, BoundMember? Member = null);
 
@@ -708,6 +755,7 @@ public static partial class Interpreter
                         DebugPoint(body[0].Span, scope);
                         try
                         {
+                            AsyncStatementBoundary();
                             baseArguments = compiledBodies.TryGetValue(BytecodeKeys.BaseArguments(declaration), out var baseCode)
                                 ? (object?[])ExecuteBytecode(baseCode, scope, debugStatements: false)!
                                 : EvaluateArguments(baseCall.Arguments, scope);
@@ -880,7 +928,7 @@ public static partial class Interpreter
             }
         }
 
-        private void PrintValue(object? value) => output.WriteLine(Format(value));
+        private void PrintValue(object? value) => sharedOutput.WriteLine(Format(value));
 
         private object EvaluateUnary(UnaryExpr unary, Scope scope) =>
             ApplyUnary(unary.Operator, Evaluate(unary.Operand, scope)!, unary.Span);

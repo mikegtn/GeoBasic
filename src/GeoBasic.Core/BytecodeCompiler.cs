@@ -181,6 +181,9 @@ internal static class BytecodeCompiler
                 case TryStmt attempt:
                     Try(attempt);
                     break;
+                case AsyncStmt schedule:
+                    ScheduleAsync(schedule);
+                    break;
                 case ThrowStmt thrown:
                     if (thrown.Value is not null)
                     {
@@ -193,6 +196,27 @@ internal static class BytecodeCompiler
                 default:
                     throw new InvalidOperationException($"Unknown statement '{statement.GetType().Name}'.");
             }
+        }
+
+        private void ScheduleAsync(AsyncStmt schedule)
+        {
+            if (schedule.Sender is not NameExpr sender)
+                throw new InvalidOperationException("Unresolved Async sender.");
+
+            switch (schedule.Handler)
+            {
+                case NameExpr handler:
+                    Emit(OpCode.PushString, handler.Span, handler.Name);
+                    break;
+                case MemberExpr handler:
+                    RawReceiver(handler.Receiver);
+                    Emit(OpCode.PrepareMethod, handler.Span, handler.Name, flag: handler.Receiver is BaseExpr);
+                    break;
+                default:
+                    throw new InvalidOperationException("Unresolved Async handler.");
+            }
+
+            Emit(OpCode.AsyncStart, schedule.Span, sender.Name, schedule.ResultType);
         }
 
         private void Conditional(IfStmt conditional)

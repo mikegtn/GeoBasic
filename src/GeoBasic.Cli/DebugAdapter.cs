@@ -337,6 +337,15 @@ internal sealed class DebugAdapter : IBasicDebugger
         });
     }
 
+    public void CheckCancellation()
+    {
+        lock (gate)
+        {
+            if (cancelled)
+                throw new OperationCanceledException();
+        }
+    }
+
     public void OnStatement(SourceSpan location, int depth, Func<IReadOnlyList<DebugFrame>> getFrames)
     {
         lock (gate)

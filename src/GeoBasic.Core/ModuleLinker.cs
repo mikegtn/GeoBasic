@@ -269,6 +269,12 @@ internal static class ModuleLinker
             },
             ForStmt loop => RewriteFor(loop, locals),
             ForEachStmt loop => RewriteForEach(loop, locals),
+            AsyncStmt async => async with
+            {
+                Sender = RewriteAsyncReference(async.Sender, locals),
+                ResultType = TypeName(async.ResultType, async.Span),
+                Handler = RewriteAsyncReference(async.Handler, locals)
+            },
             ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, locals) },
             TryStmt attempt => RewriteTry(attempt, locals),
             _ => throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.")
@@ -360,6 +366,11 @@ internal static class ModuleLinker
             },
             _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
         };
+
+        private Expr RewriteAsyncReference(Expr reference, HashSet<string> locals) =>
+            reference is NameExpr name
+                ? name with { Name = Qualify(name.Name) }
+                : RewriteExpression(reference, locals);
 
         private Expr RewriteCallee(Expr callee, HashSet<string> locals)
         {

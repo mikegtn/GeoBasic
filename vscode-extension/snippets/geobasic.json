@@ -158,5 +158,12 @@
       "    Return ${3:value}$0",
       "End Function"
     ]
+  },
+  "Async completion": {
+    "prefix": "async",
+    "body": [
+      "Async(${1:Sender} As ${2:Integer?}, ${3:Handler})$0"
+    ],
+    "description": "Run a sender asynchronously and invoke a typed completion handler"
   }
 }

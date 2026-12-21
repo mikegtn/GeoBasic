@@ -809,6 +809,9 @@ public static class TypeChecker
                 case ForEachStmt loop:
                     CheckForEach(loop, context);
                     return false;
+                case AsyncStmt async:
+                    CheckAsync(async, context);
+                    return false;
                 case ThrowStmt thrown:
                     CheckThrow(thrown, context);
                     return true;
@@ -817,6 +820,65 @@ public static class TypeChecker
                 default:
                     throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.");
             }
+        }
+
+        private void CheckAsync(AsyncStmt async, Context context)
+        {
+            string resultType = ResolveType(async.ResultType, async.Span);
+            if (async.Sender is not NameExpr sender)
+                throw new BasicException(async.Sender.Span, "Async sender must name a standalone user routine.");
+
+            var sendingRoutine = ResolveAsyncRoutine(sender, "sender");
+            if (sendingRoutine.Parameters.Count != 0)
+                throw new BasicException(sender.Span, "Async sender must have no parameters.");
+            string senderType = ReturnType(sendingRoutine);
+            RequireAssignable(resultType, senderType == VoidType ? NothingType : senderType, sender.Span,
+                "Async sender result");
+
+            RoutineDecl handlerRoutine;
+            if (async.Handler is NameExpr handler)
+                handlerRoutine = ResolveAsyncRoutine(handler, "handler");
+            else if (async.Handler is MemberExpr member)
+            {
+                if (NameIs(member.Name, "New"))
+                    throw new BasicException(member.Span, "An Async handler cannot be a constructor.");
+                string receiverType = CheckReceiverType(member.Receiver, context);
+                if (specializer is not null)
+                {
+                    // A generic routine reference needs its own binding mechanism. Do not
+                    // confuse an open generic method with a missing ordinary method.
+                    if (classes.TryGetValue(receiverType, out var receiverClass))
+                    {
+                        for (ClassInfo? owner = receiverClass; owner is not null; owner = owner.BaseClass)
+                            if (specializer.HasMethod(owner.Declaration.Name, member.Name))
+                                throw new BasicException(member.Span, "An Async handler must be a non-generic routine or method.");
+                    }
+                    if (interfaces.TryGetValue(receiverType, out var receiverInterface) &&
+                        new[] { receiverInterface.Declaration.Name }.Concat(receiverInterface.Ancestors)
+                            .Any(owner => specializer.HasMethod(owner, member.Name)))
+                        throw new BasicException(member.Span, "An Async handler must be a non-generic routine or method.");
+                }
+                if (ResolveReferenceMember(member, context, receiverType) is not RoutineDecl method)
+                    throw new BasicException(member.Span, $"Async handler '{member.Name}' is not a method.");
+                handlerRoutine = method;
+            }
+            else
+                throw new BasicException(async.Handler.Span, "Async handler must name a user routine or method.");
+
+            if (handlerRoutine.Parameters.Count != 1)
+                throw new BasicException(async.Handler.Span, "Async handler must have exactly one parameter.");
+            var parameter = handlerRoutine.Parameters[0];
+            RequireAssignable(ResolveType(parameter.TypeName, parameter.Span), resultType, async.Handler.Span,
+                "Async handler parameter");
+        }
+
+        private RoutineDecl ResolveAsyncRoutine(NameExpr reference, string role)
+        {
+            if (specializer is not null && specializer.HasRoutine(reference.Name))
+                throw new BasicException(reference.Span, $"An Async {role} must be a non-generic routine.");
+            return routines.TryGetValue(reference.Name, out var routine)
+                ? routine
+                : throw new BasicException(reference.Span, $"Async {role} '{reference.Name}' must name a user routine.");
         }
 
         private void CheckThrow(ThrowStmt thrown, Context context)

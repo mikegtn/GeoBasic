@@ -11,7 +11,7 @@ public sealed class Parser
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
         "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast",
-        "Module", "Import", "Try", "Catch", "Finally", "Throw", "Structure"
+        "Module", "Import", "Try", "Catch", "Finally", "Throw", "Structure", "Async"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -613,6 +613,8 @@ public sealed class Parser
             return new ThrowStmt(value, start.Span);
         }
 
+        if (Match("Async"))
+            return ParseAsync(start);
         if (Match("Try"))
             return ParseTry(start);
         if (Match("If"))
@@ -637,6 +639,27 @@ public sealed class Parser
             throw new BasicException(start.Span, "Expected an assignment or a routine call.");
         EndLine();
         return new ExprStmt(target, start.Span);
+    }
+
+    private AsyncStmt ParseAsync(Token start)
+    {
+        Expect("(");
+        Expr sender = ParseAsyncReference("sender");
+        Expect("As");
+        string resultType = ParseTypeName();
+        Expect(",");
+        Expr handler = ParseAsyncReference("handler");
+        Expect(")");
+        EndLine();
+        return new AsyncStmt(sender, resultType, handler, start.Span);
+    }
+
+    private Expr ParseAsyncReference(string role)
+    {
+        Expr reference = ParsePostfix();
+        if (reference is not (NameExpr or MemberExpr))
+            throw new BasicException(reference.Span, $"Async {role} must be a routine or method name without arguments.");
+        return reference;
     }
 
     private DimStmt ParseDim(Token start)

@@ -1575,6 +1575,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("named compiled module preference and quoted exact imports", BytecodeTests.ImportPreference),
     ("bytecode instruction listing and mismatch validation", BytecodeTests.InstructionValidation),
     ("bytecode exception region validation", BytecodeTests.ExceptionRegionValidation),
+    ("bytecode Async instruction validation", BytecodeTests.AsyncInstructionValidation),
     ("compiled module symbols without source", CompiledSymbolTests.ModuleDeclarations),
     ("compiled module symbols reject invalid artifacts", CompiledSymbolTests.InvalidArtifact),
     ("source and bytecode debugger statements, scopes and property frames", DebuggingTests.StatementParity),
@@ -1597,6 +1598,10 @@ var integrationTests = new (string Name, Action Run)[]
     ("generic type constraints and checked specialization", GenericConstraintTests.ConstraintChecks),
     ("generic interface and virtual/abstract method dispatch in source and bytecode", GenericPolymorphismTests.DispatchAndModules),
     ("generic interface and override contract validation", GenericPolymorphismTests.ContractValidation),
+    ("asynchronous sender and handler static checks", AsyncTypeTests.StaticChecking),
+    ("asynchronous sender results and exceptions", AsyncRuntimeTests.ResultsAndFailures),
+    ("nested asynchronous routines and interactive session", AsyncRuntimeTests.NestedAndSession),
+    ("asynchronous compiled module sender and bound completion handler", AsyncIntegrationTests.CompiledModulesAndReceiver),
     ("date strings", () =>
     {
         using var output = new StringWriter();

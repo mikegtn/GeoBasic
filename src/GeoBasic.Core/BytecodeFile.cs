@@ -182,6 +182,9 @@ internal static class BytecodeFile
             if (operand < 0)
                 throw new InvalidDataException("Negative bytecode argument count.");
         }
+        if (code == OpCode.AsyncStart && (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(type)))
+            throw new InvalidDataException("Async bytecode instruction requires a sender and result type.");
+
         return new Instruction(code, span, text, type, operand, integer, number, flag);
     }
 
@@ -232,7 +235,7 @@ internal static class BytecodeFile
             if (info.Type == typeof(Stmt))
                 SetDerivedTypes(info, typeof(DimStmt), typeof(AssignStmt), typeof(PrintStmt), typeof(ExprStmt),
                     typeof(ReturnStmt), typeof(IfStmt), typeof(WhileStmt), typeof(ForStmt), typeof(ForEachStmt),
-                    typeof(TryStmt), typeof(ThrowStmt));
+                    typeof(TryStmt), typeof(ThrowStmt), typeof(AsyncStmt));
             else if (info.Type == typeof(Expr))
                 SetDerivedTypes(info, typeof(LiteralExpr), typeof(NameExpr), typeof(MemberExpr), typeof(CallExpr),
                     typeof(NewExpr), typeof(UnaryExpr), typeof(BinaryExpr), typeof(NewArrayExpr), typeof(IndexExpr),

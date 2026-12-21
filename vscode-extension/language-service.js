@@ -38,6 +38,7 @@ const keywords = {
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
     Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
+    Async: 'Schedules a parameterless Sub or Function on a worker and invokes the completion handler with the declared result type. A Sub supplies Nothing.',
     For: 'Begins a counted loop with an Integer iterator or a For Each collection loop.',
     Each: 'Introduces a collection iterator in a For Each statement.',
     In: 'Specifies the collection traversed by a For Each iterator.',
@@ -941,14 +942,52 @@ function expressionAt(line, column) {
     }
 }
 
+function asyncCallContext(before) {
+    const call = callAt(before);
+    if (!call || !sameName(call.name, 'Async')) return undefined;
+    const sender = call.arguments[0] || '';
+    const asClause = /\s+As(?:\s|$)/i.exec(sender);
+    return {
+        stage: call.activeParameter === 1 ? 'handler' : asClause ? 'type' : 'sender',
+        resultType: asClause ? cleanType(sender.slice(asClause.index + asClause[0].length)) : ''
+    };
+}
+
+function asyncRoutineCandidate(symbol, async, current) {
+    if (symbol.kind !== 'routine' || symbol.typeParameters?.length) return false;
+    if (async.stage === 'sender') return symbol.parameters.length === 0;
+    if (async.stage !== 'handler' || symbol.parameters.length !== 1) return false;
+    if (!async.resultType) return true;
+    return typeMatches({ name: async.resultType, doc: current.doc }, parameterType(symbol.parameters[0]),
+        current, false, symbol.declarationDocument || current.doc);
+}
+
 function completionSymbols(doc, all, line, before) {
     const current = context(doc, all, line);
+    const async = asyncCallContext(before);
     const match = re(String.raw`(${memberChain})\s*\.\s*(${identifier})?$`).exec(expressionCode(before));
     if (match) {
         const result = resolveChain(chainParts(match[1]), current);
-        return memberList(asReceiver(result?.symbol, result?.doc, current), current);
+        const receiver = asReceiver(result?.symbol, result?.doc, current);
+        if (async?.stage === 'sender')
+            return receiver?.module ? memberList(receiver, current).filter(symbol => asyncRoutineCandidate(symbol, async, current)) : [];
+        if (async?.stage === 'handler')
+            return (receiver?.module ? memberList(receiver, current) : getMembers(receiver?.type, current))
+                .filter(symbol => asyncRoutineCandidate(symbol, async, current));
+        if (async?.stage === 'type')
+            return memberList(receiver, current).filter(symbol => ['class', 'interface', 'type', 'enum'].includes(symbol.kind));
+        return memberList(receiver, current);
     }
-    const symbols = globalSymbols(current);
+    const symbols = async ? globalSymbols(current).filter(symbol => {
+        if (symbol.kind === 'module') return true;
+        if (async.stage === 'type') return ['class', 'interface', 'type', 'enum'].includes(symbol.kind);
+        if (current.doc.declarations.includes(symbol)) return asyncRoutineCandidate(symbol, async, current);
+        if (async.stage === 'handler' && symbol.kind === 'variable') {
+            const type = typeOf(symbol, current.doc, current);
+            return !!declaredType(type.name, type.doc, current.all);
+        }
+        return async.stage === 'handler' && current.owner && sameName(symbol.name, 'Me');
+    }) : globalSymbols(current);
     const names = new Set();
     return symbols.filter(symbol => {
         if (names.has(key(symbol.name))) return false;
@@ -985,6 +1024,11 @@ function callAt(source) {
 function signatureAt(doc, all, line, source) {
     const call = callAt(source);
     if (!call) return;
+    if (sameName(call.name, 'Async')) return {
+        symbol: { name: 'Async', kind: 'routine', type: '', parameters: ['Sender As Type', 'Handler'],
+            description: keywords.Async },
+        activeParameter: call.activeParameter
+    };
     const current = context(doc, all, line);
     const result = resolveChain(chainParts(call.name), current);
     let symbol = inferRoutine(result?.symbol, call.arguments, current);

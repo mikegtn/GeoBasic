@@ -744,6 +744,12 @@ internal sealed class GenericSpecializer
             Collection = Expression(loop.Collection, bindings),
             Body = Statements(loop.Body, bindings)
         },
+        AsyncStmt async => async with
+        {
+            Sender = Expression(async.Sender, bindings),
+            ResultType = TypeName(async.ResultType, async.Span, bindings),
+            Handler = Expression(async.Handler, bindings)
+        },
         ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, bindings) },
         TryStmt attempt => attempt with
         {

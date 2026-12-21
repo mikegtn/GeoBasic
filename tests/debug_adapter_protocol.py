@@ -437,6 +437,38 @@ def polymorphic_method_stepping(runtime, directory, source, program):
         adapter.close()
 
 
+def async_handler_debugging(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [5])[0]["verified"]
+        adapter.request("configurationDone")
+        event = adapter.event("stopped")
+        assert event["reason"] == "breakpoint", event
+        frame = adapter.stack()[0]
+        assert "handler" in frame["name"].lower(), frame
+        variables = adapter.variables(frame)
+        assert variables["value"]["type"] == "Integer?" and variables["value"]["value"] == "42", variables
+        adapter.resume()
+        output = adapter.completed()
+        assert "caller\n" in output and "42\n" in output, output
+    finally:
+        adapter.close()
+
+
+def async_terminate(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        adapter.request("configurationDone")
+        adapter.wait(lambda item: item.get("type") == "event" and item.get("event") == "output"
+                     and "scheduled" in item.get("body", {}).get("output", ""))
+        adapter.request("terminate")
+        adapter.event("terminated")
+    finally:
+        adapter.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
@@ -563,7 +595,32 @@ Print answer
         polymorphic_method_stepping(runtime, directory, polymorphic, polymorphic)
         polymorphic_method_stepping(runtime, directory, polymorphic, compiled)
         print("PASS constrained generic interface dispatch and stepping in source and bytecode")
-        print("20/20 DAP protocol smoke tests passed")
+        async_program = write(directory, "async.bas", """Function Sender() As Integer
+    Return 42
+End Function
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+Async(Sender As Integer?, Handler)
+Print "caller"
+""")
+        async_loop = write(directory, "async-loop.bas", """Sub Sender()
+    While True
+    End While
+End Sub
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+Async(Sender As Integer?, Handler)
+Print "scheduled"
+""")
+        for source, exercise in [(async_program, async_handler_debugging), (async_loop, async_terminate)]:
+            compiled = source.with_suffix(".blc")
+            compile_file(runtime, source, compiled)
+            exercise(runtime, directory, source, source)
+            exercise(runtime, directory, source, compiled)
+            print(f"PASS {source.stem} completion and debugging in source and bytecode")
+        print("24/24 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

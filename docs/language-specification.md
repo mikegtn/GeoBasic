@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.14**
+**Language version 0.15**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -366,6 +366,29 @@ A declared member of the receiver's static type takes precedence over an alterna
 
 On arrays, the initial `Array` in a standard library routine name is optional in receiver-style syntax. For example, `values.Slice(1, 3)`, `values.Sort()` and `values.Concat(other)` use the same signatures as `ArraySlice`, `ArraySort` and `ArrayConcat`. Both forms remain available. The `Length` property is also available on allocated arrays.
 
+### Asynchronous routines
+
+An `Async(Sender As R, Handler)` statement schedules a parameterless standalone user Sub or Function as a background job. The sender can be named directly or qualified by an imported module name. It executes on a separate runtime activation. R is a non-void declared result type. A Function's declared return type must be assignable to R under ordinary assignment rules. A Sub supplies Nothing and therefore requires a result type that accepts Nothing. A successful Function may also return Nothing when its declared return type permits it.
+
+The handler names a standalone routine or a bound class or interface method that accepts exactly one parameter compatible with R. The receiver of a bound handler is evaluated when Async is scheduled, preserving its reference for the completion call. Any value returned by a handler is discarded. Async currently uses named non-generic sender routines and completion handlers, including routines and methods within compiled modules.
+
+```basic
+Function Sender() As Integer
+    Return 42
+End Function
+
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+
+Async(Sender As Integer?, Handler)
+Print "Main program continues"
+```
+
+Scheduling does not block execution of the calling program. Completed jobs are processed serially on the calling runtime's execution thread at statement boundaries, including loop iterations. Jobs may finish in a different order from their scheduling. When multiple jobs are ready for delivery, they are processed in scheduling order among those ready jobs. A handler can schedule additional Async jobs. Program completion waits for outstanding jobs and dispatches their handlers before exit. An interactive submission likewise processes outstanding completions before returning to the prompt.
+
+Results follow ordinary assignment and copying rules, including numeric widening and record value semantics. A sender's runtime exception is delivered as a language exception at a completion boundary and retains its original diagnostic location. The corresponding success handler is skipped. Handler errors propagate normally. Failure or cancellation of the calling execution requests cooperative cancellation of outstanding jobs at their execution boundaries. Synchronous host I/O can delay cancellation until it returns. Sender executions share synchronized program input and output with their caller, and input or output order between workers depends on scheduling.
+
 ## 7. Classes and objects
 
 ```basic
@@ -687,7 +710,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.14. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.15. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -737,13 +760,15 @@ qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
 statement     = simple, EOL | ifStatement | whileStatement | forStatement | forEachStatement | tryStatement ;
-simple        = declaration | assignment | print | return | throw | callStatement ;
+simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
 target        = identifier | memberExpression | indexExpression ;
 print         = "Print", expression ;
 return        = "Return", [ expression ] ;
 throw         = "Throw", [ expression ] ;
+asyncStatement = "Async", "(", qualifiedName, "As", type, ",", asyncHandler, ")" ;
+asyncHandler  = qualifiedName | memberExpression ;
 callStatement = callExpression ;
 ifStatement   = "If", expression, "Then", EOL, block,
                 [ "Else", EOL, block ], "End", "If", EOL ;
@@ -1067,6 +1092,7 @@ The virtual machine uses a stack of operand values and explicit instructions for
 - Allocate objects and arrays, declare variables, print values and return from routines.
 - Enter protected instruction ranges, handle exceptions, raise or rethrow errors and execute cleanup ranges.
 - Initialise a typed For Each sequence, advance its loop-local variable and dispose of the iteration scope.
+- Schedule an asynchronous sender with its declared result type and a captured completion handler.
 
 Each routine, constructor and property accessor has its own instruction body. Instructions carry original source positions for runtime diagnostics. Routine nesting, object identity, numeric overflow, array bounds and property semantics follow the same rules as interpreted execution.
 
@@ -1084,7 +1110,7 @@ The runtime exposes source positions and suspended program state through a Debug
 
 Breakpoints identify an executable source line. The debugger suspends before executing the corresponding statement. Step-in can enter a called routine, method, constructor or property accessor. Step-over executes a statement and its nested calls before suspending at the next statement in the current or a calling frame. Step-out resumes execution until control returns to a calling frame. Loop iterations can be suspended individually. The debugger presents the call stack and variables visible in each frame, including parameters and the current object in instance members.
 
-Suspended values can be inspected, including array and list elements, dictionary key/value entries, For Each variables and specialised generic call frames, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
+Suspended values can be inspected, including array and list elements, dictionary key/value entries, For Each variables and specialised generic call frames, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Breakpoints and stepping work in Async scheduling statements and completion handlers on the main runtime thread. Background sender execution is currently outside the debugger’s step and breakpoint support. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
 
 ## 15. Version compatibility
 
@@ -1107,5 +1133,7 @@ Version 0.12 reserves Of as a keyword, adds List and Dictionary built-in generic
 Version 0.13 reserves Each and In as keywords and adds KeyValuePair as a built-in generic type name. Previously valid explicit generic calls remain valid.
 
 Version 0.14 reserves Structure as a keyword in generic constraints. Generic interfaces and method constraints are retained in compiled module metadata. Previously compiled generic programs remain executable.
+
+Version 0.15 reserves Async as a keyword. Earlier bytecode remains compatible with the new runtime.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -96,6 +96,7 @@ public static partial class Interpreter
                 {
                     var finallyScope = new Scope(scope);
                     DebugPoint(finalizer.Span, finallyScope);
+                    AsyncStatementBoundary();
                     ExecuteBlock(finalizer.Body, finallyScope);
                 }
             }
@@ -110,6 +111,7 @@ public static partial class Interpreter
             try
             {
                 DebugPoint(catcher.Span, catchScope);
+                AsyncStatementBoundary();
                 ExecuteBlock(catcher.Body, catchScope);
             }
             finally

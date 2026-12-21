@@ -34,6 +34,7 @@ public static partial class Interpreter
             int address = rangeStart;
             int previousAddress = -1;
             SourceSpan? previousLocation = null;
+            SourceSpan? previousExecutableSpan = null;
             // Each routine or protected range owns its transient stacks. A range
             // shares the surrounding scope's cells, so completed writes persist.
             while (address < limit)
@@ -41,23 +42,33 @@ public static partial class Interpreter
                 int currentAddress = address++;
                 var instruction = body.Instructions[currentAddress];
                 var span = instruction.Span;
-                if (debugger is not null && debugStatements)
+                // The compiler emits structural operations and a final implicit return.
+                // Ignore them when finding source statements and repeated loop tests.
+                bool executable = debugStatements && currentAddress < body.Instructions.Count - 2 &&
+                    instruction.Code is not (OpCode.Jump or OpCode.EnterScope or OpCode.ExitScope or
+                        OpCode.ForNext or OpCode.ForEnd or OpCode.ForEachNext or OpCode.ForEachEnd);
+                bool loopTest = currentAddress <= previousAddress;
+                bool newStatement = executable &&
+                    (previousExecutableSpan?.Line != span.Line ||
+                        previousExecutableSpan?.SourceName != span.SourceName || loopTest);
+                if (executable)
                 {
-                    // The compiler emits structural operations and a final implicit return.
-                    // Ignore them, and notify once per source line or a repeated loop test.
-                    if (currentAddress < body.Instructions.Count - 2 &&
-                        instruction.Code is not (OpCode.Jump or OpCode.EnterScope or OpCode.ExitScope or
-                            OpCode.ForNext or OpCode.ForEnd or OpCode.ForEachNext or OpCode.ForEachEnd) &&
+                    previousExecutableSpan = span;
+                    if (debugger is not null &&
                         debugLocations!.TryGetValue((span.SourceName, span.Line), out var location) &&
-                        (location != previousLocation || currentAddress <= previousAddress))
+                        (location != previousLocation || loopTest))
                     {
                         DebugPoint(location, scope);
                         previousLocation = location;
                     }
-                    previousAddress = currentAddress;
                 }
+                previousAddress = currentAddress;
                 try
                 {
+                    CheckAsyncCancellation();
+                    if (newStatement && values.Count == 0 && HasPendingAsync && IsStatementStart(span))
+                        AsyncStatementBoundary();
+
                     switch (instruction.Code)
                     {
                         case OpCode.PushNothing:
@@ -275,6 +286,9 @@ public static partial class Interpreter
                             address = nextAddress;
                             break;
                         }
+                        case OpCode.AsyncStart:
+                            ScheduleAsync(instruction.Text!, instruction.TypeName!, Take()!, span);
+                            break;
                         case OpCode.Throw:
                             throw CreateThrownException(Take(), span);
                         case OpCode.Rethrow:
@@ -406,7 +420,10 @@ public static partial class Interpreter
                 if (firstMarker.Text is { } variable)
                     catchScope.Declare(variable, "Exception", ExceptionValue(error));
                 if (debugStatements)
+                {
                     DebugPoint(firstMarker.Span, catchScope);
+                    AsyncStatementBoundary();
+                }
                 return ExecuteBytecodeRange(body, catchScope, catchStart + 1, afterCatch, error, debugStatements);
             }
             catch (OperationCanceledException)
@@ -420,7 +437,10 @@ public static partial class Interpreter
                 {
                     var finallyScope = new Scope(scope);
                     if (debugStatements)
+                    {
                         DebugPoint(afterCatchMarker.Span, finallyScope);
+                        AsyncStatementBoundary();
+                    }
                     var result = ExecuteBytecodeRange(body, finallyScope, finallyStart + 1, end,
                         enclosingCatch, debugStatements);
                     if (result.HasReturned)

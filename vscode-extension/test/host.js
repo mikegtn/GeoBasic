@@ -353,6 +353,53 @@ async function constrainedDispatchSmoke(extension) {
     }
 }
 
+async function asyncSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-async-'));
+    const modulePath = path.join(directory, 'Workers.bas');
+    const artifact = path.join(directory, 'Workers.blc');
+    const program = path.join(directory, 'main.bas');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    try {
+        await fs.writeFile(modulePath, [
+            'Module Workers',
+            'Function Fetch() As Integer',
+            '    Return 42',
+            'End Function',
+            'End Module'
+        ].join('\n'));
+        execFileSync('dotnet', [runtime, 'compile', modulePath, artifact], { cwd: directory, windowsHide: true });
+        await fs.unlink(modulePath);
+        await fs.writeFile(program, [
+            'Import Workers',
+            'Class Receiver',
+            '    Public Sub Done(value As Integer?)',
+            '        Print value',
+            '    End Sub',
+            'End Class',
+            'Dim target = New Receiver()',
+            'Async(Workers.Fetch As Integer?, target.Done)'
+        ].join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const line = doc.lineAt(7).text;
+        const at = character => new vscode.Position(7, character);
+        const sender = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(line.indexOf('Fetch')));
+        assert.ok(sender.items.some(item => item.label === 'Fetch' && item.kind === vscode.CompletionItemKind.Function));
+        const handler = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(line.indexOf('Done')));
+        assert.ok(handler.items.some(item => item.label === 'Done' && item.kind === vscode.CompletionItemKind.Function));
+        const signature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(line.indexOf(',') + 2));
+        assert.ok(signature.signatures[0].label.includes('Async('));
+        assert.equal(signature.activeParameter, 1);
+        const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(2));
+        assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('completion handler'))));
+        const output = execFileSync('dotnet', [runtime, 'run', program], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+        assert.equal(output.replace(/\r\n/g, '\n'), '42\n');
+    } finally {
+        for (const file of [modulePath, artifact, program]) await fs.unlink(file).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function run() {
     const extension = vscode.extensions.getExtension('mikegtn.geobasic');
     assert.ok(extension, 'GeoBasic extension is registered');
@@ -407,6 +454,8 @@ async function run() {
     console.log('GeoBasic VS Code generic compiled-module and collection integration passed');
     await constrainedDispatchSmoke(extension);
     console.log('GeoBasic VS Code constrained generic interface and dispatch integration passed');
+    await asyncSmoke(extension);
+    console.log('GeoBasic VS Code asynchronous sender and handler integration passed');
     await debuggerSmoke();
     console.log('GeoBasic VS Code debugger integration passed');
 }

@@ -12,7 +12,8 @@ internal enum OpCode : byte
     Declare, Print, Pop, Return,
     ForStart, ForTest, ForNext, ForEnd, PackArguments,
     TryEnter, CatchStart, FinallyStart, EndTry, Throw, Rethrow,
-    ForEachStart, ForEachTest, ForEachNext, ForEachEnd
+    ForEachStart, ForEachTest, ForEachNext, ForEachEnd,
+    AsyncStart
 }
 
 internal sealed record Instruction(
