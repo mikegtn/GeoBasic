@@ -9,7 +9,7 @@ internal sealed record Token(TokenKind Kind, string Text, SourceSpan Span);
 
 internal static class Lexer
 {
-    public static IReadOnlyList<Token> Scan(string source)
+    public static IReadOnlyList<Token> Scan(string source, string? sourceName)
     {
         var tokens = new List<Token>();
         int position = 0;
@@ -19,7 +19,7 @@ internal static class Lexer
         while (position < source.Length)
         {
             char current = source[position];
-            var span = new SourceSpan(line, column);
+            var span = new SourceSpan(line, column) { SourceName = sourceName };
 
             if (current is '\r' or '\n')
             {
@@ -131,7 +131,7 @@ internal static class Lexer
             column += position - start;
         }
 
-        tokens.Add(new Token(TokenKind.End, "", new SourceSpan(line, column)));
+        tokens.Add(new Token(TokenKind.End, "", new SourceSpan(line, column) { SourceName = sourceName }));
         return tokens;
     }
 

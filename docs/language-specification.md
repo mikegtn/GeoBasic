@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.2**
+**Language version 0.3**
 
-BasicLang is a structured, statically typed dialect of BASIC. Version 0.2 includes the procedural and object-oriented core, typed arrays, record value types, enumerations and a standard library. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.3 includes the procedural and object-oriented core, typed arrays, record value types, enumerations, a standard library and persistent interactive execution. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -60,7 +60,7 @@ Print scores[0] + scores[1]
 
 Length and index expressions must be Integer. Each element is initialised to the default for its declared type, including a distinct default record value for each element of a record array. Element assignments use the same type rules as variable assignments. The read-only Length member returns Integer.
 
-An index outside the array's bounds is a runtime error. Version 0.2 supports one-dimensional arrays of primitive, class, record or enumeration elements and limits an allocation to 1,000,000 elements. Each array type is invariant in its element type. Array assignment copies the reference, and comparing two compatible array references with equality or inequality compares identity. A reference can be Nothing.
+An index outside the array's bounds is a runtime error. The current language supports one-dimensional arrays of primitive, class, record or enumeration elements and limits an allocation to 1,000,000 elements. Each array type is invariant in its element type. Array assignment copies the reference, and comparing two compatible array references with equality or inequality compares identity. A reference can be Nothing.
 
 ```basic
 Function Total(values As Integer[]) As Integer
@@ -110,13 +110,13 @@ Enum ServiceStatus
 End Enum
 
 Dim status As ServiceStatus = ServiceStatus.Delayed
-Print CInt(status)
-Print CStr(status)
+Print ToInt(status)
+Print ToStr(status)
 ```
 
 This prints 1 and ServiceStatus.Delayed. Enum members can be used as qualified constants in expressions. The first member has numeric value 0 when no explicit value is supplied. Each subsequent implicit value is the previous member's value plus 1, subject to the Integer range. Explicit values are signed Integer literals. Enumerations must contain at least one member, and member names and numeric values must each be unique.
 
-The default enum value is the first declared member. A variable of an enum type accepts values of that enum only. Enum values support equality and inequality with the same declared enum. CInt exposes the numeric value, and CStr returns the qualified member name. A local variable takes precedence when its name also identifies an enum type in a member expression.
+The default enum value is the first declared member. A variable of an enum type accepts values of that enum only. Enum values support equality and inequality with the same declared enum. ToInt exposes the numeric value, and ToStr returns the qualified member name. A local variable takes precedence when its name also identifies an enum type in a member expression.
 
 ## 3. Variables, scope and assignment
 
@@ -294,7 +294,7 @@ This program prints 3 and 0 on separate lines.
 
 ## 8. Formal grammar
 
-The following EBNF describes version 0.2. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.3. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = { class | record | enumeration | routine | statement | EOL }, EOF ;
@@ -397,12 +397,12 @@ A requested substring length must be non-negative. Left and Right clamp length t
 
 | Routine | Accepted arguments | Result |
 |---|---|---|
-| CInt | Integer, Double, Boolean, String or Enum | Integer |
-| CDbl | Integer, Double, Boolean or String | Double |
-| CBool | Integer, Double, Boolean or String | Boolean |
-| CStr | Integer, Double, Boolean, String or Enum | String |
+| ToInt | Integer, Double, Boolean, String or Enum | Integer |
+| ToDbl | Integer, Double, Boolean or String | Double |
+| ToBool | Integer, Double, Boolean or String | Boolean |
+| ToStr | Integer, Double, Boolean, String or Enum | String |
 
-CInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. CDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. CInt and CDbl convert Boolean False to 0 and True to 1. CBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. CStr produces culture-independent number text, True or False, the original string, or the qualified enum member. Unsupported conversions and out-of-range values are errors.
+ToInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. ToDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. ToInt and ToDbl convert Boolean False to 0 and True to 1. ToBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. ToStr produces culture-independent number text, True or False, the original string, or the qualified enum member. Unsupported conversions and out-of-range values are errors.
 
 ### Mathematics
 
@@ -435,9 +435,44 @@ ReadLine excludes the line terminator and reports an error at end of input. When
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
 
-The CLI provides separate checking and execution commands. Both run the same static checks. Successful execution returns status 0. A language error returns status 1. Command usage and file-access errors return status 2.
+The CLI provides separate checking and execution commands, as well as an interactive mode. Both run the same static checks. Successful execution returns status 0. A language error returns status 1. Command usage and file-access errors return status 2.
 
-## 11. Planned language extensions
+## 11. Interactive execution
+
+The command `basic repl` starts an interactive BASIC session. It accepts complete statements, control-flow blocks, routine declarations and type declarations using the same syntax as a program file. When a block has an opening delimiter and awaits its closing delimiter, the shell continues reading lines until that block is complete.
+
+For example, the following transcript creates a variable, changes its value and prints the result.
+
+```text
+basic> Dim seats As Integer = 4
+basic> seats = seats + 3
+basic> Print seats
+7
+```
+
+A session has a persistent top-level scope. Values, objects, arrays, type declarations and routines remain available to subsequent submissions. Each submission undergoes lexical, syntactic and static semantic checking before any statements in it execute. Static checking also includes the accepted declarations and previously established variables so their types and bindings remain consistent. A submission that fails a static check has no effect on session state.
+
+Successful submissions install their declarations and then execute new statements in source order. Completed statements and their effects persist. If execution fails, remaining statements in that submission are skipped; changes made before the failure, including I/O and object mutations, persist. A declaration of a local variable whose initializer fails is absent from the session. Previously executed statements are never replayed when a new submission is checked.
+
+A top-level routine may use a library routine's name if that library routine has never been bound in the current session. Once the session has accepted a call to a library routine, introducing a routine that would change that binding produces a static error. All other name and scope rules are the same as in file mode.
+
+Interactive diagnostics identify the originating submission or loaded file together with line and column numbers. This includes failures inside routines and property accessors declared in earlier submissions.
+
+### Session commands
+
+Commands begin with a colon and are handled by the interactive shell.
+
+| Command | Purpose |
+|---|---|
+| `:help` | Display interactive commands |
+| `:load <path>` | Check and run a BASIC source file in the current session |
+| `:reset` | Clear the session's declarations, values and previous bindings |
+| `:abort` | Discard a pending multiline submission |
+| `:quit`, `:exit` | End the session |
+
+A path containing spaces may be enclosed in double quotation marks. The shell accepts commands between submissions; help, abort and quit can also be used while assembling a multiline submission. ReadLine consumes program input from the same input stream as the shell. When standard input is redirected the shell reads commands without displaying interactive prompts. End of input terminates the session; an unfinished block produces a diagnostic. Errors in redirected sessions produce exit status 1 while permitting subsequent complete submissions to run.
+
+## 12. Planned language extensions
 
 The following features are the proposed direction for later language versions. Their detailed grammar and semantics will be added to a versioned specification during implementation.
 
@@ -447,9 +482,8 @@ The following features are the proposed direction for later language versions. T
 | Extended library | Collection utilities, richer dates and structured file operations |
 | Inheritance | Single base class, virtual methods and explicit overrides |
 | Interfaces | Named contracts for polymorphic use of objects |
-| Interactive execution | A REPL with retained declarations and program state |
 | Compilation | Bytecode or a .NET code generator implementing the same source semantics |
 
-Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over new library routine names.
+Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -264,8 +264,8 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
         Dim state As Status
         Print state = Status.Scheduled
         state = status.delayed
-        Print CInt(state)
-        Print CStr(state)
+        Print ToInt(state)
+        Print ToStr(state)
         """, "True\n11\nStatus.Delayed", null),
     ("enum rejects integer assignment", """
         Enum Status
@@ -285,17 +285,27 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
         Print Left("railway", 4)
         Print Mid("railway", 5, 3)
         Print Right("railway", 3)
-        Print CInt("42") + 1
-        Print CDbl("2.5") * 2
-        Print CStr(True)
+        Print ToInt("42") + 1
+        Print ToDbl("2.5") * 2
+        Print ToStr(True)
         Print Abs(-3)
         Print Sqrt(81)
         """, "5\nHELLO\nrail\nway\nway\n43\n5\nTrue\n3\n9", null),
+    ("renamed conversion routines", """
+        Print ToInt(True)
+        Print ToDbl(False)
+        Print ToBool("true")
+        Print ToStr(42)
+        Print toint(-2.9)
+        """, "1\n0\nTrue\n42\n-2", null),
+    ("old conversion spelling removed", """
+        Print CInt(42)
+        """, null, "Unknown routine 'CInt'"),
     ("library static type check", """
         Print Len(42)
         """, null, "expects String or array"),
     ("library conversion failure", """
-        Print CInt("not a number")
+        Print ToInt("not a number")
         """, null, "convert"),
     ("record field storage survives parent reassignment on RHS", """
         Type Point
@@ -320,8 +330,8 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
         End Enum
         Dim states = New Running[2]
         states[1] = Running.Disrupted
-        Print CInt(states[0])
-        Print CInt(states[1])
+        Print ToInt(states[0])
+        Print ToInt(states[1])
         """, "-1\n0", null),
     ("enum duplicate numeric values", """
         Enum Running
@@ -438,6 +448,115 @@ var integrationTests = new (string Name, Action Run)[]
             File.Delete(path);
         }
     }),
+    ("interactive state and no statement replay", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        session.Submit("Dim x As Integer = 2\nPrint x");
+        session.Submit("x = x + 5\nPrint x");
+        ExpectBasicError(() => session.Submit("Print 999\nDim invalid As Integer = \"bad\""), "Integer");
+        session.Submit("Print x");
+        CheckOutput(output, "2\n7\n7");
+    }),
+    ("interactive declarations and objects persist", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        session.Submit("""
+            Class Counter
+                Public Property Value As Integer
+                Public Sub Increment()
+                    Me.Value = Me.Value + 1
+                End Sub
+            End Class
+            """);
+        session.Submit("Dim counter = New Counter()");
+        session.Submit("counter.Increment()");
+        session.Submit("counter.Increment()\nPrint counter.Value");
+        CheckOutput(output, "2");
+    }),
+    ("interactive runtime errors retain completed declarations", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        ExpectBasicError(() => session.Submit("""
+            Dim lives As Integer = 1
+            Print lives
+            Dim bad = 1 / 0
+            Dim later As Integer = 5
+            """), "Division by zero");
+        session.Submit("Dim bad As Integer = 4\nDim later As Integer = 5\nPrint lives + bad + later");
+        CheckOutput(output, "1\n10");
+    }),
+    ("interactive static failure leaves definitions unregistered", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        ExpectBasicError(() => session.Submit("""
+            Class Transient
+            End Class
+            Print 999
+            Dim bad As Integer = "wrong"
+            """), "Integer");
+        session.Submit("Class Transient\nEnd Class");
+        session.Submit("Dim item = New Transient()\nPrint item");
+        CheckOutput(output, "Transient");
+    }),
+    ("interactive built-in binding and reset", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        session.Submit("Dim x = Len(\"abc\")");
+        ExpectBasicError(() => session.Submit("""
+            Function Len(value As String) As Integer
+                Return 99
+            End Function
+            """), "Len");
+        session.Submit("Print x\nPrint Len(\"a\")");
+        session.Reset();
+        ExpectBasicError(() => session.Submit("Print x"), "Unknown variable");
+        session.Submit("""
+            Function Len(value As String) As Integer
+                Return 99
+            End Function
+            Print Len("a")
+            """);
+        CheckOutput(output, "3\n1\n99");
+    }),
+    ("interactive type collision points to new declaration", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        session.Submit("Type Station\nName As String\nEnd Type", "<first>");
+        var error = ExpectBasicError(() => session.Submit("Class station\nEnd Class", "<second>"), "already declared");
+        if (error.Span.SourceName != "<second>" || error.Span.Line != 1)
+            throw new InvalidOperationException("Duplicate type diagnostic points to the previous submission.");
+        session.Submit("Dim place As Station\nplace.Name = \"Glastonbury\"\nPrint place.Name");
+        CheckOutput(output, "Glastonbury");
+    }),
+    ("interactive runtime diagnostic retains original source", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        session.Submit("""
+            Function Fail() As Double
+                Return 1 / 0
+            End Function
+            """, "<definition>");
+        var error = ExpectBasicError(() => session.Submit("Print Fail()", "<call>"), "Division by zero");
+        if (error.Span.SourceName != "<definition>" || error.Span.Line != 2)
+            throw new InvalidOperationException("Runtime diagnostic lost the definition source.");
+    }),
+    ("interactive incomplete blocks are recoverable", () =>
+    {
+        using var output = new StringWriter();
+        var session = new BasicSession(output);
+        var incomplete = ExpectBasicError(() => session.Submit("If True Then\nPrint 1", "<repl>"), "End If");
+        if (!incomplete.IsIncomplete)
+            throw new InvalidOperationException("Expected incomplete block status.");
+        session.Submit("If True Then\nPrint 1\nEnd If");
+        CheckOutput(output, "1");
+    }),
     ("date strings", () =>
     {
         using var output = new StringWriter();
@@ -469,3 +588,23 @@ foreach (var test in integrationTests)
 int total = tests.Length + integrationTests.Length;
 Console.WriteLine($"{total - failures}/{total} passed");
 return failures == 0 ? 0 : 1;
+
+static BasicException ExpectBasicError(Action execute, string fragment)
+{
+    try
+    {
+        execute();
+    }
+    catch (BasicException ex) when (ex.Message.Contains(fragment, StringComparison.OrdinalIgnoreCase))
+    {
+        return ex;
+    }
+    throw new InvalidOperationException($"Expected a BASIC error containing '{fragment}'.");
+}
+
+static void CheckOutput(StringWriter output, string expected)
+{
+    string actual = output.ToString().Replace("\r\n", "\n").TrimEnd('\n');
+    if (actual != expected)
+        throw new InvalidOperationException($"Expected '{expected}', received '{actual}'.");
+}

@@ -32,5 +32,5 @@ timetable[1].Status = ServiceStatus.Delayed
 
 Print UCase(timetable[0].Destination)
 Print timetable[1].Destination
-Print CStr(timetable[1].Status)
-Print "Delayed services: " & CStr(CountDelayed(timetable))
+Print ToStr(timetable[1].Status)
+Print "Delayed services: " & ToStr(CountDelayed(timetable))

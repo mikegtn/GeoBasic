@@ -13,11 +13,19 @@ public sealed class Parser
     };
 
     private readonly IReadOnlyList<Token> tokens;
+    private readonly string? sourceName;
     private int position;
 
-    private Parser(string source) => tokens = Lexer.Scan(source);
+    private Parser(string source, string? sourceName)
+    {
+        this.sourceName = sourceName;
+        tokens = Lexer.Scan(source, sourceName);
+    }
 
-    public static ProgramSyntax Parse(string source) => new Parser(source).ParseProgram();
+    public static ProgramSyntax Parse(string source) => Parse(source, null);
+
+    public static ProgramSyntax Parse(string source, string? sourceName) =>
+        new Parser(source, sourceName).ParseProgram();
 
     private Token Current => tokens[position];
     private bool AtEnd => Current.Kind == TokenKind.End;
@@ -71,6 +79,7 @@ public sealed class Parser
     }
 
     private BasicException Error(string message) => new(Current.Span, message);
+    private BasicException Incomplete(string message) => new(Current.Span, message, true);
 
     private void SkipLines()
     {
@@ -115,7 +124,7 @@ public sealed class Parser
                 statements.Add(ParseStatement());
         }
 
-        return new ProgramSyntax(classes, routines, statements, new SourceSpan(1, 1))
+        return new ProgramSyntax(classes, routines, statements, new SourceSpan(1, 1) { SourceName = sourceName })
         {
             Records = records,
             Enums = enums
@@ -132,7 +141,7 @@ public sealed class Parser
         while (!AtPair("End", "Type"))
         {
             if (AtEnd)
-                throw Error("Expected End Type.");
+                throw Incomplete("Expected End Type.");
             Token field = Identifier();
             Expect("As");
             string type = ParseTypeName();
@@ -154,7 +163,7 @@ public sealed class Parser
         while (!AtPair("End", "Enum"))
         {
             if (AtEnd)
-                throw Error("Expected End Enum.");
+                throw Incomplete("Expected End Enum.");
             Token member = Identifier();
             long value;
             if (Match("="))
@@ -204,7 +213,7 @@ public sealed class Parser
         while (!AtPair("End", "Class"))
         {
             if (AtEnd)
-                throw Error("Expected End Class.");
+                throw Incomplete("Expected End Class.");
 
             members.Add(ParseMember());
         }
@@ -255,6 +264,9 @@ public sealed class Parser
         {
             while (!AtPair("End", "Property"))
             {
+                if (AtEnd)
+                    throw Incomplete("Expected End Property.");
+
                 if (At("Get"))
                 {
                     if (getter is not null)
@@ -290,7 +302,11 @@ public sealed class Parser
         }
 
         if (readOnly && getter is null)
+        {
+            if (AtEnd)
+                throw new BasicException(start.Span, "A read-only property requires an explicit Get accessor.", true);
             throw new BasicException(start.Span, "A read-only property requires an explicit Get accessor.");
+        }
 
         return new PropertyDecl(name.Text, access, type, readOnly, getter, setter, start.Span);
     }
@@ -339,7 +355,7 @@ public sealed class Parser
         while (!finished())
         {
             if (AtEnd)
-                throw Error($"Expected {expected}.");
+                throw Incomplete($"Expected {expected}.");
             statements.Add(ParseStatement());
         }
         return statements;

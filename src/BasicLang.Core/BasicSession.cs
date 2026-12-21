@@ -1,0 +1,83 @@
+namespace BasicLang.Core;
+
+/// <summary>Maintains BASIC declarations and runtime state across submissions.</summary>
+public sealed class BasicSession(TextWriter output, TextReader? input = null)
+{
+    private readonly List<ClassDecl> classes = [];
+    private readonly List<RoutineDecl> routines = [];
+    private readonly List<RecordDecl> records = [];
+    private readonly List<EnumDecl> enums = [];
+    private readonly List<Stmt> completedStatements = [];
+    private readonly HashSet<string> usedBuiltins = new(StringComparer.OrdinalIgnoreCase);
+    private Interpreter.Execution execution = NewExecution(output, input);
+
+    public void Submit(string source, string? sourceName = null)
+    {
+        var submission = Parser.Parse(source, sourceName);
+        CheckPreviouslyDeclaredTypes(submission);
+        foreach (var routine in submission.Routines)
+        {
+            if (usedBuiltins.Contains(routine.Name))
+                throw new BasicException(routine.Span,
+                    $"Cannot declare routine '{routine.Name}' because the session already uses that built-in routine.");
+        }
+
+        var combined = new ProgramSyntax(
+            classes.Concat(submission.Classes).ToArray(),
+            routines.Concat(submission.Routines).ToArray(),
+            completedStatements.Concat(submission.Statements).ToArray(),
+            submission.Span)
+        {
+            Records = records.Concat(submission.Records).ToArray(),
+            Enums = enums.Concat(submission.Enums).ToArray()
+        };
+
+        // Recheck the accumulated source before changing runtime state.
+        // Only statements in the new submission execute.
+        var candidateBuiltins = TypeChecker.CheckAndCollectBuiltins(combined);
+        execution.AddDeclarations(submission);
+        classes.AddRange(submission.Classes);
+        routines.AddRange(submission.Routines);
+        records.AddRange(submission.Records);
+        enums.AddRange(submission.Enums);
+        usedBuiltins.UnionWith(candidateBuiltins);
+
+        foreach (var statement in submission.Statements)
+        {
+            execution.ExecuteTopLevel(statement);
+            completedStatements.Add(statement);
+        }
+    }
+
+    public void Reset()
+    {
+        classes.Clear();
+        routines.Clear();
+        records.Clear();
+        enums.Clear();
+        completedStatements.Clear();
+        usedBuiltins.Clear();
+        execution = NewExecution(output, input);
+    }
+
+    private void CheckPreviouslyDeclaredTypes(ProgramSyntax submission)
+    {
+        var existingNames = classes.Select(declaration => declaration.Name)
+            .Concat(records.Select(declaration => declaration.Name))
+            .Concat(enums.Select(declaration => declaration.Name))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var newTypes = submission.Classes.Select(declaration => (declaration.Name, declaration.Span))
+            .Concat(submission.Records.Select(declaration => (declaration.Name, declaration.Span)))
+            .Concat(submission.Enums.Select(declaration => (declaration.Name, declaration.Span)));
+
+        foreach (var declaration in newTypes)
+        {
+            if (existingNames.Contains(declaration.Name))
+                throw new BasicException(declaration.Span, $"Type '{declaration.Name}' is already declared in this session.");
+        }
+    }
+
+    private static Interpreter.Execution NewExecution(TextWriter output, TextReader? input) =>
+        new(new ProgramSyntax([], [], [], new SourceSpan(1, 1)), output, input ?? TextReader.Null);
+}

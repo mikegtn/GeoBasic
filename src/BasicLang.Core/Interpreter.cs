@@ -56,10 +56,11 @@ public static class Interpreter
         public object? Value { get; } = value;
     }
 
-    private sealed class Execution(ProgramSyntax program, TextWriter output, TextReader input)
+    internal sealed class Execution(ProgramSyntax program, TextWriter output, TextReader input)
     {
         private const int MaxRoutineDepth = 256;
         private int routineDepth;
+        private readonly Scope topLevelScope = new();
         private readonly Dictionary<string, ClassDecl> classes =
             program.Classes.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, RoutineDecl> routines =
@@ -69,7 +70,21 @@ public static class Interpreter
         private readonly Dictionary<string, EnumDecl> enums =
             program.Enums.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
 
-        public void Run() => ExecuteBlock(program.Statements, new Scope());
+        public void Run() => ExecuteBlock(program.Statements, topLevelScope);
+
+        internal void AddDeclarations(ProgramSyntax submission)
+        {
+            foreach (var declaration in submission.Classes)
+                classes.Add(declaration.Name, declaration);
+            foreach (var declaration in submission.Routines)
+                routines.Add(declaration.Name, declaration);
+            foreach (var declaration in submission.Records)
+                records.Add(declaration.Name, declaration);
+            foreach (var declaration in submission.Enums)
+                enums.Add(declaration.Name, declaration);
+        }
+
+        internal void ExecuteTopLevel(Stmt statement) => ExecuteStatement(statement, topLevelScope);
 
         private void ExecuteBlock(IReadOnlyList<Stmt> statements, Scope scope)
         {

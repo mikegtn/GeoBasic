@@ -1,6 +1,6 @@
 # BasicLang
 
-BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.2 is implemented in C# on .NET 10 and extends the prototype with typed arrays, value records, enums and the standard library.
+BasicLang is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.3 is implemented in C# on .NET 10 and adds persistent interactive execution to the typed procedural and object-oriented language.
 
 ## Run locally
 
@@ -12,6 +12,7 @@ dotnet run --project src/BasicLang.Cli -- run examples/counter.bas
 dotnet run --project src/BasicLang.Cli -- run examples/timetable.bas
 dotnet run --project src/BasicLang.Cli -- check examples/counter.bas
 dotnet run --project tests/BasicLang.Tests
+dotnet run --project src/BasicLang.Cli -- repl
 ```
 
 The counter example prints:
@@ -25,6 +26,21 @@ Website visits
 The timetable example demonstrates an array of structured service records with enum status and library calls.
 
 For an example of a diagnostic, run `check examples/type-error.bas` through the same CLI.
+
+## Interactive BASIC
+
+Start `basic repl` (or the equivalent dotnet run command above). Variables and declarations remain available between entries.
+
+```text
+basic> Dim passengers As Integer = 15
+basic> passengers = passengers + 5
+basic> Print ToStr(passengers)
+20
+```
+
+Enter multiline control-flow blocks, routines and classes as ordinary BASIC. Use `:help` for shell commands, `:load examples/timetable.bas` to load a program into the session, `:reset` to clear state, and `:quit` to leave.
+
+The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `ToStr`.
 
 ## Current language
 

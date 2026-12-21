@@ -5,6 +5,13 @@ public static class TypeChecker
 {
     public static void Check(ProgramSyntax program) => new Checker(program).Check();
 
+    internal static IReadOnlySet<string> CheckAndCollectBuiltins(ProgramSyntax program)
+    {
+        var checker = new Checker(program);
+        checker.Check();
+        return checker.UsedBuiltins;
+    }
+
     private const string IntegerType = "Integer";
     private const string DoubleType = "Double";
     private const string BooleanType = "Boolean";
@@ -70,6 +77,8 @@ public static class TypeChecker
         private readonly Dictionary<string, EnumInfo> enums = new(Names);
         private readonly Dictionary<string, RoutineDecl> routines = new(Names);
         private readonly HashSet<string> declaredTypes = new(Names);
+
+        public HashSet<string> UsedBuiltins { get; } = new(Names);
 
         public void Check()
         {
@@ -631,6 +640,7 @@ public static class TypeChecker
                     {
                         if (!StandardLibrary.IsBuiltIn(name.Name))
                             throw new BasicException(name.Span, $"Unknown routine '{name.Name}'.");
+                        UsedBuiltins.Add(name.Name);
                         var argumentTypes = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
                         return StandardLibrary.CheckCall(name.Name, argumentTypes, call.Span, type => enums.ContainsKey(type));
                     }

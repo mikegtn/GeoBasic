@@ -2,13 +2,22 @@ namespace BasicLang.Core;
 
 public readonly record struct SourceSpan(int Line, int Column)
 {
+    public string? SourceName { get; init; }
     public override string ToString() => $"{Line}:{Column}";
 }
 
 public sealed class BasicException : Exception
 {
     public SourceSpan Span { get; }
-    public BasicException(SourceSpan span, string message) : base(message) => Span = span;
+    public bool IsIncomplete { get; }
+
+    public BasicException(SourceSpan span, string message) : this(span, message, false) { }
+
+    public BasicException(SourceSpan span, string message, bool isIncomplete) : base(message)
+    {
+        Span = span;
+        IsIncomplete = isIncomplete;
+    }
 }
 
 public abstract record SyntaxNode(SourceSpan Span);

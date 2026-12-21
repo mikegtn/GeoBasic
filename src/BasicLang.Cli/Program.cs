@@ -1,4 +1,5 @@
 using BasicLang.Core;
+using BasicLang.Cli;
 using System.Text;
 
 Console.InputEncoding = Encoding.UTF8;
@@ -7,19 +8,23 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine("""
-        BasicLang 0.2.0
+        BasicLang 0.3.0
 
         Usage:
           basic run <file.bas>    Check and execute a BASIC program
           basic check <file.bas>  Check syntax and types without running it
           basic run -             Read a program from standard input
+          basic repl              Start an interactive BASIC session
         """);
     return 0;
 }
 
+if (args.Length == 1 && args[0] == "repl")
+    return Repl.Run(Console.In, Console.Out, Console.Error, !Console.IsInputRedirected);
+
 if (args.Length != 2 || args[0] is not ("run" or "check"))
 {
-    Console.Error.WriteLine("Usage: basic (run|check) <file.bas>");
+    Console.Error.WriteLine("Usage: basic (run|check) <file.bas> or basic repl");
     return 2;
 }
 
@@ -40,7 +45,7 @@ try
 }
 catch (BasicException ex)
 {
-    Console.Error.WriteLine($"{filename}:{ex.Span.Line}:{ex.Span.Column}: error: {ex.Message}");
+    Console.Error.WriteLine($"{ex.Span.SourceName ?? filename}:{ex.Span.Line}:{ex.Span.Column}: error: {ex.Message}");
     return 1;
 }
 catch (IOException ex)
