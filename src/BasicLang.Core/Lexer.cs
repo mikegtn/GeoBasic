@@ -115,7 +115,7 @@ internal static class Lexer
 
                 tokens.Add(new Token(TokenKind.String, value.ToString(), span));
             }
-            else if ("()+-*/\\&,=<>.".Contains(current))
+            else if ("()[]+-*/\\&,=<>.".Contains(current))
             {
                 position++;
                 char next = Peek(source, position);

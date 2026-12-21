@@ -16,6 +16,7 @@ public static class TypeChecker
     private static readonly string[] PrimitiveTypes = [IntegerType, DoubleType, BooleanType, StringType];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
+    private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
 
     private sealed record Variable(string Type, bool IsMutable);
 
@@ -32,21 +33,29 @@ public static class TypeChecker
                 throw new BasicException(span, $"Variable '{name}' is already declared in this scope.");
         }
 
-        public Variable Lookup(string name, SourceSpan span)
-        {
-            if (variables.TryGetValue(name, out var variable))
-                return variable;
-            if (parent is not null)
-                return parent.Lookup(name, span);
+        public Variable? Find(string name) =>
+            variables.TryGetValue(name, out var variable) ? variable : parent?.Find(name);
 
-            throw new BasicException(span, $"Unknown variable '{name}'.");
-        }
+        public Variable Lookup(string name, SourceSpan span) =>
+            Find(name) ?? throw new BasicException(span, $"Unknown variable '{name}'.");
     }
 
     private sealed class ClassInfo(ClassDecl declaration)
     {
         public ClassDecl Declaration { get; } = declaration;
         public Dictionary<string, MemberDecl> Members { get; } = new(Names);
+    }
+
+    private sealed class RecordInfo(RecordDecl declaration)
+    {
+        public RecordDecl Declaration { get; } = declaration;
+        public Dictionary<string, FieldDecl> Fields { get; } = new(Names);
+    }
+
+    private sealed class EnumInfo(EnumDecl declaration)
+    {
+        public EnumDecl Declaration { get; } = declaration;
+        public Dictionary<string, EnumMemberDecl> Members { get; } = new(Names);
     }
 
     private sealed record Context(Scope Scope, ClassInfo? Class, string? ReturnType)
@@ -57,7 +66,10 @@ public static class TypeChecker
     private sealed class Checker(ProgramSyntax program)
     {
         private readonly Dictionary<string, ClassInfo> classes = new(Names);
+        private readonly Dictionary<string, RecordInfo> records = new(Names);
+        private readonly Dictionary<string, EnumInfo> enums = new(Names);
         private readonly Dictionary<string, RoutineDecl> routines = new(Names);
+        private readonly HashSet<string> declaredTypes = new(Names);
 
         public void Check()
         {
@@ -89,16 +101,48 @@ public static class TypeChecker
         {
             foreach (var declaration in program.Classes)
             {
-                if (PrimitiveTypes.Any(type => NameIs(type, declaration.Name)) ||
-                    NameIs(declaration.Name, NothingType) || NameIs(declaration.Name, VoidType))
-                {
-                    throw new BasicException(declaration.Span,
-                        $"Class name '{declaration.Name}' conflicts with a built-in type.");
-                }
-
-                if (!classes.TryAdd(declaration.Name, new ClassInfo(declaration)))
-                    throw new BasicException(declaration.Span, $"Class '{declaration.Name}' is already declared.");
+                DeclareType(declaration.Name, declaration.Span, "Class");
+                classes.Add(declaration.Name, new ClassInfo(declaration));
             }
+
+            foreach (var declaration in program.Records)
+            {
+                DeclareType(declaration.Name, declaration.Span, "Value type");
+                records.Add(declaration.Name, new RecordInfo(declaration));
+            }
+
+            foreach (var declaration in program.Enums)
+            {
+                DeclareType(declaration.Name, declaration.Span, "Enumeration");
+                enums.Add(declaration.Name, new EnumInfo(declaration));
+            }
+
+            foreach (var record in records.Values)
+            {
+                foreach (var field in record.Declaration.Fields)
+                {
+                    if (!record.Fields.TryAdd(field.Name, field))
+                        throw new BasicException(field.Span, $"Field '{field.Name}' is already declared in value type '{record.Declaration.Name}'.");
+                    ResolveType(field.TypeName, field.Span);
+                }
+            }
+
+            foreach (var enumeration in enums.Values)
+            {
+                if (enumeration.Declaration.Members.Count == 0)
+                    throw new BasicException(enumeration.Declaration.Span, $"Enumeration '{enumeration.Declaration.Name}' requires at least one member.");
+
+                var values = new HashSet<long>();
+                foreach (var member in enumeration.Declaration.Members)
+                {
+                    if (!enumeration.Members.TryAdd(member.Name, member))
+                        throw new BasicException(member.Span, $"Member '{member.Name}' is already declared in enumeration '{enumeration.Declaration.Name}'.");
+                    if (!values.Add(member.Value))
+                        throw new BasicException(member.Span, $"Value {member.Value} is already used in enumeration '{enumeration.Declaration.Name}'.");
+                }
+            }
+
+            ValidateRecordLayouts();
 
             foreach (var routine in program.Routines)
             {
@@ -138,13 +182,69 @@ public static class TypeChecker
             }
         }
 
+        private void DeclareType(string name, SourceSpan span, string kind)
+        {
+            if (PrimitiveTypes.Any(type => NameIs(type, name)) ||
+                NameIs(name, NothingType) || NameIs(name, VoidType))
+            {
+                throw new BasicException(span, $"{kind} name '{name}' conflicts with a built-in type.");
+            }
+
+            if (!declaredTypes.Add(name))
+                throw new BasicException(span, $"{kind} '{name}' is already declared as a type.");
+        }
+
+        private void ValidateRecordLayouts()
+        {
+            var complete = new HashSet<string>(Names);
+            var active = new HashSet<string>(Names);
+
+            foreach (var record in records.Values)
+                Visit(record);
+
+            void Visit(RecordInfo record)
+            {
+                var name = record.Declaration.Name;
+                if (complete.Contains(name))
+                    return;
+
+                active.Add(name);
+                foreach (var field in record.Fields.Values)
+                {
+                    // Arrays and class references do not contribute to the inline value layout.
+                    if (!records.TryGetValue(field.TypeName, out var nested))
+                        continue;
+                    if (active.Contains(nested.Declaration.Name))
+                    {
+                        throw new BasicException(field.Span,
+                            $"Field '{field.Name}' creates a by-value type cycle involving '{nested.Declaration.Name}'.");
+                    }
+                    Visit(nested);
+                }
+                active.Remove(name);
+                complete.Add(name);
+            }
+        }
+
         private string ResolveType(string typeName, SourceSpan span)
         {
+            if (IsArray(typeName))
+            {
+                var elementType = typeName[..^2];
+                if (IsArray(elementType))
+                    throw new BasicException(span, "Only one-dimensional arrays are supported.");
+                return ResolveType(elementType, span) + "[]";
+            }
+
             var primitive = PrimitiveTypes.FirstOrDefault(type => NameIs(typeName, type));
             if (primitive is not null)
                 return primitive;
-            if (classes.TryGetValue(typeName, out var info))
-                return info.Declaration.Name;
+            if (classes.TryGetValue(typeName, out var classInfo))
+                return classInfo.Declaration.Name;
+            if (records.TryGetValue(typeName, out var recordInfo))
+                return recordInfo.Declaration.Name;
+            if (enums.TryGetValue(typeName, out var enumInfo))
+                return enumInfo.Declaration.Name;
 
             throw new BasicException(span, $"Unknown type '{typeName}'.");
         }
@@ -152,7 +252,7 @@ public static class TypeChecker
         private bool IsAssignable(string expected, string actual) =>
             expected == actual ||
             (expected == DoubleType && actual == IntegerType) ||
-            (actual == NothingType && classes.ContainsKey(expected));
+            (actual == NothingType && (classes.ContainsKey(expected) || IsArray(expected)));
 
         private void RequireAssignable(string expected, string actual, SourceSpan span, string subject)
         {
@@ -347,14 +447,61 @@ public static class TypeChecker
                     if (!variable.IsMutable)
                         throw new BasicException(name.Span, $"Variable '{name.Name}' is read-only.");
                     return variable.Type;
+                case IndexExpr index:
+                    return CheckIndex(index, context);
                 case MemberExpr member:
-                    var declaration = ResolveMember(member, context);
-                    if (declaration is PropertyDecl { IsReadOnly: true })
-                        throw new BasicException(member.Span, $"Property '{member.Name}' is read-only.");
-                    return MemberValueType(declaration, member.Span);
+                    return CheckMemberAssignment(member, context);
                 default:
-                    throw new BasicException(target.Span, "Assignment requires a variable, field or writable property.");
+                    throw new BasicException(target.Span, "Assignment requires a variable, field, writable property or array element.");
             }
+        }
+
+        private string CheckMemberAssignment(MemberExpr member, Context context)
+        {
+            if (EnumMemberType(member, context) is not null)
+                throw new BasicException(member.Span, $"Enumeration member '{member.Name}' is read-only.");
+
+            var receiverType = CheckValue(member.Receiver, context);
+            if (IsArray(receiverType))
+            {
+                ArrayMemberType(member, receiverType);
+                throw new BasicException(member.Span, "Array Length is read-only.");
+            }
+
+            if (records.TryGetValue(receiverType, out var record))
+            {
+                var field = ResolveRecordField(member, record);
+                RequireWritableRecordStorage(member.Receiver, context);
+                return ResolveType(field.TypeName, member.Span);
+            }
+
+            var declaration = ResolveClassMember(member, context, receiverType);
+            if (declaration is PropertyDecl { IsReadOnly: true })
+                throw new BasicException(member.Span, $"Property '{member.Name}' is read-only.");
+            return MemberValueType(declaration, member.Span);
+        }
+
+        private void RequireWritableRecordStorage(Expr expression, Context context)
+        {
+            switch (expression)
+            {
+                case NameExpr name when context.Scope.Lookup(name.Name, name.Span).IsMutable:
+                case IndexExpr:
+                    return;
+                case MemberExpr member:
+                    var receiverType = CheckValue(member.Receiver, context);
+                    if (records.ContainsKey(receiverType))
+                    {
+                        RequireWritableRecordStorage(member.Receiver, context);
+                        return;
+                    }
+                    if (classes.ContainsKey(receiverType) &&
+                        ResolveClassMember(member, context, receiverType) is FieldDecl)
+                        return;
+                    break;
+            }
+
+            throw new BasicException(expression.Span, "Updating a value type field requires writable storage; assign the value to a variable before changing its fields.");
         }
 
         private string CheckValue(Expr expression, Context context)
@@ -370,9 +517,11 @@ public static class TypeChecker
             {
                 LiteralExpr literal => LiteralType(literal),
                 NameExpr name => context.Scope.Lookup(name.Name, name.Span).Type,
-                MemberExpr member => MemberValueType(ResolveMember(member, context), member.Span),
+                MemberExpr member => CheckMemberValue(member, context),
+                IndexExpr index => CheckIndex(index, context),
                 CallExpr call => CheckCall(call, context),
                 NewExpr creation => CheckCreation(creation, context),
+                NewArrayExpr creation => CheckArrayCreation(creation, context),
                 UnaryExpr unary => CheckUnary(unary, context),
                 BinaryExpr binary => CheckBinary(binary, context),
                 _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
@@ -389,11 +538,68 @@ public static class TypeChecker
                 _ => throw new BasicException(literal.Span, "Invalid literal.")
             };
 
-        private MemberDecl ResolveMember(MemberExpr member, Context context)
+        private string CheckArrayCreation(NewArrayExpr creation, Context context)
         {
+            var elementType = ResolveType(creation.ElementType, creation.Span);
+            if (IsArray(elementType))
+                throw new BasicException(creation.Span, "Only one-dimensional arrays are supported.");
+            RequireAssignable(IntegerType, CheckValue(creation.Length, context), creation.Length.Span, "Array length");
+            return elementType + "[]";
+        }
+
+        private string CheckIndex(IndexExpr index, Context context)
+        {
+            var receiverType = CheckValue(index.Receiver, context);
+            if (!IsArray(receiverType))
+                throw new BasicException(index.Span, $"Type {receiverType} cannot be indexed.");
+            RequireAssignable(IntegerType, CheckValue(index.Index, context), index.Index.Span, "Array index");
+            return receiverType[..^2];
+        }
+
+        private string CheckMemberValue(MemberExpr member, Context context)
+        {
+            var enumType = EnumMemberType(member, context);
+            if (enumType is not null)
+                return enumType;
+
             var receiverType = CheckValue(member.Receiver, context);
+            if (IsArray(receiverType))
+                return ArrayMemberType(member, receiverType);
+            if (records.TryGetValue(receiverType, out var record))
+                return ResolveType(ResolveRecordField(member, record).TypeName, member.Span);
+            return MemberValueType(ResolveClassMember(member, context, receiverType), member.Span);
+        }
+
+        private string? EnumMemberType(MemberExpr member, Context context)
+        {
+            if (member.Receiver is not NameExpr name ||
+                context.Scope.Find(name.Name) is not null ||
+                !enums.TryGetValue(name.Name, out var enumeration))
+                return null;
+
+            if (!enumeration.Members.ContainsKey(member.Name))
+                throw new BasicException(member.Span, $"Enumeration '{enumeration.Declaration.Name}' has no member named '{member.Name}'.");
+            return enumeration.Declaration.Name;
+        }
+
+        private static string ArrayMemberType(MemberExpr member, string receiverType)
+        {
+            if (!NameIs(member.Name, "Length"))
+                throw new BasicException(member.Span, $"Array type {receiverType} has no member named '{member.Name}'.");
+            return IntegerType;
+        }
+
+        private static FieldDecl ResolveRecordField(MemberExpr member, RecordInfo record)
+        {
+            if (!record.Fields.TryGetValue(member.Name, out var field))
+                throw new BasicException(member.Span, $"Value type '{record.Declaration.Name}' has no field named '{member.Name}'.");
+            return field;
+        }
+
+        private MemberDecl ResolveClassMember(MemberExpr member, Context context, string receiverType)
+        {
             if (!classes.TryGetValue(receiverType, out var info))
-                throw new BasicException(member.Span, $"Type {receiverType} has no members.");
+                throw new BasicException(member.Span, $"Type {receiverType} has no class members.");
             if (!info.Members.TryGetValue(member.Name, out var declaration))
                 throw new BasicException(member.Span, $"Class '{receiverType}' has no member named '{member.Name}'.");
 
@@ -422,11 +628,16 @@ public static class TypeChecker
             {
                 case NameExpr name:
                     if (!routines.TryGetValue(name.Name, out var globalRoutine))
-                        throw new BasicException(name.Span, $"Unknown routine '{name.Name}'.");
+                    {
+                        if (!StandardLibrary.IsBuiltIn(name.Name))
+                            throw new BasicException(name.Span, $"Unknown routine '{name.Name}'.");
+                        var argumentTypes = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
+                        return StandardLibrary.CheckCall(name.Name, argumentTypes, call.Span, type => enums.ContainsKey(type));
+                    }
                     routine = globalRoutine;
                     break;
                 case MemberExpr member:
-                    if (ResolveMember(member, context) is not RoutineDecl method)
+                    if (ResolveClassMember(member, context, CheckValue(member.Receiver, context)) is not RoutineDecl method)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
                     if (NameIs(method.Name, "New"))
                         throw new BasicException(member.Span, "Use New ClassName(...) to invoke a constructor.");
@@ -442,6 +653,13 @@ public static class TypeChecker
 
         private string CheckCreation(NewExpr creation, Context context)
         {
+            if (records.TryGetValue(creation.TypeName, out var record))
+            {
+                if (creation.Arguments.Count != 0)
+                    throw new BasicException(creation.Span, $"Value type '{record.Declaration.Name}' has a zero-argument default constructor.");
+                return record.Declaration.Name;
+            }
+
             if (!classes.TryGetValue(creation.TypeName, out var info))
                 throw new BasicException(creation.Span, $"Unknown class '{creation.TypeName}'.");
 

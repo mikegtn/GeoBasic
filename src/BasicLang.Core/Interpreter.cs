@@ -4,15 +4,10 @@ namespace BasicLang.Core;
 
 public static class Interpreter
 {
-    public static void Execute(ProgramSyntax program, TextWriter output) =>
-        new Execution(program, output).Run();
+    public static void Execute(ProgramSyntax program, TextWriter output) => Execute(program, output, null);
 
-    private sealed class Cell(string typeName, object? value)
-    {
-        public object? Value { get; set; } = ConvertValue(typeName, value);
-
-        public void Assign(object? value) => Value = ConvertValue(typeName, value);
-    }
+    public static void Execute(ProgramSyntax program, TextWriter output, TextReader? input) =>
+        new Execution(program, output, input ?? TextReader.Null).Run();
 
     private sealed class Scope(Scope? parent = null)
     {
@@ -21,9 +16,12 @@ public static class Interpreter
         public void Declare(string name, string typeName, object? value) =>
             variables.Add(name, new Cell(typeName, value));
 
-        public Cell Find(string name) => variables.TryGetValue(name, out var cell)
+        public Cell? TryFind(string name) => variables.TryGetValue(name, out var cell)
             ? cell
-            : parent?.Find(name) ?? throw new InvalidOperationException($"Unresolved variable '{name}'.");
+            : parent?.TryFind(name);
+
+        public Cell Find(string name) => TryFind(name) ??
+            throw new InvalidOperationException($"Unresolved variable '{name}'.");
     }
 
     private sealed class ObjectInstance
@@ -32,7 +30,7 @@ public static class Interpreter
         public string TypeName { get; }
         public Dictionary<string, Cell> Storage { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-        public ObjectInstance(ClassDecl declaration)
+        public ObjectInstance(ClassDecl declaration, Func<string, object?> defaultValue)
         {
             TypeName = declaration.Name;
             members = declaration.Members.ToDictionary(member => member.Name, StringComparer.OrdinalIgnoreCase);
@@ -41,10 +39,10 @@ public static class Interpreter
                 switch (member)
                 {
                     case FieldDecl field:
-                        Storage.Add(field.Name, new Cell(field.TypeName, DefaultValue(field.TypeName)));
+                        Storage.Add(field.Name, new Cell(field.TypeName, defaultValue(field.TypeName)));
                         break;
                     case PropertyDecl { Getter: null, Setter: null } property:
-                        Storage.Add(property.Name, new Cell(property.TypeName, DefaultValue(property.TypeName)));
+                        Storage.Add(property.Name, new Cell(property.TypeName, defaultValue(property.TypeName)));
                         break;
                 }
             }
@@ -58,7 +56,7 @@ public static class Interpreter
         public object? Value { get; } = value;
     }
 
-    private sealed class Execution(ProgramSyntax program, TextWriter output)
+    private sealed class Execution(ProgramSyntax program, TextWriter output, TextReader input)
     {
         private const int MaxRoutineDepth = 256;
         private int routineDepth;
@@ -66,6 +64,10 @@ public static class Interpreter
             program.Classes.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, RoutineDecl> routines =
             program.Routines.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, RecordDecl> records =
+            program.Records.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, EnumDecl> enums =
+            program.Enums.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
 
         public void Run() => ExecuteBlock(program.Statements, new Scope());
 
@@ -143,14 +145,33 @@ public static class Interpreter
 
         private void Assign(Expr target, Expr value, Scope scope)
         {
-            if (target is NameExpr name)
+            switch (target)
             {
-                scope.Find(name.Name).Assign(Evaluate(value, scope));
+                case NameExpr name:
+                    scope.Find(name.Name).Assign(Evaluate(value, scope));
+                    return;
+                case IndexExpr index:
+                    GetArrayElement(index, scope).Assign(Evaluate(value, scope));
+                    return;
+                case MemberExpr member:
+                    AssignMember(member, value, scope);
+                    return;
+                default:
+                    throw new InvalidOperationException("Unresolved assignment target.");
+            }
+        }
+
+        private void AssignMember(MemberExpr member, Expr value, Scope scope)
+        {
+            var receiver = ReadRawValue(member.Receiver, scope);
+            if (receiver is BasicRecord record)
+            {
+                record.Fields[member.Name].Assign(Evaluate(value, scope));
                 return;
             }
 
-            var member = (MemberExpr)target;
-            var instance = GetInstance(member.Receiver, scope);
+            var instance = receiver as ObjectInstance ??
+                throw new BasicException(member.Receiver.Span, "Cannot access a member of Nothing.");
             var newValue = Evaluate(value, scope);
             if (instance.FindMember(member.Name) is PropertyDecl { Setter: not null } property)
             {
@@ -163,21 +184,43 @@ public static class Interpreter
             instance.Storage[member.Name].Assign(newValue);
         }
 
+        // Assignment through nested record fields must reach the original storage cells.
+        // Evaluate copies record values when they are used as expressions.
+        private object? ReadRawValue(Expr expression, Scope scope) => expression switch
+        {
+            NameExpr name => scope.Find(name.Name).Value,
+            MemberExpr member => ReadMember(member, scope),
+            IndexExpr index => GetArrayElement(index, scope).Value,
+            _ => Evaluate(expression, scope)
+        };
+
+        private Cell GetArrayElement(IndexExpr expression, Scope scope)
+        {
+            var array = Evaluate(expression.Receiver, scope) as BasicArray ??
+                throw new BasicException(expression.Receiver.Span, "Cannot index Nothing.");
+            var index = (long)Evaluate(expression.Index, scope)!;
+            return array.ElementAt(index, expression.Span);
+        }
+
         private object? Evaluate(Expr expression, Scope scope)
         {
             try
             {
-                return expression switch
+                var value = expression switch
                 {
                     LiteralExpr literal => literal.Value,
                     NameExpr name => scope.Find(name.Name).Value,
                     MemberExpr member => ReadMember(member, scope),
+                    IndexExpr index => GetArrayElement(index, scope).Value,
                     CallExpr call => Call(call, scope),
                     NewExpr creation => CreateInstance(creation, scope),
+                    NewArrayExpr array => new BasicArray(CanonicalTypeName(array.ElementType),
+                        (long)Evaluate(array.Length, scope)!, DefaultValue, array.Span),
                     UnaryExpr unary => EvaluateUnary(unary, scope),
                     BinaryExpr binary => EvaluateBinary(binary, scope),
                     _ => throw new InvalidOperationException("Unknown expression.")
                 };
+                return RuntimeValues.CopyValue(value);
             }
             catch (OverflowException)
             {
@@ -195,20 +238,42 @@ public static class Interpreter
 
         private object? ReadMember(MemberExpr member, Scope scope)
         {
-            var instance = GetInstance(member.Receiver, scope);
-            if (instance.FindMember(member.Name) is PropertyDecl { Getter: not null } property)
+            if (member.Receiver is NameExpr name && scope.TryFind(name.Name) is null &&
+                enums.TryGetValue(name.Name, out var enumeration))
             {
-                var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance), member.Span);
-                return ConvertValue(property.TypeName, value);
+                var declaredMember = enumeration.Members.First(item =>
+                    item.Name.Equals(member.Name, StringComparison.OrdinalIgnoreCase));
+                return EnumValue(enumeration, declaredMember);
             }
 
-            return instance.Storage[member.Name].Value;
+            var receiver = ReadRawValue(member.Receiver, scope);
+            if (receiver is BasicArray array)
+                return array.Length;
+            if (receiver is BasicRecord record)
+                return record.Fields[member.Name].Value;
+
+            var instance = receiver as ObjectInstance ??
+                throw new BasicException(member.Receiver.Span, "Cannot access a member of Nothing.");
+            var declaration = instance.FindMember(member.Name);
+            if (declaration is PropertyDecl { Getter: not null } property)
+            {
+                var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance), member.Span);
+                return RuntimeValues.ConvertValue(property.TypeName, value);
+            }
+
+            var storedValue = instance.Storage[member.Name].Value;
+            return declaration is PropertyDecl ? RuntimeValues.CopyValue(storedValue) : storedValue;
         }
 
         private object? Call(CallExpr call, Scope scope)
         {
             if (call.Callee is NameExpr name)
-                return Invoke(routines[name.Name], null, EvaluateArguments(call.Arguments, scope), call.Span);
+            {
+                var arguments = EvaluateArguments(call.Arguments, scope);
+                return routines.TryGetValue(name.Name, out var routine)
+                    ? Invoke(routine, null, arguments, call.Span)
+                    : StandardLibrary.Invoke(name.Name, arguments, call.Span, input);
+            }
 
             var member = (MemberExpr)call.Callee;
             var instance = GetInstance(member.Receiver, scope);
@@ -216,17 +281,67 @@ public static class Interpreter
             return Invoke(method, instance, EvaluateArguments(call.Arguments, scope), call.Span);
         }
 
-        private ObjectInstance CreateInstance(NewExpr creation, Scope scope)
+        private object CreateInstance(NewExpr creation, Scope scope)
         {
+            if (records.TryGetValue(creation.TypeName, out var record))
+                return CreateRecord(record);
+
             var declaration = classes[creation.TypeName];
             var arguments = EvaluateArguments(creation.Arguments, scope);
-            var instance = new ObjectInstance(declaration);
+            var instance = new ObjectInstance(declaration, DefaultValue);
             var constructor = declaration.Members.OfType<RoutineDecl>()
                 .SingleOrDefault(method => method.Name.Equals("New", StringComparison.OrdinalIgnoreCase));
             if (constructor is not null)
                 Invoke(constructor, instance, arguments, creation.Span);
             return instance;
         }
+
+        private BasicRecord CreateRecord(RecordDecl declaration)
+        {
+            var record = new BasicRecord(declaration.Name);
+            foreach (var field in declaration.Fields)
+                record.Fields.Add(field.Name, new Cell(field.TypeName, DefaultValue(field.TypeName)));
+            return record;
+        }
+
+        private string CanonicalTypeName(string typeName)
+        {
+            if (classes.TryGetValue(typeName, out var classDeclaration))
+                return classDeclaration.Name;
+            if (records.TryGetValue(typeName, out var record))
+                return record.Name;
+            if (enums.TryGetValue(typeName, out var enumeration))
+                return enumeration.Name;
+
+            return typeName.ToUpperInvariant() switch
+            {
+                "INTEGER" => "Integer",
+                "DOUBLE" => "Double",
+                "BOOLEAN" => "Boolean",
+                "STRING" => "String",
+                _ => typeName
+            };
+        }
+
+        private object? DefaultValue(string typeName)
+        {
+            if (records.TryGetValue(typeName, out var record))
+                return CreateRecord(record);
+            if (enums.TryGetValue(typeName, out var enumeration))
+                return EnumValue(enumeration, enumeration.Members[0]);
+
+            return typeName.ToUpperInvariant() switch
+            {
+                "INTEGER" => 0L,
+                "DOUBLE" => 0.0,
+                "BOOLEAN" => false,
+                "STRING" => string.Empty,
+                _ => null
+            };
+        }
+
+        private static BasicEnum EnumValue(EnumDecl enumeration, EnumMemberDecl member) =>
+            new(enumeration.Name, member.Name, member.Value);
 
         private object?[] EvaluateArguments(IReadOnlyList<Expr> arguments, Scope scope) =>
             arguments.Select(argument => Evaluate(argument, scope)).ToArray();
@@ -249,7 +364,7 @@ public static class Interpreter
             }
 
             var value = ExecuteRoutineBody(routine.Body, scope, callSite);
-            return routine.ReturnType is null ? null : ConvertValue(routine.ReturnType, value);
+            return routine.ReturnType is null ? null : RuntimeValues.ConvertValue(routine.ReturnType, value);
         }
 
         private object? ExecuteRoutineBody(IReadOnlyList<Stmt> body, Scope scope, SourceSpan callSite)
@@ -349,6 +464,17 @@ public static class Interpreter
                 return leftInteger == rightInteger;
             if (left is long or double && right is long or double)
                 return AsDouble(left) == AsDouble(right);
+            if (left is BasicRecord leftRecord && right is BasicRecord rightRecord)
+            {
+                if (!leftRecord.TypeName.Equals(rightRecord.TypeName, StringComparison.OrdinalIgnoreCase))
+                    return false;
+                foreach (var (name, field) in leftRecord.Fields)
+                {
+                    if (!AreEqual(field.Value, rightRecord.Fields[name].Value))
+                        return false;
+                }
+                return true;
+            }
             return Equals(left, right);
         }
 
@@ -383,11 +509,6 @@ public static class Interpreter
 
     private static double AsDouble(object value) => value is long integer ? integer : (double)value;
 
-    private static object? ConvertValue(string typeName, object? value) =>
-        typeName.Equals("Double", StringComparison.OrdinalIgnoreCase) && value is long integer
-            ? (object)(double)integer
-            : value;
-
     private static string ValueTypeName(object? value) => value switch
     {
         long => "Integer",
@@ -395,22 +516,19 @@ public static class Interpreter
         bool => "Boolean",
         string => "String",
         ObjectInstance instance => instance.TypeName,
+        BasicRecord record => record.TypeName,
+        BasicArray array => array.ElementType + "[]",
+        BasicEnum enumeration => enumeration.TypeName,
         _ => "Nothing"
-    };
-
-    private static object? DefaultValue(string typeName) => typeName.ToUpperInvariant() switch
-    {
-        "INTEGER" => 0L,
-        "DOUBLE" => 0.0,
-        "BOOLEAN" => false,
-        "STRING" => string.Empty,
-        _ => null
     };
 
     private static string Format(object? value) => value switch
     {
         null => "Nothing",
         ObjectInstance instance => instance.TypeName,
+        BasicRecord record => record.TypeName,
+        BasicArray array => array.ElementType + "[]",
+        BasicEnum enumeration => $"{enumeration.TypeName}.{enumeration.MemberName}",
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

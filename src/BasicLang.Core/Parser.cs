@@ -9,7 +9,7 @@ public sealed class Parser
         "Dim", "As", "Print", "If", "Then", "Else", "End", "While", "For", "To",
         "Step", "Next", "Class", "Sub", "Function", "Public", "Private", "Property",
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
-        "Nothing", "And", "Or", "Not", "Mod"
+        "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -60,6 +60,16 @@ public sealed class Parser
         return Take();
     }
 
+    private string ParseTypeName()
+    {
+        var name = Identifier().Text;
+        if (!Match("["))
+            return name;
+
+        Expect("]");
+        return name + "[]";
+    }
+
     private BasicException Error(string message) => new(Current.Span, message);
 
     private void SkipLines()
@@ -85,6 +95,8 @@ public sealed class Parser
     private ProgramSyntax ParseProgram()
     {
         var classes = new List<ClassDecl>();
+        var records = new List<RecordDecl>();
+        var enums = new List<EnumDecl>();
         var routines = new List<RoutineDecl>();
         var statements = new List<Stmt>();
 
@@ -93,13 +105,93 @@ public sealed class Parser
         {
             if (At("Class"))
                 classes.Add(ParseClass());
+            else if (At("Type"))
+                records.Add(ParseRecord());
+            else if (At("Enum"))
+                enums.Add(ParseEnum());
             else if (At("Sub") || At("Function"))
                 routines.Add(ParseRoutine(Access.Public, false));
             else
                 statements.Add(ParseStatement());
         }
 
-        return new ProgramSyntax(classes, routines, statements, new SourceSpan(1, 1));
+        return new ProgramSyntax(classes, routines, statements, new SourceSpan(1, 1))
+        {
+            Records = records,
+            Enums = enums
+        };
+    }
+
+    private RecordDecl ParseRecord()
+    {
+        Token start = Expect("Type");
+        Token name = Identifier();
+        EndLine();
+
+        var fields = new List<FieldDecl>();
+        while (!AtPair("End", "Type"))
+        {
+            if (AtEnd)
+                throw Error("Expected End Type.");
+            Token field = Identifier();
+            Expect("As");
+            string type = ParseTypeName();
+            EndLine();
+            fields.Add(new FieldDecl(field.Text, Access.Public, type, field.Span));
+        }
+
+        CloseBlock("Type");
+        return new RecordDecl(name.Text, fields, start.Span);
+    }
+
+    private EnumDecl ParseEnum()
+    {
+        Token start = Expect("Enum");
+        Token name = Identifier();
+        EndLine();
+
+        var members = new List<EnumMemberDecl>();
+        while (!AtPair("End", "Enum"))
+        {
+            if (AtEnd)
+                throw Error("Expected End Enum.");
+            Token member = Identifier();
+            long value;
+            if (Match("="))
+            {
+                value = ParseEnumValue();
+            }
+            else
+            {
+                try
+                {
+                    value = members.Count == 0 ? 0 : checked(members[^1].Value + 1);
+                }
+                catch (OverflowException)
+                {
+                    throw new BasicException(member.Span, "Implicit enum value overflows the Integer range.");
+                }
+            }
+
+            EndLine();
+            members.Add(new EnumMemberDecl(member.Text, value, member.Span));
+        }
+
+        CloseBlock("Enum");
+        return new EnumDecl(name.Text, members, start.Span);
+    }
+
+    private long ParseEnumValue()
+    {
+        Token start = Current;
+        string sign = Match("-") ? "-" : Match("+") ? "+" : "";
+        if (Current.Kind != TokenKind.Number)
+            throw Error("Expected an integer literal for the enum value.");
+
+        var literal = Take();
+        if (!long.TryParse(sign + literal.Text, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out long value))
+            throw new BasicException(start.Span, "Enum values must be signed 64-bit integer literals.");
+        return value;
     }
 
     private ClassDecl ParseClass()
@@ -143,9 +235,9 @@ public sealed class Parser
 
         Token name = Identifier();
         Expect("As");
-        Token type = Identifier();
+        string type = ParseTypeName();
         EndLine();
-        return new FieldDecl(name.Text, access, type.Text, name.Span);
+        return new FieldDecl(name.Text, access, type, name.Span);
     }
 
     private PropertyDecl ParseProperty(Access access, bool readOnly)
@@ -153,7 +245,7 @@ public sealed class Parser
         Token start = Expect("Property");
         Token name = Identifier();
         Expect("As");
-        Token type = Identifier();
+        string type = ParseTypeName();
         EndLine();
 
         IReadOnlyList<Stmt>? getter = null;
@@ -200,7 +292,7 @@ public sealed class Parser
         if (readOnly && getter is null)
             throw new BasicException(start.Span, "A read-only property requires an explicit Get accessor.");
 
-        return new PropertyDecl(name.Text, access, type.Text, readOnly, getter, setter, start.Span);
+        return new PropertyDecl(name.Text, access, type, readOnly, getter, setter, start.Span);
     }
 
     private RoutineDecl ParseRoutine(Access access, bool inClass)
@@ -218,8 +310,8 @@ public sealed class Parser
             {
                 Token parameter = Identifier();
                 Expect("As");
-                Token type = Identifier();
-                parameters.Add(new Parameter(parameter.Text, type.Text, parameter.Span));
+                string type = ParseTypeName();
+                parameters.Add(new Parameter(parameter.Text, type, parameter.Span));
             }
             while (Match(","));
         }
@@ -229,7 +321,7 @@ public sealed class Parser
         if (isFunction)
         {
             Expect("As");
-            returnType = Identifier().Text;
+            returnType = ParseTypeName();
         }
         EndLine();
 
@@ -284,8 +376,8 @@ public sealed class Parser
         Expr target = ParsePostfix();
         if (Match("="))
         {
-            if (target is not (NameExpr or MemberExpr))
-                throw new BasicException(target.Span, "Expected a variable or member as the assignment target.");
+            if (target is not (NameExpr or MemberExpr or IndexExpr))
+                throw new BasicException(target.Span, "Expected a variable, member or array element as the assignment target.");
             Expr value = ParseExpression();
             EndLine();
             return new AssignStmt(target, value, start.Span);
@@ -300,7 +392,7 @@ public sealed class Parser
     private DimStmt ParseDim(Token start)
     {
         Token name = Identifier();
-        string? type = Match("As") ? Identifier().Text : null;
+        string? type = Match("As") ? ParseTypeName() : null;
         Expr? initializer = Match("=") ? ParseExpression() : null;
 
         if (type is null && initializer is null)
@@ -342,7 +434,7 @@ public sealed class Parser
     private ForStmt ParseFor(Token start)
     {
         Token name = Identifier();
-        string? type = Match("As") ? Identifier().Text : null;
+        string? type = Match("As") ? ParseTypeName() : null;
         Expect("=");
         Expr from = ParseExpression();
         Expect("To");
@@ -435,6 +527,13 @@ public sealed class Parser
                 var arguments = ParseArguments();
                 expression = new CallExpr(expression, arguments, expression.Span);
             }
+            else if (At("["))
+            {
+                Token bracket = Take();
+                Expr index = ParseExpression();
+                Expect("]");
+                expression = new IndexExpr(expression, index, bracket.Span);
+            }
             else
             {
                 return expression;
@@ -487,6 +586,13 @@ public sealed class Parser
         if (Match("New"))
         {
             Token type = Identifier();
+            if (Match("["))
+            {
+                Expr length = ParseExpression();
+                Expect("]");
+                return new NewArrayExpr(type.Text, length, token.Span);
+            }
+
             return new NewExpr(type.Text, ParseArguments(), token.Span);
         }
 

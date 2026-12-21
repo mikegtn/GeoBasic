@@ -1,8 +1,8 @@
 # BasicLang language specification
 
-**Language version 0.1 (prototype)**
+**Language version 0.2**
 
-BasicLang is a structured, statically typed dialect of BASIC. The first version supports a procedural core and classes with encapsulated instance state. This specification defines the source language independently of its C# implementation.
+BasicLang is a structured, statically typed dialect of BASIC. Version 0.2 includes the procedural and object-oriented core, typed arrays, record value types, enumerations and a standard library. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -21,13 +21,13 @@ An identifier consists of a letter or underscore followed by letters, digits or 
 | `True`, `False` | Boolean | Truth values |
 | `"hello"` | String | Text |
 | `"He said ""hello"""` | String | Text containing quotation marks |
-| `Nothing` | Special literal | Absence of an object reference |
+| `Nothing` | Special literal | Absence of an object or array reference |
 
 A leading sign is a unary operator. A Double literal contains a fractional part or an exponent. Digits must follow a decimal point, so .5 and 1.5 are valid while 1. is incomplete. Exponents use e or E followed by an optional sign and one or more digits. Numeric literal parsing is culture-independent. Integer literals must fit the signed 64-bit range, including -9223372036854775808. Double literals must be finite when parsed. String literals cannot span multiple lines.
 
 ## 2. Types and values
 
-Every expression has a type determined before execution. The compiler resolves class names, members, parameter types, variables and function return types without evaluating expressions or executing code.
+Every expression has a type determined before execution. The compiler resolves type names, members, parameter types, variables and function return types without evaluating expressions or executing code.
 
 | Type | Representation | Default |
 |---|---|---|
@@ -36,12 +36,87 @@ Every expression has a type determined before execution. The compiler resolves c
 | Boolean | Logical truth value | False |
 | String | Immutable Unicode text | Empty string |
 | Any declared class | Reference to an instance of that class | Nothing |
+| Any declared Type | Record value with named fields | Each field's default |
+| Any declared Enum | A member of the named enumeration | First declared member |
+| T[] | Reference to a fixed-length array of elements of type T | Nothing |
 
-Class types are nominal. Two classes with identical member declarations still define distinct types.
+Class, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, record and enumeration names share the type namespace. Type declarations may refer to types defined later in the source file.
 
-Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. Version 0.1 provides no general cast expressions.
+Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String.
 
-Nothing is assignable to class references. Accessing a member through Nothing produces a runtime error. Nothing cannot initialise a variable with an inferred type.
+Nothing is assignable to class and array references. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+
+### Arrays
+
+An array is a fixed-length reference type. Append square brackets to an element type to declare an array of that type. A New expression allocates storage for the specified number of elements. An array of length N has valid indices from 0 through N-1, inclusive. Zero-length arrays are permitted.
+
+```basic
+Dim scores As Integer[] = New Integer[3]
+scores[0] = 12
+scores[1] = 8
+Print scores.Length
+Print scores[0] + scores[1]
+```
+
+Length and index expressions must be Integer. Each element is initialised to the default for its declared type, including a distinct default record value for each element of a record array. Element assignments use the same type rules as variable assignments. The read-only Length member returns Integer.
+
+An index outside the array's bounds is a runtime error. Version 0.2 supports one-dimensional arrays of primitive, class, record or enumeration elements and limits an allocation to 1,000,000 elements. Each array type is invariant in its element type. Array assignment copies the reference, and comparing two compatible array references with equality or inequality compares identity. A reference can be Nothing.
+
+```basic
+Function Total(values As Integer[]) As Integer
+    Dim sum As Integer
+    For i As Integer = 0 To values.Length - 1
+        sum = sum + values[i]
+    Next i
+    Return sum
+End Function
+```
+
+### Record value types
+
+A Type declaration defines a nominal aggregate of typed public fields. Each field has independent storage in each instance of the type. Declare a variable with As and the type name, or use a zero-argument New expression to create a default record.
+
+```basic
+Type Coordinate
+    Latitude As Double
+    Longitude As Double
+End Type
+
+Dim location As Coordinate
+location.Latitude = 51.148
+location.Longitude = -2.714
+Dim second = location
+second.Latitude = 50
+Print location.Latitude
+```
+
+This prints 51.148. Copying a record copies its fields recursively for nested record fields. Array and class fields copy the reference they hold. Passing a record as an argument, returning one from a routine, reading one or assigning it to another storage location follows the same value semantics.
+
+A field's type can be any supported type. Direct and indirect cycles of record-valued fields are invalid because a record must have a finite default layout. A cycle through a class or array reference is valid because references default to Nothing.
+
+A record field can be mutated through a mutable variable, an accessible class field, another addressable record field or an array element. A class property, routine return or temporary record expression supplies a value copy. To modify a record-valued property, read it into a local variable, update that local and assign the whole record back through the setter.
+
+Two records of the same declared type can be compared for equality or inequality; this compares the corresponding field values recursively. Class and array fields are compared by reference identity.
+
+### Enumerations
+
+An Enum declaration defines a nominal set of named values represented internally by unique signed 64-bit integers.
+
+```basic
+Enum ServiceStatus
+    Scheduled
+    Delayed
+    Cancelled = 10
+End Enum
+
+Dim status As ServiceStatus = ServiceStatus.Delayed
+Print CInt(status)
+Print CStr(status)
+```
+
+This prints 1 and ServiceStatus.Delayed. Enum members can be used as qualified constants in expressions. The first member has numeric value 0 when no explicit value is supplied. Each subsequent implicit value is the previous member's value plus 1, subject to the Integer range. Explicit values are signed Integer literals. Enumerations must contain at least one member, and member names and numeric values must each be unique.
+
+The default enum value is the first declared member. A variable of an enum type accepts values of that enum only. Enum values support equality and inequality with the same declared enum. CInt exposes the numeric value, and CStr returns the qualified member name. A local variable takes precedence when its name also identifies an enum type in a member expression.
 
 ## 3. Variables, scope and assignment
 
@@ -58,7 +133,7 @@ Declarations take effect in source order. A variable can be referenced after its
 
 If, While and For bodies have lexical block scope. A declared For control variable belongs to its body scope. A nested block may introduce a locally shadowing name. Names within a single scope must be unique. Top-level variables belong to the executing program and are unavailable as implicit globals inside routines.
 
-An assignment evaluates its value and stores it in an accessible variable, field or writable property. `Let` is optional before an assignment. Assignment uses a single equals sign in statement position. In an expression, the same token means equality comparison.
+An assignment resolves its storage target and evaluates its value, then stores it in an accessible variable, field, writable property or array element. `Let` is optional before an assignment. Assignment uses a single equals sign in statement position. In an expression, the same token means equality comparison.
 
 ## 4. Expressions
 
@@ -73,13 +148,13 @@ Operators in the following table appear from lowest to highest precedence. Binar
 | `+ -` | Numeric addition and subtraction |
 | `* / \ Mod` | Multiplication, real division, integer division, remainder |
 | unary `+ - Not` | Numeric sign, Boolean negation |
-| `.`, `(...)` | Member selection and calls |
+| `.`, `(...)`, `[...]` | Member selection, calls and array indexing |
 
 Arithmetic requires numeric operands. Addition, subtraction and multiplication yield Integer when both operands are Integer, and Double otherwise. The division operator `/` always yields Double. Integer division (`\`) and remainder (`Mod`) require Integer operands. Integer division truncates towards zero. Integer arithmetic reports overflow and division by zero at runtime. Double division by zero also reports a runtime error.
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Comparisons involving class values require compatible reference types. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class and array reference comparisons require compatible reference types. Records and enumeration values support equality and inequality with their own declared type. All comparisons yield Boolean.
 
 Expressions and argument lists evaluate from left to right, subject to operator precedence and the short-circuit rules.
 
@@ -107,7 +182,7 @@ If and While require a Boolean condition. The Else block is optional. The condit
 
 The For statement requires an Integer loop variable, Integer initial and final bounds, and an optional Integer Step. The start, end and step expressions are evaluated once in the surrounding scope before iteration. The default step is 1. The final bound is inclusive. A negative Step traverses the range in descending order. A zero Step is a runtime error. With an As clause, the loop declares a new variable local to the loop. Without an As clause, a previously declared mutable Integer must be available. The optional name after Next must match the control variable. The control variable is incremented after each iteration, including the last. When the next value exceeds the representable Integer range, the loop terminates with the last representable control value.
 
-Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects are printed using their declared class name and a null reference as Nothing.
+Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing.
 
 ## 6. Procedures and functions
 
@@ -126,7 +201,7 @@ Print Square(5)
 
 A Sub executes a sequence of statements and has no return value. A Function declares a result type and must return a compatible value on every control-flow path. The prototype can establish definite return from a Return statement or an If whose Then and Else branches both definitely return.
 
-Arguments are evaluated before the call and bound to the parameters by value. For class objects, the copied value is the reference, so the called routine can modify the referenced object. Parameter declarations are typed and names must be unique. Calls require the declared argument count and compatible types. Routines can call themselves and other top-level routines, including declarations later in the source file. Class and top-level routine names occupy distinct namespaces from local variables. The prototype supports at most 256 nested routine, constructor or property-accessor bodies. An attempted further call produces a source-located runtime error.
+Arguments are evaluated before the call and bound to the parameters by value. For class and array objects, the copied value is the reference, so the called routine can modify the referenced storage. Records have value-copy semantics, including when passed to routines. Parameter declarations are typed and names must be unique. Calls require the declared argument count and compatible types. Routines can call themselves and other top-level routines, including declarations later in the source file. Class and top-level routine names occupy distinct namespaces from local variables. The prototype supports at most 256 nested routine, constructor or property-accessor bodies. An attempted further call produces a source-located runtime error.
 
 Return exits the current routine immediately. In a Sub, it has no value. In a Function, its value is required. A routine call may be used as a statement. A Sub call cannot supply a value in an expression.
 
@@ -219,10 +294,15 @@ This program prints 3 and 0 on separate lines.
 
 ## 8. Formal grammar
 
-The following EBNF describes version 0.1. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.2. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
-program       = { class | routine | statement | EOL }, EOF ;
+program       = { class | record | enumeration | routine | statement | EOL }, EOF ;
+record        = "Type", identifier, EOL, { field | EOL },
+                "End", "Type", EOL ;
+enumeration   = "Enum", identifier, EOL, { enumMember | EOL },
+                "End", "Enum", EOL ;
+enumMember    = identifier, [ "=", [ "+" | "-" ], integerLiteral ], EOL ;
 class         = "Class", identifier, EOL,
                 { member | EOL }, "End", "Class", EOL ;
 member        = access, ( field | property | routine ) ;
@@ -239,14 +319,14 @@ routine       = "Sub", ( identifier | "New" ), parameters, EOL,
                 block, "End", "Function", EOL ;
 parameters    = "(", [ parameter, { ",", parameter } ], ")" ;
 parameter     = identifier, "As", type ;
-type          = identifier ;
+type          = identifier, [ "[", "]" ] ;
 
 block         = { statement | EOL } ;
 statement     = simple, EOL | ifStatement | whileStatement | forStatement ;
 simple        = declaration | assignment | print | return | callStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
-target        = identifier | memberExpression ;
+target        = identifier | memberExpression | indexExpression ;
 print         = "Print", expression ;
 return        = "Return", [ expression ] ;
 callStatement = callExpression ;
@@ -266,9 +346,10 @@ concatenate   = sum, { "&", sum } ;
 sum           = product, { ( "+" | "-" ), product } ;
 product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
-postfix       = primary, { "." , identifier | arguments } ;
+postfix       = primary, { "." , identifier | arguments | index } ;
 primary       = literal | identifier | "Me"
-              | "New", identifier, arguments | "(", expression, ")" ;
+              | "New", identifier, ( arguments | index ) | "(", expression, ")" ;
+index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
 literal       = integerLiteral | doubleLiteral | stringLiteral
               | "True" | "False" | "Nothing" ;
@@ -289,28 +370,86 @@ stringLiteral = quote, { nonQuoteCharacter | quote, quote }, quote ;
 
 The lexical grammar uses Unicode letters for letter and Unicode decimal digits for identifierDigit. The quote terminal is U+0022. A nonQuoteCharacter is any character except a quotation mark or line terminator. Integer and Double literal range constraints apply after parsing.
 
-Here memberExpression and callExpression are postfix expressions terminating in a member selection and a call respectively. End-of-file may substitute for the last EOL. Routine declarations are permitted at top level and as class members; constructors require class scope. Dim requires a type or initializer. The type checker restricts assignment targets, constructor calls, use of Me, property modes and return statements.
+Here memberExpression, callExpression and indexExpression are postfix expressions terminating in a member selection, a call and an index respectively. End-of-file may substitute for the last EOL. Routine declarations are permitted at top level and as class members; constructors require class scope. Dim requires a type or initializer. The type checker restricts assignment targets, constructor calls, use of Me, property modes and return statements.
 
-## 9. Diagnostics and execution
+## 9. Standard library
+
+The built-in routines are available by name in every scope. If a program declares a top-level routine with the same name, that routine takes precedence. All library calls participate in static argument and return-type checking. Invalid conversion values, invalid ranges and file or input failures are reported at the call site. FileExists is a Boolean probe that returns False for absent, invalid or inaccessible paths.
+
+### Strings
+
+Character positions and lengths count UTF-16 code units, matching the underlying String representation. Mid and InStr positions are one-based, consistent with BASIC string conventions. Array indices remain zero-based.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| Len | (String or T[]) → Integer | String length or allocated array length |
+| Left | (String, Integer) → String | First N code units |
+| Right | (String, Integer) → String | Last N code units |
+| Mid | (String, Integer, Integer) → String | Substring at the given start and length |
+| Trim | (String) → String | Removes leading and trailing whitespace |
+| UCase, LCase | (String) → String | Culture-independent upper or lower case |
+| InStr | (String, String) → Integer | First ordinal match position, or 0 |
+| Replace | (String, String, String) → String | Replaces every ordinal occurrence |
+
+A requested substring length must be non-negative. Left and Right clamp length to the available text. Mid requires a start of at least 1 and clamps its length to the remaining text; a start beyond the end returns an empty string. InStr returns 1 for an empty search string. Replace requires a nonempty search string. Len on a Nothing array reference is a runtime error.
+
+### Explicit conversion
+
+| Routine | Accepted arguments | Result |
+|---|---|---|
+| CInt | Integer, Double, Boolean, String or Enum | Integer |
+| CDbl | Integer, Double, Boolean or String | Double |
+| CBool | Integer, Double, Boolean or String | Boolean |
+| CStr | Integer, Double, Boolean, String or Enum | String |
+
+CInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. CDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. CInt and CDbl convert Boolean False to 0 and True to 1. CBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. CStr produces culture-independent number text, True or False, the original string, or the qualified enum member. Unsupported conversions and out-of-range values are errors.
+
+### Mathematics
+
+Number in this table denotes Integer or Double.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| Abs | (Number) → Number | Absolute value, preserving type |
+| Min, Max | (Number, Number) → Number | Smaller or larger value respectively |
+| Sqrt | (Number) → Double | Square root of a non-negative value |
+| Round | (Number) → Double | Nearest whole number, ties towards the even integer |
+| Floor, Ceiling | (Number) → Double | Round down or up to a whole number |
+
+Min and Max return Integer when both operands are Integer and Double otherwise. Integer absolute-value overflow and square roots of negative values or NaN produce errors.
+
+### Input, files and dates
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| ReadLine | () → String | Reads one line from program input |
+| ReadText | (String) → String | Reads a text file |
+| WriteText | (String, String) → Sub | Creates or replaces a UTF-8 text file |
+| FileExists | (String) → Boolean | Tests whether a file exists |
+| Today | () → String | Local date in yyyy-MM-dd form |
+| Now | () → String | UTC date and time in ISO 8601 round-trip form |
+
+ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. Only WriteText has no return value. Today and Now return formatted Strings.
+
+## 10. Diagnostics and execution
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
 
 The CLI provides separate checking and execution commands. Both run the same static checks. Successful execution returns status 0. A language error returns status 1. Command usage and file-access errors return status 2.
 
-## 10. Planned language extensions
+## 11. Planned language extensions
 
 The following features are the proposed direction for later language versions. Their detailed grammar and semantics will be added to a versioned specification during implementation.
 
 | Feature | Proposed behaviour |
 |---|---|
-| Arrays | Fixed-length, typed, zero-based collections with bounds checking |
-| Type | Named record value types with copy semantics |
-| Enum | Named sets of enumerated values |
 | Modules | Named units of source organisation and import |
-| Standard library | Input, conversion, strings, mathematics, dates, files and collections |
+| Extended library | Collection utilities, richer dates and structured file operations |
 | Inheritance | Single base class, virtual methods and explicit overrides |
 | Interfaces | Named contracts for polymorphic use of objects |
 | Interactive execution | A REPL with retained declarations and program state |
 | Compilation | Bytecode or a .NET code generator implementing the same source semantics |
+
+Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over new library routine names.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -209,6 +209,144 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
         End Function
         Print Recur()
         """, null, "nesting limit"),
+    ("typed arrays, length and reference semantics", """
+        Dim values As Integer[] = New Integer[3]
+        values[0] = 7
+        Dim alias = values
+        alias[1] = 9
+        Print values[0] + values[1]
+        Print values.Length
+        Print Len(alias)
+        """, "16\n3\n3", null),
+    ("array element type error before output", """
+        Print "must not appear"
+        Dim values = New Integer[2]
+        values[0] = "bad"
+        """, null, "Integer"),
+    ("array bounds error", """
+        Dim numbers = New Integer[2]
+        Print numbers[2]
+        """, null, "bounds"),
+    ("value records copy nested fields", """
+        Type Point
+            X As Integer
+            Y As Integer
+        End Type
+        Type Segment
+            Start As Point
+            Finish As Point
+        End Type
+        Dim original As Segment
+        original.Start.X = 5
+        Dim copy = original
+        copy.Start.X = 9
+        Print original.Start.X
+        Print copy.Start.X
+        Print original = copy
+        """, "5\n9\nFalse", null),
+    ("record array element storage and value copies", """
+        Type Point
+            X As Integer
+        End Type
+        Dim points = New Point[2]
+        points[0].X = 5
+        Dim copy = points[0]
+        copy.X = 9
+        Print points[0].X
+        Print points[1].X
+        """, "5\n0", null),
+    ("typed enumerations and defaults", """
+        Enum Status
+            Scheduled = 10
+            Delayed
+            Cancelled = 20
+        End Enum
+        Dim state As Status
+        Print state = Status.Scheduled
+        state = status.delayed
+        Print CInt(state)
+        Print CStr(state)
+        """, "True\n11\nStatus.Delayed", null),
+    ("enum rejects integer assignment", """
+        Enum Status
+            OnTime
+            Late
+        End Enum
+        Dim current As Status = 1
+        """, null, "Status"),
+    ("recursive record layout rejected", """
+        Type Recursive
+            Child As Recursive
+        End Type
+        """, null, "cycle"),
+    ("core standard library", """
+        Print Len("BASIC")
+        Print UCase(Trim("  hello  "))
+        Print Left("railway", 4)
+        Print Mid("railway", 5, 3)
+        Print Right("railway", 3)
+        Print CInt("42") + 1
+        Print CDbl("2.5") * 2
+        Print CStr(True)
+        Print Abs(-3)
+        Print Sqrt(81)
+        """, "5\nHELLO\nrail\nway\nway\n43\n5\nTrue\n3\n9", null),
+    ("library static type check", """
+        Print Len(42)
+        """, null, "expects String or array"),
+    ("library conversion failure", """
+        Print CInt("not a number")
+        """, null, "convert"),
+    ("record field storage survives parent reassignment on RHS", """
+        Type Point
+            X As Integer
+            Y As Integer
+        End Type
+        Function Overwrite(points As Point[]) As Integer
+            Dim newValue As Point
+            newValue.Y = 9
+            points[0] = newValue
+            Return 7
+        End Function
+        Dim points = New Point[1]
+        points[0].X = Overwrite(points)
+        Print points[0].X
+        Print points[0].Y
+        """, "7\n9", null),
+    ("enum array defaults and duplicate values", """
+        Enum Running
+            Normal = -1
+            Disrupted
+        End Enum
+        Dim states = New Running[2]
+        states[1] = Running.Disrupted
+        Print CInt(states[0])
+        Print CInt(states[1])
+        """, "-1\n0", null),
+    ("enum duplicate numeric values", """
+        Enum Running
+            Normal = 1
+            Disrupted = 1
+        End Enum
+        """, null, "already used"),
+    ("array invariance", """
+        Dim integers = New Integer[2]
+        Dim doubles As Double[] = integers
+        """, null, "Double[]"),
+    ("temporary record cannot be mutated through property", """
+        Type Point
+            X As Integer
+        End Type
+        Class Holder
+            Public Property Location As Point
+        End Class
+        Dim h = New Holder()
+        h.Location.X = 5
+        """, null, "writable storage"),
+    ("sqrt rejects NaN", """
+        Dim infinity = 1e308 * 1e308
+        Print Sqrt(infinity - infinity)
+        """, null, "non-negative"),
     ("malformed block", """
         If True Then
             Print 1
@@ -242,5 +380,92 @@ foreach (var test in tests)
     }
 }
 
-Console.WriteLine($"{tests.Length - failures}/{tests.Length} passed");
+var integrationTests = new (string Name, Action Run)[]
+{
+    ("console input", () =>
+    {
+        using var input = new StringReader("Glastonbury\n");
+        using var output = new StringWriter();
+        BasicEngine.Run("Print UCase(ReadLine())", output, input);
+        if (output.ToString().TrimEnd() != "GLASTONBURY")
+            throw new InvalidOperationException("Input/output mismatch.");
+    }),
+    ("UTF-8 text file library", () =>
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            string escaped = path.Replace("\"", "\"\"");
+            string script = $"""
+                WriteText("{escaped}", "Glastonbury café")
+                Print FileExists("{escaped}")
+                Print ReadText("{escaped}")
+                """;
+            using var output = new StringWriter();
+            BasicEngine.Run(script, output);
+            if (output.ToString().Replace("\r\n", "\n").TrimEnd('\n') != "True\nGlastonbury café")
+                throw new InvalidOperationException("File library output mismatch.");
+            if (File.ReadAllText(path) != "Glastonbury café")
+                throw new InvalidOperationException("Written text did not match.");
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }),
+    ("encoding failure preserves existing file", () =>
+    {
+        string path = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(path, "keep");
+            string escaped = path.Replace("\"", "\"\"");
+            try
+            {
+                BasicEngine.Run($"""
+                    WriteText("{escaped}", Left("😀", 1))
+                    """, TextWriter.Null);
+                throw new InvalidOperationException("Expected an encoding diagnostic.");
+            }
+            catch (BasicException ex) when (ex.Message.Contains("WriteText", StringComparison.OrdinalIgnoreCase))
+            {
+                if (File.ReadAllText(path) != "keep")
+                    throw new InvalidOperationException("Encoding failure changed the file.");
+            }
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }),
+    ("date strings", () =>
+    {
+        using var output = new StringWriter();
+        BasicEngine.Run("Print Today()\nPrint Now()", output);
+        var lines = output.ToString().TrimEnd().Split('\n');
+        if (lines.Length != 2 ||
+            !DateOnly.TryParseExact(lines[0].TrimEnd('\r'), "yyyy-MM-dd",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _) ||
+            !DateTime.TryParseExact(lines[1].TrimEnd('\r'), "O",
+                System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out _))
+            throw new InvalidOperationException("Expected ISO-formatted date and time values.");
+    })
+};
+
+foreach (var test in integrationTests)
+{
+    try
+    {
+        test.Run();
+        Console.WriteLine($"PASS {test.Name}");
+    }
+    catch (Exception ex)
+    {
+        failures++;
+        Console.Error.WriteLine($"FAIL {test.Name}: {ex.Message}");
+    }
+}
+
+int total = tests.Length + integrationTests.Length;
+Console.WriteLine($"{total - failures}/{total} passed");
 return failures == 0 ? 0 : 1;

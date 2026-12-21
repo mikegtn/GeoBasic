@@ -16,7 +16,11 @@ public sealed record ProgramSyntax(
     IReadOnlyList<ClassDecl> Classes,
     IReadOnlyList<RoutineDecl> Routines,
     IReadOnlyList<Stmt> Statements,
-    SourceSpan Span) : SyntaxNode(Span);
+    SourceSpan Span) : SyntaxNode(Span)
+{
+    public IReadOnlyList<RecordDecl> Records { get; init; } = [];
+    public IReadOnlyList<EnumDecl> Enums { get; init; } = [];
+}
 
 public enum Access { Public, Private }
 public sealed record Parameter(string Name, string TypeName, SourceSpan Span) : SyntaxNode(Span);
@@ -47,3 +51,9 @@ public sealed record CallExpr(Expr Callee, IReadOnlyList<Expr> Arguments, Source
 public sealed record NewExpr(string TypeName, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span);
 public sealed record UnaryExpr(string Operator, Expr Operand, SourceSpan Span) : Expr(Span);
 public sealed record BinaryExpr(Expr Left, string Operator, Expr Right, SourceSpan Span) : Expr(Span);
+
+public sealed record RecordDecl(string Name, IReadOnlyList<FieldDecl> Fields, SourceSpan Span) : SyntaxNode(Span);
+public sealed record EnumDecl(string Name, IReadOnlyList<EnumMemberDecl> Members, SourceSpan Span) : SyntaxNode(Span);
+public sealed record EnumMemberDecl(string Name, long Value, SourceSpan Span) : SyntaxNode(Span);
+public sealed record NewArrayExpr(string ElementType, Expr Length, SourceSpan Span) : Expr(Span);
+public sealed record IndexExpr(Expr Receiver, Expr Index, SourceSpan Span) : Expr(Span);
