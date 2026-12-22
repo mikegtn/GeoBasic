@@ -103,6 +103,15 @@
     ],
     "description": "Structured runtime exception handling and cleanup"
   },
+  "Transaction block": {
+    "prefix": "transaction",
+    "body": [
+      "Transaction",
+      "    $0",
+      "End Transaction"
+    ],
+    "description": "Commit state and buffered output on successful completion, or roll back on exception"
+  },
   "Generic class": {
     "prefix": "genericclass",
     "body": [

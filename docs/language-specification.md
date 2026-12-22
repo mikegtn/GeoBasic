@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.23**
+**Language version 0.24**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -343,7 +343,42 @@ End Try
 
 An Exception is an immutable reference with read-only properties `Message` and `Source` of type String, and `Line` and `Column` of type Integer. The source properties identify the exception's original failing location, using one-based coordinates. `New Exception(message)` constructs an exception with an empty source name and zero coordinates. `Throw message` and `Throw exception` raise an exception with the message at the Throw statement's source location. Raising Nothing produces a runtime exception. A bare `Throw` is permitted inside a Catch block and propagates the same caught exception, retaining its original location. A handler cannot catch errors raised by its own Catch or Finally block. These propagate to an enclosing handler or the program's caller.
 
-On normal completion, Return, or exceptional exit from a Try or Catch block, the associated Finally block executes before control leaves the statement. It also executes after a Catch successfully handles the exception. Return cannot transfer control directly out of a Finally block. A new exception raised during Finally supersedes any pending exception or return. Runtime effects that occurred before an exception remain in effect. A debugger stop or process cancellation can interrupt program execution. Syntax errors, type errors and import or bytecode-validation errors are reported before execution begins.
+On normal completion, Return, or exceptional exit from a Try or Catch block, the associated Finally block executes before control leaves the statement. It also executes after a Catch successfully handles the exception. Return cannot transfer control directly out of a Finally block. A new exception raised during Finally supersedes any pending exception or return. Runtime effects that occurred outside a transaction before an exception remain in effect. A debugger stop or process cancellation can interrupt program execution. Syntax errors, type errors and import or bytecode-validation errors are reported before execution begins.
+
+### Transactions
+
+A `Transaction` statement introduces a lexical block whose changes to GeoBasic-managed state and program output commit on successful completion. The executing code reads its provisional changes normally. An exception that escapes the block, including cancellation of its execution, restores state to its value at entry before control passes to the enclosing handler. An exception caught and handled within the block permits the block to complete successfully. A normal Return from the block commits before returning.
+
+```basic
+Dim available = 1
+Dim bookings = New List(Of String)()
+Try
+    Transaction
+        available = available - 2
+        bookings.Add("BRI")
+        Print "Booking confirmed"
+        If available < 0 Then
+            Throw "Insufficient availability"
+        End If
+    End Transaction
+Catch err
+    Print err.Message
+End Try
+Print available
+Print bookings.Count
+```
+
+This prints the error, 1 and 0. The tentative booking and its confirmation are discarded.
+
+Transactions restore variables, class fields and properties backed by language state, records, array elements and typed List and Dictionary contents. Existing object, array and collection references retain their identities, including aliases to the same object. Dictionary insertion order is restored. Variables declared within the block have block scope. Synchronous routine calls, including user-defined setters, execute within the active transaction.
+
+Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
+
+External I/O is excluded. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion.
+
+Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Persistence across process failure and coordination of remote transactions are outside the scope of this version.
+
+The interpreter and bytecode virtual machine capture and restore state while preserving reference identity, and suspend verified CLR execution of transactional code so all updates obey the transaction boundary. Bytecode uses structured TransactionEnter and EndTransaction instructions. Debugger inspection within the block exposes provisional values, and buffered output becomes visible when the outer transaction commits.
 
 ## 6. Procedures and functions
 
@@ -731,7 +766,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.23. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.24. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -780,7 +815,7 @@ typeArguments = "(", "Of", type, { ",", type }, ")" ;
 qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
-statement     = simple, EOL | ifStatement | whileStatement | forStatement | forEachStatement | tryStatement ;
+statement     = simple, EOL | ifStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
 simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement | waitStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
@@ -803,6 +838,7 @@ forEachStatement = "For", "Each", identifier, [ "As", type ], "In", expression, 
                 block, "Next", [ identifier ], EOL ;
 tryStatement  = "Try", EOL, block, ( catchBlock, [ finallyBlock ] | finallyBlock ),
                 "End", "Try", EOL ;
+transactionStatement = "Transaction", EOL, block, "End", "Transaction", EOL ;
 catchBlock    = "Catch", [ identifier, [ "As", "Exception" ] ], EOL, block ;
 finallyBlock  = "Finally", EOL, block ;
 
@@ -1428,5 +1464,7 @@ Version 0.21 adds UIWindow, UIElement and UIEvent native type names, markup load
 Version 0.22 adds the GTK/GNOME and Qt/KDE backend names. The UI API and bytecode format are compatible with version 0.21.
 
 Version 0.23 adds menus, dialogs, grid layouts and collection controls. The extended UI methods and properties use the established native-object bytecode representation.
+
+Version 0.24 adds structured Transaction regions and two appended bytecode opcodes. Earlier compiled artifacts remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

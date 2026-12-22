@@ -14,7 +14,8 @@ internal enum OpCode : byte
     TryEnter, CatchStart, FinallyStart, EndTry, Throw, Rethrow,
     ForEachStart, ForEachTest, ForEachNext, ForEachEnd,
     AsyncStart, AsyncStartRoutine, AsyncStartMethod,
-    WaitStartRoutine, WaitStartMethod
+    WaitStartRoutine, WaitStartMethod,
+    TransactionEnter, EndTransaction
 }
 
 internal sealed record Instruction(

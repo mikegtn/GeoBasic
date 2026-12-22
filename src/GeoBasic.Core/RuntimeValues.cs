@@ -156,6 +156,16 @@ internal sealed class Cell
         Volatile.Write(ref this.value, value);
     }
 
+    // The original record graph is captured separately. Reattaching that exact
+    // reference avoids the normal assignment path's record value-copy semantics.
+    internal void RestoreTransactionValue(VmValue snapshot)
+    {
+        if (storageKind == VmValueKind.Reference && referenceArrayKind == ReferenceArrayKind.None)
+            Volatile.Write(ref value, snapshot.ToObject());
+        else
+            AssignVmSnapshot(snapshot);
+    }
+
     public Cell Copy() => storageKind == VmValueKind.Reference
         ? new Cell(typeName, Value)
         : new Cell(typeName, ReadVmValue(copy: false));
@@ -437,6 +447,20 @@ internal sealed class BasicArray
             Volatile.Write(ref primitiveElements![index], BitConverter.DoubleToInt64Bits(value));
         else
             AssignVmValueAt(index, VmValue.FromDouble(value));
+    }
+
+    internal void CaptureTransactionState(TransactionSnapshot snapshot)
+    {
+        if (primitiveElements is { } bits)
+            snapshot.CaptureArray(bits);
+        else if (stringElements is { } strings)
+            snapshot.CaptureArray(strings);
+        else if (objectElements is { } objects)
+            foreach (var item in snapshot.CaptureArray(objects))
+                snapshot.Visit(item);
+        else
+            foreach (var cell in elements!)
+                snapshot.Visit(cell);
     }
 
     private static int CheckedLength(long length, SourceSpan span)

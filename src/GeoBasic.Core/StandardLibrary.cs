@@ -50,6 +50,16 @@ internal static class StandardLibrary
         CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) ||
         HttpLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name);
 
+    // Resolve a user-declared routine before consulting this classification.
+    // Format conversions, authentication helpers and in-memory JSON/CSV remain ordinary values.
+    internal static bool IsExternalOperation(string name)
+    {
+        string operation = name.ToUpperInvariant();
+        return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" ||
+            StructuredFileLibrary.IsExternalOperation(operation) ||
+            (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH"));
+    }
+
     // Typed JSON calls require the current execution's declarations and are bound
     // by TypeChecker and implemented by Interpreter.Execution.
     internal static bool IsTypedJsonBuiltin(string name) =>

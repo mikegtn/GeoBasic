@@ -368,6 +368,55 @@ def collection_inspection(runtime, directory, source, program):
         adapter.close()
 
 
+def transaction_inspection(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert all(item["verified"] for item in adapter.breakpoints(source, [7, 10, 14]))
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert frame["line"] == 7, frame
+        variables = adapter.variables(frame)
+        assert variables["amount"]["value"] == "2" and variables["provisional"]["value"] == "2", variables
+        assert not any(item.get("event") == "output" and "discard" in item.get("body", {}).get("output", "")
+                       for item in adapter.pending)
+        adapter.resume()
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert frame["line"] == 10, frame
+        variables = adapter.variables(frame)
+        assert variables["amount"]["value"] == "1" and "provisional" not in variables, variables
+        adapter.resume()
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert frame["line"] == 14, frame
+        assert not any(item.get("event") == "output" and "committed" in item.get("body", {}).get("output", "")
+                       for item in adapter.pending)
+        adapter.resume()
+        output = adapter.completed()
+        assert "1\ncommitted\n3\n" in output and "discard" not in output, output
+    finally:
+        adapter.close()
+
+
+def transaction_termination(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [3])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        assert adapter.stack()[0]["line"] == 3
+        adapter.request("terminate")
+        adapter.event("terminated")
+        output = "".join(item.get("body", {}).get("output", "")
+                         for item in adapter.pending if item.get("event") == "output")
+        assert "uncommitted" not in output, output
+    finally:
+        adapter.close()
+
+
 def ui_collection_inspection(runtime, directory, source, program):
     adapter = Client(runtime, directory)
     try:
@@ -771,6 +820,39 @@ Print items[0]
         collection_inspection(runtime, directory, collection, collection)
         collection_inspection(runtime, directory, collection, compiled)
         print("PASS typed collections and nullable length inspection in source and bytecode")
+        transaction = write(directory, "transaction.bas", """Dim amount = 1
+Try
+    Transaction
+        amount = 2
+        Print "discard"
+        Dim provisional = amount
+        Throw "aborted"
+    End Transaction
+Catch err
+    Print amount
+End Try
+Transaction
+    Print "committed"
+    amount = 3
+End Transaction
+Print amount
+""")
+        compiled = transaction.with_suffix(".blc")
+        compile_file(runtime, transaction, compiled)
+        transaction_inspection(runtime, directory, transaction, transaction)
+        transaction_inspection(runtime, directory, transaction, compiled)
+        print("PASS transaction provisional values, rollback and buffered output in source and bytecode")
+        transaction_loop = write(directory, "transaction-loop.bas", """Transaction
+    Print "uncommitted"
+    While True
+    End While
+End Transaction
+""")
+        compiled = transaction_loop.with_suffix(".blc")
+        compile_file(runtime, transaction_loop, compiled)
+        transaction_termination(runtime, directory, transaction_loop, transaction_loop)
+        transaction_termination(runtime, directory, transaction_loop, compiled)
+        print("PASS paused transaction termination discards buffered output in source and bytecode")
         ui_program = write(directory, "ui-collections.bas", """Dim window = New UIWindow("Test", "Headless")
 window.LoadXml("<DataGrid Name=""table"" Columns=""Name|Miles""/>")
 Dim table = window.Find("table")
@@ -945,7 +1027,7 @@ Print "resumed"
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} waiting and debugging in source and bytecode")
-        print("42/42 DAP protocol smoke tests passed")
+        print("46/46 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

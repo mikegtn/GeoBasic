@@ -280,6 +280,7 @@ internal static class ModuleLinker
             },
             ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, locals) },
             TryStmt attempt => RewriteTry(attempt, locals),
+            TransactionStmt transaction => transaction with { Body = RewriteStatements(transaction.Body, ChildScope(locals)) },
             _ => throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.")
         };
 

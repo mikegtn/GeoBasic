@@ -758,6 +758,7 @@ internal sealed class GenericSpecializer
             Catch = attempt.Catch is null ? null : attempt.Catch with { Body = Statements(attempt.Catch.Body, bindings) },
             Finally = attempt.Finally is null ? null : attempt.Finally with { Body = Statements(attempt.Finally.Body, bindings) }
         },
+        TransactionStmt transaction => transaction with { Body = Statements(transaction.Body, bindings) },
         _ => throw new InvalidOperationException($"Unhandled statement {item.GetType().Name}.")
     };
 

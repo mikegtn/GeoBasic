@@ -38,6 +38,7 @@ const keywords = {
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
     Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
+    Transaction: 'Begins an isolated block. GeoBasic-managed state and buffered Print output commit on successful completion, or roll back if an exception escapes. Nested blocks establish savepoints. HTTP, MCP, file operations and live UI effects are unavailable inside the block.',
     Async: 'Schedules a Sub, Function or instance method on a worker and invokes the completion handler with the declared result type. Sender arguments are evaluated when scheduled. A Sub supplies Nothing.',
     Wait: 'Runs an asynchronous sender and pauses the scheduling execution until its typed completion handler returns. The default timeout is 60 seconds. Pass a Duration or a positive number of seconds to change it.',
     For: 'Begins a counted loop with an Integer iterator or a For Each collection loop.',
@@ -226,20 +227,21 @@ function parameterSymbol(parameter, line) {
 }
 
 function parseDocument(source, fileName = '') {
-    const doc = { fileName, name: '', declarations: [], imports: [], scopes: [], variables: [], exceptionScopes: [], loopScopes: [] };
+    const doc = { fileName, name: '', declarations: [], imports: [], scopes: [], variables: [], exceptionScopes: [], loopScopes: [], transactionScopes: [] };
     const lines = source.split(/\r?\n/);
     let owner;
     let scope;
     let property;
     const exceptionStack = [];
     const loopStack = [];
+    const transactionStack = [];
     const openLoop = (line, variable) => {
         const body = { start: line + 1, end: lines.length - 1, variables: variable ? [variable] : [] };
         doc.loopScopes.push(body);
         loopStack.push(body);
     };
     const localVariables = () => {
-        const nested = [exceptionStack.at(-1), loopStack.at(-1)].filter(Boolean).sort((a, b) => b.start - a.start);
+        const nested = [exceptionStack.at(-1), loopStack.at(-1), transactionStack.at(-1)].filter(Boolean).sort((a, b) => b.start - a.start);
         return nested[0]?.variables || scope?.variables || doc.variables;
     };
     const openExceptionScope = (line, variable) => {
@@ -269,6 +271,7 @@ function parseDocument(source, fileName = '') {
         if (end) {
             const block = key(end[1]);
             if (block === 'try' && exceptionStack.length) closeExceptionScope(line - 1);
+            if (block === 'transaction' && transactionStack.length) transactionStack.pop().end = line - 1;
             if (['sub', 'function', 'get', 'set'].includes(block)) closeScope(line);
             if (block === 'property') property = undefined;
             if (owner && block === owner.kind) {
@@ -280,6 +283,12 @@ function parseDocument(source, fileName = '') {
         }
         if (/^Try$/i.test(code)) {
             openExceptionScope(line);
+            continue;
+        }
+        if (/^Transaction$/i.test(code)) {
+            const body = { start: line + 1, end: lines.length - 1, variables: [] };
+            doc.transactionScopes.push(body);
+            transactionStack.push(body);
             continue;
         }
         const caught = re(String.raw`^Catch(?:\s+(${identifier})(?:\s+As\s+Exception)?)?$`).exec(code);
@@ -413,7 +422,7 @@ function context(doc, all, line) {
     const scope = doc.scopes.find(scope => line >= scope.start && line <= scope.end);
     const imported = importedDocuments(doc, all);
     const owner = scope?.owner || doc.declarations.find(symbol => ['class', 'interface', 'type'].includes(symbol.kind) && symbol.line <= line && symbol.end >= line);
-    const nestedVariables = [...(doc.exceptionScopes || []), ...(doc.loopScopes || [])]
+    const nestedVariables = [...(doc.exceptionScopes || []), ...(doc.loopScopes || []), ...(doc.transactionScopes || [])]
         .filter(clause => line >= clause.start && line <= clause.end)
         .sort((a, b) => b.start - a.start).flatMap(clause => clause.variables.slice().reverse());
     const variables = [...nestedVariables, ...(scope?.variables || []), ...(!scope ? doc.variables : [])]

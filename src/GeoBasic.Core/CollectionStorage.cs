@@ -76,6 +76,16 @@ internal struct CollectionValue
         else
             this = new CollectionValue(typeName, replacement);
     }
+
+    // Preserve an already-materialised address and traverse the actual value
+    // for an inline entry. Capturing must not manufacture new entry addresses.
+    internal readonly void CaptureTransactionReferences(TransactionSnapshot snapshot)
+    {
+        if (address is not null)
+            snapshot.Visit(address);
+        else
+            snapshot.Visit(value);
+    }
 }
 
 // All permitted dictionary key types are immutable scalars or enum values.

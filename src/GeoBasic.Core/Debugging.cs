@@ -103,6 +103,9 @@ public sealed class BasicDebugProgram
                     case WhileStmt loop:
                         Collect(loop.Body);
                         break;
+                    case TransactionStmt transaction:
+                        Collect(transaction.Body);
+                        break;
                     case TryStmt handling:
                         Collect(handling.Body);
                         if (handling.Catch is { } catcher)

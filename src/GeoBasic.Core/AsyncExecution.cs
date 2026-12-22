@@ -31,35 +31,57 @@ public static partial class Interpreter
         private void ScheduleAsync(PreparedCall sender, string resultType, object handler, SourceSpan span)
         {
             CheckAsyncCancellation();
+            RejectTransactionEffect("Async", span);
             pendingCancellation ??= CancellationTokenSource.CreateLinkedTokenSource(workerCancellation);
 
-            var task = StartAsyncWorker(sender, pendingCancellation.Token);
+            var task = StartAsyncWorker(sender, pendingCancellation.Token, span);
             pendingAsync.Add(new AsyncWork(task, resultType, handler, span));
         }
 
-        private Task<object?> StartAsyncWorker(PreparedCall sender, CancellationToken cancellation)
+        private Task<object?> StartAsyncWorker(PreparedCall sender, CancellationToken cancellation, SourceSpan span)
         {
-
-            // The receiver and arguments have already been evaluated in the caller's scope.
-            // Each sender has its own interpreter, routine stack and scheduling queue, with
-            // the same linked declarations, reference values and bytecode.
-            var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput)
+            // Reserve the worker before it can start or a Transaction can begin.
+            // A timed-out Wait retains its reservation until its sender actually stops.
+            var lifetime = nativeLifetime;
+            lifetime.EnterWorker(span);
+            IDisposable? workerDebugging = null;
+            try
             {
-                workerCancellation = cancellation,
-                nativeLifetime = this.nativeLifetime
-            };
-            worker.AddBytecode(new BytecodeProgram(compiledBodies.Values));
-            var workerDebugging = StartWorkerDebugging(worker, sender);
-            return Task.Run(() =>
+                // The receiver and arguments have already been evaluated in the caller's scope.
+                // Each sender has its own interpreter, routine stack and scheduling queue, with
+                // the same linked declarations, reference values and bytecode.
+                var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput)
+                {
+                    workerCancellation = cancellation,
+                    nativeLifetime = lifetime
+                };
+                worker.AddBytecode(new BytecodeProgram(compiledBodies.Values));
+                workerDebugging = StartWorkerDebugging(worker, sender);
+                return Task.Run(() =>
+                {
+                    try
+                    {
+                        using (workerDebugging)
+                            return worker.RunAsyncSender(sender);
+                    }
+                    finally
+                    {
+                        lifetime.LeaveWorker();
+                    }
+                });
+            }
+            catch
             {
-                using (workerDebugging)
-                    return worker.RunAsyncSender(sender);
-            });
+                try { workerDebugging?.Dispose(); }
+                finally { lifetime.LeaveWorker(); }
+                throw;
+            }
         }
 
         private void WaitForSender(PreparedCall sender, string resultType, object handler, object timeout, SourceSpan span)
         {
             CheckAsyncCancellation();
+            RejectTransactionEffect("Wait", span);
             var duration = WaitDuration(timeout, span);
             CancellationToken parentCancellation = ActiveCancellation;
             CancellationToken? previousCancellation = waitCancellation;
@@ -71,7 +93,7 @@ public static partial class Interpreter
                 waitCancellation = deadline.Token;
                 dispatchingAsync = true;
                 deadline.CancelAfter(duration);
-                task = StartAsyncWorker(sender, deadline.Token);
+                task = StartAsyncWorker(sender, deadline.Token, span);
                 while (!task.IsCompleted)
                 {
                     CheckAsyncCancellation();
@@ -159,13 +181,13 @@ public static partial class Interpreter
         private void AsyncStatementBoundary()
         {
             CheckAsyncCancellation();
-            if (HasPendingAsync)
+            if (HasPendingAsync && !InTransaction)
                 DispatchReadyAsync();
         }
 
         private void DispatchReadyAsync()
         {
-            if (dispatchingAsync)
+            if (dispatchingAsync || InTransaction)
                 return;
 
             dispatchingAsync = true;

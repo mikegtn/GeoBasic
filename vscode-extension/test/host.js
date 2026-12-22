@@ -559,6 +559,46 @@ async function typedJsonSmoke(extension) {
     }
 }
 
+async function transactionSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-transaction-'));
+    const program = path.join(directory, 'transaction.bas');
+    const compiled = path.join(directory, 'transaction.blc');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    const lines = [
+        'Dim value = 1',
+        'Transaction',
+        '    Dim pending = 2',
+        '    value = pending',
+        '    Print pending',
+        'End Transaction',
+        'Print value'
+    ];
+    try {
+        await fs.writeFile(program, lines.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri,
+            new vscode.Position(1, 3));
+        assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('buffered Print output'))));
+        const inside = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(4, '    Print '.length));
+        assert.ok(inside.items.some(item => item.label === 'pending'));
+        const outside = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(6, 'Print '.length));
+        assert.ok(!outside.items.some(item => item.label === 'pending'));
+        execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
+        for (const entry of [program, compiled]) {
+            const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+            assert.deepEqual(result.trim().split(/\r?\n/), ['2', '2']);
+        }
+        console.log('GeoBasic VS Code transaction scope, contextual help and bytecode integration passed');
+    } finally {
+        await fs.unlink(compiled).catch(() => {});
+        await fs.unlink(program).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function uiSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-ui-'));
     const program = path.join(directory, 'form.bas');
@@ -725,6 +765,7 @@ async function run() {
     await typedJsonSmoke(extension);
     console.log('GeoBasic VS Code typed JSON and compiled-module integration passed');
     await uiSmoke(extension);
+    await transactionSmoke(extension);
     await constrainedDispatchSmoke(extension);
     console.log('GeoBasic VS Code constrained generic interface and dispatch integration passed');
     await asyncSmoke(extension);

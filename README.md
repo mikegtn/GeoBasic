@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.23 includes Windows, Tk, GTK and Qt UI adapters with menus, native modal dialogs, grid layouts, list boxes, combo boxes and data grids.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.24 adds nested transactions and buffered output to the language, alongside the Windows, Tk, GTK and Qt UI adapters.
 
 ## Run locally
 
@@ -153,6 +153,33 @@ End Try
 ```
 
 `Finally` also runs when a routine returns from a protected block. Exceptions that escape a procedure propagate to the calling procedure, including across source and compiled module boundaries.
+
+## Transactions
+
+A `Transaction` block commits changes to GeoBasic-owned state when it completes successfully. An escaping exception or cancellation restores existing values and reference identities before reaching the surrounding handler. Print output is buffered until the outermost transaction commits.
+
+```basic
+Dim available = 1
+Dim bookings = New List(Of String)()
+Try
+    Transaction
+        available = available - 2
+        bookings.Add("BRI")
+        Print "Booking confirmed"
+        If available < 0 Then
+            Throw "Insufficient availability"
+        End If
+    End Transaction
+Catch err
+    Print err.Message
+End Try
+Print available
+Print bookings.Count
+```
+
+The output is the error message, then 1 and 0. An inner transaction creates a savepoint, so its rollback can be handled inside the enclosing transaction. Its successful output remains buffered until the outer transaction succeeds.
+
+Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, Async, Wait and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
 
 ## Generics and collections
 
@@ -407,7 +434,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.15.0.vsix
+code --install-extension vscode-extension/geobasic-0.16.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -434,7 +461,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
 - Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, directory operations and structured CSV/JSON.
 - Receiver-style calls to standard library and visible standalone routines, including short names for array methods.
-- Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type.
+- Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type, plus nested Transaction blocks with state rollback and buffered output.
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.
 - Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.

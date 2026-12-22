@@ -829,6 +829,8 @@ public static class TypeChecker
                     return true;
                 case TryStmt attempt:
                     return CheckTry(attempt, context);
+                case TransactionStmt transaction:
+                    return CheckStatements(transaction.Body, context.Child());
                 default:
                     throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.");
             }

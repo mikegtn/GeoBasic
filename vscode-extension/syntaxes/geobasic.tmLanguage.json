@@ -69,7 +69,7 @@
     },
     {
       "name": "keyword.control.geobasic",
-      "match": "\\b(?i:If|Then|Else|End|While|For|Each|In|To|Step|Next|Return|Try|Catch|Finally|Throw|Async|Wait)\\b"
+      "match": "\\b(?i:If|Then|Else|End|While|For|Each|In|To|Step|Next|Return|Try|Catch|Finally|Throw|Transaction|Async|Wait)\\b"
     },
     {
       "name": "storage.modifier.geobasic",

@@ -457,6 +457,37 @@ test('structured exception help includes scoped catch variables, properties and 
     assert.deepEqual(ls.signatureAt(source, all, 2, 'Throw New Exception(').symbol.parameters, ['message As String']);
 });
 
+test('Transaction keyword help, nested block scope, grammar and snippet', () => {
+    const source = ls.parseDocument([
+        'Dim balance As Integer = 1',
+        'Transaction',
+        '    Dim tentative As Integer = 2',
+        '    Transaction',
+        '        Dim nested As String = "pending"',
+        '        Print nested',
+        '    End Transaction',
+        '    Print tentative',
+        'End Transaction',
+        'Print balance'
+    ].join('\n'), entryPath);
+    const completion = line => names(ls.completionSymbols(source, [source], line, 'Print '));
+    assert.ok(completion(5).includes('nested'));
+    assert.ok(completion(5).includes('tentative'));
+    assert.ok(completion(5).includes('balance'));
+    assert.ok(!completion(7).includes('nested'));
+    assert.ok(completion(7).includes('tentative'));
+    assert.ok(!completion(9).includes('tentative'));
+    assert.ok(completion(9).includes('Transaction'));
+    assert.match(ls.hoverSymbol(source, [source], 1, 'Transaction').description, /savepoints/);
+    const grammar = require('../syntaxes/geobasic.tmLanguage.json');
+    assert.match(grammar.patterns.find(pattern => pattern.name === 'keyword.control.geobasic').match, /Transaction/);
+    assert.deepEqual(require('../snippets/geobasic.json')['Transaction block'].body,
+        ['Transaction', '    $0', 'End Transaction']);
+    const indentation = require('../language-configuration.json').indentationRules;
+    assert.ok(new RegExp(indentation.increaseIndentPattern).test('    Transaction'));
+    assert.ok(new RegExp(indentation.decreaseIndentPattern).test('    End Transaction'));
+});
+
 test('generic types and routines, lists, dictionaries and nullable array lengths', () => {
     const source = ls.parseDocument([
         'Class Box(Of T)',

@@ -254,6 +254,15 @@ public static partial class Interpreter
         internal long ReadPrimitiveFieldBits(int slot) => Volatile.Read(ref primitiveStorage[Layout.Storage[slot].PrimitiveIndex]);
         internal void WritePrimitiveFieldBits(int slot, long bits) => Volatile.Write(ref primitiveStorage[Layout.Storage[slot].PrimitiveIndex], bits);
 
+        internal void CaptureTransactionState(TransactionSnapshot snapshot)
+        {
+            if (primitiveStorage.Length > 0)
+                snapshot.CaptureArray(primitiveStorage);
+            foreach (var field in Layout.Storage)
+                if (field.PrimitiveIndex < 0)
+                    snapshot.Visit(AtSlot(field.Member.StorageSlot));
+        }
+
         public IReadOnlyList<KeyValuePair<string, Cell>> DebugStorage()
         {
             var names = Layout.Storage.GroupBy(slot => slot.Member.Declaration.Name, StringComparer.OrdinalIgnoreCase)
@@ -476,6 +485,13 @@ public static partial class Interpreter
                 case TryStmt handling:
                     ExecuteTry(handling, scope);
                     break;
+                case TransactionStmt transaction:
+                    RunTransaction(scope, transaction.Span, () =>
+                    {
+                        ExecuteBlock(transaction.Body, new Scope(scope));
+                        return true;
+                    });
+                    break;
                 case ThrowStmt thrown:
                     if (thrown.Value is null)
                         throw CreateRethrow(caughtExceptions.Peek());
@@ -626,6 +642,8 @@ public static partial class Interpreter
 
             if (address is UiPropertyAddress ui)
             {
+                if (InTransaction)
+                    RejectTransactionEffect("assigning UI property " + ui.Property, ui.Span);
                 if (ui.Receiver is BasicUiWindow window)
                     window.SetMember(ui.Property, value, ui.Span);
                 else
@@ -852,6 +870,9 @@ public static partial class Interpreter
             CheckAsyncCancellation();
             if (!forceBuiltin && routines.TryGetValue(name, out var routine))
                 return Invoke(routine, null, arguments, span);
+
+            if (InTransaction && StandardLibrary.IsExternalOperation(name))
+                RejectTransactionEffect(name, span);
 
             object? result;
             if (name.Equals("JsonSerialize", StringComparison.OrdinalIgnoreCase))
@@ -1258,7 +1279,14 @@ public static partial class Interpreter
             }
         }
 
-        private void PrintValue(object? value) => sharedOutput.WriteLine(Format(value));
+        private void PrintValue(object? value)
+        {
+            string line = Format(value);
+            if (transactions.TryPeek(out var transaction))
+                transaction.Output.Add(line);
+            else
+                sharedOutput.WriteLine(line);
+        }
 
         private object EvaluateUnary(UnaryExpr unary, Scope scope) =>
             ApplyUnary(unary.Operator, Evaluate(unary.Operand, scope)!, unary.Span);

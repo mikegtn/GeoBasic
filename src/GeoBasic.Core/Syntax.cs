@@ -88,6 +88,7 @@ public sealed record CatchClause(string? Variable, IReadOnlyList<Stmt> Body, Sou
 public sealed record FinallyClause(IReadOnlyList<Stmt> Body, SourceSpan Span) : SyntaxNode(Span);
 public sealed record TryStmt(IReadOnlyList<Stmt> Body, CatchClause? Catch, FinallyClause? Finally,
     SourceSpan Span) : Stmt(Span);
+public sealed record TransactionStmt(IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span);
 public sealed record ThrowStmt(Expr? Value, SourceSpan Span) : Stmt(Span);
 public sealed record AsyncStmt(Expr Sender, string ResultType, Expr Handler, SourceSpan Span) : Stmt(Span)
 {

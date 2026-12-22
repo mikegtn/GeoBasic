@@ -122,6 +122,7 @@ internal static class BytecodeFile
                 var instructions = new List<Instruction>();
                 for (int instructionIndex = 0; instructionIndex < instructionCount; instructionIndex++)
                     instructions.Add(ReadInstruction(reader, instructionCount));
+                ValidateTransactionRegions(instructions);
                 bodies.Add(new BytecodeBody(key, instructions));
             }
 
@@ -172,7 +173,7 @@ internal static class BytecodeFile
 
         if (code is OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext or
             OpCode.ForEachTest or OpCode.ForEachNext or
-            OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart)
+            OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart or OpCode.TransactionEnter)
         {
             if (operand < 0 || operand >= count)
                 throw new InvalidDataException("Bytecode jump target is outside its body.");
@@ -194,6 +195,45 @@ internal static class BytecodeFile
             throw new InvalidDataException("Wait method bytecode instruction requires a result type.");
 
         return new Instruction(code, span, text, type, operand, integer, number, flag);
+    }
+
+    private static void ValidateTransactionRegions(IReadOnlyList<Instruction> instructions)
+    {
+        if (!instructions.Any(instruction => instruction.Code is OpCode.TransactionEnter or OpCode.EndTransaction))
+            return;
+
+        var regions = new Stack<int>();
+        var owners = new int[instructions.Count];
+        for (int i = 0; i < instructions.Count; i++)
+        {
+            owners[i] = regions.TryPeek(out int end) ? end : -1;
+            var instruction = instructions[i];
+            if (instruction.Code == OpCode.TransactionEnter)
+            {
+                int target = instruction.Operand;
+                if (target <= i || target >= instructions.Count ||
+                    (owners[i] >= 0 && target >= owners[i]) || instructions[target].Code != OpCode.EndTransaction)
+                    throw new InvalidDataException("Invalid bytecode transaction region.");
+                regions.Push(target);
+            }
+            else if (instruction.Code == OpCode.EndTransaction && (!regions.TryPop(out int target) || target != i))
+                throw new InvalidDataException("Invalid bytecode transaction marker.");
+        }
+        if (regions.Count != 0)
+            throw new InvalidDataException("Unterminated bytecode transaction region.");
+
+        // A branch within the protected range may land on its end marker. All
+        // other transfers across its boundary must execute the transaction entry.
+        for (int i = 0; i < instructions.Count; i++)
+        {
+            var instruction = instructions[i];
+            if (instruction.Code is OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext or
+                OpCode.ForEachTest or OpCode.ForEachNext or OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart)
+            {
+                if (owners[i] != owners[instruction.Operand])
+                    throw new InvalidDataException("Bytecode branch crosses a transaction boundary.");
+            }
+        }
     }
 
     private static int ReadCount(BinaryReader reader, bool remainingBytes)
@@ -243,7 +283,7 @@ internal static class BytecodeFile
             if (info.Type == typeof(Stmt))
                 SetDerivedTypes(info, typeof(DimStmt), typeof(AssignStmt), typeof(PrintStmt), typeof(ExprStmt),
                     typeof(ReturnStmt), typeof(IfStmt), typeof(WhileStmt), typeof(ForStmt), typeof(ForEachStmt),
-                    typeof(TryStmt), typeof(ThrowStmt), typeof(AsyncStmt));
+                    typeof(TryStmt), typeof(ThrowStmt), typeof(AsyncStmt), typeof(TransactionStmt));
             else if (info.Type == typeof(Expr))
                 SetDerivedTypes(info, typeof(LiteralExpr), typeof(NameExpr), typeof(MemberExpr), typeof(CallExpr),
                     typeof(NewExpr), typeof(UnaryExpr), typeof(BinaryExpr), typeof(NewArrayExpr), typeof(IndexExpr),

@@ -465,6 +465,18 @@ public static partial class Interpreter
                                 address = nextAddress;
                                 break;
                             }
+                            case OpCode.TransactionEnter:
+                            {
+                                int end = instruction.Operand;
+                                if (end <= currentAddress || end >= limit || instructions[end].Code != OpCode.EndTransaction)
+                                    throw InvalidBytecode("invalid transaction region");
+                                var result = RunTransaction(scope, span, () => ExecuteBytecodeRange(body, new Scope(scope),
+                                    currentAddress + 1, end, caught, debugStatements));
+                                if (result.HasReturned)
+                                    return result;
+                                address = end + 1;
+                                break;
+                            }
                             case OpCode.AsyncStart:
                                 ScheduleAsync(new PreparedCall(instruction.Text!, false, null, [], span),
                                     instruction.TypeName!, Take()!, span);

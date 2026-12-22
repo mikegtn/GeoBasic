@@ -12,6 +12,24 @@ internal sealed class BasicList(string elementType)
     public int Count { get { lock (gate) return elements.Count; } }
     public IEnumerable<object?> Values { get { lock (gate) return Snapshot(); } }
 
+    internal void CaptureTransactionState(TransactionSnapshot snapshot)
+    {
+        lock (gate)
+        {
+            var original = elements.ToArray();
+            snapshot.Remember(() =>
+            {
+                lock (gate)
+                {
+                    elements.Clear();
+                    elements.AddRange(original);
+                }
+            });
+            foreach (var entry in original)
+                entry.CaptureTransactionReferences(snapshot);
+        }
+    }
+
     private object?[] Snapshot()
     {
         var snapshot = new object?[elements.Count];
@@ -136,6 +154,13 @@ internal sealed class BasicKeyValuePair(string keyType, string valueType, object
     public object? Key => RuntimeValues.CopyValue(keySnapshot);
     public object? Value => RuntimeValues.CopyValue(valueSnapshot);
 
+    internal void CaptureTransactionReferences(TransactionSnapshot snapshot)
+    {
+        // A pair is immutable, but its stored references can reach mutable data.
+        snapshot.Visit(keySnapshot);
+        snapshot.Visit(valueSnapshot);
+    }
+
     public object? ReadMember(string name) => name.ToUpperInvariant() switch
     {
         "KEY" => Key,
@@ -162,6 +187,38 @@ internal sealed class BasicDictionary(string keyType, string valueType)
     public string ValueType { get; } = valueType;
     public string TypeName => GenericTypeNames.Format("Dictionary", [KeyType, ValueType]);
     public int Count { get { lock (gate) return byKey.Count; } }
+
+    internal void CaptureTransactionState(TransactionSnapshot snapshot)
+    {
+        lock (gate)
+        {
+            var original = new (LinkedListNode<Entry> Node, Entry Value)[entries.Count];
+            int i = 0;
+            for (var node = entries.First; node is not null; node = node.Next)
+            {
+                var entry = node.Value;
+                original[i++] = (node, entry);
+                snapshot.Visit(entry.Key);
+                entry.Value.CaptureTransactionReferences(snapshot);
+            }
+
+            snapshot.Remember(() =>
+            {
+                lock (gate)
+                {
+                    entries.Clear();
+                    byKey.Clear();
+                    foreach (var (node, entry) in original)
+                    {
+                        node.Value = entry;
+                        entries.AddLast(node);
+                        byKey.Add(new CollectionKey(entry.Key), node);
+                    }
+                }
+            });
+        }
+    }
+
     public IEnumerable<KeyValuePair<object, Cell>> Entries
     {
         get

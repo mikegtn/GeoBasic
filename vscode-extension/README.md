@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.15.0.vsix
+code --install-extension .\geobasic-0.16.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -82,6 +82,8 @@ Completion, signature help and debugging also cover MenuBar, Grid, ListBox, Comb
 ## Exceptions
 
 GeoBasic provides syntax highlighting, a `try` snippet, completion and contextual help for Try, Catch, Finally and Throw. Catch variables expose the immutable Exception properties `Message`, `Source`, `Line` and `Column`. They are available only within the Catch block.
+
+The `transaction` snippet creates a Transaction / End Transaction block. The language service highlights the keywords, provides contextual help and respects nested transaction scopes. Breakpoints inside transactions expose provisional values in source and compiled programs. Buffered Print output becomes visible after the outermost transaction commits.
 
 ## Debugging
 

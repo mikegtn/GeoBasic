@@ -6,6 +6,8 @@ public static partial class Interpreter
     {
         private object CreateUiInstance(string typeName, object?[] arguments, SourceSpan span)
         {
+            if (InTransaction)
+                RejectTransactionEffect("creating " + typeName, span);
             string first = (string)arguments[0]!;
             string? second = arguments.Length > 1 ? (string)arguments[1]! : null;
             return UiBindings.CanonicalType(typeName) switch
@@ -19,6 +21,8 @@ public static partial class Interpreter
         private object? CallUiWindowMethod(BasicUiWindow window, string name, object?[] arguments, SourceSpan span)
         {
             CheckAsyncCancellation();
+            if (InTransaction && !name.Equals("Find", StringComparison.OrdinalIgnoreCase))
+                RejectTransactionEffect("UIWindow." + name, span);
             switch (name.ToUpperInvariant())
             {
                 case "ADD": window.Root.Add((BasicUiElement?)arguments[0], span); return null;
@@ -45,6 +49,8 @@ public static partial class Interpreter
         private object? CallUiElementMethod(BasicUiElement element, string name, object?[] arguments, SourceSpan span)
         {
             CheckAsyncCancellation();
+            if (InTransaction && !name.Equals("Find", StringComparison.OrdinalIgnoreCase))
+                RejectTransactionEffect("UIElement." + name, span);
             switch (name.ToUpperInvariant())
             {
                 case "ADD": element.Add((BasicUiElement?)arguments[0], span); return null;

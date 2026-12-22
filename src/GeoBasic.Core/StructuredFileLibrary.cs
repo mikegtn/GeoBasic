@@ -56,6 +56,10 @@ internal static class StructuredFileLibrary
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name);
 
+    internal static bool IsExternalOperation(string operation) => operation is
+        "READLINES" or "WRITELINES" or "APPENDTEXT" or "FILESIZE" or "DIRECTORYEXISTS" or "LISTFILES" or
+        "CREATEDIRECTORY" or "READCSV" or "WRITECSV" or "READJSON" or "WRITEJSON";
+
     internal static string CheckCall(string name, IReadOnlyList<string> argumentTypes, SourceSpan span)
     {
         var signature = Signatures[name];

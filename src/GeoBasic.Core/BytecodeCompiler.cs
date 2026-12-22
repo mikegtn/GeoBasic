@@ -188,6 +188,12 @@ internal static class BytecodeCompiler
                 case TryStmt attempt:
                     Try(attempt);
                     break;
+                case TransactionStmt transaction:
+                    int entry = Jump(OpCode.TransactionEnter, transaction.Span);
+                    Statements(transaction.Body);
+                    PatchJump(entry);
+                    Emit(OpCode.EndTransaction, transaction.Span);
+                    break;
                 case AsyncStmt schedule:
                     ScheduleAsync(schedule);
                     break;

@@ -36,35 +36,45 @@ public static partial class Interpreter
     {
         private object CreateMcpServer(object?[] arguments, SourceSpan span)
         {
+            RejectTransactionEffect("creating MCPServer", span);
             IReadOnlyDictionary<string, string>? headers = arguments.Length == 2 && arguments[1] is BasicDictionary dictionary
                 ? dictionary.Entries.ToDictionary(entry => (string)entry.Key, entry => (string)entry.Value.Value!, StringComparer.Ordinal)
                 : null;
             return nativeLifetime.Track(new BasicMcpServer((string)arguments[0]!, headers, span));
         }
 
-        private object ReadMcpMember(object receiver, string name, SourceSpan span) => (receiver, name.ToUpperInvariant()) switch
+        private object ReadMcpMember(object receiver, string name, SourceSpan span)
         {
-            (BasicMcpServer server, "URL") => server.Url,
-            (BasicMcpServer server, "SERVERNAME") => server.ServerName(span, ActiveCancellation),
-            (BasicMcpServer server, "ISCLOSED") => server.IsClosed,
-            (BasicMcpServer server, "TOOLS") => BasicArray.FromValues(McpBindings.ToolType, server.ListTools(span, ActiveCancellation), span),
-            (BasicMcpServer server, "PROMPTS" or "SKILLS") => BasicArray.FromValues(McpBindings.PromptType, server.ListPrompts(span, ActiveCancellation), span),
-            (BasicMcpServer server, "RESOURCES") => BasicArray.FromValues(McpBindings.ResourceType, server.ListResources(span, ActiveCancellation), span),
-            (BasicMcpTool tool, "NAME") => tool.Name,
-            (BasicMcpTool tool, "DESCRIPTION") => tool.Description,
-            (BasicMcpTool tool, "INPUTSCHEMA") => tool.InputSchema,
-            (BasicMcpPrompt prompt, "NAME") => prompt.Name,
-            (BasicMcpPrompt prompt, "DESCRIPTION") => prompt.Description,
-            (BasicMcpPrompt prompt, "ARGUMENTS") => prompt.Arguments,
-            (BasicMcpResource resource, "NAME") => resource.Name,
-            (BasicMcpResource resource, "DESCRIPTION") => resource.Description,
-            (BasicMcpResource resource, "URI") => resource.Uri,
-            (BasicMcpResource resource, "MIMETYPE") => resource.MimeType,
-            _ => throw new InvalidOperationException($"Unresolved MCP member '{name}'.")
-        };
+            string property = name.ToUpperInvariant();
+            // Discovery properties perform network calls, including their first access.
+            if (InTransaction && receiver is BasicMcpServer && property is not ("URL" or "ISCLOSED"))
+                RejectTransactionEffect("MCPServer." + name, span);
+            return (receiver, property) switch
+            {
+                (BasicMcpServer server, "URL") => server.Url,
+                (BasicMcpServer server, "SERVERNAME") => server.ServerName(span, ActiveCancellation),
+                (BasicMcpServer server, "ISCLOSED") => server.IsClosed,
+                (BasicMcpServer server, "TOOLS") => BasicArray.FromValues(McpBindings.ToolType, server.ListTools(span, ActiveCancellation), span),
+                (BasicMcpServer server, "PROMPTS" or "SKILLS") => BasicArray.FromValues(McpBindings.PromptType, server.ListPrompts(span, ActiveCancellation), span),
+                (BasicMcpServer server, "RESOURCES") => BasicArray.FromValues(McpBindings.ResourceType, server.ListResources(span, ActiveCancellation), span),
+                (BasicMcpTool tool, "NAME") => tool.Name,
+                (BasicMcpTool tool, "DESCRIPTION") => tool.Description,
+                (BasicMcpTool tool, "INPUTSCHEMA") => tool.InputSchema,
+                (BasicMcpPrompt prompt, "NAME") => prompt.Name,
+                (BasicMcpPrompt prompt, "DESCRIPTION") => prompt.Description,
+                (BasicMcpPrompt prompt, "ARGUMENTS") => prompt.Arguments,
+                (BasicMcpResource resource, "NAME") => resource.Name,
+                (BasicMcpResource resource, "DESCRIPTION") => resource.Description,
+                (BasicMcpResource resource, "URI") => resource.Uri,
+                (BasicMcpResource resource, "MIMETYPE") => resource.MimeType,
+                _ => throw new InvalidOperationException($"Unresolved MCP member '{name}'.")
+            };
+        }
 
         private object? CallMcpMethod(BasicMcpServer server, string name, object?[] arguments, SourceSpan span)
         {
+            if (InTransaction)
+                RejectTransactionEffect("MCPServer." + name, span);
             switch (name.ToUpperInvariant())
             {
                 case "CLOSE":

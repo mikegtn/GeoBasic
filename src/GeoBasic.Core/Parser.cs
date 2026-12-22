@@ -11,7 +11,7 @@ public sealed class Parser
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
         "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast",
-        "Module", "Import", "Try", "Catch", "Finally", "Throw", "Structure", "Async", "Wait"
+        "Module", "Import", "Try", "Catch", "Finally", "Throw", "Structure", "Async", "Wait", "Transaction"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -619,6 +619,8 @@ public sealed class Parser
             return ParseAsync(start, true);
         if (Match("Try"))
             return ParseTry(start);
+        if (Match("Transaction"))
+            return ParseTransaction(start);
         if (Match("If"))
             return ParseIf(start);
         if (Match("While"))
@@ -754,6 +756,15 @@ public sealed class Parser
         var body = ParseBlock(() => AtPair("End", "While"), "End While");
         CloseBlock("While");
         return new WhileStmt(condition, body, start.Span);
+    }
+
+    private TransactionStmt ParseTransaction(Token start)
+    {
+        EndLine();
+
+        var body = ParseBlock(() => AtPair("End", "Transaction"), "End Transaction");
+        CloseBlock("Transaction");
+        return new TransactionStmt(body, start.Span);
     }
 
     private Stmt ParseFor(Token start)
