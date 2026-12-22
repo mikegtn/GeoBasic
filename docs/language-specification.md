@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.33**
+**Language version 0.36**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -21,6 +21,8 @@ Version 0.31 adds database-bound editing forms, master-detail relationships, tra
 Version 0.32 adds spreadsheet row and cell writes, workbook transactions and savepoints, formula evaluation and recalculation, and editable spreadsheet UI bindings.
 
 Version 0.33 adds workbook and worksheet creation, cell and range formatting, shared and array formulas for XLSX and ODS, additional calculation functions and bulk database insertion improvements.
+
+Version 0.34 introduces the optional Math module with numerical, statistical and distribution functions. Version 0.35 introduces the inheritable native API class and authenticated HTTP and MCP connections. Version 0.36 introduces the optional Inference module for text generation, conversation messages and explicitly enabled MCP tool calls.
 
 ## 1. Source text
 
@@ -61,6 +63,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | JsonValue | Reference to an immutable JSON value | Nothing |
 | Exception | Reference to an immutable runtime error value | Nothing |
 | HttpResponse | Reference to an immutable HTTP response | Nothing |
+| API | Inheritable native authenticated API client | Nothing |
 | MCPServer | Reference to a remote MCP client connection | Nothing |
 | MCPTool | Reference to an immutable advertised tool descriptor | Nothing |
 | MCPPrompt | Reference to an immutable advertised prompt descriptor | Nothing |
@@ -403,7 +406,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference calls. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -769,6 +772,8 @@ Only explicitly imported modules are visible as qualifiers in each source unit. 
 
 ### Qualified references
 
+If no matching local file exists, named imports of Math or Inference load the corresponding bundled native module. Each source unit must explicitly import the module whose qualified routines it calls. A local module of the same name takes precedence according to the ordinary file resolution rules. An ordinary entry program with the same filename stem as a bundled module can import that bundled module by name. Quoted imports always resolve a file.
+
 Module and declaration names are case-insensitive. A module creates a separate namespace for its type and routine names, so different modules can declare similarly named classes or functions.
 
 ```basic
@@ -795,7 +800,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.33. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not and In are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.36. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -953,6 +958,69 @@ Number in this table denotes Integer or Double.
 
 Min and Max return Integer when both operands are Integer and Double otherwise. Integer absolute-value overflow and square roots of negative values or NaN produce errors.
 
+### Optional Math module
+
+`Import Math` enables the bundled mathematics and statistics library within the importing source unit. Calls are qualified with `Math.`. Named imports follow the normal local-module lookup rules and use the bundled implementation when no matching file is found. The library requires no separate GeoBasic source file and is available to source and compiled programs. Its routines are pure and may execute within Transaction blocks.
+
+In the following tables, Number means Integer or Double and Sample means `Integer[]`, `Double[]`, `List(Of Integer)` or `List(Of Double)`. Every routine returns Double unless its signature specifies another type. Angles are expressed in radians.
+
+| Routine | Arguments | Behaviour |
+|---|---|---|
+| Pi, E, Tau | () | Mathematical constants |
+| Sqrt, Abs | (value As Number) | Square root and absolute value |
+| Floor, Ceiling, Round, Truncate | (value As Number) | Rounding down, up, to nearest even on ties, and towards zero |
+| Min, Max | (a As Number, b As Number) | Smaller or larger scalar argument |
+| Sin, Cos, Tan, Asin, Acos, Atan | (value As Number) | Trigonometric and inverse trigonometric functions |
+| Atan2 | (y As Number, x As Number) | Four-quadrant arctangent |
+| Sinh, Cosh, Tanh | (value As Number) | Hyperbolic functions |
+| Exp, Expm1 | (value As Number) | Exponential and accurate exp(value) − 1 |
+| Log, Log1p, Log10, Log2 | (value As Number) | Natural logarithm, accurate log(1 + value), base-10 and base-2 logarithms |
+| Hypot | (a As Number, b As Number) | Euclidean norm of two components |
+| Pow | (base As Number, exponent As Number) | Real power |
+| Root | (value As Number, degree As Integer) | Real nth root with positive degree up to 2147483647 |
+| Clamp | (value As Number, minimum As Number, maximum As Number) | Restricts a value to the closed interval |
+| Degrees, Radians | (value As Number) | Radians to degrees, or degrees to radians |
+| Erf, Erfc | (value As Number) | Error function and complementary error function |
+| Gamma, LogGamma | (value As Number) | Gamma function and natural logarithm of Gamma |
+| Beta | (a As Number, b As Number) | Beta function |
+
+Gamma is defined away from the nonpositive integer poles. LogGamma and Beta require positive arguments. Log requires a positive argument, Log1p an argument greater than −1, and Asin and Acos arguments between −1 and 1. Root supports negative inputs for odd degrees. All calls require finite numeric arguments and a finite result. Values below the representable magnitude may round to zero.
+
+| Routine | Arguments | Behaviour |
+|---|---|---|
+| Sum, Mean | (values As Sample) | Total and arithmetic mean |
+| Minimum, Maximum | (values As Sample) | Extremal observations |
+| Median | (values As Sample) | Median |
+| Quantile | (values As Sample, probability As Number) | Inclusive linearly interpolated quantile, probability from 0 to 1 |
+| Percentile | (values As Sample, percentile As Number) | The same quantile using 0 to 100 |
+| Variance, StdDev | (values As Sample) | Sample variance and standard deviation with divisor n − 1 |
+| PopulationVariance, PopulationStdDev | (values As Sample) | Population variance and standard deviation with divisor n |
+| Skewness, Kurtosis | (values As Sample) | Bias-corrected sample skewness and excess kurtosis |
+| GeometricMean, HarmonicMean | (values As Sample) | Means of strictly positive observations |
+| Covariance, PopulationCovariance | (x As Sample, y As Sample) | Sample and population covariance |
+| Correlation | (x As Sample, y As Sample) | Pearson correlation coefficient |
+| Dot | (x As Sample, y As Sample) | Sum of elementwise products |
+| Slope, Intercept | (x As Sample, y As Sample) | Ordinary least squares coefficients for y on x |
+| LinearRegression | (x As Sample, y As Sample) → Double[] | Slope, intercept and R-squared at indices 0, 1 and 2 |
+
+Collections must be non-null and contain finite values. Sum and Dot return zero for empty collections. Other routines require at least one observation. Sample variance, sample covariance, correlation and regression require at least two observations. Skewness requires at least three and Kurtosis at least four, with nonzero variance in both cases. All paired collections must have equal lengths. Correlation requires nonconstant observations in both collections, while regression requires nonconstant x observations. A constant y has zero slope and R-squared 1. Quantile and Median use inclusive interpolation (R type 7) and leave the supplied collection's order unchanged.
+
+The implementation takes a private numeric snapshot, using direct unboxed access for compact arrays. Integer totals and integer dot products accumulate exactly before conversion to Double, with extended precision for large intermediate results. Double sums use compensated summation and an exact binary fallback when an intermediate total exceeds the finite range. Variance, covariance, standard deviation and higher moments centre and scale observations before combining them. These operations preserve small differences between large Integer observations and reduce overflow and cancellation errors. Results remain subject to Double representability and rounding.
+
+| Routine | Arguments | Behaviour |
+|---|---|---|
+| Factorial | (n As Integer) → Integer | Exact n! |
+| Permutations | (n As Integer, k As Integer) → Integer | Ordered selections of k from n |
+| Combinations | (n As Integer, k As Integer) → Integer | Unordered selections of k from n |
+| NormalPdf, NormalCdf | (value As Number [, mean As Number, standardDeviation As Number]) | Normal density and cumulative probability |
+| NormalQuantile | (probability As Number [, mean As Number, standardDeviation As Number]) | Inverse normal cumulative probability |
+| StudentTPdf, StudentTCdf | (value As Number, degreesOfFreedom As Number) | Standard Student-t density and cumulative probability |
+| ChiSquarePdf, ChiSquareCdf | (value As Number, degreesOfFreedom As Number) | Chi-square density and cumulative probability |
+| BinomialPmf, BinomialCdf | (k As Integer, n As Integer, probability As Number) | Binomial probability at k and cumulative probability through k |
+| PoissonPmf, PoissonCdf | (k As Integer, rate As Number) | Poisson probability at k and cumulative probability through k |
+
+Combinatorial arguments must satisfy 0 ≤ k ≤ n, with n nonnegative. A count outside the Integer range raises an overflow error. Normal distribution parameters default to mean 0 and standard deviation 1 when omitted; a supplied standard deviation must be positive. NormalQuantile accepts probabilities strictly between 0 and 1. The degrees of freedom are positive and at most 2147483647. The binomial trial count and Poisson rate are nonnegative and at most 2147483647; Poisson counts may not exceed 2147483647. Probability parameters for the binomial distribution lie between 0 and 1, inclusive. Probability and density outside a distribution's support are zero, with cumulative probabilities reaching one above finite support. Special functions and distribution algorithms use [Math.NET Numerics](https://mathnet.github.io/mathnet-numerics/), with direct complementary-error-function evaluation of normal tails.
+
 ### Input, files and dates
 
 | Routine | Signature | Behaviour |
@@ -1012,6 +1080,71 @@ Dim headers = New Dictionary(Of String,String)()
 headers.Add("Accept", "application/json")
 Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpResponse, Complete)
 ```
+
+### Inference module
+
+`Import Inference` makes the bundled provider-neutral text generation routines available to the importing source unit. All accept explicit credentials supplied by the caller. The `At` variants insert an endpoint As String parameter immediately after provider. The endpoint is the provider's HTTP API base URL. A credential may be empty for a compatible or local service that permits unauthenticated access.
+
+| Routine | Arguments | Result |
+|---|---|---|
+| Inference.Query | provider, model, token, prompt As String [, system As String] | String |
+| Inference.QueryAt | provider, endpoint, model, token, prompt As String [, system As String] | String |
+| Inference.Chat | provider, model, token As String, messages As JsonValue [, maxTokens As Integer] | JsonValue |
+| Inference.ChatAt | provider, endpoint, model, token As String, messages As JsonValue [, maxTokens As Integer] | JsonValue |
+| Inference.ChatWithTools | provider, model, token As String, messages As JsonValue, server As MCPServer, allowedTools As String[] [, maxTokens As Integer] | JsonValue |
+| Inference.ChatWithToolsAt | provider, endpoint, model, token As String, messages As JsonValue, server As MCPServer, allowedTools As String[] [, maxTokens As Integer] | JsonValue |
+
+Provider names are case-insensitive. OpenAI uses Chat Completions, OpenAIResponses (also Responses) uses the Responses API, Anthropic (also Claude) uses Messages, and Gemini (also Google) uses GenerateContent. Compatible uses the Chat Completions protocol at a caller-specified endpoint. Ollama defaults to `http://localhost:11434/v1/`. The official provider endpoints are selected by default and may be overridden using the `At` methods. Authentication uses bearer tokens for OpenAI and compatible services, the `x-api-key` header for Anthropic and `x-goog-api-key` for Gemini. The caller selects a model that supports the corresponding protocol. Provider specifications are available in the [OpenAI API reference](https://developers.openai.com/api/reference/), [Anthropic Messages reference](https://platform.claude.com/docs/en/api/messages) and [Gemini REST reference](https://ai.google.dev/api/generate-content).
+
+Messages contain an array of objects with string `role` and `content` properties. Supported roles are system, user and assistant, with any system instructions preceding the conversation. Query constructs a one-message conversation with an optional system instruction. Chat accepts up to 10,000 messages and an optional positive maxTokens value up to 1,000,000. Anthropic defaults to 1,024 output tokens when this argument is omitted. The response is a JSON object with `text`, `model`, `finishReason`, `usage` (nullable `inputTokens`, `outputTokens` and `totalTokens`), `toolCalls` (an array) and `response` (the final original provider JSON). Usage is accumulated across tool rounds when reported by the provider. Malformed provider responses and unsuccessful HTTP responses raise catchable runtime errors. Credentials and provider error body text are excluded from these diagnostics.
+
+Use ChatWithTools or ChatWithToolsAt to enable MCP calls for the conversation. Supply the exact, case-sensitive names of tools which the model may use, with a maximum of 64 names. GeoBasic discovers their object input schemas from the supplied server, maps unsuitable provider identifiers to safe aliases, and passes only permitted definitions to the inference service. The model's selected name and arguments are validated before dispatch. Each round of calls must fall within the permission list and call identifiers must be unique where supplied. GeoBasic retains each executed tool's name, identifier, arguments and complete JSON result in `toolCalls`. The loop permits eight tool rounds and at most 32 executed calls, with a five-minute overall deadline. Inference limits each HTTP request and response to 16 MiB and each forwarded MCP result to 1 MiB. OpenAIResponses requests use stateless conversation history with provider-side storage disabled. The caller controls which MCP capabilities and data may be shared with the inference provider. This tool loop does not close the caller's MCPServer.
+
+Inference routines are synchronous native calls and can be scheduled using Async or Wait. They are external operations and cannot execute inside Transaction. The module uses the API transport for HTTP requests and the existing MCPServer protocol for tool discovery and execution. `API.ConnectMCP` permits a configured API instance to create an authenticated MCPServer using the same endpoint origin and headers. Earlier MCPServer construction and direct named tool methods remain valid.
+
+### API clients
+
+API is a native class. Its name is reserved for the runtime, and it is available without an import. `New API()` creates an unconfigured client and `New API(endpoint)` sets the initial endpoint. A user-defined class can inherit API and may call `MyBase.New(endpoint)` as the first statement of its constructor. An implicit base constructor creates an unconfigured client. Instance references, subtype assignment, casts and overrides have the ordinary class semantics.
+
+| Configuration member | Type | Meaning |
+|---|---|---|
+| Endpoint | String (read/write) | Absolute HTTP or HTTPS base URL |
+| AuthType | String (read/write) | None, Bearer, Basic or ApiKey, case-insensitive. Defaults to None |
+| AuthToken | String (write-only) | Bearer token, Basic password or API key |
+| AuthUser | String (read/write) | Basic-authentication username |
+| AuthHeader | String (read/write) | API-key header name, defaulting to X-API-Key |
+| SetHeader | (String, String) → Sub | Sets a named request header |
+| RemoveHeader | (String) → Sub | Removes a named request header |
+| ClearHeaders | () → Sub | Clears configured custom request headers |
+
+Endpoint cannot contain user information, a query or a fragment. Relative request paths resolve with the endpoint treated as a directory. Paths beginning with `/` resolve from its origin, and absolute request URLs are also permitted if their scheme, host and port match. Requests cannot change the configured origin or contain a fragment. Authentication is generated from the selected scheme and merged with the configured custom headers. A custom header duplicating the generated authentication header raises a language exception. The write-only AuthToken property cannot be inspected as a language value. Native connection configuration is excluded from typed JSON and database member mapping.
+
+| Request member | Signature | Result |
+|---|---|---|
+| Request | (method As String, path As String [, body As String? [, contentType As String?]]) | HttpResponse |
+| Get, Delete | (path As String) | HttpResponse |
+| Post, Put, Patch | (path As String, body As String [, contentType As String?]) | HttpResponse |
+| Discover | ([path As String]) | JsonValue |
+| ConnectMCP | ([path As String]) | MCPServer |
+
+Request and the verb-specific methods invoke the protected overridable `Call(method As String, path As String, body As String?, contentType As String?) As HttpResponse` method. Omitted body and content type values become Nothing. A derived class can intercept or extend the request through an ordinary protected override and invoke the original transport using MyBase.Call with the four arguments.
+
+```basic
+Class Service Inherits API
+    Public Function ListStations() As HttpResponse
+        Return Me.Get("stations")
+    End Function
+
+    Protected Overrides Function Call(method As String, path As String, body As String?, contentType As String?) As HttpResponse
+        Me.SetHeader("Accept", "application/json")
+        Return MyBase.Call(method, path, body, contentType)
+    End Function
+End Class
+```
+
+The base Call implementation returns a HttpResponse for every received HTTP status. Its response decoding, body and Content-Type validation, header validation, timeout and cancellation semantics follow HttpRequest. Discover uses an authenticated GET request to `openapi.json` by default or to the specified path. It requires a successful HTTP response containing an OpenAPI or Swagger JSON object with a paths object. ConnectMCP creates a regular MCPServer using a snapshot of the configured authentication and headers at the same-origin URL, or at the Endpoint if the path is omitted. It participates in the normal MCP lifetime and discovery semantics. Discover and ConnectMCP use the configured native transport directly.
+
+API calls block the calling execution and can be scheduled using Async or Wait. Changes to connection configuration, headers and API methods that may perform external operations are excluded within Transaction. The API base declaration and member implementations belong to the runtime. Source and compiled programs can declare subclasses and overrides using the existing class and member-call semantics.
 
 ### Collections
 
@@ -1947,5 +2080,7 @@ Version 0.31 introduces database form and master-detail bindings, row insertion 
 Version 0.32 extends the Spreadsheet driver with transactional CRUD, formula evaluation, Recalculate and editable database UI binding. The Recalculate routine and SupportsFormulaEvaluation property use existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 Version 0.33 adds the Spreadsheet worksheet creation, formatting and shared/array formula methods using existing native object and member-call bytecode. Earlier compiled programs remain supported.
+
+Versions 0.34–0.36 use the existing native routine and member-call bytecode for the Math and Inference modules and the API class. Native module calls are linked only from source units which import them. The trusted runtime supplies the API type declaration and execution methods when linking a program or a compiled module.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

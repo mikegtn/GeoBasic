@@ -39,6 +39,8 @@ public enum VirtualKind { None, Overridable, Overrides, Abstract }
 public sealed record Parameter(string Name, string TypeName, SourceSpan Span) : SyntaxNode(Span);
 public sealed record ClassDecl(string Name, IReadOnlyList<MemberDecl> Members, SourceSpan Span) : SyntaxNode(Span)
 {
+    // Native declarations are created only by the runtime; this flag is not persisted.
+    internal bool IsNativeApi { get; init; }
     public IReadOnlyList<MemberDecl> Members { get; internal set; } = Members;
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyList<string>? TypeParameters { get; init; }

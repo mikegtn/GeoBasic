@@ -1,0 +1,61 @@
+'use strict';
+
+const routine = (name, parameters, type, description, overloads = []) =>
+    ({ name, kind: 'routine', parameters, type, description, overloads });
+const math = [];
+const number = 'value As Number';
+const sample = 'values As numeric array or List';
+function add(names, parameters, description, type = 'Double', overloads = []) {
+    for (const name of names.split(' ')) math.push(routine(name, parameters, type, description, overloads));
+}
+add('Pi E Tau', [], 'Mathematical constant. Available through Import Math.');
+add('Sqrt Abs Floor Ceiling Round Truncate', [number], 'Common scalar mathematical function with domain and finite-result checks.');
+add('Min Max', ['a As Number', 'b As Number'], 'Returns the smaller or larger of two finite scalar values.');
+add('Sin Cos Tan Asin Acos Atan Sinh Cosh Tanh', [number], 'Trigonometric or hyperbolic function. Angles are in radians.');
+add('Exp Expm1 Log Log1p Log10 Log2', [number], 'Exponential or logarithmic function, with domain and finite-result checks.');
+add('Erf Erfc Gamma LogGamma', [number], 'Special mathematical function with checked domain.');
+add('Degrees Radians', [number], 'Converts between angular units.');
+add('Atan2 Hypot Pow Beta', ['a As Number', 'b As Number'], 'Two-argument mathematical function.');
+add('Root', [number, 'degree As Integer'], 'Calculates the specified root.');
+add('Clamp', [number, 'minimum As Number', 'maximum As Number'], 'Restricts a value to an inclusive interval.');
+add('Sum Mean Median Minimum Maximum GeometricMean HarmonicMean', [sample], 'Descriptive statistic for Integer or Double arrays and Lists.');
+add('Variance StdDev', [sample], 'Sample statistic using n − 1 degrees of freedom.');
+add('PopulationVariance PopulationStdDev', [sample], 'Population statistic using n degrees of freedom.');
+add('Skewness Kurtosis', [sample], 'Bias-adjusted sample shape statistic. Kurtosis is excess kurtosis.');
+add('Quantile', [sample, 'probability As Number'], 'Inclusive linearly interpolated quantile from 0 to 1.');
+add('Percentile', [sample, 'percent As Number'], 'Inclusive linearly interpolated percentile from 0 to 100.');
+const paired = ['x As numeric array or List', 'y As numeric array or List'];
+add('Covariance PopulationCovariance Correlation Dot Slope Intercept', paired, 'Paired-sample statistic.');
+add('LinearRegression', paired, 'Returns slope, intercept and coefficient of determination (R²) in that order.', 'Double[]');
+add('Factorial', ['n As Integer'], 'Exact factorial with checked Integer overflow.', 'Integer');
+add('Permutations Combinations', ['n As Integer', 'k As Integer'], 'Exact combinatorial count with checked Integer overflow.', 'Integer');
+add('NormalPdf NormalCdf NormalQuantile', [number], 'Standard normal density, cumulative probability or inverse CDF.', 'Double',
+    [[number, 'mean As Number', 'standardDeviation As Number']]);
+add('StudentTPdf StudentTCdf ChiSquarePdf ChiSquareCdf', [number, 'degreesOfFreedom As Number'], 'Density or cumulative distribution function.');
+add('BinomialPmf BinomialCdf', ['k As Integer', 'n As Integer', 'probability As Number'], 'Binomial mass or cumulative probability.');
+add('PoissonPmf PoissonCdf', ['k As Integer', 'lambda As Number'], 'Poisson mass or cumulative probability.');
+
+const prefix = ['provider As String', 'model As String', 'token As String'];
+const endpoint = ['provider As String', 'endpoint As String', 'model As String', 'token As String'];
+const inference = [];
+for (const [suffix, parameters] of [['', prefix], ['At', endpoint]]) {
+    const query = [...parameters, 'prompt As String'];
+    inference.push(routine('Query' + suffix, query, 'String', 'Sends a prompt using OpenAI, OpenAI Responses, compatible, Anthropic or Gemini inference and returns the generated text.', [[...query, 'system As String']]));
+    const chat = [...parameters, 'messages As JsonValue'];
+    inference.push(routine('Chat' + suffix, chat, 'JsonValue', 'Sends role/content messages and returns text, usage, finish reason and raw response. Requires Import Inference.', [[...chat, 'maxTokens As Integer']]));
+    const tools = [...chat, 'server As MCPServer', 'allowedTools As String[]'];
+    inference.push(routine('ChatWithTools' + suffix, tools, 'JsonValue', 'Allows the model to call only the explicitly listed tools from the supplied MCP server. Returns a normalised response and tool call records.', [[...tools, 'maxTokens As Integer']]));
+}
+
+const modules = {
+    math: { name: 'Math', fileName: '<GeoBasic>/Math.bas', declarations: math, imports: [], scopes: [], variables: [] },
+    inference: { name: 'Inference', fileName: '<GeoBasic>/Inference.bas', declarations: inference, imports: [], scopes: [], variables: [] }
+};
+
+function bundledModule(name) {
+    const key = name?.toLowerCase();
+    return Object.hasOwn(modules, key) ? modules[key] : undefined;
+}
+
+const bundledModuleNames = Object.values(modules).map(module => module.name);
+module.exports = { bundledModule, bundledModuleNames };

@@ -2,6 +2,7 @@
 
 const path = require('node:path');
 const builtins = require('./builtins.json');
+const { bundledModule, bundledModuleNames } = require('./optional-modules');
 
 const key = value => value.toLowerCase();
 const identifier = String.raw`[\p{L}_][\p{L}\p{N}_]*`;
@@ -93,6 +94,7 @@ const types = {
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
     HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup.',
+    API: 'Native, inheritable authenticated API client. Configure Endpoint and optional authentication and headers, discover OpenAPI or MCP, and call HTTP methods. Derived classes may override the protected Call method and add domain-specific methods.',
     MCPServer: 'Connection to a remote Model Context Protocol server. Discover tools, prompts (Skills) and resources, then invoke named tools or use Call and CallText. Calls can be scheduled with Async or Wait.',
     MCPTool: 'Read-only description of an advertised MCP tool, including its name, description and input schema.',
     MCPPrompt: 'Read-only description of a server-advertised reusable MCP prompt.',
@@ -119,6 +121,11 @@ const library = [
     ...Object.entries(types).map(([name, description]) => ({ name, description, kind: 'type' })),
     ...builtins
 ];
+
+const nativeApiDocument = {
+    fileName: path.join(__dirname, 'native-api.bas'), imports: [],
+    declarations: [{ name: 'API', kind: 'class', members: apiMembers(), bases: [], typeParameters: [], description: types.API }]
+};
 
 // Blank strings and comments while preserving column offsets.
 function codeLine(line) {
@@ -412,10 +419,20 @@ function importedDocuments(doc, all) {
         let target = item.resolvedPath;
         if (!target && item.path) target = path.resolve(path.dirname(doc.fileName), item.path);
         if (!target && !item.path) {
+            const ownModule = !doc.name && sameName(path.parse(doc.fileName).name, item.name) ? bundledModule(item.name) : undefined;
+            if (ownModule) {
+                if (!documents.includes(ownModule)) documents.push(ownModule);
+                continue;
+            }
             const siblings = all.filter(candidate => candidate !== doc &&
                 normalizedPath(path.dirname(candidate.fileName)) === normalizedPath(path.dirname(doc.fileName)));
             const selected = namedImportFile(item.name, siblings.map(candidate => path.basename(candidate.fileName)));
             if (selected) target = path.join(path.dirname(doc.fileName), selected);
+            else if (!item.unresolved && !siblings.some(candidate => ['.blc', '.bas'].some(extension =>
+                sameName(path.basename(candidate.fileName), item.name + extension)))) {
+                const bundled = bundledModule(item.name);
+                if (bundled && !documents.includes(bundled)) documents.push(bundled);
+            }
         }
         if (!target || item.unresolved) continue;
         const candidate = all.find(candidate => candidate !== doc && candidate.name &&
@@ -449,11 +466,44 @@ function context(doc, all, line) {
 function declaredType(name, doc, all) {
     if (!name || name.endsWith('[]')) return undefined;
     const generic = genericType(name);
+    if (sameName(generic.definition, 'API') && !generic.args.length)
+        return { doc: nativeApiDocument, symbol: nativeApiDocument.declarations[0], args: [], argumentTypes: [], argumentDoc: doc };
     const parts = generic.definition.split('.');
     const source = parts.length === 2 ? [doc, ...importedDocuments(doc, all)].find(module => sameName(module.name, parts[0])) : doc;
     const symbol = source?.declarations.find(item => item.kind !== 'routine' && sameName(item.name, parts.at(-1)));
     return symbol && { doc: source, symbol, args: generic.args, argumentDoc: doc,
         argumentTypes: generic.args.map(name => ({ name, doc })) };
+}
+
+function apiMembers() {
+    const property = (name, description) => ({ name, kind: 'property', type: 'String', access: 'public', description });
+    const routine = (name, parameters, type, description, overloads, access = 'public') =>
+        ({ name, kind: 'routine', parameters, type, description, overloads, access });
+    const path = 'path As String';
+    const method = 'method As String';
+    const body = 'body As String';
+    const nullableBody = 'body As String?';
+    const content = 'contentType As String?';
+    const write = name => routine(name, [path, body], 'HttpResponse',
+        `Makes an authenticated ${name.toUpperCase()} request with a body, through the overridable Call method.`, [[path, body, content]]);
+    return [
+        property('Endpoint', 'Absolute HTTP or HTTPS base URL. Relative request paths resolve beneath its path; credentials stay within the configured origin.'),
+        property('AuthType', 'Authentication scheme: None, Bearer, Basic or ApiKey.'),
+        property('AuthToken', 'Write-only authentication credential. Assign the token, password or API key.'),
+        property('AuthUser', 'Username for Basic authentication.'),
+        property('AuthHeader', 'API-key request header name. Defaults to X-API-Key.'),
+        routine('SetHeader', ['name As String', 'value As String'], '', 'Sets a custom request header.'),
+        routine('RemoveHeader', ['name As String'], '', 'Removes a configured request header.'),
+        routine('ClearHeaders', [], '', 'Clears configured request headers.'),
+        routine('Request', [method, path], 'HttpResponse', 'Makes an authenticated request using the specified HTTP method, through the overridable Call method.',
+            [[method, path, nullableBody], [method, path, nullableBody, content]]),
+        routine('Get', [path], 'HttpResponse', 'Makes an authenticated GET request through the overridable Call method.'),
+        routine('Delete', [path], 'HttpResponse', 'Makes an authenticated DELETE request through the overridable Call method.'),
+        write('Post'), write('Put'), write('Patch'),
+        routine('Discover', [], 'JsonValue', 'Retrieves an authenticated OpenAPI or Swagger JSON definition. Defaults to openapi.json.', [[path]]),
+        routine('ConnectMCP', [], 'MCPServer', 'Creates an MCP connection using this API’s endpoint and authentication. The optional path selects a same-origin MCP endpoint.', [[path]]),
+        routine('Call', [method, path, nullableBody, content], 'HttpResponse', 'Protected overridable transport method. A derived class may override it and call MyBase.Call to make the actual request.', undefined, 'protected')
+    ];
 }
 
 function inferredDocument(expression, parameters, argumentTypes, fallback) {
@@ -1356,6 +1406,8 @@ function asyncRoutineCandidate(symbol, async, current) {
 }
 
 function completionSymbols(doc, all, line, before) {
+    if (/^\s*Import\s+[\p{L}\p{N}_]*$/iu.test(before))
+        return bundledModuleNames.map(name => ({ name, kind: 'module', description: `Bundled optional GeoBasic module ${name}.` }));
     const current = context(doc, all, line);
     const call = callAt(before);
     const async = asyncCallContext(call);
@@ -1475,7 +1527,11 @@ function signatureAt(doc, all, line, source) {
     const current = context(doc, all, line);
     const result = resolveChain(chainParts(call.name), current);
     let symbol = inferRoutine(result?.symbol, call.arguments, current);
-    if (call.constructor && symbol?.constructedType && ['list', 'dictionary'].includes(key(genericType(symbol.constructedType).definition))) {
+    if ((call.constructor && sameName(symbol?.name || '', 'API')) ||
+        (sameName(call.name, 'MyBase.New') && sameName(current.owner?.bases?.[0] || '', 'API'))) {
+        symbol = { name: call.constructor ? 'New API' : 'MyBase.New', kind: 'routine', type: call.constructor ? 'API' : '', parameters: [],
+            overloads: [['endpoint As String']], description: types.API };
+    } else if (call.constructor && symbol?.constructedType && ['list', 'dictionary'].includes(key(genericType(symbol.constructedType).definition))) {
         symbol = { name: 'New ' + symbol.constructedType, kind: 'routine', type: symbol.constructedType, parameters: [] };
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'Exception')) {
         symbol = { name: 'New Exception', kind: 'routine', type: 'Exception', parameters: ['message As String'],
@@ -1537,4 +1593,4 @@ function parseDiagnostics(text) {
     });
 }
 
-module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, routineSignatures, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, namedImportFile, expressionAt, library };
+module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, routineSignatures, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, namedImportFile, bundledModule, expressionAt, library };

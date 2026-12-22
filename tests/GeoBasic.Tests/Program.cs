@@ -18,6 +18,17 @@ if (args is ["--database-conformance"])
     return 0;
 }
 
+if (args is ["--api-conformance"])
+{
+    MathLibraryTests.Run();
+    ApiTransportTests.Run();
+    ApiLanguageTests.Run();
+    InferenceTests.Run();
+    InferenceToolTests.Run();
+    Console.WriteLine("PASS Math, API and Inference (source and bytecode)");
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1677,6 +1688,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("native HTTP request and error handling", HttpTests.Requests),
     ("HTTP POST, DELETE, custom headers and authentication", HttpTests.ExtendedRequests),
     ("HTTP response metadata and asynchronous responses", HttpTests.ResponseMetadata),
+    ("optional Math library numerical accuracy, imports and bytecode", MathLibraryTests.Run),
+    ("native API transport and authentication", ApiTransportTests.Run),
+    ("native API inheritance, override and bytecode", ApiLanguageTests.Run),
+    ("optional Inference library providers in source and bytecode", InferenceTests.Run),
+    ("bounded Inference MCP tool calling across providers", InferenceToolTests.Run),
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),

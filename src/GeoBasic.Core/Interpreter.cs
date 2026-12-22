@@ -8,12 +8,12 @@ public static partial class Interpreter
     public static void Execute(ProgramSyntax program, TextWriter output) => Execute(program, output, null);
 
     public static void Execute(ProgramSyntax program, TextWriter output, TextReader? input) =>
-        new Execution(program, output, input ?? TextReader.Null).Run();
+        new Execution(ApiType.Include(program), output, input ?? TextReader.Null).Run();
 
     internal static void Execute(ProgramSyntax program, TextWriter output, TextReader? input,
         BytecodeProgram code)
     {
-        var execution = new Execution(program, output, input ?? TextReader.Null);
+        var execution = new Execution(ApiType.Include(program), output, input ?? TextReader.Null);
         execution.AddBytecode(code);
         execution.Run();
     }
@@ -183,6 +183,7 @@ public static partial class Interpreter
     internal sealed class ObjectInstance
     {
         public ObjectLayout Layout { get; }
+        internal BasicApi? Api { get; set; }
         private readonly long[] primitiveStorage;
         private Cell?[]? storage;
         public string TypeName => Layout.TypeName;
@@ -277,6 +278,13 @@ public static partial class Interpreter
                 if (names.Contains(name))
                     name = $"{member.Owner.Name}.{name}";
                 values.Add(new KeyValuePair<string, Cell>(name, AtSlot(member.StorageSlot)));
+            }
+            if (Api is not null)
+            {
+                // Inspect only public, non-secret configuration. Native headers
+                // and the write-only credential are deliberately absent.
+                foreach (string name in new[] { "Endpoint", "AuthType", "AuthUser", "AuthHeader" })
+                    values.Add(new KeyValuePair<string, Cell>(name, new Cell("String", Api.ReadMember(name, default))));
             }
             return values;
         }
@@ -652,6 +660,13 @@ public static partial class Interpreter
             }
 
             var setter = (SetterAddress)address;
+            if (setter.Member.Owner.IsNativeApi)
+            {
+                if (InTransaction)
+                    RejectTransactionEffect("assigning API property " + setter.Member.Declaration.Name, setter.Span);
+                setter.Instance.Api!.WriteMember(setter.Member.Declaration.Name, value, setter.Span);
+                return;
+            }
             var property = (PropertyDecl)setter.Member.Declaration;
             var setterScope = InstanceScope(setter.Instance, setter.Member.Owner);
             setterScope.Declare("Value", property.TypeName, value);
@@ -813,6 +828,8 @@ public static partial class Interpreter
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
+            if (bound.Owner.IsNativeApi)
+                return instance.Api!.ReadMember(bound.Declaration.Name, span);
             if (bound.Declaration is PropertyDecl { Getter: not null } property)
             {
                 var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance, bound.Owner), span,
@@ -825,6 +842,8 @@ public static partial class Interpreter
 
         private VmValue ReadBoundMemberVm(ObjectInstance instance, BoundMember bound, SourceSpan span, bool copy)
         {
+            if (bound.Owner.IsNativeApi)
+                return VmValue.FromObject(instance.Api!.ReadMember(bound.Declaration.Name, span));
             if (bound.StorageSlot >= 0)
                 return instance.ReadFieldVm(bound.StorageSlot, copy || bound.Declaration is PropertyDecl);
             var property = (PropertyDecl)bound.Declaration;
@@ -925,6 +944,8 @@ public static partial class Interpreter
         private VmValue InvokeBoundObjectMethod(ObjectInstance instance, BoundMember member, ReadOnlySpan<VmValue> arguments,
             SourceSpan span, BoundObjectRoutine? preparedTarget = null)
         {
+            if (member.Owner.IsNativeApi)
+                return VmValue.FromObject(InvokeApiMember(instance, member.Declaration.Name, BoxArguments(arguments), span));
             var routine = (RoutineDecl)member.Declaration;
             var target = preparedTarget ?? BindObjectRoutine(instance.Layout, routine, member.Owner, member.RoutineKey!);
             EnterRoutine(span);
@@ -998,7 +1019,7 @@ public static partial class Interpreter
             var instance = AllocateInstance(declaration);
             // Constructors with base chaining retain the original parameter and
             // base-call execution machinery. Leaf constructors can enter directly.
-            if (declaration.BaseTypeName is null && CanRunNativeBlock)
+            if (!declaration.IsNativeApi && declaration.BaseTypeName is null && CanRunNativeBlock)
             {
                 var constructor = instance.Layout.DeclaredConstructor;
                 if (constructor is null)
@@ -1068,6 +1089,11 @@ public static partial class Interpreter
             bool framePushed = false;
             try
             {
+                if (declaration.IsNativeApi)
+                {
+                    instance.Api = new BasicApi(arguments.Length == 1 ? (string)arguments[0]! : null, callSite);
+                    return;
+                }
                 var constructor = instance.Layout.GetConstructor(declaration);
                 var scope = InstanceScope(instance, declaration);
                 if (debugger is not null)
@@ -1242,6 +1268,8 @@ public static partial class Interpreter
         private object? Invoke(RoutineDecl routine, ObjectInstance? instance, object?[] arguments,
             SourceSpan callSite, ClassDecl? owner = null)
         {
+            if (owner?.IsNativeApi == true)
+                return InvokeApiMember(instance!, routine.Name, arguments, callSite);
             var scope = InstanceScope(instance, owner);
             DeclareParameters(scope, routine, arguments);
 

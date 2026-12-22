@@ -105,7 +105,7 @@ internal sealed class ClrClassPlan
         if (classes.TryGetValue(type, out var info))
             return info;
         if (classes.Count >= MaxClasses || !available.TryGetValue(type, out var declaration) ||
-            declaration.TypeParameters is { Count: > 0 } || declaration.Interfaces.Count != 0)
+            declaration.IsNativeApi || declaration.TypeParameters is { Count: > 0 } || declaration.Interfaces.Count != 0)
             throw new ClrClassUnsupportedException();
         info = new ClassInfo(declaration);
         classes.Add(type, info);

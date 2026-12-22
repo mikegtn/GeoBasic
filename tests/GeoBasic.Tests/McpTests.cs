@@ -7,6 +7,21 @@ using GeoBasic.Core;
 
 internal static class McpTests
 {
+    internal static void ApiBridge()
+    {
+        using var server = new LoopbackMcpServer(legacy: true);
+        var api = new BasicApi(server.Url, default);
+        api.WriteMember("AuthType", "Bearer", default);
+        api.WriteMember("AuthToken", "local-test", default);
+        using var mcp = (BasicMcpServer)api.CallMethod("ConnectMCP", [], default, default)!;
+        Require(mcp.ServerName(default, default) == "loopback", "Authenticated MCP connection from an API instance.");
+        Require(mcp.ListTools(default, default).Any(tool => tool.Name == "station"), "MCP discovery through API bridge.");
+        var arguments = JsonValue.Parse(Encoding.UTF8.GetBytes("{\"station\":\"BRI\"}"));
+        Require(mcp.CallText("station", arguments, default, default) == "Bristol Temple Meads", "MCP tool call from API instance.");
+        mcp.Close(default, default);
+        server.Verify(1);
+    }
+
     public static void DiscoveryAndCalls()
     {
         foreach (bool legacy in new[] { false, true })
@@ -178,7 +193,7 @@ internal static class McpTests
             throw new InvalidOperationException(message);
     }
 
-    private sealed class LoopbackMcpServer : IDisposable
+    internal sealed class LoopbackMcpServer : IDisposable
     {
         private readonly HttpListener listener = new();
         private readonly CancellationTokenSource cancellation = new();
@@ -190,6 +205,8 @@ internal static class McpTests
         private int discovered;
         private int initialized;
         private int paginated;
+        private int toolCalls;
+        public int ToolCalls => Volatile.Read(ref toolCalls);
         public ManualResetEventSlim SlowStarted { get; } = new();
         public string Url { get; }
 
@@ -278,6 +295,7 @@ internal static class McpTests
                         else reply = Body("{\"resultType\":\"complete\",\"tools\":[" + bad + "],\"nextCursor\":\"next\",\"ttlMs\":0,\"cacheScope\":\"private\"}");
                         break;
                     case "tools/call":
+                        Interlocked.Increment(ref toolCalls);
                         var invocation = rpc.GetProperty("params");
                         string tool = invocation.GetProperty("name").GetString()!;
                         if (!legacy) Require(request.Headers["Mcp-Name"] == tool, "MCP-Name routing header missing.");

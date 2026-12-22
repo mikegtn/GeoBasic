@@ -179,6 +179,49 @@ async function workerDebuggerSmoke() {
     }
 }
 
+async function optionalLibrariesSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-optional-'));
+    const program = path.join(directory, 'main.bas');
+    const compiled = path.join(directory, 'main.blc');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    const lines = [
+        'Import Math',
+        'Import Inference',
+        'Class Service Inherits API',
+        '    Public Function Status() As HttpResponse',
+        '        Return Me.Get("status")',
+        '    End Function',
+        'End Class',
+        'Function Generate(token As String) As String',
+        '    Return Inference.Query("OpenAIResponses", "model", token, "Hello")',
+        'End Function',
+        'Dim service = New Service()',
+        'service.Endpoint = "https://example.invalid/api/"',
+        'Print service.Endpoint',
+        'Print Math.Pow(3, 2)',
+        'Print Math.Hypot(3, 4)'
+    ];
+    try {
+        await fs.writeFile(program, lines.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, fragment) => new vscode.Position(line, lines[line].indexOf(fragment) + fragment.length);
+        const math = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(14, 'Math.'));
+        assert.ok(math.items.some(item => item.label === 'LinearRegression'));
+        const inference = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(8, 'Inference.Query('));
+        assert.ok(inference.signatures.some(signature => signature.label.includes('provider As String')));
+        const api = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(11, 'service.'));
+        assert.ok(api.items.some(item => item.label === 'ConnectMCP'));
+        assert.ok(!api.items.some(item => item.label === 'Call'));
+        execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
+        for (const entry of [program, compiled]) {
+            const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+            assert.deepEqual(result.trim().split(/\r?\n/), ['https://example.invalid/api/', '9', '5']);
+        }
+        console.log('GeoBasic VS Code bundled libraries and inherited API integration passed');
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+}
+
 async function compiledModulesSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-symbols-'));
     const here = name => path.join(directory, name);
@@ -976,6 +1019,7 @@ async function run() {
         at(4, 'Dim result = railinfo.get'.length));
     assert.ok(mcpHover.some(item => item.contents.some(content => String(content.value || content).includes('Dynamic MCP tool call'))));
     console.log('GeoBasic VS Code MCP descriptor and named tool integration passed');
+    await optionalLibrariesSmoke(extension);
     await compiledModulesSmoke(extension);
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
     await genericModuleSmoke(extension);

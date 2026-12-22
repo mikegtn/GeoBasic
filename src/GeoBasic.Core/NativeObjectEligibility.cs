@@ -92,7 +92,7 @@ public static partial class Interpreter
 
             private bool CheckClass(ClassDecl declaration)
             {
-                if (declaration.TypeParameters is { Count: > 0 })
+                if (declaration.IsNativeApi || declaration.TypeParameters is { Count: > 0 })
                     return false;
                 foreach (var member in declaration.Members)
                 {

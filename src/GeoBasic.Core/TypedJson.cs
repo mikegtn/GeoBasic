@@ -348,8 +348,13 @@ public static partial class Interpreter
         {
             var members = new Dictionary<string, MemberDecl>(StringComparer.OrdinalIgnoreCase);
             foreach (var owner in GetHierarchy(declaration))
+            {
+                // API connection configuration is native state. It must not be
+                // copied into JSON or database data by ordinary object mapping.
+                if (owner.IsNativeApi) continue;
                 foreach (var member in owner.Members)
                     members[member.Name] = member;
+            }
 
             return members.Values.Where(member => member.Access == Access.Public && member is FieldDecl or PropertyDecl);
         }

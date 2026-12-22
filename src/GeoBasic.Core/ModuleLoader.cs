@@ -9,6 +9,8 @@ internal sealed class ModuleLoader
     private readonly Dictionary<string, SourceUnit> byPath = new(PathComparer);
 
     public IReadOnlySet<string> ModuleNames => byName.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlySet<string> BundledModules => byName.Where(pair => pair.Value.IsBundled)
+        .Select(pair => pair.Key).ToHashSet(StringComparer.OrdinalIgnoreCase);
     public IReadOnlyList<SourceUnit> CompiledModules => byName.Values.Where(unit => unit.CompiledCode is not null).ToArray();
 
     public ModuleLoader Clone()
@@ -71,7 +73,7 @@ internal sealed class ModuleLoader
                 else
                 {
                     rootImports.UnionWith(unit.Imports);
-                    return new ModuleLoadResult(unit with { Imports = rootImports }, newModules);
+                    return new ModuleLoadResult(unit with { Imports = rootImports }, newModules) { BundledModules = BundledModules };
                 }
                 continue;
             }
@@ -89,7 +91,17 @@ internal sealed class ModuleLoader
                 activeInline.FilePath is null)
                 throw Cycle(import, stack, import.Target);
 
-            string importPath = ResolveImportPath(import, frame.FilePath);
+            string? importPath = ResolveImportPath(import, frame.FilePath, frame.Syntax.ModuleName is null);
+            if (importPath is null)
+            {
+                if (byName.ContainsKey(import.Target) || activeNames.ContainsKey(import.Target))
+                    throw new BasicException(import.Span, $"Module '{import.Target}' is already defined in this program.");
+                var bundled = new SourceUnit(new ProgramSyntax([], [], [], import.Span) { ModuleName = import.Target },
+                    null, new HashSet<string>(StringComparer.OrdinalIgnoreCase)) { IsBundled = true };
+                byName.Add(import.Target, bundled);
+                frame.Imports.Add(import.Target);
+                continue;
+            }
             if (activePaths.Contains(importPath))
                 throw Cycle(import, stack, importPath);
 
@@ -127,21 +139,27 @@ internal sealed class ModuleLoader
         }
     }
 
-    private static ModuleLoadResult ModuleEntry(ProgramSyntax program, string? path,
+    private ModuleLoadResult ModuleEntry(ProgramSyntax program, string? path,
         IReadOnlySet<string> imports, IReadOnlyList<SourceUnit> modules)
     {
         // A named entry registers its declarations as a module, not as a second
         // set of declarations in the ordinary program's global scope.
         var entry = new ProgramSyntax([], [], [], program.Span);
-        return new ModuleLoadResult(new SourceUnit(entry, path, imports), modules);
+        return new ModuleLoadResult(new SourceUnit(entry, path, imports), modules) { BundledModules = BundledModules };
     }
 
-    private static string ResolveImportPath(ImportDecl import, string? importerPath)
+    private static string? ResolveImportPath(ImportDecl import, string? importerPath, bool isEntry)
     {
         var directory = importerPath is null
             ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(importerPath)!;
         if (import.IsPath)
             return FullPath(import.Target, directory, import.Span);
+
+        // An entry program named Math.bas or Inference.bas may import its
+        // namesake native module without importing its own source or bytecode.
+        if (isEntry && importerPath is not null && OptionalLibraryModules.IsModule(import.Target) &&
+            Path.GetFileNameWithoutExtension(importerPath).Equals(import.Target, StringComparison.OrdinalIgnoreCase))
+            return null;
 
         try
         {
@@ -159,6 +177,8 @@ internal sealed class ModuleLoader
                     return Path.GetFullPath(matches[0]);
             }
 
+            if (OptionalLibraryModules.IsModule(import.Target))
+                return null;
             throw new BasicException(import.Span,
                 $"Cannot import module '{import.Target}': no matching '{import.Target}.blc' or '{import.Target}.bas' in '{directory}'.");
         }

@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.33 adds XLSX and ODS workbook and worksheet creation, cell formatting, shared and array formulas, and bulk database insertion improvements.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.36 adds the optional Math and Inference modules and the inheritable native API class.
 
 ## Run locally
 
@@ -137,6 +137,27 @@ Print extended.Join(" ")
 ```
 
 Both forms use the same typed routine. Array routines can also be called without the `Array` prefix following an array receiver. `Append` adds a single element and `Concat` combines two arrays. Existing calls such as `ArrayAppend(names, "Station")` remain valid.
+
+## Optional mathematics and statistics library
+
+Import the bundled `Math` module when a program needs additional mathematical and statistical routines. Its functions accept Integer or Double arguments, and the statistical routines work with numeric arrays and typed Lists.
+
+```basic
+Import Math
+
+Dim distances = New List(Of Double)()
+distances.Add(12.4)
+distances.Add(15.1)
+distances.Add(13.8)
+Print Math.Mean(distances)
+Print Math.StdDev(distances)
+Print Math.Percentile(distances, 95)
+Print Math.NormalCdf(1.96)
+```
+
+The module includes trigonometry and logarithms, descriptive statistics, sample and population variance, covariance, correlation, linear regression, combinatorics, special functions and normal, Student-t, chi-square, binomial and Poisson distributions. Numerical routines use compensated calculation, exact integer accumulation where applicable, and Math.NET Numerics for advanced special functions. Invalid parameters and nonfinite results raise catchable language exceptions.
+
+See the [mathematics example](examples/math-library.bas) and [optional Math module specification](docs/language-specification.md#optional-math-module).
 
 ## Structured exception handling
 
@@ -478,6 +499,35 @@ Use the URL of your own service. Supply an `Authorization` header with `HttpBasi
 
 The `examples/http.bas` program prompts for a URL. The `examples/http-local-status.bas` and `examples/http-local-status-inferred.bas` programs demonstrate explicit and inferred header dictionary types against a service at `http://localhost:8080/status`.
 
+## API clients
+
+The native `API` class stores connection configuration and provides authenticated HTTP requests, OpenAPI discovery and MCP connections. It can be inherited by ordinary GeoBasic classes, allowing a service to expose its own named methods.
+
+```basic
+Class StationService Inherits API
+    Public Function GetStation(code As String) As HttpResponse
+        Return Me.Get("stations/" & code)
+    End Function
+
+    Protected Overrides Function Call(method As String, requestPath As String, body As String?, contentType As String?) As HttpResponse
+        Me.SetHeader("Accept", "application/json")
+        Return MyBase.Call(method, requestPath, body, contentType)
+    End Function
+End Class
+
+Dim rail = New StationService()
+rail.Endpoint = "https://example.invalid/api/"
+rail.AuthType = "Bearer"
+rail.AuthToken = ReadLine()
+Dim station = rail.GetStation("BRI")
+Print station.StatusCode
+Print station.Body
+```
+
+`New API()` or `New API(endpoint)` also creates a direct client. `Get`, `Delete`, `Post`, `Put`, `Patch` and `Request` return an `HttpResponse`. `Discover()` retrieves an OpenAPI or Swagger definition, and `ConnectMCP(path)` creates an MCP client using the same endpoint and authentication configuration. See the [API example](examples/api.bas) and the [API specification](docs/language-specification.md#api-clients).
+
+Credentials can be supplied through Bearer, Basic or API-key authentication, or through custom headers. `AuthToken` is write-only. Requests stay within the configured origin. Calls are synchronous and can be scheduled with `Async` or `Wait`. API requests, discovery, MCP connections and configuration changes are excluded inside `Transaction`.
+
 ## Typed JSON
 
 `JsonDeserialize(Of T)(source)` converts JSON text or a `JsonValue` into the specified GeoBasic type. `JsonSerialize(value)` produces JSON text from a typed value, including nested objects, records, arrays, lists and string-keyed dictionaries.
@@ -528,6 +578,25 @@ End Try
 Use the endpoint of the service you intend to call. Positional tool arguments are mapped using its advertised JSON input schema. To pass arguments by name, use a JsonValue object and `server.Call(name, arguments)`. Call returns the full tool result as a JsonValue. CallText and dynamic named methods return text or structured result JSON text as a String. Use `server.Prompts` (also available as `server.Skills`) and `server.Resources` to discover reusable instructions and resources. The MCP protocol calls its standard reusable instruction facility prompts.
 
 Methods execute synchronously and can be scheduled with either Async or Wait. For a waiting tool call, use `Wait(server.CallText(name, arguments) As String, Completed, Seconds(30))`. An optional request-header dictionary supports HTTP authentication.
+
+## Inference
+
+`Import Inference` makes text generation and chat available through the same interface for OpenAI, OpenAI Responses, Anthropic, Gemini and compatible services such as Ollama. The caller supplies the model name and credential. Use an `At` routine to select a particular HTTP API base endpoint.
+
+```basic
+Import Inference
+
+Dim model = ReadLine()
+Dim token = ReadLine()
+Dim answer = Inference.Query("OpenAIResponses", model, token, "Explain the significance of railway gradients.")
+Print answer
+```
+
+`Inference.Chat` takes a JSON array of messages with `role` and `content` strings. It returns a JsonValue containing the generated text, model, finish reason, token usage, executed tool calls and the final provider response. Use `Inference.ChatAt` to specify an alternative base endpoint. As with HTTP, `Async` and `Wait` can schedule inference calls, and a Transaction cannot perform them.
+
+`Inference.ChatWithTools` and `Inference.ChatWithToolsAt` additionally accept an MCPServer and a `String[]` of explicitly allowed tool names. GeoBasic discovers their input schemas, passes the permitted declarations to the model, executes its tool requests and submits the results for the next response. The returned JSON includes the calls that were executed. Existing MCP facilities remain available, including authenticated connections created through `API.ConnectMCP`.
+
+The [inference example](examples/inference-example.bas) reads a provider, base endpoint, model, credential and prompt from standard input. It accepts any model supporting the selected provider's text and tool protocol.
 
 ## User interfaces
 
@@ -703,7 +772,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.25.0.vsix
+code --install-extension vscode-extension/geobasic-0.28.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

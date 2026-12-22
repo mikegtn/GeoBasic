@@ -3,7 +3,7 @@ namespace GeoBasic.Core;
 /// <summary>Validates a complete program before any user code can execute.</summary>
 public static class TypeChecker
 {
-    public static void Check(ProgramSyntax program) => new Checker(program).Check();
+    public static void Check(ProgramSyntax program) => new Checker(ApiType.Include(program)).Check();
 
     internal static void CheckSpecializing(ProgramSyntax program, GenericSpecializer specializer) =>
         new Checker(program, specializer).Check();
@@ -167,6 +167,8 @@ public static class TypeChecker
 
             foreach (var info in classes.Values)
             {
+                if (info.Declaration.IsNativeApi)
+                    continue;
                 foreach (var member in info.Members.Values)
                 {
                     if (member.VirtualKind == VirtualKind.Abstract)
@@ -513,6 +515,7 @@ public static class TypeChecker
                 if (implementation is null && info.Declaration.IsAbstract)
                     continue;
                 if (implementation is null || implementation.Declaration.Access != Access.Public ||
+                    implementation.Owner.Declaration.IsNativeApi && NameIs(implementation.Declaration.Name, "AuthToken") ||
                     !SignaturesMatch(required, implementation.Declaration, interfaceContract: true))
                 {
                     throw new BasicException(info.Declaration.Span,
@@ -729,6 +732,11 @@ public static class TypeChecker
         private void CheckBaseConstructor(ClassInfo info, IReadOnlyList<Expr> arguments, SourceSpan span, Context argumentContext)
         {
             var baseClass = info.BaseClass!;
+            if (baseClass.Declaration.IsNativeApi)
+            {
+                CheckApiConstructor(arguments, span, argumentContext);
+                return;
+            }
             if (baseClass.Members.TryGetValue("New", out var member) && member is RoutineDecl constructor)
             {
                 if (constructor.Access == Access.Private)
@@ -1243,7 +1251,10 @@ public static class TypeChecker
                 return CollectionPropertyType(member, receiverType);
             if (records.TryGetValue(receiverType, out var record))
                 return ResolveType(ResolveRecordField(member, record).TypeName, member.Span);
-            return MemberValueType(ResolveReferenceMember(member, context, receiverType), member.Span);
+            var declaration = ResolveReferenceMember(member, context, receiverType);
+            if (IsApiMember(declaration) && NameIs(declaration.Name, "AuthToken"))
+                throw new BasicException(member.Span, "API property 'AuthToken' is write-only.");
+            return MemberValueType(declaration, member.Span);
         }
 
         private string? EnumMemberType(MemberExpr member, Context context)
@@ -1356,6 +1367,10 @@ public static class TypeChecker
             return resolved.Declaration;
         }
 
+        private bool IsApiMember(MemberDecl member) =>
+            classes.TryGetValue(ApiType.Name, out var api) && api.Declaration.IsNativeApi &&
+            api.Members.TryGetValue(member.Name, out var native) && ReferenceEquals(native, member);
+
         private static void CheckAccess(ClassInfo info, MemberDecl declaration, SourceSpan span, Context context)
         {
             if (declaration.Access == Access.Private && context.Class != info)
@@ -1401,7 +1416,7 @@ public static class TypeChecker
                     }
                     if (!routines.TryGetValue(name.Name, out var globalRoutine))
                     {
-                        if (!StandardLibrary.IsBuiltIn(name.Name))
+                        if (!StandardLibrary.IsBuiltIn(name.Name) || OptionalLibraryModules.IsRoutine(name.Name))
                         {
                             RejectGenericArguments(call);
                             throw new BasicException(name.Span, $"Unknown routine '{name.Name}'.");
@@ -1505,6 +1520,12 @@ public static class TypeChecker
                     }
                     if (ResolveReferenceMember(member, context, receiverType) is not RoutineDecl method)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
+                    if (IsApiMember(method))
+                    {
+                        CheckArguments(method.Name, method.Parameters, call.Arguments, call.Span, context,
+                            minimumArguments: ApiType.MinimumArguments(method));
+                        return ReturnType(method);
+                    }
                     routine = method;
                     break;
                 default:
@@ -1738,6 +1759,12 @@ public static class TypeChecker
             if (info.Declaration.IsAbstract)
                 throw new BasicException(creation.Span, $"Abstract class '{info.Declaration.Name}' cannot be instantiated.");
 
+            if (info.Declaration.IsNativeApi)
+            {
+                CheckApiConstructor(creation.Arguments, creation.Span, context);
+                return ApiType.Name;
+            }
+
             if (info.Members.TryGetValue("New", out var member) && member is RoutineDecl constructor)
             {
                 CheckAccess(info, constructor, creation.Span, context);
@@ -1751,11 +1778,24 @@ public static class TypeChecker
             return info.Declaration.Name;
         }
 
-        private void CheckArguments(string name, IReadOnlyList<Parameter> parameters,
-            IReadOnlyList<Expr> arguments, SourceSpan span, Context context, string? receiverType = null)
+        private void CheckApiConstructor(IReadOnlyList<Expr> arguments, SourceSpan span, Context context)
         {
-            if (parameters.Count != arguments.Count)
-                throw new BasicException(span, $"'{name}' expects {parameters.Count} arguments, but received {arguments.Count}.");
+            if (arguments.Count > 1)
+                throw new BasicException(span, $"API expects 0 or 1 arguments, but received {arguments.Count}.");
+            if (arguments.Count == 1)
+                RequireAssignable(StringType, CheckValue(arguments[0], context), arguments[0].Span, "API endpoint");
+        }
+
+        private void CheckArguments(string name, IReadOnlyList<Parameter> parameters,
+            IReadOnlyList<Expr> arguments, SourceSpan span, Context context, string? receiverType = null,
+            int? minimumArguments = null)
+        {
+            int minimum = minimumArguments ?? parameters.Count;
+            if (arguments.Count < minimum || arguments.Count > parameters.Count)
+            {
+                string expectation = minimum == parameters.Count ? $"{parameters.Count}" : $"{minimum} to {parameters.Count}";
+                throw new BasicException(span, $"'{name}' expects {expectation} arguments, but received {arguments.Count}.");
+            }
 
             for (var index = 0; index < arguments.Count; index++)
             {

@@ -48,7 +48,7 @@ internal static class StandardLibrary
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
         CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) ||
-        HttpLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name);
+        HttpLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name) || OptionalLibraryModules.IsRoutine(name);
 
     // Resolve a user-declared routine before consulting this classification.
     // Format conversions, authentication helpers and in-memory JSON/CSV remain ordinary values.
@@ -57,7 +57,8 @@ internal static class StandardLibrary
         string operation = name.ToUpperInvariant();
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" ||
             StructuredFileLibrary.IsExternalOperation(operation) ||
-            (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH"));
+            (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
+            OptionalLibraryModules.IsInferenceRoutine(name);
     }
 
     // Typed JSON calls require the current execution's declarations and are bound
@@ -78,6 +79,10 @@ internal static class StandardLibrary
 
         if (HttpLibrary.IsBuiltIn(name))
             return HttpLibrary.CheckCall(name, argumentTypes, span);
+        if (OptionalLibraryModules.IsMathRoutine(name))
+            return MathLibrary.CheckCall(name, argumentTypes, span);
+        if (OptionalLibraryModules.IsInferenceRoutine(name))
+            return InferenceLibrary.CheckCall(name, argumentTypes, span);
 
         var signature = Signatures[name];
 
@@ -121,6 +126,10 @@ internal static class StandardLibrary
                 return StructuredFileLibrary.Invoke(name, arguments, span);
             if (HttpLibrary.IsBuiltIn(name))
                 return HttpLibrary.Invoke(name, arguments, span, cancellationToken);
+            if (OptionalLibraryModules.IsMathRoutine(name))
+                return MathLibrary.Invoke(name, arguments, span, cancellationToken);
+            if (OptionalLibraryModules.IsInferenceRoutine(name))
+                return InferenceLibrary.Invoke(name, arguments, span, cancellationToken);
 
             return name.ToUpperInvariant() switch
             {

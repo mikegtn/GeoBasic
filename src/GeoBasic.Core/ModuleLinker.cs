@@ -13,7 +13,8 @@ internal static class ModuleLinker
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType,
         UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType,
         DatabaseBindings.DatabaseType, DatabaseBindings.QueryType, DatabaseBindings.ValueType, DatabaseBindings.ExpressionType,
-        DatabaseBindings.ColumnType, DatabaseBindings.TableType, DatabaseBindings.MigrationType, DatabaseBindings.WindowType
+        DatabaseBindings.ColumnType, DatabaseBindings.TableType, DatabaseBindings.MigrationType, DatabaseBindings.WindowType,
+        ApiType.Name
     };
 
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,
@@ -21,9 +22,9 @@ internal static class ModuleLinker
     {
         var modules = knownModules.ToHashSet(Names);
         var units = result.NewModules
-            .Select(unit => new UnitLinker(unit, modules).Rewrite([], []))
+            .Select(unit => new UnitLinker(unit, modules, result.BundledModules).Rewrite([], []))
             .ToList();
-        var entry = new UnitLinker(result.Entry, modules).Rewrite(existingVariables, existingEnums ?? []);
+        var entry = new UnitLinker(result.Entry, modules, result.BundledModules).Rewrite(existingVariables, existingEnums ?? []);
         units.Add(entry);
 
         return new ProgramSyntax(
@@ -38,7 +39,7 @@ internal static class ModuleLinker
         };
     }
 
-    private sealed class UnitLinker(SourceUnit unit, HashSet<string> knownModules)
+    private sealed class UnitLinker(SourceUnit unit, HashSet<string> knownModules, IReadOnlySet<string> bundledModules)
     {
         private readonly HashSet<string> visibleModules = unit.Imports.ToHashSet(Names);
         private readonly HashSet<string> routines = unit.Syntax.Routines.Select(routine => routine.Name).ToHashSet(Names);
@@ -380,6 +381,15 @@ internal static class ModuleLinker
 
         private Expr RewriteCallee(Expr callee, HashSet<string> locals)
         {
+            if (callee is MemberExpr member && member.Receiver is NameExpr receiver && !locals.Contains(receiver.Name) &&
+                bundledModules.Contains(receiver.Name))
+            {
+                RequireVisibleModule(receiver.Name, receiver.Span);
+                string qualified = $"{receiver.Name}.{member.Name}";
+                if (!OptionalLibraryModules.IsRoutine(qualified))
+                    throw new BasicException(member.Span, $"Module '{receiver.Name}' has no routine '{member.Name}'.");
+                return new BuiltinNameExpr(qualified, member.Span);
+            }
             if (Module is not null && callee is NameExpr name)
             {
                 if (!routines.Contains(name.Name) && StandardLibrary.IsBuiltIn(name.Name))

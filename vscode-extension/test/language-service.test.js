@@ -431,6 +431,24 @@ test('spreadsheet creation, formatting and array formulas expose member help', (
     assert.deepEqual(array.parameters, ['sheet As String', 'range As String', 'formula As String']);
 });
 
+test('optional native modules require an import and expose typed signatures', () => {
+    const bare = ls.parseDocument('Print Math.Mean(', entryPath);
+    assert.ok(!ls.completionSymbols(bare, [bare], 0, '').some(item => item.name === 'Math'));
+    assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ')), ['Math', 'Inference']);
+    const doc = ls.parseDocument('Import Math\nImport Inference\nDim result = Math.LinearRegression(x, y)\nDim text = Inference.Query("OpenAI", "model", "token", "hi")', entryPath);
+    const symbols = ls.completionSymbols(doc, [doc], 3, 'Math.');
+    assert.ok(symbols.some(item => item.name === 'NormalQuantile'));
+    assert.equal(ls.hoverSymbol(doc, [doc], 3, 'result').type, 'Double[]');
+    assert.equal(ls.hoverSymbol(doc, [doc], 3, 'text').type, 'String');
+    const chat = ls.signatureAt(doc, [doc], 3, 'Inference.ChatWithToolsAt(').symbol;
+    assert.equal(chat.type, 'JsonValue');
+    assert.ok(chat.parameters.includes('allowedTools As String[]'));
+    const local = ls.parseDocument('Module Math\nFunction Local() As Integer\nReturn 1\nEnd Function\nEnd Module', path.resolve('Math.bas'));
+    assert.deepEqual(names(ls.completionSymbols(doc, [doc, local], 3, 'Math.')), ['Local']);
+    const own = ls.parseDocument('Import Math\nPrint Math.Pow(3, 2)', path.resolve('Math.bas'));
+    assert.ok(names(ls.completionSymbols(own, [own], 1, 'Math.')).includes('Pow'));
+});
+
 test('portable schema, migration and joined-query contexts resolve native types', () => {
     const source = ls.parseDocument([
         'Type StationInfo',
@@ -715,6 +733,43 @@ test('preserves comment and string offsets and parses Windows paths with diagnos
     assert.deepEqual(ls.parseDiagnostics('C:\\Work Space\\main.bas:12:3: error: Type mismatch.'), [
         { file: 'C:\\Work Space\\main.bas', line: 12, column: 3, message: 'Type mismatch.' }
     ]);
+});
+
+test('native API members are inherited, protected Call is scoped, and request signatures are typed', () => {
+    const source = ls.parseDocument([
+        'Class GeoShade Inherits API',
+        '    Sub New(endpoint As String)',
+        '        MyBase.New(endpoint)',
+        '    End Sub',
+        '    Function GetMap() As HttpResponse',
+        '        Return Me.Get("maps")',
+        '    End Function',
+        'End Class',
+        'Dim client = New GeoShade("https://example.invalid")',
+        'Dim generic As API = client',
+        'Dim response = generic.Get("maps")',
+        'Dim server = client.ConnectMCP("mcp")',
+        'Print response.Body'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const complete = (before, line = 12) => names(ls.completionSymbols(source, all, line, before));
+    for (const name of ['Endpoint', 'AuthType', 'AuthToken', 'SetHeader', 'Request', 'Get', 'Post', 'Discover', 'ConnectMCP', 'GetMap']) {
+        assert.ok(complete('client.').includes(name), name);
+    }
+    assert.ok(!complete('client.').includes('Call'));
+    assert.ok(!complete('generic.').includes('GetMap'));
+    assert.ok(complete('Me.', 5).includes('Call'));
+    assert.ok(complete('MyBase.', 5).includes('Call'));
+    assert.ok(complete('server.').includes('Tools'));
+    assert.ok(complete('Class Another Inherits ').includes('API'));
+    assert.equal(ls.hoverSymbol(source, all, 12, 'response').type, 'HttpResponse');
+    assert.match(ls.hoverSymbol(source, all, 12, 'client.AuthToken').description, /write-only/i);
+    assert.equal(ls.signatureAt(source, all, 12, 'Dim direct = New API(').signatures.length, 2);
+    assert.equal(ls.signatureAt(source, all, 2, 'MyBase.New(').signatures.length, 2);
+    assert.deepEqual(ls.signatureAt(source, all, 12, 'client.Request("GET", "maps", ').symbol.parameters,
+        ['method As String', 'path As String', 'body As String?']);
+    assert.deepEqual(ls.signatureAt(source, all, 5, 'MyBase.Call(').symbol.parameters,
+        ['method As String', 'path As String', 'body As String?', 'contentType As String?']);
 });
 
 

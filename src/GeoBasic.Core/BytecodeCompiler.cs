@@ -14,6 +14,8 @@ internal static class BytecodeCompiler
 
         foreach (var owner in linked.Classes)
         {
+            if (owner.IsNativeApi)
+                continue;
             foreach (var member in owner.Members)
             {
                 if (member.VirtualKind == VirtualKind.Abstract)

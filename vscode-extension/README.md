@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.25.0.vsix
+code --install-extension .\geobasic-0.28.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -37,6 +37,10 @@ Print extended.Sum()
 ```
 
 The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(extended)` remain available. Existing class members take precedence.
+
+## Optional native libraries
+
+Use `Import Math` for numerical and statistical routines such as `Math.Hypot`, `Math.Mean`, `Math.NormalCdf` and `Math.LinearRegression`. Use `Import Inference` for `Inference.Query`, `Inference.Chat` and their endpoint and MCP-enabled variants. Both modules have completion, hover help and overload signatures without separate `.bas` module files. A matching local file still takes precedence. Inference calls return String or JsonValue, so the existing member completion for those types remains available.
 
 ## Generics and collections
 
@@ -86,6 +90,8 @@ During debugging, Async senders appear as separate threads in Call Stack. Set a 
 Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only status, body and header properties. Completion and contextual help expose these members in ordinary code and Async completion handlers.
 
 `JsonSerialize(value)` serialises a typed value to JSON text. `JsonDeserialize(Of T)(source)` accepts text or a JsonValue and returns the specified type. The editor provides type completion, contextual signatures and member completion on the deserialised value, including for user types imported from compiled modules.
+
+The native `API` class provides constructor hints, typed completion and documentation for endpoint configuration, authentication, HTTP requests, OpenAPI discovery and MCP connections. Classes inheriting API receive the same member completion in source and compiled-module imports. The protected overridable `Call` member is available in derived-class contexts. `AuthToken` is a write-only property and is excluded from ordinary object mapping and stored debugger fields.
 
 ## MCP servers
 

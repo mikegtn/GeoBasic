@@ -94,6 +94,21 @@ internal static class HttpLibrary
         string? body = index < arguments.Count && arguments[index] is string ? (string)arguments[index++]! : null;
         string? contentType = index < arguments.Count && arguments[index] is string ? (string)arguments[index++]! : null;
         var headers = SnapshotHeaders(index < arguments.Count ? (BasicDictionary?)arguments[index] : null, name, span);
+        return SendCore(name, method, uri, body, contentType, headers, detailed, span, cancellationToken);
+    }
+
+    internal static BasicHttpResponse Send(string name, string method, Uri uri, string? body, string? contentType,
+        IReadOnlyDictionary<string, string> headers, SourceSpan span, CancellationToken cancellationToken, long? responseLimit = null)
+    {
+        if (!IsToken(method))
+            throw new BasicException(span, $"'{name}' requires a valid HTTP method.");
+        return (BasicHttpResponse)SendCore(name, method, uri, body, contentType,
+            ValidateHeaders(headers, name, span), true, span, cancellationToken, responseLimit);
+    }
+
+    private static object SendCore(string name, string method, Uri uri, string? body, string? contentType,
+        Dictionary<string, string> headers, bool detailed, SourceSpan span, CancellationToken cancellationToken, long? responseLimit = null)
+    {
         if (headers.Remove("Content-Type", out string? headerContentType))
         {
             if (body is null)
@@ -116,10 +131,20 @@ internal static class HttpLibrary
                     throw new BasicException(span, $"'{name}' received a header that is invalid for this request.");
             }
 
-            using var response = Client.SendAsync(request, cancellationToken).GetAwaiter().GetResult();
+            using var deadline = responseLimit.HasValue ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
+            deadline?.CancelAfter(Client.Timeout);
+            CancellationToken token = deadline?.Token ?? cancellationToken;
+            var completion = responseLimit.HasValue ? HttpCompletionOption.ResponseHeadersRead : HttpCompletionOption.ResponseContentRead;
+            using var response = Client.SendAsync(request, completion, token).GetAwaiter().GetResult();
             if (!detailed && !response.IsSuccessStatusCode)
                 throw new BasicException(span, $"'{name}' failed: HTTP {(int)response.StatusCode}.");
-            string text = response.Content.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+            if (responseLimit.HasValue)
+            {
+                if (response.Content.Headers.ContentLength > responseLimit.Value)
+                    throw new BasicException(span, $"'{name}' response exceeds its size limit.");
+                response.Content.LoadIntoBufferAsync(responseLimit.Value, token).GetAwaiter().GetResult();
+            }
+            string text = response.Content.ReadAsStringAsync(token).GetAwaiter().GetResult();
             return detailed
                 ? new BasicHttpResponse((long)response.StatusCode, response.ReasonPhrase ?? string.Empty, text,
                     response.Headers.Concat(response.Content.Headers).Concat(response.TrailingHeaders))
@@ -138,22 +163,28 @@ internal static class HttpLibrary
 
     private static Dictionary<string, string> SnapshotHeaders(BasicDictionary? source, string name, SourceSpan span)
     {
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (source is null)
-            return headers;
+        return ValidateHeaders(source?.Entries.Select(entry => new KeyValuePair<string, string>(
+            (string)entry.Key, (string)entry.Value.Value!)) ?? [], name, span);
+    }
 
-        foreach (var entry in source.Entries)
+    internal static Dictionary<string, string> ValidateHeaders(IEnumerable<KeyValuePair<string, string>> source, string name, SourceSpan span)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (header, value) in source)
         {
-            string header = (string)entry.Key;
-            string value = (string)entry.Value.Value!;
-            if (!IsToken(header) || value.Any(character => character != '\t' && char.IsControl(character)))
-                throw new BasicException(span, $"'{name}' received an invalid HTTP header name or value.");
-            if (ReservedHeaders.Contains(header))
-                throw new BasicException(span, $"'{name}' cannot override the {header} header.");
+            ValidateHeader(header, value, name, span);
             if (!headers.TryAdd(header, value))
                 throw new BasicException(span, $"'{name}' received duplicate HTTP header names.");
         }
         return headers;
+    }
+
+    internal static void ValidateHeader(string header, string value, string name, SourceSpan span)
+    {
+        if (!IsToken(header) || value.Any(character => character != '\t' && char.IsControl(character)))
+            throw new BasicException(span, $"'{name}' received an invalid HTTP header name or value.");
+        if (ReservedHeaders.Contains(header))
+            throw new BasicException(span, $"'{name}' cannot override the {header} header.");
     }
 
     private static bool IsToken(string value) => value.Length > 0 &&
@@ -172,14 +203,14 @@ internal static class HttpLibrary
         return content;
     }
 
-    private static string BasicAuth(string username, string password, SourceSpan span)
+    internal static string BasicAuth(string username, string password, SourceSpan span)
     {
         if (username.Contains(':') || username.Any(char.IsControl) || password.Any(char.IsControl))
             throw new BasicException(span, "'HttpBasicAuth' received invalid credentials.");
         return "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes(username + ":" + password));
     }
 
-    private static string BearerAuth(string token, SourceSpan span)
+    internal static string BearerAuth(string token, SourceSpan span)
     {
         int padding = token.IndexOf('=');
         if (padding < 0)

@@ -150,6 +150,13 @@ public static partial class Interpreter
         private IDisposable? StartWorkerDebugging(Execution worker, PreparedCall sender)
         {
             RoutineDecl? routine = sender.Method?.Member?.Declaration as RoutineDecl;
+            if (sender.Method is { Receiver: ObjectInstance instance, Member.Owner.IsNativeApi: true } method &&
+                ApiType.UsesVirtualCall(method.Name))
+            {
+                // An API convenience method has no source body of its own, but
+                // a user override of Call is a normal step-into target.
+                routine = (RoutineDecl)instance.FindMember("Call", null).Declaration;
+            }
             if (!sender.ForceBuiltin && sender.RoutineName is { } name)
                 routines.TryGetValue(name, out routine);
             bool canStepInto = routine is not null && routine.Body.Count > 0;

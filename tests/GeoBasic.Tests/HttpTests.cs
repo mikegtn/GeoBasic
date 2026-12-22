@@ -404,6 +404,11 @@ internal static class HttpTests
                         "/basic" when request.StartsWith("GET ") && client == "geobasic" &&
                             authorization == "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("café:s:ecret")) => "basic ok",
                         "/bearer" when request.StartsWith("DELETE ") && client == "geobasic" && authorization == "Bearer test.token-42" => "bearer ok",
+                        "/v1/key?station=BRI" when request.StartsWith("GET ") && HeaderValue(headers, "X-Api-Key") == "local api key" && client == "geobasic" => "key ok",
+                        "/v1/openapi.json" when request.StartsWith("GET ") && authorization == "Bearer test.token-42" =>
+                            "{\"openapi\":\"3.1.0\",\"paths\":{\"/stations\":{\"get\":{\"summary\":\"List stations\"}}}}",
+                        "/v1/invalid-discovery" when request.StartsWith("GET ") => "{\"paths\":{}}",
+                        "/v1/invalid-json" when request.StartsWith("GET ") => "{secret malformed",
                         "/post" when request.StartsWith("POST ") && text == "café" &&
                             contentType.Contains("text/plain") && contentType.Contains("charset=utf-8") => "posted",
                         "/post-json" when request.StartsWith("POST ") && client == "geobasic" && text == "{\"value\":42}" &&
@@ -438,7 +443,7 @@ internal static class HttpTests
                         _ => ""
                     };
                     byte[] responseBody = Encoding.UTF8.GetBytes(response);
-                    string responseContentType = path is "/typed-json" or "/typed-echo" ? "application/json" : "text/plain";
+                    string responseContentType = path is "/typed-json" or "/typed-echo" or "/v1/openapi.json" ? "application/json" : "text/plain";
                     byte[] responseHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {responseContentType}; charset=utf-8\r\nContent-Length: {responseBody.Length}\r\n{extraHeaders}Connection: close\r\n\r\n");
                     stream.Write(responseHeader);
                     stream.Write(responseBody);

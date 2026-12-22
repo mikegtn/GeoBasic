@@ -7,7 +7,7 @@ internal sealed class GenericSpecializer
     private const int MaxTypeNameLength = 8192;
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly string[] BuiltinTypes =
-        ["Integer", "Double", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Integer?", "List", "Dictionary", "KeyValuePair", .. McpBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
+        ["Integer", "Double", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Integer?", "List", "Dictionary", "KeyValuePair", ApiType.Name, .. McpBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>(Names);
 
     private readonly ProgramSyntax program;
@@ -90,7 +90,7 @@ internal sealed class GenericSpecializer
             ValidateConstraintNames(item.TypeParameters, item.TypeConstraints, item.Span);
     }
 
-    public static ProgramSyntax Expand(ProgramSyntax program) => new GenericSpecializer(program).Expand();
+    public static ProgramSyntax Expand(ProgramSyntax program) => new GenericSpecializer(ApiType.Include(program)).Expand();
 
     public static bool IsSpecialization(string name) => name.Contains("(Of ", StringComparison.OrdinalIgnoreCase);
 

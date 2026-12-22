@@ -51,7 +51,7 @@ public static class BasicEngine
         }
         else
         {
-            artifact = new BytecodeArtifact(BytecodeArtifactKind.Program, loaded.Syntax, code);
+            artifact = new BytecodeArtifact(BytecodeArtifactKind.Program, ApiType.ExcludeFromMetadata(loaded.Syntax), code);
         }
 
         BytecodeFile.Write(compiledPath, artifact);
@@ -157,8 +157,9 @@ public static class BasicEngine
                 artifact.Syntax.Interfaces.Any(item => item.TypeParameters is not null || item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
                 artifact.Syntax.Routines.Any(item => item.TypeParameters is not null))
                 throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved generic templates.");
-            TypeChecker.Check(artifact.Syntax);
-            return new LoadedProgram(artifact.Syntax, BytecodeCompiler.Verify(artifact.Syntax, artifact.Code));
+            var linked = ApiType.Include(artifact.Syntax);
+            TypeChecker.Check(linked);
+            return new LoadedProgram(linked, BytecodeCompiler.Verify(linked, artifact.Code));
         }
         return LoadProgram(Parser.Parse(File.ReadAllText(fullPath), fullPath), fullPath);
     }

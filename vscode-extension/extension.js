@@ -118,10 +118,17 @@ function activate(context) {
                     let sourcePath;
                     if (item.path) sourcePath = path.resolve(directory, item.path);
                     else {
+                        if (!sources[i].name && ls.bundledModule(item.name) &&
+                            path.parse(sources[i].fileName).name.toLowerCase() === item.name.toLowerCase()) continue;
                         const entries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(directory));
                         const selected = ls.namedImportFile(item.name,
                             entries.filter(([, kind]) => kind & vscode.FileType.File).map(([name]) => name));
-                        if (!selected) { item.unresolved = true; continue; }
+                        if (!selected) {
+                            const matches = entries.some(([name, kind]) => (kind & vscode.FileType.File) &&
+                                ['.blc', '.bas'].some(ext => name.toLowerCase() === (item.name + ext).toLowerCase()));
+                            item.unresolved = matches || !ls.bundledModule(item.name);
+                            continue;
+                        }
                         sourcePath = path.join(directory, selected);
                     }
                     const uri = vscode.Uri.file(sourcePath);

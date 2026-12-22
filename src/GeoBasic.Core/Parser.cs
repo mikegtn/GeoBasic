@@ -879,7 +879,7 @@ public sealed class Parser
                 // These native schema and expression member names remain
                 // reserved keywords in declarations and variable names.
                 Token member = (expression is BaseExpr && At("New")) || At("Type") ||
-                    At("And") || At("Or") || At("Not") || At("In") ? Take() : Identifier();
+                    At("And") || At("Or") || At("Not") || At("In") || At("Get") ? Take() : Identifier();
                 expression = new MemberExpr(expression, member.Text, member.Span);
             }
             else if (At("("))
