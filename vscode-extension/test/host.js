@@ -621,6 +621,10 @@ async function databaseSmoke(extension) {
         'Dim rows = db.Select(Of Station[])(query)',
         'Print rows[0].Code',
         'Print rows[0].Name = Nothing',
+        'Dim code = New DBExpr("code")',
+        'Dim predicate = code.Compare("=", New DBValue("BRI")).And(New DBExpr("name").IsNull())',
+        'Dim grouped = query.Where(predicate).GroupBy("code").Aggregate("COUNT", "*", "Total")',
+        'Print db.SelectOne(Of Integer)(grouped)',
         'db.Close()'
     ];
     try {
@@ -634,12 +638,20 @@ async function databaseSmoke(extension) {
         const help = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri,
             new vscode.Position(13, 'Dim rows = db.Sel'.length));
         assert.ok(help.some(item => item.contents.some(content => String(content.value || content).includes('Select'))));
+        const expressionCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(17, 'Dim predicate = code.'.length));
+        assert.ok(expressionCompletion.items.some(item => item.label === 'Compare'));
+        assert.ok(expressionCompletion.items.some(item => item.label === 'And'));
+        const groupedCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(18, 'Dim grouped = query.'.length));
+        assert.ok(groupedCompletion.items.some(item => item.label === 'GroupBy'));
+        assert.ok(groupedCompletion.items.some(item => item.label === 'Aggregate'));
         execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
         for (const entry of [program, compiled]) {
             const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
-            assert.deepEqual(result.trim().split(/\r?\n/), ['BRI', 'True']);
+            assert.deepEqual(result.trim().split(/\r?\n/), ['BRI', 'True', '1']);
         }
-        console.log('GeoBasic VS Code SQLite completion, typed rows, transactions and bytecode integration passed');
+        console.log('GeoBasic VS Code SQLite expressions, groups, typed rows, transactions and bytecode integration passed');
     } finally {
         await fs.unlink(compiled).catch(() => {});
         await fs.unlink(program).catch(() => {});
