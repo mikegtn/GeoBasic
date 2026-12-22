@@ -66,6 +66,8 @@ internal sealed partial class ClrClassEmitter
 
         var test = il.DefineLabel();
         var done = il.DefineLabel();
+        if (constantStep == 1L)
+            EmitGuardedFor(loop, variable, end, test, done);
         il.MarkLabel(test);
         if (constantStep is long constant && constant != 0)
         {
@@ -128,11 +130,21 @@ internal sealed partial class ClrClassEmitter
     private void EmitForEach(ForEachStmt loop)
     {
         var arrayType = EmitExpression(loop.Collection);
-        if (arrayType is null || !arrayType.IsArray)
+        if (arrayType is null || !arrayType.IsArray && !IsClrList(arrayType))
             throw new ClrClassUnsupportedException();
         CheckNotNull("NullIteration", loop.Span);
-        il.Emit(OpCodes.Callvirt, typeof(Array).GetMethod(nameof(Array.Clone))!);
-        il.Emit(OpCodes.Castclass, arrayType);
+        if (IsClrList(arrayType))
+        {
+            // Iteration observes a snapshot, so collection changes inside the
+            // body do not invalidate the iteration or extend its length.
+            il.Emit(OpCodes.Callvirt, arrayType.GetMethod("ToArray", Type.EmptyTypes)!);
+            arrayType = arrayType.GetGenericArguments()[0].MakeArrayType();
+        }
+        else
+        {
+            il.Emit(OpCodes.Callvirt, typeof(Array).GetMethod(nameof(Array.Clone))!);
+            il.Emit(OpCodes.Castclass, arrayType);
+        }
         var snapshot = il.DeclareLocal(arrayType);
         il.Emit(OpCodes.Stloc, snapshot);
         var index = il.DeclareLocal(typeof(int));

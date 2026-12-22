@@ -16,6 +16,8 @@ public sealed class ClrClassFaultContext
 
     internal SourceSpan LookupSpan() => locations[Location];
 
+    internal SourceSpan SpanAt(int spanIndex) => locations[spanIndex];
+
     public BasicException NullMember(int spanIndex) =>
         new(locations[spanIndex], "Cannot access a member of Nothing.");
 
@@ -31,8 +33,9 @@ public sealed class ClrClassFaultContext
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int CheckArrayIndex(Array array, long index, int spanIndex)
     {
-        if (index < 0 || index >= array.LongLength)
-            throw new BasicException(locations[spanIndex], $"Array index {index} is out of bounds for length {array.LongLength}.");
+        long length = array.LongLength;
+        if (index < 0 || index >= length)
+            throw ArrayIndexFault(index, length, spanIndex);
         return (int)index;
     }
 
@@ -40,9 +43,17 @@ public sealed class ClrClassFaultContext
     public int CheckArrayLength(long length, int spanIndex)
     {
         if (length < 0 || length > BasicArray.MaxLength)
-            throw new BasicException(locations[spanIndex], $"Array length must be between 0 and {BasicArray.MaxLength}.");
+            throw ArrayLengthFault(spanIndex);
         return (int)length;
     }
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private BasicException ArrayIndexFault(long index, long length, int spanIndex) =>
+        new(locations[spanIndex], $"Array index {index} is out of bounds for length {length}.");
+
+    [MethodImpl(MethodImplOptions.NoInlining)]
+    private BasicException ArrayLengthFault(int spanIndex) =>
+        new(locations[spanIndex], $"Array length must be between 0 and {BasicArray.MaxLength}.");
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static double Divide(double dividend, double divisor) => divisor == 0

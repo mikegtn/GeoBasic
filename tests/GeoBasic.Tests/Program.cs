@@ -1600,6 +1600,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("complex native object routines and loops", ComplexObjectNativeTests.ExecutionParity),
     ("reentrant native object call argument isolation", NativeObjectReentryTests.ExecutionParity),
     ("direct CLR classes and inlining", ClrClassCompilationTests.ExecutionParity),
+    ("direct CLR arrays, lists and dictionaries", ClrCollectionCompilationTests.ExecutionParity),
+    ("direct CLR collection helper safeguards", ClrCollectionRuntimeTests.ExecutionParity),
     ("compiled module symbols without source", CompiledSymbolTests.ModuleDeclarations),
     ("compiled module symbols reject invalid artifacts", CompiledSymbolTests.InvalidArtifact),
     ("source and bytecode debugger statements, scopes and property frames", DebuggingTests.StatementParity),

@@ -4,8 +4,9 @@ using System.Reflection.Emit;
 namespace GeoBasic.Core;
 
 /// <summary>
-/// Closed class graph of a verified CLR routine. Every instance is created within
-/// the generated invocation, and only scalar BASIC values cross its boundary.
+/// Closed class and collection graph of a verified CLR routine. Every instance
+/// is created within the generated invocation, and only scalar BASIC values
+/// cross its boundary.
 /// </summary>
 internal sealed class ClrClassPlan
 {
@@ -48,7 +49,8 @@ internal sealed class ClrClassPlan
     private readonly Dictionary<SourceSpan, int> locationIndexes = [];
     private readonly RoutineNode entry;
     private int syntaxNodes;
-    private bool allocatesClass;
+    private bool allocatesConfinedStorage;
+    private bool observesDictionaryOrder;
 
     private ClrClassPlan(RoutineDecl routine, IReadOnlyDictionary<string, ClassDecl> classes,
         Func<ClassDecl, RoutineDecl, bool>? verified)
@@ -73,7 +75,7 @@ internal sealed class ClrClassPlan
         plan.VisitRoutine(plan.entry);
         while (plan.pending.TryDequeue(out var info))
             plan.VisitClass(info);
-        if (!plan.allocatesClass || plan.classes.Count == 0)
+        if (!plan.allocatesConfinedStorage)
             throw new ClrClassUnsupportedException();
         plan.CheckCallGraph();
         return plan;
@@ -81,6 +83,20 @@ internal sealed class ClrClassPlan
 
     private static bool IsScalar(string? type) => type?.ToUpperInvariant() is
         "INTEGER" or "BOOLEAN" or "DOUBLE" or "STRING";
+
+    private static bool TryScalarCollection(string? type, out string definition, out IReadOnlyList<string> arguments)
+    {
+        definition = string.Empty;
+        arguments = [];
+        if (type is null || !GenericTypeNames.TryParse(type, out definition, out arguments))
+            return false;
+        return (definition.Equals("List", StringComparison.OrdinalIgnoreCase) && arguments.Count == 1 ||
+                definition.Equals("Dictionary", StringComparison.OrdinalIgnoreCase) && arguments.Count == 2) &&
+            arguments.All(IsScalar);
+    }
+
+    private static bool IsScalarList(string? type) => TryScalarCollection(type, out var definition, out _) &&
+        definition.Equals("List", StringComparison.OrdinalIgnoreCase);
 
     private ClassInfo RequireClass(string type)
     {
@@ -107,13 +123,15 @@ internal sealed class ClrClassPlan
         if (type.EndsWith("[]", StringComparison.Ordinal))
         {
             var element = type[..^2];
-            // A CLR string array is null-filled; a BASIC string array is empty-string-filled.
-            if (string.Equals(element, "String", StringComparison.OrdinalIgnoreCase) ||
-                element.EndsWith("[]", StringComparison.Ordinal))
+            // BASIC arrays remain one-dimensional. Native String[] construction
+            // explicitly fills fresh elements with the BASIC empty string.
+            if (element.EndsWith("[]", StringComparison.Ordinal))
                 throw new ClrClassUnsupportedException();
             RequireType(element);
             return;
         }
+        if (TryScalarCollection(type, out _, out _))
+            return;
         RequireClass(type);
     }
 
@@ -229,6 +247,13 @@ internal sealed class ClrClassPlan
                 VisitOptional(declaration.Initializer);
                 break;
             case AssignStmt assignment:
+                // A BASIC list assignment captures the element cell before the
+                // RHS runs. A native List<T> stores by captured numeric position
+                // instead. These are equivalent only when the RHS cannot shift
+                // or remove that cell through a call or constructor.
+                if (assignment.Target is IndexExpr index && IsScalarList(index.Receiver.CheckedType) &&
+                    !IsNonMutatingExpression(assignment.Value))
+                    throw new ClrClassUnsupportedException();
                 Visit(assignment.Target);
                 Visit(assignment.Value);
                 break;
@@ -259,9 +284,10 @@ internal sealed class ClrClassPlan
                 break;
             case ForEachStmt loop:
                 node.ContainsLoop = true;
-                if (loop.Collection.CheckedType is not { } collection || !collection.EndsWith("[]", StringComparison.Ordinal))
+                if (loop.Collection.CheckedType is not { } collection ||
+                    !collection.EndsWith("[]", StringComparison.Ordinal) && !IsScalarList(collection))
                     throw new ClrClassUnsupportedException();
-                RequireType(loop.TypeName ?? loop.InferredType ?? collection[..^2]);
+                RequireType(loop.TypeName ?? loop.InferredType);
                 Visit(loop.Collection);
                 Statements(loop.Body);
                 break;
@@ -284,6 +310,28 @@ internal sealed class ClrClassPlan
         }
     }
 
+    // Admitted operators, indexing, casts and field reads cannot mutate a
+    // collection. Calls and object creation remain conservative barriers even
+    // when their current implementation appears to be side-effect-free.
+    internal static bool IsNonMutatingExpression(Expr expression, int depth = 0)
+    {
+        if (depth > MaxSyntaxDepth)
+            return false;
+        return expression switch
+        {
+            LiteralExpr or NameExpr or BaseExpr => true,
+            UnaryExpr unary => Safe(unary.Operand),
+            BinaryExpr binary => Safe(binary.Left) && Safe(binary.Right),
+            MemberExpr member => Safe(member.Receiver),
+            IndexExpr index => Safe(index.Receiver) && Safe(index.Index),
+            CastExpr cast => Safe(cast.Value),
+            NewArrayExpr array => Safe(array.Length),
+            _ => false
+        };
+
+        bool Safe(Expr child) => IsNonMutatingExpression(child, depth + 1);
+    }
+
     private void VisitExpr(RoutineNode node, Expr expression, int depth)
     {
         CountNode(node, depth);
@@ -300,15 +348,19 @@ internal sealed class ClrClassPlan
                 Visit(binary.Right);
                 break;
             case IndexExpr index:
-                if (index.Receiver.CheckedType is not { } indexed || !indexed.EndsWith("[]", StringComparison.Ordinal))
+                if (index.Receiver.CheckedType is not { } indexed ||
+                    !indexed.EndsWith("[]", StringComparison.Ordinal) && !TryScalarCollection(indexed, out _, out _))
                     throw new ClrClassUnsupportedException();
                 Visit(index.Receiver);
                 Visit(index.Index);
                 break;
             case MemberExpr member:
-                if (member.Receiver.CheckedType is not { } receiver || member.IsNullableArrayLength ||
-                    !available.ContainsKey(receiver) && !(receiver.EndsWith("[]", StringComparison.Ordinal) &&
-                    string.Equals(member.Name, "Length", StringComparison.OrdinalIgnoreCase)))
+                if (member.Receiver.CheckedType is not { } receiver || member.IsNullableArrayLength)
+                    throw new ClrClassUnsupportedException();
+                bool isLength = member.Name.Equals("Length", StringComparison.OrdinalIgnoreCase);
+                bool isCount = member.Name.Equals("Count", StringComparison.OrdinalIgnoreCase);
+                if (!available.ContainsKey(receiver) && !(receiver.EndsWith("[]", StringComparison.Ordinal) && isLength) &&
+                    !(TryScalarCollection(receiver, out _, out _) && (isLength || isCount)))
                     throw new ClrClassUnsupportedException();
                 Visit(member.Receiver);
                 break;
@@ -317,6 +369,14 @@ internal sealed class ClrClassPlan
                 if (member.Receiver.CheckedType is not { } receiverType ||
                     string.Equals(member.Name, "New", StringComparison.OrdinalIgnoreCase))
                     throw new ClrClassUnsupportedException();
+                if (TryScalarCollection(receiverType, out var definition, out _))
+                {
+                    ValidateCollectionCall(definition, member.Name);
+                    Visit(member.Receiver);
+                    foreach (var argument in call.Arguments)
+                        Visit(argument);
+                    break;
+                }
                 RequireClass(receiverType);
                 Visit(member.Receiver);
                 foreach (var argument in call.Arguments)
@@ -324,9 +384,16 @@ internal sealed class ClrClassPlan
                 node.Calls.Add(new CallTarget(receiverType, member.Name, Constructor: false, BaseAccess: member.Receiver is BaseExpr));
                 break;
             case NewExpr creation:
+                if (TryScalarCollection(creation.TypeName, out _, out _))
+                {
+                    if (creation.Arguments.Count != 0)
+                        throw new ClrClassUnsupportedException();
+                    allocatesConfinedStorage = true;
+                    break;
+                }
                 if (RequireClass(creation.TypeName).Declaration.IsAbstract)
                     throw new ClrClassUnsupportedException();
-                allocatesClass = true;
+                allocatesConfinedStorage = true;
                 foreach (var argument in creation.Arguments)
                     Visit(argument);
                 node.Calls.Add(new CallTarget(creation.TypeName, "New", Constructor: true, BaseAccess: false));
@@ -334,6 +401,7 @@ internal sealed class ClrClassPlan
             case NewArrayExpr array:
                 RequireType(array.ElementType + "[]");
                 Visit(array.Length);
+                allocatesConfinedStorage = true;
                 break;
             case CastExpr cast:
                 RequireClass(cast.TypeName);
@@ -344,6 +412,27 @@ internal sealed class ClrClassPlan
         }
 
         void Visit(Expr child) => VisitExpr(node, child, depth + 1);
+    }
+
+    private void ValidateCollectionCall(string definition, string name)
+    {
+        string operation = name.ToUpperInvariant();
+        if (definition.Equals("List", StringComparison.OrdinalIgnoreCase))
+        {
+            if (operation is not ("ADD" or "APPEND" or "INSERT" or "REMOVEAT" or "REMOVE" or
+                "CONTAINS" or "INDEXOF" or "CLEAR" or "TOARRAY"))
+                throw new ClrClassUnsupportedException();
+        }
+        else
+        {
+            if (operation is not ("ADD" or "CONTAINSKEY" or "REMOVE" or "CLEAR" or "KEYS" or "VALUES"))
+                throw new ClrClassUnsupportedException();
+            // Order is observable through Keys and Values even after removal
+            // and reinsertion. Alias analysis would be required to specialize
+            // individual dictionaries, so all dictionaries in this closed
+            // graph use the ordered BCL type in the presence of either call.
+            observesDictionaryOrder |= operation is "KEYS" or "VALUES";
+        }
     }
 
     private ClassInfo Class(string type) => classes.TryGetValue(type, out var info)
@@ -434,6 +523,12 @@ internal sealed class ClrClassPlan
     {
         if (name is null || string.Equals(name, "Void", StringComparison.OrdinalIgnoreCase))
             return typeof(void);
+        if (TryScalarCollection(name, out var definition, out var arguments))
+        {
+            Type generic = definition.Equals("List", StringComparison.OrdinalIgnoreCase) ? typeof(List<>) :
+                observesDictionaryOrder ? typeof(OrderedDictionary<,>) : typeof(Dictionary<,>);
+            return generic.MakeGenericType(arguments.Select(ResolveType).ToArray());
+        }
         return name.ToUpperInvariant() switch
         {
             "INTEGER" => typeof(long),

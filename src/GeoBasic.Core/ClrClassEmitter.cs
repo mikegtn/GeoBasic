@@ -164,9 +164,7 @@ internal sealed partial class ClrClassEmitter
             }
             case AssignStmt { Target: IndexExpr index } assign:
             {
-                var element = EmitIndexAddress(index);
-                ConvertValue(EmitExpression(assign.Value), element);
-                il.Emit(OpCodes.Stelem, element);
+                EmitIndexWrite(index, assign.Value);
                 break;
             }
             case ExprStmt { Expression: CallExpr call }:

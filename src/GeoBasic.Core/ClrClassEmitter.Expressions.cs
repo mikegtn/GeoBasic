@@ -40,12 +40,18 @@ internal sealed partial class ClrClassEmitter
             case MemberExpr member:
                 return EmitMember(member);
             case IndexExpr index:
-                var element = EmitIndexAddress(index);
-                il.Emit(OpCodes.Ldelem, element);
-                return element;
+                return EmitIndexRead(index);
             case CallExpr call:
                 return EmitCall(call);
             case NewExpr creation:
+                var createdType = plan.ResolveType(creation.TypeName);
+                if (IsClrCollection(createdType))
+                {
+                    if (creation.Arguments.Count != 0)
+                        throw new ClrClassUnsupportedException();
+                    il.Emit(OpCodes.Newobj, createdType.GetConstructor(Type.EmptyTypes)!);
+                    return createdType;
+                }
                 EmitArguments(creation.Arguments, plan.ResolveConstructorDeclaration(creation.TypeName)?.Parameters ?? []);
                 LoadContext();
                 il.Emit(OpCodes.Newobj, plan.ResolveConstructor(creation.TypeName));
@@ -72,9 +78,15 @@ internal sealed partial class ClrClassEmitter
     private Type EmitNewArray(NewArrayExpr array)
     {
         var element = plan.ResolveType(array.ElementType);
-        // CLR String[] defaults to null rather than GeoBasic's empty string.
+        // String[] has a language-specific empty-string default.
         if (element == typeof(string))
-            throw new ClrClassUnsupportedException();
+        {
+            Require(EmitExpression(array.Length), typeof(long));
+            LoadContext();
+            il.Emit(OpCodes.Ldc_I4, plan.Location(array.Span));
+            il.Emit(OpCodes.Call, CollectionMethod("NewStringArray"));
+            return typeof(string[]);
+        }
         LoadContext();
         Require(EmitExpression(array.Length), typeof(long));
         il.Emit(OpCodes.Ldc_I4, plan.Location(array.Span));
@@ -89,6 +101,13 @@ internal sealed partial class ClrClassEmitter
         if (type.IsArray && member.Name.Equals("Length", StringComparison.OrdinalIgnoreCase) && !member.IsNullableArrayLength)
         {
             il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Conv_I8);
+            return typeof(long);
+        }
+        if (IsClrCollection(type) && (member.Name.Equals("Length", StringComparison.OrdinalIgnoreCase) ||
+            member.Name.Equals("Count", StringComparison.OrdinalIgnoreCase)))
+        {
+            il.Emit(OpCodes.Callvirt, type.GetProperty("Count")!.GetMethod!);
             il.Emit(OpCodes.Conv_I8);
             return typeof(long);
         }
@@ -127,23 +146,50 @@ internal sealed partial class ClrClassEmitter
         il.Emit(OpCodes.Throw);
     }
 
-    private Type EmitIndexAddress(IndexExpr expression)
+    private Type EmitIndexAddress(IndexExpr expression, bool writing, out Type container)
     {
-        var array = EmitExpression(expression.Receiver);
-        if (array is null || !array.IsArray)
+        if (TryEmitGuardedIndex(expression, out container, out var guardedElement))
+            return guardedElement;
+        var type = EmitExpression(expression.Receiver);
+        if (type is null || !type.IsArray && !IsClrCollection(type))
             throw new ClrClassUnsupportedException();
-        // Capture and null-check the array before evaluating the subscript.
+        container = type;
+        // Capture and null-check the receiver before evaluating the subscript.
         CheckNotNull("NullIndex", expression.Receiver.Span);
-        var captured = il.DeclareLocal(array);
+        var captured = il.DeclareLocal(type);
         il.Emit(OpCodes.Stloc, captured);
+        if (IsClrDictionary(type))
+        {
+            var arguments = type.GetGenericArguments();
+            il.Emit(OpCodes.Ldloc, captured);
+            ConvertValue(EmitExpression(expression.Index), arguments[0]);
+            if (writing)
+            {
+                // A dictionary lvalue captures a validated key, not an element
+                // reference. Resolve it afresh only after the RHS succeeds.
+                LoadCollectionSpan(expression.Span);
+                il.Emit(OpCodes.Call, CollectionMethod("DictionaryKey", arguments[0]));
+            }
+            return arguments[1];
+        }
         var index = IntegerTemporary(expression.Index);
         il.Emit(OpCodes.Ldloc, captured);
-        LoadContext();
+        if (type.IsArray)
+        {
+            LoadContext();
+            il.Emit(OpCodes.Ldloc, captured);
+            il.Emit(OpCodes.Ldloc, index);
+            il.Emit(OpCodes.Ldc_I4, plan.Location(expression.Span));
+            il.Emit(OpCodes.Call, ContextMethod("CheckArrayIndex"));
+            return type.GetElementType()!;
+        }
+        var element = type.GetGenericArguments()[0];
         il.Emit(OpCodes.Ldloc, captured);
         il.Emit(OpCodes.Ldloc, index);
-        il.Emit(OpCodes.Ldc_I4, plan.Location(expression.Span));
-        il.Emit(OpCodes.Call, ContextMethod("CheckArrayIndex"));
-        return array.GetElementType()!;
+        il.Emit(OpCodes.Ldc_I4_0);
+        LoadCollectionSpan(expression.Span);
+        il.Emit(OpCodes.Call, CollectionMethod("ListIndex", element));
+        return element;
     }
 
     private Type EmitCall(CallExpr call)
@@ -151,7 +197,9 @@ internal sealed partial class ClrClassEmitter
         if (call.Callee is not MemberExpr member || call.ReceiverRoutine is not null ||
             call.BoundBuiltinName is not null || call.TypeArguments is { Count: > 0 })
             throw new ClrClassUnsupportedException();
-        EmitMemberReceiver(member.Receiver);
+        var receiver = EmitMemberReceiver(member.Receiver);
+        if (IsClrCollection(receiver))
+            return EmitCollectionCall(receiver, member, call);
         var staticType = member.Receiver is BaseExpr ? owner?.BaseTypeName : member.Receiver.CheckedType;
         if (staticType is null)
             throw new ClrClassUnsupportedException();

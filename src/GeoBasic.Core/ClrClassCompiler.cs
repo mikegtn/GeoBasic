@@ -4,7 +4,7 @@ using System.Runtime.CompilerServices;
 
 namespace GeoBasic.Core;
 
-/// <summary>Compiles an isolated verified BASIC class graph to collectible CLR types.</summary>
+/// <summary>Compiles isolated verified BASIC classes and collections to collectible CLR execution code.</summary>
 internal static class ClrClassCompiler
 {
     internal static ClrClassRoutine? TryCompile(RoutineDecl routine, IReadOnlyDictionary<string, ClassDecl> classes,
