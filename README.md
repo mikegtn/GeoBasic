@@ -53,7 +53,9 @@ A named module can also be compiled to a .blc file. An import by name will prefe
 
 GeoBasic prepares an in-memory execution plan after checking the program metadata and verifying its bytecode. The plan caches local variable bindings and routine targets, predecodes numeric operators and omits empty scopes. The VM also reuses routine frames and stores primitive operands and numeric locals directly. Existing version 1 `.blc` files use the same persisted instructions and verification rules.
 
-Verified standalone, side-effect-free functions with Integer and Boolean parameters, local variables and results can also compile to CLR IL at runtime. The native path supports arithmetic, comparisons, short-circuit Boolean expressions, assignments, conditionals and loops. Debugging, cancellable execution, pending asynchronous work, unsupported routines and native arithmetic faults use the VM so that source locations, cancellation, callback ordering and checked arithmetic retain their language semantics.
+Verified standalone, side-effect-free Integer and Boolean functions can compile to CLR IL. The native block backend also compiles eligible `While` regions in ordinary compiled programs and standalone routines with primitive numeric or Boolean locals, primitive arrays, assignments, comparisons, conditionals, loops and calls to verified primitive functions. Eligible main-loop regions are prepared before the program begins, without changing the persisted bytecode or executing BASIC statements during preparation.
+
+Native blocks preserve array identity, perform element writes against live storage, and commit completed surrounding scalar assignments when a block exits or faults. Arithmetic and bounds failures retain their source locations. Debugging, cancellable execution, pending asynchronous work and unsupported constructs use the VM. A native block can fall back before entry if dynamic code generation is unavailable. Once execution starts, completed effects and faults are preserved. Only side-effect-free primitive functions may be replayed through bytecode to recover an exact diagnostic.
 
 On Windows, build the Release programs and run the graphical benchmark to compare the first 500 primes across GeoBasic, Python and C#. The benchmark validates the complete output for every run and reports median calculation, display and process times.
 
@@ -63,7 +65,13 @@ dotnet build examples/primes-csharp/Primes.csproj -c Release
 python tests/benchmark_primes.py
 ```
 
-For a warmed calculation-only test, `examples/primes-benchmark.bas` performs ten warm-up calculations and times 300 calculations, printing the checksum and mean milliseconds per calculation.
+For a warmed calculation-only test, `examples/primes-benchmark.bas` performs ten warm-up calculations and times 300 calculations, printing the checksum and mean milliseconds per calculation. The CPU benchmark runner compares these timings with Python, the C# Int32 example and C# using checked Int64 arithmetic, which matches GeoBasic's Integer width.
+
+```powershell
+python tests/benchmark_primes_cpu.py
+```
+
+Supply `--previous-runtime` to include an earlier GeoBasic runtime in the same warmed comparison. Both benchmark runners accept `--runtime` to select a separately built GeoBasic executable.
 
 ## Interactive BASIC
 

@@ -76,6 +76,18 @@ public static partial class Interpreter
                         if (newStatement && values.Count == 0 && HasPendingAsync && IsStatementStart(span))
                             AsyncStatementBoundary();
 
+                        if (plan.NativeLoops is { } nativeLoops && nativeLoops[currentAddress] is { } nativeLoop &&
+                            values.Count == 0 && nativeLoop.End <= limit && TryRunNativeLoop(nativeLoop, scope))
+                        {
+                            // Normal loop completion evaluates its condition one final time.
+                            // Resume at the same canonical address and statement boundary.
+                            address = nativeLoop.End;
+                            previousAddress = nativeLoop.ConditionExit;
+                            if (debugStatements && plan.StatementLocations[nativeLoop.ConditionExit] >= 0)
+                                previousExecutableLocation = plan.StatementLocations[nativeLoop.ConditionExit];
+                            continue;
+                        }
+
                         switch (instruction.Code)
                         {
                             case OpCode.PushNothing:

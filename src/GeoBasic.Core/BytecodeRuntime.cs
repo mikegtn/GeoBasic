@@ -85,6 +85,8 @@ public static partial class Interpreter
             internal string Key { get; } = key;
             private PrimitiveRoutine? primitive;
             private bool attempted;
+            private PreparedNativeBlock? complex;
+            private bool attemptedComplex;
 
             internal PrimitiveRoutine? GetPrimitive()
             {
@@ -96,6 +98,19 @@ public static partial class Interpreter
                 }
                 return primitive;
             }
+
+            internal PreparedNativeBlock? GetComplex(Execution execution)
+            {
+                if (!attemptedComplex)
+                {
+                    attemptedComplex = true;
+                    if (Body is not null)
+                        complex = execution.PrepareNativeBlock(NativeBlock.TryCompileRoutine(Routine, execution.ResolveNativeLeaf));
+                }
+                return complex;
+            }
+
+            internal void DisableComplex() => complex = null;
         }
 
         private readonly Dictionary<RoutineDecl, BoundRoutineCall> routineCallTargets =
@@ -107,6 +122,7 @@ public static partial class Interpreter
         {
             routineCallTargets.Clear();
             bytecodeCallTargets.Clear();
+            nativeLoopBlocks.Clear();
         }
 
         private BoundRoutineCall?[] BindBytecodeCalls(BytecodeBody body, BytecodeExecutionPlan plan)
@@ -122,17 +138,22 @@ public static partial class Interpreter
                     !routines.TryGetValue(instruction.Text!, out var routine))
                     continue;
 
-                if (!routineCallTargets.TryGetValue(routine, out var target))
-                {
-                    var key = BytecodeKeys.Routine(null, routine);
-                    compiledBodies.TryGetValue(key, out var code);
-                    target = new BoundRoutineCall(routine, code, key);
-                    routineCallTargets.Add(routine, target);
-                }
-                targets[i] = target;
+                targets[i] = BindRoutineCall(routine);
             }
             bytecodeCallTargets.Add(body, targets);
             return targets;
+        }
+
+        private BoundRoutineCall BindRoutineCall(RoutineDecl routine)
+        {
+            if (!routineCallTargets.TryGetValue(routine, out var target))
+            {
+                var key = BytecodeKeys.Routine(null, routine);
+                compiledBodies.TryGetValue(key, out var code);
+                target = new BoundRoutineCall(routine, code, key);
+                routineCallTargets.Add(routine, target);
+            }
+            return target;
         }
 
         private VmValue InvokeBoundRoutine(BoundRoutineCall target, ReadOnlySpan<VmValue> arguments, SourceSpan span)
@@ -140,14 +161,25 @@ public static partial class Interpreter
             CheckAsyncCancellation();
             EnterRoutine(span);
             bool debugFrame = false;
+            bool suppressNative = false;
             try
             {
                 // A native leaf cannot dispatch callbacks or report source stepping. Only
                 // use it in an unobserved, non-cancellable synchronous execution. If a
                 // checked operation fails, the VM produces the precise diagnostic.
-                if (debugger is null && !HasPendingAsync && !ActiveCancellation.CanBeCanceled &&
-                    target.GetPrimitive() is { } primitive && primitive.TryInvoke(arguments, out var result))
-                    return result;
+                if (CanRunNativeBlock)
+                {
+                    var primitive = target.GetPrimitive();
+                    if (primitive is not null)
+                    {
+                        if (primitive.TryInvoke(arguments, out var result))
+                            return result;
+                        nativeSuppressionDepth++;
+                        suppressNative = true;
+                    }
+                    else if (TryRunNativeRoutine(target, arguments, out var result))
+                        return result;
+                }
 
                 var scope = InstanceScope(null);
                 var routine = target.Routine;
@@ -176,6 +208,8 @@ public static partial class Interpreter
             {
                 if (debugFrame)
                     PopDebugFrame();
+                if (suppressNative)
+                    nativeSuppressionDepth--;
                 routineDepth--;
             }
         }

@@ -18,6 +18,9 @@ internal sealed class PrimitiveRoutine
     private readonly PrimitiveType[] parameters;
     private bool disabled;
 
+    internal Delegate? DirectInvoker => disabled ? null : invoke;
+    internal void Disable() => disabled = true;
+
     private PrimitiveRoutine(Delegate invoke, PrimitiveType[] parameters)
     {
         this.invoke = invoke;

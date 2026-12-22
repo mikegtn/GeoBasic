@@ -204,7 +204,10 @@ public static partial class Interpreter
             try
             {
                 if (compiledBodies.TryGetValue(BytecodeKeys.Main, out var body))
+                {
+                    PrepareMainNativeLoops(body);
                     ExecuteBytecode(body, topLevelScope);
+                }
                 else
                     ExecuteBlock(program.Statements, topLevelScope);
                 try

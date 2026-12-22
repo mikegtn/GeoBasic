@@ -4,8 +4,21 @@ using System.Globalization;
 internal static class Program
 {
     [STAThread]
-    private static void Main()
+    private static void Main(string[] args)
     {
+        if (args.Length == 1)
+        {
+            switch (args[0])
+            {
+                case "--benchmark":
+                    Benchmark();
+                    return;
+                case "--benchmark64":
+                    Benchmark64();
+                    return;
+            }
+        }
+
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
@@ -47,18 +60,7 @@ internal static class Program
             window.Refresh();
 
             var calculation = Stopwatch.StartNew();
-            var primes = new int[500];
-            int count = 0;
-            int candidate = 2;
-            while (count < primes.Length)
-            {
-                if (IsPrime(candidate))
-                {
-                    primes[count] = candidate;
-                    count++;
-                }
-                candidate++;
-            }
+            var primes = CalculatePrimes();
             calculation.Stop();
 
             for (int row = 0; row < rows.Length; row++)
@@ -83,6 +85,102 @@ internal static class Program
         };
 
         Application.Run(window);
+    }
+
+    private static int[] CalculatePrimes()
+    {
+        var primes = new int[500];
+        int count = 0;
+        int candidate = 2;
+        while (count < primes.Length)
+        {
+            if (IsPrime(candidate))
+            {
+                primes[count] = candidate;
+                count++;
+            }
+            candidate++;
+        }
+        return primes;
+    }
+
+    private static void Benchmark()
+    {
+        for (int i = 0; i < 10; i++)
+            CalculatePrimes();
+
+        var timer = Stopwatch.StartNew();
+        int checksum = 0;
+        for (int i = 0; i < 300; i++)
+            checksum += CalculatePrimes()[499];
+        timer.Stop();
+
+        ReportBenchmark(checksum, timer.Elapsed.TotalMilliseconds / 300);
+    }
+
+    private static long[] CalculatePrimes64()
+    {
+        var primes = new long[500];
+        long count = 0;
+        long candidate = 2;
+        checked
+        {
+            while (count < primes.LongLength)
+            {
+                if (IsPrime64(candidate))
+                {
+                    primes[count] = candidate;
+                    count++;
+                }
+                candidate++;
+            }
+        }
+        return primes;
+    }
+
+    private static void Benchmark64()
+    {
+        for (int i = 0; i < 10; i++)
+            CalculatePrimes64();
+
+        var timer = Stopwatch.StartNew();
+        long checksum = 0;
+        checked
+        {
+            for (long i = 0; i < 300; i++)
+                checksum += CalculatePrimes64()[499];
+        }
+        timer.Stop();
+
+        ReportBenchmark(checksum, timer.Elapsed.TotalMilliseconds / 300);
+    }
+
+    private static void ReportBenchmark(long checksum, double meanMilliseconds)
+    {
+        Console.WriteLine(checksum.ToString(CultureInfo.InvariantCulture));
+        Console.WriteLine(meanMilliseconds.ToString(CultureInfo.InvariantCulture));
+    }
+
+    private static bool IsPrime64(long candidate)
+    {
+        if (candidate < 2)
+        {
+            return false;
+        }
+
+        long divisor = 2;
+        checked
+        {
+            while (divisor * divisor <= candidate)
+            {
+                if (candidate % divisor == 0)
+                {
+                    return false;
+                }
+                divisor++;
+            }
+        }
+        return true;
     }
 
     private static bool IsPrime(int candidate)

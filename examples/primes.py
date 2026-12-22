@@ -1,7 +1,6 @@
 """Calculate and display the first 500 primes, then close automatically."""
 
 import sys
-import tkinter as tk
 from time import perf_counter
 
 
@@ -17,7 +16,37 @@ def is_prime(candidate: int) -> bool:
     return True
 
 
+def calculate_primes() -> list[int]:
+    primes = [0] * 500
+    count = 0
+    candidate = 2
+
+    while count < len(primes):
+        if is_prime(candidate):
+            primes[count] = candidate
+            count += 1
+        candidate += 1
+
+    return primes
+
+
+def benchmark() -> None:
+    for _ in range(10):
+        calculate_primes()
+
+    started = perf_counter()
+    checksum = 0
+    for _ in range(300):
+        checksum += calculate_primes()[-1]
+    mean_ms = (perf_counter() - started) * 1000 / 300
+
+    print(checksum)
+    print(mean_ms)
+
+
 def main() -> None:
+    import tkinter as tk
+
     program_started = perf_counter()
     window = tk.Tk()
     window.title("Python - First 500 primes")
@@ -37,15 +66,7 @@ def main() -> None:
         window.update()
 
         calculation_started = perf_counter()
-        primes = [0] * 500
-        count = 0
-        candidate = 2
-
-        while count < len(primes):
-            if is_prime(candidate):
-                primes[count] = candidate
-                count += 1
-            candidate += 1
+        primes = calculate_primes()
 
         calculation_ms = (perf_counter() - calculation_started) * 1000
 
@@ -70,4 +91,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["--benchmark"]:
+        benchmark()
+    else:
+        main()

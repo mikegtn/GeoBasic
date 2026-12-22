@@ -1589,6 +1589,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("bytecode exception region validation", BytecodeTests.ExceptionRegionValidation),
     ("bytecode Async instruction validation", BytecodeTests.AsyncInstructionValidation),
     ("optimized execution and fallback semantic parity", OptimizedExecutionTests.ExecutionParity),
+    ("native block execution and fallback semantic parity", NativeBlockExecutionTests.ExecutionParity),
     ("compiled module symbols without source", CompiledSymbolTests.ModuleDeclarations),
     ("compiled module symbols reject invalid artifacts", CompiledSymbolTests.InvalidArtifact),
     ("source and bytecode debugger statements, scopes and property frames", DebuggingTests.StatementParity),

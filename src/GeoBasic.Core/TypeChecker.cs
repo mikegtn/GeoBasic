@@ -101,6 +101,14 @@ public static class TypeChecker
 
         public Variable Lookup(string name, SourceSpan span) =>
             Find(name) ?? throw new BasicException(span, $"Unknown variable '{name}'.");
+
+        internal Dictionary<string, string> VisibleTypes()
+        {
+            var types = parent?.VisibleTypes() ?? new Dictionary<string, string>(Names);
+            foreach (var (name, variable) in variables)
+                types[name] = variable.Type;
+            return types;
+        }
     }
 
     private sealed class ClassInfo(ClassDecl declaration)
@@ -802,6 +810,9 @@ public static class TypeChecker
                     return thenReturns && elseReturns;
                 case WhileStmt loop:
                     CheckCondition(loop.Condition, context);
+                    // Keep transient lexical type information for preparing verified
+                    // native regions without executing their enclosing declarations.
+                    NativeLoopCatalog.RememberTypes(loop, context.Scope.VisibleTypes());
                     CheckStatements(loop.Body, context.Child());
                     return false;
                 case ForStmt loop:

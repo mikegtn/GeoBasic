@@ -16,6 +16,7 @@ internal sealed class BytecodeExecutionPlan
     internal bool[] EmptyScopes { get; }
     internal VmBinaryOperator[] BinaryOperators { get; }
     internal int SlotCount { get; }
+    internal NativeLoopRegion?[]? NativeLoops { get; }
 
     private BytecodeExecutionPlan(BytecodeBody body)
     {
@@ -74,5 +75,12 @@ internal sealed class BytecodeExecutionPlan
             }
         }
         SlotCount = names.Count;
+        var nativeLoops = NativeLoopCatalog.Get(body);
+        if (nativeLoops.Count > 0)
+        {
+            NativeLoops = new NativeLoopRegion?[Instructions.Length];
+            foreach (var loop in nativeLoops)
+                NativeLoops[loop.Start] = loop;
+        }
     }
 }

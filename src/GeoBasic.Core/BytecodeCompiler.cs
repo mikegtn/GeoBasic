@@ -97,6 +97,7 @@ internal static class BytecodeCompiler
                         $"Compiled bytecode body '{body.Key}' does not match its metadata at instruction {i}.");
                 }
             }
+            NativeLoopCatalog.CopyVerified(body, actual);
         }
 
         return supplied;
@@ -105,8 +106,14 @@ internal static class BytecodeCompiler
     private sealed class Emitter
     {
         private readonly List<Instruction> instructions = [];
+        private readonly List<NativeLoopRegion> nativeLoops = [];
 
-        public BytecodeBody Body(string key) => new(key, instructions.ToArray());
+        public BytecodeBody Body(string key)
+        {
+            var body = new BytecodeBody(key, instructions.ToArray());
+            NativeLoopCatalog.Register(body, nativeLoops.ToArray());
+            return body;
+        }
 
         public void Emit(OpCode code, SourceSpan span, string? text = null, string? typeName = null,
             int operand = 0, long integer = 0, double number = 0, bool flag = false) =>
@@ -261,6 +268,7 @@ internal static class BytecodeCompiler
             ScopedBlock(loop.Body, loop.Span);
             Emit(OpCode.Jump, loop.Span, operand: test);
             PatchJump(endJump);
+            nativeLoops.Add(new NativeLoopRegion(test, instructions.Count, endJump, loop));
         }
 
         private void For(ForStmt loop)
