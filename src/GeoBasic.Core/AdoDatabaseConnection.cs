@@ -7,7 +7,8 @@ namespace GeoBasic.Core;
 
 // Shared server-provider CRUD, parameters and materialisation. Dialect and
 // native transaction-state handling remain the responsibility of each adapter.
-internal abstract class AdoDatabaseConnection(DbConnection connection, int commandTimeout = 30) : IDatabaseConnection, IDatabaseSchemaConnection
+internal abstract class AdoDatabaseConnection(DbConnection connection, int commandTimeout = 30) :
+    IDatabaseConnection, IDatabaseSchemaConnection, IDatabaseUiEditConnection
 {
     protected DbConnection Connection { get; } = connection;
     protected DbTransaction? Transaction { get; set; }
@@ -64,6 +65,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     protected virtual string ResolveTable(string table) => table;
     protected virtual bool ResolveColumnNames => false;
     protected virtual void VerifyPortableTable(string table) { }
+    protected virtual void VerifyEditableTable(string table) => VerifyPortableTable(table);
     protected virtual string DefaultValuesSql => "DEFAULT VALUES";
 
     protected abstract DatabaseSchemaProvider SchemaProvider { get; }
@@ -228,6 +230,67 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         var parameters = new List<DatabaseValue>();
         string sql = DatabaseQuerySql.Read(query, SchemaProvider, QuoteIdentifier, parameters);
         using var command = CreateCommand(sql, parameters);
+        return ExecuteCommand(command, current => ReadRows(current, query));
+    }
+
+    public IReadOnlyList<string> EditablePrimaryKey(string table)
+    {
+        table = ResolveTable(table);
+        VerifyEditableTable(table);
+        using var command = CreateCommand(SchemaProvider switch
+        {
+            DatabaseSchemaProvider.PostgreSQL => """
+                SELECT a.attname
+                FROM pg_catalog.pg_constraint AS k
+                JOIN pg_catalog.pg_class AS c ON c.oid = k.conrelid
+                CROSS JOIN LATERAL unnest(k.conkey) WITH ORDINALITY AS pk_column(attnum, position)
+                JOIN pg_catalog.pg_attribute AS a ON a.attrelid = c.oid AND a.attnum = pk_column.attnum
+                WHERE pg_catalog.pg_table_is_visible(c.oid) AND c.relname = @p0
+                  AND c.relkind IN ('r', 'p') AND k.contype = 'p'
+                ORDER BY pk_column.position
+                """,
+            DatabaseSchemaProvider.MySQL => """
+                SELECT COLUMN_NAME
+                FROM information_schema.KEY_COLUMN_USAGE
+                WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)
+                  AND (CASE WHEN @@lower_case_table_names = 0
+                       THEN CAST(TABLE_NAME AS BINARY) = CAST(@p0 AS BINARY)
+                       ELSE LOWER(TABLE_NAME) = LOWER(@p0) END)
+                  AND CONSTRAINT_NAME = 'PRIMARY'
+                ORDER BY ORDINAL_POSITION
+                """,
+            DatabaseSchemaProvider.SQLServer => """
+                SELECT c.name
+                FROM sys.indexes AS i
+                JOIN sys.index_columns AS ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+                JOIN sys.columns AS c ON c.object_id = ic.object_id AND c.column_id = ic.column_id
+                WHERE i.object_id = OBJECT_ID(QUOTENAME(@p0), N'U')
+                  AND i.is_primary_key = 1 AND i.is_disabled = 0 AND ic.key_ordinal > 0
+                ORDER BY ic.key_ordinal
+                """,
+            _ => throw new InvalidOperationException("This database driver does not support editable queries.")
+        }, [new DatabaseValue(table)]);
+        return ReadNames(command);
+    }
+
+    // This narrow read is constructed from the verified primary-key mapping, never
+    // from arbitrary SQL or an arbitrary caller query. The row lock prevents
+    // a concurrent writer changing the old cell between the strict-value
+    // comparison and the conditional UPDATE, even with insensitive collations.
+    public IReadOnlyList<DatabaseRow> SelectForEdit(DatabaseQuery query)
+    {
+        if (TransactionState != DatabaseTransactionState.Active)
+            throw new InvalidOperationException("An editable row requires an active transaction.");
+        query = ResolveQuery(query);
+        var parameters = new List<DatabaseValue>();
+        var sql = new StringBuilder("SELECT ").Append(JoinIdentifiers(query.Projections.Select(projection => projection.Column)))
+            .Append(" FROM ").Append(QuoteIdentifier(query.Table));
+        if (SchemaProvider == DatabaseSchemaProvider.SQLServer)
+            sql.Append(" WITH (UPDLOCK, HOLDLOCK)");
+        AppendPredicates(sql, query, parameters);
+        if (SchemaProvider is DatabaseSchemaProvider.PostgreSQL or DatabaseSchemaProvider.MySQL)
+            sql.Append(" FOR UPDATE");
+        using var command = CreateCommand(sql.ToString(), parameters);
         return ExecuteCommand(command, current => ReadRows(current, query));
     }
 

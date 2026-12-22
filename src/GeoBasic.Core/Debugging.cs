@@ -333,10 +333,12 @@ public static partial class Interpreter
                     return DescribeUiFields(name, type, element.Name.Length == 0 ? element.Kind : element.Name,
                         UiBindings.ElementType, property => element.ReadMember(property, default),
                         ["Kind", "Name", "Text", "Enabled", "Visible", "Checked", "Width", "Height", "Orientation", "Row", "Column",
-                            "RowSpan", "ColumnSpan", "Spacing", "Items", "Columns", "Data", "SelectedIndex", "SelectedText", "Children"]);
+                            "RowSpan", "ColumnSpan", "Spacing", "Items", "Columns", "Data", "SelectedIndex", "SelectedText", "Children",
+                            "Editable", "EditableColumns"]);
                 case BasicUiEvent uiEvent:
                     return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
-                        property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex"]);
+                        property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex",
+                            "RowIndex", "ColumnIndex", "ColumnName", "OldText", "OldValue"]);
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:

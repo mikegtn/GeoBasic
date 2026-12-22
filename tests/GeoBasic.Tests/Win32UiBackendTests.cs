@@ -82,6 +82,8 @@ internal static class Win32UiBackendTests
             SendMessageW(tableHandle, 0x100c, -1, 2) == -1, "DataGrid refresh failed.");
         Require(backend.NextEvent(TimeSpan.FromMilliseconds(100), default) is null, "Programmatic refresh generated a native event.");
 
+        VerifyGridEdits(backend, window, owner, tableHandle, root, bar, grid, list, combo, data);
+
         Require(RespondToDialog(backend, "Confirm", "Confirm selection?", 6) == "Yes", "Unexpected confirmation response.");
         Require(RespondToDialog(backend, "Message", "Selection saved", 1) == "OK", "Unexpected message response.");
         string fileToOpen = typeof(Win32UiBackendTests).Assembly.Location;
@@ -95,7 +97,116 @@ internal static class Win32UiBackendTests
         CancelDialog(backend, "Confirm");
         CancelDialog(backend, "OpenFile");
         backend.Close();
-        Console.WriteLine("PASS native Win32 menus, layouts, selection controls, refresh, dialogs and cancellation");
+        Console.WriteLine("PASS native Win32 menus, layouts, selection controls, editable data grid, refresh, dialogs and cancellation");
+    }
+
+    private static void VerifyGridEdits(IUiBackend backend, UiWindowSnapshot window, nint owner, nint tableHandle,
+        UiControlSnapshot root, UiControlSnapshot bar, UiControlSnapshot grid, UiControlSnapshot list,
+        UiControlSnapshot combo, UiControlSnapshot data)
+    {
+        data = data with
+        {
+            Columns = ["Id", "Station", "Platforms"],
+            Rows = [["1", "Bath", "3"], ["2", "Bristol", "10"]],
+            SelectedIndex = 0,
+            EditableColumns = [1, 2],
+            GridRevision = 123
+        };
+        void ApplyGrid(UiControlSnapshot model) => backend.Update(window with
+        {
+            Root = root with { Children = [bar, grid with { Children = [list, combo, model] }] }
+        });
+        ApplyGrid(data);
+        DoubleClickGrid(owner, tableHandle, 0, 0);
+        Require(FindWindowW("GeoBasic.CellEditor", "Edit data grid cell") == 0, "A read-only grid cell could be edited.");
+        DoubleClickGrid(owner, tableHandle, 0, 1);
+        nint editor = FindEditor();
+        nint entry = Child(editor, "EDIT");
+        Require(ReadText(entry) == "Bath", "Mouse editor did not load the selected cell.");
+        Require(SetWindowTextW(entry, "Bath Spa"), "Could not enter updated station.");
+        SendMessageW(GetDlgItem(editor, 1), 0x00f5, 0, 0); // BM_CLICK
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "CellEdit", ElementId: 8, RowIndex: 0, ColumnIndex: 1, GridRevision: 123, Text: "Bath Spa" },
+            "Mouse edit did not report the proposed value and snapshot revision.");
+        Require(ReadCell(tableHandle, 0, 1) == "Bath", "Uncommitted edit changed the displayed grid.");
+
+        // The keyboard editor allows selection of any editable column.
+        PostMessageW(tableHandle, 0x0100, 0x71, 0); // F2
+        editor = FindEditor();
+        nint choice = Child(editor, "COMBOBOX");
+        Require(SendMessageW(choice, 0x0146, 0, 0) == 2, "Editor did not limit available columns.");
+        SendMessageW(choice, 0x014e, 1, 0);
+        SendMessageW(editor, 0x0111, (1 << 16) | 110, choice);
+        entry = Child(editor, "EDIT");
+        Require(ReadText(entry) == "3", "Keyboard editor did not load the chosen column.");
+        SetWindowTextW(entry, "4");
+        // Model refresh can proceed while editing; the submitted event must
+        // still identify the original snapshot so the caller can reject it.
+        ApplyGrid(data with { Rows = [["2", "Bristol", "10"]], GridRevision = 124 });
+        Require(ReadText(entry) == "4", "Model refresh discarded the editor's draft.");
+        PostMessageW(entry, 0x0100, 0x0d, 0); // Return
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "CellEdit", ElementId: 8, RowIndex: 0, ColumnIndex: 2, GridRevision: 123, Text: "4" },
+            "Keyboard edit lost the original grid revision.");
+        PostMessageW(tableHandle, 0x0100, 0x71, 0);
+        editor = FindEditor();
+        entry = Child(editor, "EDIT");
+        SetWindowTextW(entry, "discarded");
+        PostMessageW(entry, 0x0100, 0x1b, 0); // Escape
+        Require(backend.NextEvent(TimeSpan.FromMilliseconds(200), default) is null, "Cancelled edit emitted an event.");
+        Require(FindWindowW("GeoBasic.CellEditor", "Edit data grid cell") == 0, "Cancelled editor did not close.");
+        Require(ReadCell(tableHandle, 0, 1) == "Bristol", "Cancelled edit changed the committed cell.");
+    }
+
+    private static nint FindEditor()
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        nint editor;
+        while ((editor = FindWindowW("GeoBasic.CellEditor", "Edit data grid cell")) == 0 ||
+            !IsWindowVisible(editor))
+        {
+            if (DateTime.UtcNow >= deadline) throw new InvalidOperationException("Native cell editor not found.");
+            Thread.Sleep(20);
+        }
+        return editor;
+    }
+
+    private static string ReadText(nint control)
+    {
+        var text = new System.Text.StringBuilder(256);
+        GetWindowTextW(control, text, text.Capacity);
+        return text.ToString();
+    }
+
+    private static string ReadCell(nint control, int row, int column)
+    {
+        var text = Marshal.AllocHGlobal(256 * sizeof(char));
+        var pointer = Marshal.AllocHGlobal(Marshal.SizeOf<ListViewItem>());
+        try
+        {
+            Marshal.StructureToPtr(new ListViewItem { SubItem = column, Text = text, TextLength = 256 }, pointer, false);
+            SendMessageW(control, 0x1073, row, pointer); // LVM_GETITEMTEXTW
+            return Marshal.PtrToStringUni(text) ?? "";
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(pointer);
+            Marshal.FreeHGlobal(text);
+        }
+    }
+
+    private static void DoubleClickGrid(nint owner, nint grid, int row, int column)
+    {
+        var pointer = Marshal.AllocHGlobal(Marshal.SizeOf<ListViewNotification>());
+        try
+        {
+            Marshal.StructureToPtr(new ListViewNotification
+            {
+                Header = new NotificationHeader { Window = grid, Code = -3 }, Item = row, SubItem = column
+            }, pointer, false);
+            SendMessageW(owner, 0x004e, 0, pointer); // WM_NOTIFY / NM_DBLCLK
+        }
+        finally { Marshal.FreeHGlobal(pointer); }
     }
 
     private static void CancelDialog(IUiBackend backend, string kind)
@@ -200,6 +311,20 @@ internal static class Win32UiBackendTests
         public nint Columns, ColumnFormats;
         public int GroupIndex;
     }
+    [StructLayout(LayoutKind.Sequential)] private struct NotificationHeader
+    {
+        public nint Window;
+        public nuint Id;
+        public int Code;
+    }
+    [StructLayout(LayoutKind.Sequential)] private struct ListViewNotification
+    {
+        public NotificationHeader Header;
+        public int Item, SubItem;
+        public uint NewState, OldState, Changed;
+        public int X, Y;
+        public nint Parameter;
+    }
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindowW(string className, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindowExW(nint parent, nint after, string type, string? name);
@@ -214,4 +339,6 @@ internal static class Win32UiBackendTests
     [DllImport("user32.dll")] private static extern nint GetDlgItem(nint dialog, int id);
     [DllImport("user32.dll")] private static extern nint SendMessageW(nint window, uint message, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint window, uint message, nint wParam, nint lParam);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetWindowTextW(nint window, string text);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(nint window, System.Text.StringBuilder text, int capacity);
 }

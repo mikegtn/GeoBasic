@@ -7,7 +7,8 @@ import threading
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox,
-                              QFileDialog, QGridLayout, QLabel, QLineEdit, QListWidget, QMenuBar,
+                              QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QLabel, QLineEdit,
+                              QListWidget, QMenuBar,
                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QWidget)
 
 
@@ -24,6 +25,20 @@ class Window(QWidget):
         if self.bridge is not None:
             self.bridge.user_close()
         event.accept()
+
+
+class DataGrid(QTableWidget):
+    def __init__(self, parent, edit_cell):
+        super().__init__(parent)
+        self.edit_cell = edit_cell
+        self.cellDoubleClicked.connect(lambda row, column: self.edit_cell(row, column))
+
+    def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_F2, Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            if self.edit_cell(self.currentRow(), self.currentColumn(), keyboard=True):
+                event.accept()
+                return
+        super().keyPressEvent(event)
 
 
 class QtBridge:
@@ -90,7 +105,8 @@ class QtBridge:
             widget = QComboBox(parent)
             widget.currentIndexChanged.connect(lambda index: self.input_change(ident, 'selectedIndex', index))
         elif kind == 'DataGrid':
-            widget = QTableWidget(parent)
+            widget = DataGrid(parent, lambda row, column, keyboard=False:
+                              self.edit_grid_cell(ident, row, column, keyboard))
             widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -103,6 +119,8 @@ class QtBridge:
             raise ValueError('Unknown Qt control kind: ' + kind)
         node = dict(widget=widget, layout=layout, kind=kind, pending=[], model=None, data=None,
                     arrangement=None, selection_revision=0, selection_ack=0)
+        if kind == 'DataGrid':
+            node.update(editable_columns=(), grid_revision=0, editor=None)
         self.nodes[ident] = node
         return node
 
@@ -168,13 +186,69 @@ class QtBridge:
         else:
             widget.selectRow(row)
 
+    def edit_grid_cell(self, ident, row, column, keyboard=False):
+        if self.updating or self.closing:
+            return False
+        node = self.nodes.get(ident)
+        if node is None or node['kind'] != 'DataGrid' or node['editor'] is not None:
+            return False
+        widget = node['widget']
+        editable = node['editable_columns']
+        if not editable or not widget.isEnabled() or not widget.isVisible():
+            return False
+        if keyboard and column not in editable:
+            column = editable[0]
+        headings, rows = node['data']
+        if column not in editable or not 0 <= row < len(rows) or not 0 <= column < len(rows[row]):
+            return False
+        revision = node['grid_revision']
+        values = rows[row]
+        dialog = QDialog(self.root)
+        dialog.setWindowTitle('Edit cell')
+        layout = QFormLayout(dialog)
+        choice = QComboBox(dialog)
+        choice.addItems([headings[index] for index in editable])
+        choice.setCurrentIndex(editable.index(column))
+        layout.addRow('&Column', choice)
+        entry = QLineEdit(dialog)
+        entry.setMaxLength(1_000_000)
+        layout.addRow('&Value', entry)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog)
+        buttons.accepted.connect(dialog.accept)
+        buttons.rejected.connect(dialog.reject)
+        layout.addRow(buttons)
+        dialog.setModal(True)
+        node['editor'] = dialog
+
+        def load_value():
+            entry.setText(values[editable[choice.currentIndex()]])
+            entry.selectAll()
+
+        choice.currentIndexChanged.connect(lambda _: load_value())
+        load_value()
+
+        def finish(result):
+            if self.nodes.get(ident) is node and node['editor'] is dialog:
+                node['editor'] = None
+                if result == QDialog.DialogCode.Accepted:
+                    self.event('CellEdit', ident, rowIndex=row, columnIndex=editable[choice.currentIndex()],
+                               gridRevision=revision, text=entry.text())
+            dialog.deleteLater()
+
+        dialog.finished.connect(finish)
+        dialog.open()
+        entry.setFocus()
+        return True
+
     def update_selection(self, node, control):
         widget, kind = node['widget'], node['kind']
         if kind == 'DataGrid':
             columns = tuple(control.get('columns') or [])
             rows = tuple(tuple(row) for row in control.get('rows') or [])
+            editable = tuple(index for index in (control.get('editableColumns') or []) if 0 <= index < len(columns))
             data = (columns, rows)
-            if data != node['data']:
+            rebuilt = data != node['data']
+            if rebuilt:
                 widget.clear()
                 widget.setColumnCount(len(columns))
                 widget.setHorizontalHeaderLabels(list(columns))
@@ -185,6 +259,16 @@ class QtBridge:
                 node['pending'].clear()
                 node['model'] = None
                 node['data'] = data
+            if rebuilt or editable != node['editable_columns']:
+                for r in range(widget.rowCount()):
+                    for c in range(widget.columnCount()):
+                        item = widget.item(r, c)
+                        if item is not None:
+                            flag = Qt.ItemFlag.ItemIsEditable
+                            item.setFlags(item.flags() | flag if c in editable else item.flags() & ~flag)
+                            item.setToolTip('Double-click or press F2 to edit' if c in editable else '')
+                node['editable_columns'] = editable
+            node['grid_revision'] = control.get('gridRevision', 0) or 0
             getter = lambda: self.table_selection(widget)
             setter = lambda index: self.select_table_row(widget, index)
         else:
@@ -307,6 +391,8 @@ class QtBridge:
         node = self.nodes.pop(ident, None)
         if node is None:
             return
+        if node['kind'] == 'DataGrid' and node['editor'] is not None:
+            node['editor'].reject()
         widget = node['widget']
         for child_id, child in list(self.nodes.items()):
             if child['widget'].parentWidget() is widget:

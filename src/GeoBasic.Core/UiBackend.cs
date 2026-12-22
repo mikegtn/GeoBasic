@@ -7,14 +7,16 @@ public sealed record UiControlSnapshot(long Id, string Kind, string Name, string
     bool Visible, bool Checked, string Orientation, int Width, int Height, IReadOnlyList<UiControlSnapshot> Children,
     int Row = 0, int Column = 0, int RowSpan = 1, int ColumnSpan = 1, int Spacing = 6,
     IReadOnlyList<string>? Items = null, IReadOnlyList<string>? Columns = null,
-    IReadOnlyList<IReadOnlyList<string>>? Rows = null, int SelectedIndex = -1, long SelectionRevision = 0);
+    IReadOnlyList<IReadOnlyList<string>>? Rows = null, int SelectedIndex = -1, long SelectionRevision = 0,
+    IReadOnlyList<int>? EditableColumns = null, long GridRevision = 0);
 
 /// <summary>The complete state supplied to a UI toolkit adapter.</summary>
 public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);
 
 /// <summary>An event from a toolkit. Close events have no element id.</summary>
 public sealed record UiBackendEvent(string Kind, long? ElementId = null, string? Text = null, bool? Checked = null,
-    int? SelectedIndex = null, long? SelectionRevision = null);
+    int? SelectedIndex = null, long? SelectionRevision = null,
+    int? RowIndex = null, int? ColumnIndex = null, long? GridRevision = null);
 
 public sealed record UiDialogRequest(string Kind, string Title, string Message,
     [property: System.Text.Json.Serialization.JsonIgnore] CancellationToken Cancellation = default);

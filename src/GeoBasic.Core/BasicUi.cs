@@ -12,7 +12,10 @@ internal interface IUiBindingContext
     object? ReadBinding(object target, string member, SourceSpan span);
     void WriteBinding(object target, string member, object? value, SourceSpan span);
     CsvTable ReadRows(object target, string member, string[] columns, SourceSpan span);
-    CsvTable? ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span);
+    UiQueryResult? ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span,
+        DatabaseUiEditBinding? editing = null, IDatabaseConnection? expectedConnection = null);
+    bool CommitDatabaseUiEdit(BasicDatabase database, IDatabaseConnection expectedConnection, DatabaseUiEdit edit,
+        DatabaseValue? overrideValue, SourceSpan span);
 }
 
 internal sealed partial class BasicUiElement
@@ -94,6 +97,8 @@ internal sealed partial class BasicUiElement
                 "ITEMS" => BasicArray.FromValues("String", items, span),
                 "COLUMNS" => BasicArray.FromValues("String", columns, span),
                 "DATA" => data,
+                "EDITABLE" => IsEditableGrid,
+                "EDITABLECOLUMNS" => BasicArray.FromValues("String", EditableGridHeadings, span),
                 "CHILDREN" => BasicArray.FromValues("UIElement", children.Cast<object?>().ToArray(), span),
                 _ => throw new BasicException(span, $"UIElement has no property '{name}'.")
             };
@@ -171,14 +176,18 @@ internal sealed partial class BasicUiElement
                     if (selectedIndex >= items.Length) selectedIndex = -1;
                     break;
                 case "COLUMNS" when Kind == "DataGrid":
+                    if (refresh && IsEditableGrid) throw new BasicException(span, "Unbind the editable DataGrid before assigning Columns.");
                     var newColumns = ReadStrings(value, span);
                     ValidateGridColumns(newColumns, data, span);
                     columns = newColumns;
+                    if (IsEditableGrid) gridRevision++;
                     break;
                 case "DATA" when Kind == "DataGrid" && (value is null || value is CsvTable):
+                    if (refresh && IsEditableGrid) throw new BasicException(span, "Unbind the editable DataGrid before assigning Data.");
                     var newData = (CsvTable?)value;
                     ValidateGridData(columns, newData, span);
                     data = newData;
+                    if (IsEditableGrid) gridRevision++;
                     if (selectedIndex >= SelectionCount) selectedIndex = -1;
                     break;
                 case "SELECTEDINDEX" when value is long newIndex && IsSelectionControl:
@@ -340,10 +349,10 @@ internal sealed partial class BasicUiElement
             !(IsSelectionControl && property.Equals("SelectedIndex", StringComparison.OrdinalIgnoreCase)))
             throw new BasicException(span, "Two-way binding is supported for TextBox.Text, CheckBox.Checked and selection controls' SelectedIndex.");
         var initial = context.ReadBinding(target, member, span);
-        SetMember(property, initial, span, refresh: false);
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            SetMember(property, initial, span, refresh: false);
             UnbindDatabaseProperty(property);
             bindings[property] = new UiBinding(this, property, target, member, twoWay);
             owner = Owner;
@@ -355,10 +364,10 @@ internal sealed partial class BasicUiElement
     {
         if (Kind != "DataGrid") throw new BasicException(span, "BindRows is only valid on a DataGrid.");
         var initial = context.ReadRows(target, member, ColumnsForProjection(span), span);
-        SetMember("Data", initial, span, refresh: false);
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            SetMember("Data", initial, span, refresh: false);
             UnbindDatabaseProperty("Data");
             bindings["Data"] = new UiBinding(this, "Data", target, member, false, ProjectRows: true);
             owner = Owner;
@@ -380,10 +389,10 @@ internal sealed partial class BasicUiElement
     {
         if (Kind is not ("ListBox" or "ComboBox")) throw new BasicException(span, "BindItems requires a ListBox or ComboBox.");
         var initial = ProjectItems(context, target, member, displayMember, span);
-        SetMember("Items", initial, span, refresh: false);
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            SetMember("Items", initial, span, refresh: false);
             UnbindDatabaseProperty("Items");
             bindings["Items"] = new UiBinding(this, "Items", target, member, false, DisplayMember: displayMember);
             owner = Owner;
@@ -398,9 +407,18 @@ internal sealed partial class BasicUiElement
         return BasicArray.FromValues("String", table.SnapshotRows().Select(row => (object?)row[0]).ToArray(), span);
     }
 
-    internal bool Unbind(string property)
+    internal bool Unbind(string property, SourceSpan span)
     {
-        lock (TreeGate) return bindings.Remove(property) | UnbindDatabaseProperty(property);
+        bool removed;
+        BasicUiWindow? owner;
+        lock (TreeGate)
+        {
+            bool wasEditable = IsEditableGrid;
+            removed = bindings.Remove(property) | UnbindDatabaseProperty(property);
+            owner = wasEditable && !IsEditableGrid ? Owner : null;
+        }
+        owner?.PushSnapshot(span);
+        return removed;
     }
 
     internal UiBinding[] AllBindings()
@@ -432,13 +450,17 @@ internal sealed partial class BasicUiElement
             return new UiControlSnapshot(Id, Kind, Name, text, enabled, visible, isChecked,
                 orientation, width, height, children.Select(child => child.Snapshot()).ToArray(),
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
-                headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision);
+                headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
+                EditableGridIndices, gridRevision);
         }
     }
 }
 
-internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1)
+internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1,
+    int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null)
 {
+    internal BasicUiElement? Target => target;
+    internal DatabaseUiEdit? DatabaseEdit => edit;
     internal object? ReadMember(string name, SourceSpan span) => name.ToUpperInvariant() switch
     {
         "KIND" => kind,
@@ -447,6 +469,11 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
         "TEXT" => text,
         "CHECKED" => isChecked,
         "SELECTEDINDEX" => (long)selectedIndex,
+        "ROWINDEX" => (long)rowIndex,
+        "COLUMNINDEX" => (long)columnIndex,
+        "COLUMNNAME" => edit?.ColumnName ?? string.Empty,
+        "OLDTEXT" => oldText,
+        "OLDVALUE" => edit?.OldValue,
         _ => throw new BasicException(span, $"UIEvent has no property '{name}'.")
     };
 }
@@ -684,6 +711,15 @@ internal sealed partial class BasicUiWindow : IDisposable
             var target = item.ElementId is long id ? Root.Find(id) : null;
             if (target is not null)
             {
+                if (item.Kind.Equals("CellEdit", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (item.RowIndex is not int editRow || item.ColumnIndex is not int editColumn ||
+                        item.GridRevision is not long revision || item.Text is null)
+                        throw new BasicException(span, "The UI backend returned an incomplete DataGrid cell edit.");
+                    var proposed = target.ProposeEdit(editRow, editColumn, item.Text, span, revision);
+                    Refresh(context, span, skipBusyQueries: true);
+                    return proposed;
+                }
                 if (item.Text is not null && target.Kind == "TextBox") target.ApplyInput("Text", item.Text, context, span);
                 if (item.Checked.HasValue && target.Kind == "CheckBox") target.ApplyInput("Checked", item.Checked.Value, context, span);
                 if (item.SelectedIndex.HasValue && target.IsSelectionControl)

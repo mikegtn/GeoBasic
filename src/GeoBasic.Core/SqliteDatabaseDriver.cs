@@ -46,7 +46,8 @@ internal sealed class SqliteDatabaseDriver : IDatabaseDriver
     }
 }
 
-internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : IDatabaseConnection, IDatabaseSchemaConnection
+internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
+    IDatabaseConnection, IDatabaseSchemaConnection, IDatabaseUiEditConnection
 {
     private SqliteTransaction? transaction;
     private bool disposed;
@@ -249,6 +250,25 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
             WHERE hidden <> 1 ORDER BY cid
             """, [new DatabaseValue(table)]);
         return ReadNames(command);
+    }
+
+    public IReadOnlyList<string> EditablePrimaryKey(string table)
+    {
+        DatabaseQuery.ValidateIdentifier(table);
+        using var command = CreateCommand("""
+            SELECT name FROM pragma_table_xinfo(@p0)
+            WHERE pk > 0 ORDER BY pk
+            """, [new DatabaseValue(table)]);
+        return ReadNames(command);
+    }
+
+    public IReadOnlyList<DatabaseRow> SelectForEdit(DatabaseQuery query)
+    {
+        // BeginTransaction uses SQLite's IMMEDIATE mode, which reserves a
+        // write transaction before reading the editable row.
+        if (TransactionState != DatabaseTransactionState.Active)
+            throw new InvalidOperationException("An editable row requires an active transaction.");
+        return Select(query);
     }
 
     private static DatabaseQuery ResolveQuery(DatabaseQuery query, bool projectionRequired = true)

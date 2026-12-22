@@ -156,6 +156,20 @@ internal sealed class MySqlDatabaseConnection : AdoDatabaseConnection
         using (var lockCommand = CreateCommand($"SELECT 1 FROM {QuoteIdentifier(table)} LIMIT 0"))
             ExecuteCommand(lockCommand, command => command.ExecuteScalar());
 
+        VerifyInnoDbTable(table);
+    }
+
+    // Detect unsupported tables at binding time as well as when an edit
+    // starts its transaction. The latter also protects against engine changes
+    // between binding and editing by holding a transaction metadata lock.
+    protected override void VerifyEditableTable(string table)
+    {
+        if (Transaction is null) VerifyInnoDbTable(table);
+        else VerifyPortableTable(table);
+    }
+
+    private void VerifyInnoDbTable(string table)
+    {
         // Temporary tables can shadow an ordinary table while remaining absent
         // from information_schema. Inspect the actual table definition first.
         using (var definition = CreateCommand($"SHOW CREATE TABLE {QuoteIdentifier(table)}"))

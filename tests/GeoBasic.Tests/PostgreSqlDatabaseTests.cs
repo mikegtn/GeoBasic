@@ -20,6 +20,17 @@ internal static class PostgreSqlDatabaseTests
         Check(db.Columns("geobasicmetadata").SequenceEqual(new[] { "Id", "TextValue", "Flag", "AtUtc", "Elapsed", "Payload" }),
             "PostgreSQL case-insensitive column resolution");
 
+        db.ExecuteSql("""CREATE TEMPORARY TABLE "EditKeys" ("id" BIGINT PRIMARY KEY, "ID" BIGINT, "label" TEXT)""", NoParameters);
+        var schema = new DatabaseTable("EditKeys").Column(new DatabaseColumn("id", "Integer"))
+            .Column(new DatabaseColumn("label", "String")).PrimaryKey(["id"]);
+        var ambiguousKey = new DatabaseUiEditBinding(new DatabaseQuery("EditKeys").ProjectAs("ID", "Key")
+            .ProjectAs("label", "Label"), schema, ["Label"], default);
+        Reject(() => ambiguousKey.ValidateConnection(db, default), "An editable binding must project the actual physical key");
+        db.ExecuteSql("""CREATE TEMPORARY TABLE "EDITKEYS" ("id" BIGINT PRIMARY KEY, "label" TEXT)""", NoParameters);
+        var differentTable = new DatabaseUiEditBinding(new DatabaseQuery("EDITKEYS").ProjectAs("id", "Key")
+            .ProjectAs("label", "Label"), schema, ["Label"], default);
+        Reject(() => differentTable.ValidateConnection(db, default), "An editable binding must name the actual physical table");
+
         var date = new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero).AddTicks(1234560);
         var duration = TimeSpan.FromTicks(-1234560);
         var bytes = new byte[] { 0, 127, 255 };

@@ -94,6 +94,10 @@ class GtkBridge:
             native_input = gtk.ColumnView.new(selection)
             native_input.set_show_row_separators(True)
             native_input.set_show_column_separators(True)
+            keys = gtk.EventControllerKey()
+            keys.set_propagation_phase(gtk.PropagationPhase.CAPTURE)
+            keys.connect('key-pressed', lambda _, keyval, keycode, state: self.grid_key(ident, keyval))
+            native_input.add_controller(keys)
             widget = self.scrollable(native_input)
         elif kind == 'MenuBar':
             widget = gtk.PopoverMenuBar.new_from_model(self.gio.Menu.new())
@@ -102,6 +106,8 @@ class GtkBridge:
 
         node = dict(widget=widget, input=native_input, kind=kind, pending=[], model=None, data=None,
                     selection_revision=0, selection_ack=0)
+        if kind == 'DataGrid':
+            node.update(editable_columns=(), grid_revision=0, focus_column=-1, editor=None)
         self.nodes[ident] = node
         return node
 
@@ -154,14 +160,117 @@ class GtkBridge:
         if not node['pending'] and getter() != value:
             setter(value)
 
-    def grid_column(self, title, index):
+    def grid_key(self, ident, key):
+        if key not in (self.gdk.KEY_F2, self.gdk.KEY_Return, self.gdk.KEY_KP_Enter):
+            return False
+        node = self.nodes.get(ident)
+        if node is None:
+            return False
+        row = self.selection_index(node['input'].get_model().get_selected())
+        return self.edit_grid_cell(ident, row, node['focus_column'], keyboard=True)
+
+    def edit_grid_cell(self, ident, row, column, keyboard=False):
+        if self.updating or self.closing:
+            return False
+        node = self.nodes.get(ident)
+        if node is None or node['kind'] != 'DataGrid' or node['editor'] is not None:
+            return False
+        view = node['input']
+        editable = node['editable_columns']
+        if not editable or not view.is_sensitive() or not view.get_mapped():
+            return False
+        if keyboard and column not in editable:
+            column = editable[0]
+        headings, rows = node['data']
+        if column not in editable or not 0 <= row < len(rows) or not 0 <= column < len(rows[row]):
+            return False
+        revision = node['grid_revision']
+        values = rows[row]
+        gtk = self.gtk
+        dialog = gtk.Dialog(title='Edit cell', transient_for=self.window, modal=True)
+        dialog.add_button('_Cancel', gtk.ResponseType.CANCEL)
+        dialog.add_button('_OK', gtk.ResponseType.OK)
+        dialog.set_default_response(gtk.ResponseType.OK)
+        content = dialog.get_content_area()
+        content.set_spacing(6)
+        content.set_margin_top(12)
+        content.set_margin_bottom(12)
+        content.set_margin_start(12)
+        content.set_margin_end(12)
+        choice = gtk.DropDown.new_from_strings([headings[index] for index in editable])
+        choice.set_selected(editable.index(column))
+        heading = gtk.Label(label='Column', xalign=0)
+        heading.set_mnemonic_widget(choice)
+        content.append(heading)
+        content.append(choice)
+        caption = gtk.Label(label='Value', xalign=0)
+        entry = gtk.Entry(activates_default=True)
+        caption.set_mnemonic_widget(entry)
+        content.append(caption)
+        content.append(entry)
+        node['editor'] = dialog
+
+        def load_value():
+            entry.set_text(values[editable[choice.get_selected()]])
+            entry.select_region(0, -1)
+
+        choice.connect('notify::selected', lambda *_: load_value())
+        load_value()
+
+        def finish(_, response):
+            if self.nodes.get(ident) is node and node['editor'] is dialog:
+                node['editor'] = None
+                if response == gtk.ResponseType.OK:
+                    self.event('CellEdit', ident, rowIndex=row, columnIndex=editable[choice.get_selected()],
+                               gridRevision=revision, text=entry.get_text())
+            dialog.destroy()
+
+        dialog.connect('response', finish)
+        dialog.present()
+        entry.grab_focus()
+        entry.select_region(0, -1)
+        return True
+
+    def grid_column(self, ident, title, index):
         gtk = self.gtk
         factory = gtk.SignalListItemFactory()
-        factory.connect('setup', lambda _, item: item.set_child(gtk.Label(xalign=0)))
+
+        def setup(_, item):
+            label = gtk.Label(xalign=0, hexpand=True)
+            clicks = gtk.GestureClick.new()
+            clicks.set_button(1)
+
+            def pressed(_, count, x, y):
+                node = self.nodes.get(ident)
+                if node is None:
+                    return
+                node['focus_column'] = index
+                if count == 2:
+                    self.edit_grid_cell(ident, self.selection_index(item.get_position()), index)
+
+            clicks.connect('pressed', pressed)
+            label.add_controller(clicks)
+            item.set_child(label)
+
+        factory.connect('setup', setup)
+
+        def teardown(_, item):
+            label = item.get_child()
+            if label is not None:
+                controllers = label.observe_controllers()
+                for controller in [controllers.get_item(i) for i in range(controllers.get_n_items())]:
+                    if isinstance(controller, gtk.GestureClick):
+                        label.remove_controller(controller)
+                item.set_child(None)
+
+        factory.connect('teardown', teardown)
 
         def bind(_, item):
             cells = json.loads(item.get_item().get_string())
-            item.get_child().set_text(cells[index] if index < len(cells) else '')
+            label = item.get_child()
+            label.set_text(cells[index] if index < len(cells) else '')
+            editable = self.nodes.get(ident, {}).get('editable_columns', ())
+            label.set_tooltip_text('Double-click or press F2 to edit' if index in editable else None)
         factory.connect('bind', bind)
         column = gtk.ColumnViewColumn.new(title, factory)
         column.set_resizable(True)
@@ -174,15 +283,18 @@ class GtkBridge:
             view = node['input']
             columns = tuple(control.get('columns') or [])
             rows = tuple(tuple(row) for row in control.get('rows') or [])
+            editable = tuple(index for index in (control.get('editableColumns') or []) if 0 <= index < len(columns))
             data = (columns, rows)
             selection = view.get_model()
+            if node['data'] is None or columns != node['data'][0] or editable != node['editable_columns']:
+                node['editable_columns'] = editable
+                native_columns = view.get_columns()
+                while native_columns.get_n_items():
+                    view.remove_column(native_columns.get_item(0))
+                for i, title in enumerate(columns):
+                    view.append_column(self.grid_column(control['id'], title, i))
+            node['grid_revision'] = control.get('gridRevision', 0) or 0
             if data != node['data']:
-                if node['data'] is None or columns != node['data'][0]:
-                    native_columns = view.get_columns()
-                    while native_columns.get_n_items():
-                        view.remove_column(native_columns.get_item(0))
-                    for i, title in enumerate(columns):
-                        view.append_column(self.grid_column(title, i))
                 model = selection.get_model()
                 model.splice(0, model.get_n_items(), [json.dumps(row, ensure_ascii=False) for row in rows])
                 node['pending'].clear()
@@ -276,6 +388,8 @@ class GtkBridge:
     def destroy_node(self, ident):
         node = self.nodes.pop(ident, None)
         if node is not None:
+            if node['kind'] == 'DataGrid' and node['editor'] is not None:
+                node['editor'].destroy()
             self.detach(node['widget'])
 
     def reconcile(self, control, parent, seen, enabled=True):

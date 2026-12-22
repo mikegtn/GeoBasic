@@ -679,6 +679,90 @@ async function databaseSmoke(extension) {
     }
 }
 
+async function editableDatabaseSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-editable-grid-'));
+    const program = path.join(directory, 'editable.bas');
+    const compiled = path.join(directory, 'editable.blc');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    const lines = [
+        'Dim db = New Database("SQLite", "Data Source=:memory:")',
+        'db.Open()',
+        'Dim schema = New DBTable("stations").Column("code", "String", False, 3).Column("platforms", "Integer").PrimaryKey("code")',
+        'db.CreateTable(schema)',
+        'Dim values = New Dictionary(Of String,DBValue)()',
+        'values.Add("code", New DBValue("BRI"))',
+        'values.Add("platforms", New DBValue(3))',
+        'db.Insert("stations", values)',
+        'Dim query = New DBQuery("stations").ProjectAs("code", "Code").ProjectAs("platforms", "Platforms")',
+        'Dim window = New UIWindow("Stations", "Headless")',
+        'Dim grid = New UIElement("DataGrid", "stations")',
+        'window.Add(grid)',
+        'grid.BindEditableQuery(db, query, schema, Split("Platforms", ","), Seconds(1))',
+        'window.Show()',
+        'Print grid.Editable',
+        'Dim edit = grid.ProposeEdit(0, 1, "5")',
+        'Print edit.ColumnName',
+        'Print edit.OldValue.ToInt()',
+        'Transaction',
+        '    Print grid.CommitEdit(edit)',
+        'End Transaction',
+        'window.Refresh()',
+        'Print CsvCell(grid.Data, 0, 1)',
+        'Dim rolledBack = grid.ProposeEdit(0, 1, "9")',
+        'Try',
+        '    Transaction',
+        '        grid.CommitEdit(rolledBack)',
+        '        Throw "rollback"',
+        '    End Transaction',
+        'Catch err',
+        '    Print err.Message',
+        'End Try',
+        'window.Refresh()',
+        'Print CsvCell(grid.Data, 0, 1)',
+        'window.Close()',
+        'db.Close()'
+    ];
+    try {
+        await fs.writeFile(program, lines.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (prefix, fragment) => {
+            const index = lines.findIndex(line => line.startsWith(prefix));
+            assert.ok(index >= 0);
+            return new vscode.Position(index, lines[index].indexOf(fragment) + fragment.length);
+        };
+        const completion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            at('Print grid.Editable', 'grid.'));
+        for (const member of ['Editable', 'EditableColumns', 'BindEditableQuery', 'ProposeEdit', 'CommitEdit']) {
+            assert.ok(completion.items.some(item => item.label === member), member);
+        }
+        const editCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            at('Print edit.ColumnName', 'edit.'));
+        for (const member of ['RowIndex', 'ColumnIndex', 'ColumnName', 'OldText', 'OldValue']) {
+            assert.ok(editCompletion.items.some(item => item.label === member), member);
+        }
+        const binding = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at('grid.BindEditableQuery', 'schema, '));
+        assert.ok(binding.signatures.some(signature => signature.label.includes('editableColumns As String[]')));
+        const commit = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at('    Print grid.CommitEdit', 'grid.CommitEdit('));
+        assert.ok(commit.signatures.some(signature => signature.label.includes('edit As UIEvent')));
+        const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri,
+            at('Print edit.OldValue', 'OldV'));
+        assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('DBValue'))));
+        execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
+        for (const entry of [program, compiled]) {
+            const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+            assert.deepEqual(result.trim().split(/\r?\n/), ['True', 'Platforms', '3', 'True', '5', 'rollback', '5']);
+        }
+        console.log('GeoBasic VS Code editable database grid editor, transaction and bytecode integration passed');
+    } finally {
+        await fs.unlink(compiled).catch(() => {});
+        await fs.unlink(program).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function uiSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-ui-'));
     const program = path.join(directory, 'form.bas');
@@ -847,6 +931,7 @@ async function run() {
     await uiSmoke(extension);
     await transactionSmoke(extension);
     await databaseSmoke(extension);
+    await editableDatabaseSmoke(extension);
     await constrainedDispatchSmoke(extension);
     console.log('GeoBasic VS Code constrained generic interface and dispatch integration passed');
     await asyncSmoke(extension);

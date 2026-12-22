@@ -50,6 +50,8 @@ internal static class MySqlDatabaseTests
     private static void TestNonTransactionalTable(string source, string table)
     {
         using var db = DatabaseDrivers.Open("MySQL", source);
+        RejectManagedTable(() => ((IDatabaseUiEditConnection)db).EditablePrimaryKey(table));
+        Check(db.TransactionState == DatabaseTransactionState.Inactive, "Binding a MyISAM editable table fails before starting a transaction");
         db.BeginTransaction();
         RejectManagedTable(() => db.Insert(table, IdRow(1)));
         Check(db.TransactionState == DatabaseTransactionState.Active, "Rejecting a MyISAM table preserves the native transaction");
@@ -106,6 +108,7 @@ internal static class MySqlDatabaseTests
     {
         using var db = DatabaseDrivers.Open("MySQL", source);
         db.ExecuteSql($"CREATE TEMPORARY TABLE `{table}` (id BIGINT PRIMARY KEY) ENGINE=InnoDB", NoParameters);
+        RejectManagedTable(() => ((IDatabaseUiEditConnection)db).EditablePrimaryKey(table));
         db.BeginTransaction();
         RejectManagedTable(() => db.Insert(table, IdRow(1)));
         db.RollbackTransaction();

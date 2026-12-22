@@ -199,13 +199,63 @@ DATABASE_EXPECTED = [
     "-1", "-1", "-1", "1", "Bath Spa", "True", "False",
 ]
 
+EDITABLE_PROGRAM = """
+Dim backend = ReadLine()
+Dim db = New Database("SQLite", "Data Source=:memory:")
+db.Open()
+Dim schema = New DBTable("stations").Column("id", "Integer").Column("name", "String").Column("platforms", "Integer").PrimaryKey("id")
+db.CreateTable(schema)
+Dim row = New Dictionary(Of String,DBValue)()
+row.Add("id", New DBValue(1))
+row.Add("name", New DBValue("Bath"))
+row.Add("platforms", New DBValue(2))
+db.Insert("stations", row)
+Dim window = New UIWindow("Editable stations", backend)
+window.LoadFile("ui-controls.xml")
+Dim grid = window.Find("details")
+Dim query = New DBQuery("stations").ProjectAs("id", "Id").ProjectAs("name", "Station").ProjectAs("platforms", "Platforms")
+grid.BindEditableQuery(db, query, schema, Split("Station,Platforms", ","))
+Try
+    window.Show()
+    Print grid.Editable
+    Print grid.EditableColumns[0]
+    Dim edit = grid.ProposeEdit(0, 1, "Bath Spa")
+    Transaction
+        Print grid.CommitEdit(edit)
+    End Transaction
+    window.Refresh()
+    Print CsvCell(grid.Data, 0, 1)
+    Dim quantity = grid.ProposeEdit(0, 2, "4")
+    Try
+        Transaction
+            grid.CommitEdit(quantity)
+            Throw "rollback"
+        End Transaction
+    Catch err
+        Print err.Message
+    End Try
+    window.Refresh()
+    Print CsvCell(grid.Data, 0, 2)
+    Print grid.CommitEdit(quantity)
+    window.Refresh()
+    Print CsvCell(grid.Data, 0, 2)
+    Print grid.Unbind("Data")
+    Print grid.Editable
+Finally
+    window.Close()
+    db.Close()
+End Try
+"""
+
+EDITABLE_EXPECTED = ["True", "Station", "True", "Bath Spa", "rollback", "2", "True", "4", "True", "False"]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
-    parser.add_argument("--form", choices=["basic", "rich", "database", "both", "all"], default="both")
+    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "both", "all"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
@@ -216,6 +266,7 @@ def main():
         "basic": ("ui-form.xml", PROGRAM, EXPECTED),
         "rich": ("ui-controls.xml", RICH_PROGRAM, RICH_EXPECTED),
         "database": ("ui-controls.xml", DATABASE_PROGRAM, DATABASE_EXPECTED),
+        "editable": ("ui-controls.xml", EDITABLE_PROGRAM, EDITABLE_EXPECTED),
     }
     if args.form == "all":
         selected_forms = forms

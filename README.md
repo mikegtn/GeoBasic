@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.29 adds common table expressions, window functions and set operations for SQLite, PostgreSQL, MySQL and SQL Server, together with direct database query bindings for graphical controls.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.30 adds editable DataGrid bindings with validation and transactional persistence for SQLite, PostgreSQL, MySQL and SQL Server across the four UI toolkits.
 
 ## Run locally
 
@@ -530,6 +530,44 @@ window.Find("details").BindQuery(db, stationRows)
 
 The binding refreshes on Show, Refresh and while NextEvent processes UI events. By default it polls once a second during an event wait. Pass a number of seconds or a Duration as the third argument to choose a polling interval, or zero to use event-driven and explicit refreshes only. Committed changes made through GeoBasic or another database connection become visible at the next successful refresh. The binding displays query results read-only, while application event handlers can use ordinary database operations to amend the stored data. Call `window.Refresh()` after a transaction commits to update the display immediately.
 
+### Editable database grids
+
+`BindEditableQuery` connects a DataGrid to a single database table with an explicit primary key and a `DBTable` schema. The query must project every key column. Supply the output names of the columns the user can edit, which may be aliases. Key and identity columns remain read-only.
+
+```basic
+Dim schema = New DBTable("stations").Column("id", "Integer").Column("name", "String", False, 80).PrimaryKey("id")
+Dim query = New DBQuery("stations").ProjectAs("id", "Id").ProjectAs("name", "Station")
+Dim grid = window.Find("details")
+grid.BindEditableQuery(db, query, schema, Split("Station", ","))
+```
+
+Double-click an editable cell or press F2 or Enter on a selected row to open the cell editor. The editor allows any eligible column in that row to be selected. Accepting a value produces a `CellEdit` event containing the proposed text, the previous typed database value and the row and column indices. The program can reject the edit, apply its own validation or pass an explicit `DBValue` override to `CommitEdit`.
+
+```basic
+Dim edit = window.NextEvent()
+If edit <> Nothing Then
+    If edit.Kind = "CellEdit" Then
+        Transaction
+            If Trim(edit.Text) = "" Then
+                Throw "A station name is required."
+            End If
+            grid.CommitEdit(edit)
+        End Transaction
+        window.Refresh()
+    End If
+End If
+```
+
+CommitEdit checks the declared column type, length and nullability. The driver verifies the primary key and checks the stored cell value under a database lock before updating it. A concurrent change to the cell raises an exception and preserves the newer data. Each edit is atomic, including when it participates in a larger GeoBasic Transaction. The DataGrid continues to display committed data until its next refresh.
+
+Run the [editable station grid example](examples/database-editable-grid.bas) using a dedicated sample database. The Headless form demonstrates an unsuccessful two-cell transaction followed by a successful transaction in source or bytecode. Supply the same driver, connection string and backend used by the database dashboard example.
+
+```powershell
+@('SQLite', 'Data Source=:memory:', 'Headless') | dotnet run --project src/GeoBasic.Cli -- run examples/database-editable-grid.bas
+```
+
+Choose Windows, Tk, GTK or Qt for the interactive editor. The example creates and retains its `editable_stations` table.
+
 The Python adapters use `python` on Windows and `python3` on other platforms by default. Set `GEOBASIC_PYTHON` to select another executable. `GEOBASIC_GTK_PYTHON` and `GEOBASIC_QT_PYTHON` override that setting for their respective toolkits, allowing each to use a separate Python environment.
 
 Embedding hosts can integrate further toolkits through the public C# `IUiBackend` adapter interface and `UiBackends.Register` factory registry.
@@ -541,6 +579,8 @@ python tests/ui_toolkit_conformance.py --runtime src/GeoBasic.Cli/bin/Release/ne
 ```
 
 The Tk, GTK and Qt adapters also have native widget tests in `tests/tk_ui_bridge_test.py`, `tests/gtk_ui_bridge.py` and `tests/qt_ui_bridge_test.py`. Run each with its toolkit's Python executable. The Qt tests use an offscreen display, while Tk and GTK require a graphical or virtual display. To run the shared Qt conformance test without opening a desktop window, set `QT_QPA_PLATFORM=offscreen`.
+
+Run `tests/ui_cell_editor_conformance.py --backend GTK` or `--backend Qt` with the corresponding Python environment to exercise the native cell editors, including cancellation and changes to the underlying model while the editor is open.
 
 On Windows, the executable language test suite accepts `--native-win32` to exercise native menus and controls, selection events, modal dialog results and cancellation.
 
@@ -556,7 +596,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.21.0.vsix
+code --install-extension vscode-extension/geobasic-0.22.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -589,7 +629,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
-- Backend-neutral UI windows, menus, dialogs, grid layouts, object and database query bindings for ListBox, ComboBox and DataGrid, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
+- Backend-neutral UI windows, menus, dialogs, grid layouts, object and database query bindings for ListBox, ComboBox and DataGrid, validated transactional DataGrid editing, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
 - Portable database connections, parameterised CRUD, typed result mapping, schema and migrations, joins, aggregate and window functions, common table expressions, set operations, SQLite, PostgreSQL, MySQL, SQL Server and automatic native transaction enlistment.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 

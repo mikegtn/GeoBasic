@@ -26,14 +26,17 @@ internal static class UiBindings
         {
             "KIND" or "NAME" or "SELECTEDTEXT" => "String",
             "CHILDREN" => ElementType + "[]",
+            "EDITABLE" => "Boolean",
+            "EDITABLECOLUMNS" => "String[]",
             _ => BasicUiElement.PropertyType(property)
         },
         EventType => property.ToUpperInvariant() switch
         {
-            "KIND" or "NAME" or "TEXT" => "String",
+            "KIND" or "NAME" or "TEXT" or "COLUMNNAME" or "OLDTEXT" => "String",
             "TARGET" => ElementType,
             "CHECKED" => "Boolean",
-            "SELECTEDINDEX" => "Integer",
+            "SELECTEDINDEX" or "ROWINDEX" or "COLUMNINDEX" => "Integer",
+            "OLDVALUE" => DatabaseBindings.ValueType,
             _ => null
         },
         _ => null
@@ -47,7 +50,8 @@ internal static class UiBindings
     {
         WindowType => name.ToUpperInvariant() is "ADD" or "FIND" or "LOADXML" or "LOADFILE" or "SHOW" or
             "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG",
-        ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or "BINDQUERY" or "UNBIND",
+        ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or
+            "BINDQUERY" or "BINDEDITABLEQUERY" or "PROPOSEEDIT" or "COMMITEDIT" or "UNBIND",
         _ => false
     };
 
@@ -96,6 +100,20 @@ internal static class UiBindings
                     arguments.Length == 3 && arguments[2] is not ("Integer" or "Double" or "Duration"))
                     throw new BasicException(span, "BindQuery expects a Database, DBQuery and optional Duration or numeric polling interval in seconds.");
                 return "Void";
+            case "BINDEDITABLEQUERY":
+                if (arguments.Length is < 4 or > 5 || arguments[0] != DatabaseBindings.DatabaseType ||
+                    arguments[1] != DatabaseBindings.QueryType || arguments[2] != DatabaseBindings.TableType || arguments[3] != "String[]" ||
+                    arguments.Length == 5 && arguments[4] is not ("Integer" or "Double" or "Duration"))
+                    throw new BasicException(span, "BindEditableQuery expects Database, DBQuery, DBTable, String[] editable output columns and an optional polling interval.");
+                return "Void";
+            case "PROPOSEEDIT":
+                RequireArguments(member, arguments, span, "Integer", "Integer", "String");
+                return EventType;
+            case "COMMITEDIT":
+                if (arguments.Length is < 1 or > 2 || arguments[0] != EventType ||
+                    arguments.Length == 2 && arguments[1] != DatabaseBindings.ValueType)
+                    throw new BasicException(span, "CommitEdit expects a UIEvent and an optional DBValue override.");
+                return "Boolean";
             case "BIND":
                 if (arguments.Length is < 2 or > 4 || !isClassReference(arguments[0]) || arguments[1] != "String" ||
                     arguments.Length == 3 && arguments[2] is not ("String" or "Boolean") ||

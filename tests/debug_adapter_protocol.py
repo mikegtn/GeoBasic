@@ -513,6 +513,41 @@ def ui_collection_inspection(runtime, directory, source, program):
         adapter.close()
 
 
+def editable_ui_inspection(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert all(item["verified"] for item in adapter.breakpoints(source, [19, 26]))
+        adapter.request("configurationDone")
+        assert adapter.event("stopped")["reason"] == "breakpoint"
+        frame = adapter.stack()[0]
+        assert frame["line"] == 19, frame
+        variables = adapter.variables(frame)
+        assert variables["provisional"]["value"] == "5", variables
+        fields = {field["name"]: field for field in adapter.request("variables", {
+            "variablesReference": variables["edit"]["variablesReference"],
+        })["variables"]}
+        assert fields["Kind"]["value"] == "CellEdit" and fields["Text"]["value"] == "5", fields
+        assert fields["RowIndex"]["value"] == "0" and fields["ColumnIndex"]["value"] == "1", fields
+        assert fields["ColumnName"]["value"] == "Platforms" and fields["OldText"]["value"] == "3", fields
+        assert fields["OldValue"]["type"] == "DBValue" and fields["OldValue"]["value"] == "3", fields
+        grid = {field["name"]: field for field in adapter.request("variables", {
+            "variablesReference": variables["grid"]["variablesReference"],
+        })["variables"]}
+        assert grid["Editable"]["value"] == "True" and grid["EditableColumns"]["type"] == "String[]", grid
+        rows = adapter.request("variables", {"variablesReference": grid["Data"]["variablesReference"]})["variables"]
+        cells = adapter.request("variables", {"variablesReference": rows[0]["variablesReference"]})["variables"]
+        assert [cell["value"] for cell in cells] == ["1", "3"], cells
+        adapter.resume()
+        assert adapter.event("stopped")["reason"] == "breakpoint"
+        assert adapter.stack()[0]["line"] == 26
+        adapter.resume()
+        output = adapter.completed()
+        assert "rollback\n3\n" in output and "discard" not in output, output
+    finally:
+        adapter.close()
+
+
 def foreach_inspection(runtime, directory, source, program):
     adapter = Client(runtime, directory)
     try:
@@ -979,6 +1014,40 @@ window.Close()
         ui_collection_inspection(runtime, directory, ui_program, ui_program)
         ui_collection_inspection(runtime, directory, ui_program, compiled)
         print("PASS UI collection data and selection inspection in source and bytecode")
+        editable = write(directory, "ui-editable.bas", """Dim db = New Database("SQLite", ":memory:")
+db.Open()
+Dim schema = New DBTable("stations").Column("id", "Integer").Column("platforms", "Integer").PrimaryKey("id")
+db.CreateTable(schema)
+Dim row = New Dictionary(Of String,DBValue)()
+row.Add("id", New DBValue(1))
+row.Add("platforms", New DBValue(3))
+db.Insert("stations", row)
+Dim window = New UIWindow("Editable", "Headless")
+window.LoadXml("<DataGrid Name=""grid""/>")
+Dim grid = window.Find("grid")
+grid.BindEditableQuery(db, New DBQuery("stations").ProjectAs("id", "Id").ProjectAs("platforms", "Platforms"), schema, Split("Platforms", ","))
+window.Show()
+Dim edit = grid.ProposeEdit(0, 1, "5")
+Try
+    Transaction
+        grid.CommitEdit(edit)
+        Dim provisional = db.SelectOne(Of Integer)(New DBQuery("stations").Project(Split("platforms", ",")))
+        Print "discard"
+        Throw "rollback"
+    End Transaction
+Catch err
+    Print err.Message
+End Try
+window.Refresh()
+Print CsvCell(grid.Data, 0, 1)
+window.Close()
+db.Close()
+""")
+        compiled = editable.with_suffix(".blc")
+        compile_file(runtime, editable, compiled)
+        editable_ui_inspection(runtime, directory, editable, editable)
+        editable_ui_inspection(runtime, directory, editable, compiled)
+        print("PASS editable database UI proposal, committed model and rollback inspection in source and bytecode")
         iteration = write(directory, "iteration.bas", """Dim lookup = New Dictionary(Of String,Integer)()
 lookup.Add("Bath", 2)
 lookup.Add("Bristol", 15)
@@ -1138,7 +1207,7 @@ Print "resumed"
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} waiting and debugging in source and bytecode")
-        print("46/46 DAP protocol smoke tests passed")
+        print("48/48 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

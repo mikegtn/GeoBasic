@@ -99,7 +99,7 @@ const types = {
     MCPResource: 'Read-only description of an MCP resource offered by a server.',
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
     UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox or DataGrid. Supports properties, child elements and data binding.',
-    UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target, text, checked state and selected index.',
+    UIEvent: 'Read-only event returned by UIWindow.NextEvent or UIElement.ProposeEdit. CellEdit events describe a proposed database cell change, including its original value and projected column.',
     Database: 'Provider-independent database connection. Select SQLite, PostgreSQL, MySQL or SQLServer in New Database(driver, source), then call Open. Structured CRUD operations can participate in a Transaction. Check SupportsReturning before InsertReturning.',
     DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
     DBQuery: 'Immutable database selection with predicates, joins, grouping, CTEs, window functions, set operations, ordering and pagination. Each builder returns a new query.',
@@ -949,7 +949,9 @@ function uiMembers(type) {
             property('Spacing', 'Integer', 'Space between controls in a Grid or stack layout.'),
             property('Items', 'String[]', 'ListBox or ComboBox choices, including choices bound from a List(Of String).'),
             property('Columns', 'String[]', 'DataGrid headings or public member names used by BindRows.'),
-            property('Data', 'CsvTable', 'DataGrid rows displayed in read-only cells.'),
+            property('Data', 'CsvTable', 'DataGrid rows, including the last committed result of an editable database binding.'),
+            property('Editable', 'Boolean', 'Read-only flag indicating whether a DataGrid has an editable database binding.'),
+            property('EditableColumns', 'String[]', 'Read-only array of projected output column names that permit database edits.'),
             property('SelectedIndex', 'Integer', 'Zero-based selection in ListBox, ComboBox or DataGrid. -1 means no selection. Supports two-way binding.'),
             property('SelectedText', 'String', 'Read-only label or first cell of the selected row.'),
             property('Children', 'UIElement[]', 'Child elements of the container.'), add, find,
@@ -962,15 +964,25 @@ function uiMembers(type) {
             routine('BindItems', ['target As Class', 'member As String', 'displayMember As String'], '', 'Projects a public member of each object or record in an array or typed List into ListBox or ComboBox choices.'),
             routine('BindQuery', ['database As Database', 'query As DBQuery'], '', 'Binds a DataGrid, ListBox or ComboBox to a read-only database query with explicit output columns. Refreshes committed results while NextEvent pumps, on Show and on Refresh. Default polling interval is one second; zero disables periodic polling.',
                 [['database As Database', 'query As DBQuery', 'interval As Duration or Number']]),
+            routine('BindEditableQuery', ['database As Database', 'query As DBQuery', 'schema As DBTable', 'editableColumns As String[]'], '', 'Binds a DataGrid to one physical database table. Explicit projected columns must include the verified primary key, and editableColumns names the editable output labels. Key and identity columns are read-only. The schema supplies types, nullability and length validation. The optional polling interval defaults to one second.',
+                [['database As Database', 'query As DBQuery', 'schema As DBTable', 'editableColumns As String[]', 'interval As Duration or Number']]),
+            routine('ProposeEdit', ['rowIndex As Integer', 'columnIndex As Integer', 'text As String'], 'UIEvent', 'Creates a CellEdit event for zero-based coordinates in the current editable DataGrid snapshot. The proposed text is held until CommitEdit applies it to the database.'),
+            routine('CommitEdit', ['edit As UIEvent'], 'Boolean', 'Validates and applies a CellEdit to its original row. Detects conflicting database changes, returns True if the value changed, and joins a surrounding Transaction or performs an atomic edit itself. A DBValue override can supply typed data, including SQL NULL. Refresh the window after a successful commit to display the stored result.',
+                [['edit As UIEvent', 'value As DBValue']]),
             routine('Unbind', ['property As String'], 'Boolean', 'Removes a property binding.')
         ];
         case 'uievent': return [
-            property('Kind', 'String', 'Click, Change or Close.'),
+            property('Kind', 'String', 'Click, Change, CellEdit or Close.'),
             property('Name', 'String', 'Target element name.'),
             property('Target', 'UIElement', 'Target control, or Nothing for a window close.'),
-            property('Text', 'String', 'Text value associated with the event.'),
+            property('Text', 'String', 'Text associated with the event. For CellEdit, the proposed cell value before validation or persistence.'),
             property('Checked', 'Boolean', 'Checked value associated with the event.'),
-            property('SelectedIndex', 'Integer', 'Selected zero-based index associated with a selection event, or -1.')
+            property('SelectedIndex', 'Integer', 'Selected zero-based index associated with a selection event, or -1.'),
+            property('RowIndex', 'Integer', 'Zero-based row index in the captured DataGrid snapshot, or -1 outside CellEdit.'),
+            property('ColumnIndex', 'Integer', 'Zero-based column index for a CellEdit, or -1 otherwise.'),
+            property('ColumnName', 'String', 'Projected output column name for a CellEdit.'),
+            property('OldText', 'String', 'Original displayed cell text for a CellEdit.'),
+            property('OldValue', 'DBValue', 'Original typed database value for a CellEdit, preserving SQL NULL. Nothing outside a CellEdit.')
         ];
     }
 }

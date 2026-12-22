@@ -4,6 +4,7 @@ from pathlib import Path
 import textwrap
 import tkinter as tk
 from tkinter import ttk
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -242,6 +243,68 @@ class TkUiBridgeTest(unittest.TestCase):
             ])
             for function in (confirm, message, opened, saved):
                 self.assertIs(function.call_args.kwargs['parent'], self.root)
+
+    def test_database_grid_cell_editor_preserves_committed_snapshot(self):
+        model = self.controls()[2]
+        model.update(columns=['Id', 'Station', 'Platforms'], rows=[['1', 'Bath', '3'], ['2', 'Bristol', '10']],
+                     selectedIndex=0, editableColumns=[1, 2], gridRevision=18)
+        self.bridge.apply(self.snapshot, show=True)
+        self.root.update()
+        tree = self.widget(13)
+
+        def click(row, column):
+            x, y, width, height = tree.bbox(str(row), column)
+            self.bridge.edit_grid_cell(13, SimpleNamespace(x=x + width // 2, y=y + height // 2))
+
+        def controls():
+            dialog = self.bridge.cell_editor[1]
+            panel = dialog.winfo_children()[0]
+            children = panel.winfo_children()
+            return (next(child for child in children if isinstance(child, ttk.Combobox)),
+                    next(child for child in children if isinstance(child, ttk.Entry) and not isinstance(child, ttk.Combobox)),
+                    {child.cget('text'): child for child in children if isinstance(child, ttk.Button)})
+
+        click(0, 'column0')
+        self.assertIsNone(self.bridge.cell_editor)
+        click(0, 'column1')
+        choice, entry, buttons = controls()
+        self.assertEqual(entry.get(), 'Bath')
+        self.assertEqual(tuple(choice.cget('values')), ('Station', 'Platforms'))
+        entry.delete(0, tk.END)
+        entry.insert(0, 'Bath Spa')
+        buttons['OK'].invoke()
+        self.assertIsNone(self.bridge.cell_editor)
+        self.assertEqual(tree.item('0', 'values'), ('1', 'Bath', '3'))
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='CellEdit', elementId=13,
+                 rowIndex=0, columnIndex=1, gridRevision=18, text='Bath Spa')])
+        self.messages.clear()
+
+        self.bridge.edit_grid_cell(13)  # F2 or Return on selected row
+        choice, entry, buttons = controls()
+        choice.current(1)
+        choice.event_generate('<<ComboboxSelected>>')
+        self.root.update()
+        self.assertEqual(entry.get(), '3')
+        entry.delete(0, tk.END)
+        entry.insert(0, '4')
+        model.update(rows=[['2', 'Bristol', '10']], gridRevision=19)
+        self.apply()  # A refresh proceeds while the modeless editor is open.
+        self.assertEqual(entry.get(), '4')
+        buttons['OK'].invoke()
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='CellEdit', elementId=13,
+                 rowIndex=0, columnIndex=2, gridRevision=18, text='4')])
+        self.assertEqual(tree.item('0', 'values'), ('2', 'Bristol', '10'))
+        self.messages.clear()
+        self.bridge.edit_grid_cell(13)
+        choice, entry, buttons = controls()
+        entry.delete(0, tk.END)
+        entry.insert(0, 'discarded')
+        buttons['Cancel'].invoke()
+        self.assertIsNone(self.bridge.cell_editor)
+        self.assertEqual(self.messages, [])
+        self.assertEqual(tree.item('0', 'values'), ('2', 'Bristol', '10'))
 
 
 if __name__ == '__main__':

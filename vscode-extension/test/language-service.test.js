@@ -247,6 +247,45 @@ test('abstract UI elements, event properties, constructors and binding overloads
     assert.equal(ls.signatureAt(source, all, 10, 'window.NextEvent(').symbol.type, 'UIEvent');
 });
 
+test('editable database grids expose proposal types, metadata and transaction-aware signatures', () => {
+    const source = ls.parseDocument([
+        'Dim db = New Database("SQLite", "Data Source=:memory:")',
+        'Dim schema = New DBTable("stations").Column("code", "String").Column("platforms", "Integer").PrimaryKey("code")',
+        'Dim query = New DBQuery("stations").ProjectAs("code", "Code").ProjectAs("platforms", "Platforms")',
+        'Dim grid = New UIElement("DataGrid")',
+        'grid.BindEditableQuery(db, query, schema, Split("Platforms", ","))',
+        'Dim proposal = grid.ProposeEdit(0, 1, "5")',
+        'Dim changed = grid.CommitEdit(proposal)',
+        'Print proposal.OldValue.ToInt()'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 7;
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const signature = before => ls.signatureAt(source, all, line, before).symbol;
+    assert.ok(['Editable', 'EditableColumns', 'BindEditableQuery', 'ProposeEdit', 'CommitEdit'].every(member => complete('grid.').includes(member)));
+    assert.ok(['RowIndex', 'ColumnIndex', 'ColumnName', 'OldText', 'OldValue', 'Text'].every(member => complete('proposal.').includes(member)));
+    assert.ok(complete('proposal.OldValue.').includes('ToInt'));
+    assert.equal(hover('grid.Editable').type, 'Boolean');
+    assert.equal(hover('grid.EditableColumns').type, 'String[]');
+    assert.equal(hover('proposal').type, 'UIEvent');
+    assert.equal(hover('proposal.RowIndex').type, 'Integer');
+    assert.equal(hover('proposal.ColumnIndex').type, 'Integer');
+    assert.equal(hover('proposal.ColumnName').type, 'String');
+    assert.equal(hover('proposal.OldText').type, 'String');
+    assert.equal(hover('proposal.OldValue').type, 'DBValue');
+    assert.equal(hover('changed').type, 'Boolean');
+    assert.match(hover('proposal.Text').description, /proposed/);
+    const binding = signature('grid.BindEditableQuery(db, query, schema, ');
+    assert.deepEqual(binding.parameters, ['database As Database', 'query As DBQuery', 'schema As DBTable', 'editableColumns As String[]']);
+    assert.match(binding.description, /primary key/);
+    assert.equal(signature('grid.BindEditableQuery(db, query, schema, columns, ').parameters.at(-1), 'interval As Duration or Number');
+    assert.deepEqual(signature('grid.ProposeEdit(0, 1, ').parameters, ['rowIndex As Integer', 'columnIndex As Integer', 'text As String']);
+    assert.equal(signature('grid.ProposeEdit(').type, 'UIEvent');
+    assert.deepEqual(signature('grid.CommitEdit(proposal, ').parameters, ['edit As UIEvent', 'value As DBValue']);
+    assert.match(signature('grid.CommitEdit(').description, /Transaction/);
+});
+
 test('database types and native CRUD methods have typed completion and signature help', () => {
     const compiled = ls.parseDocument([
         'Module Stations',

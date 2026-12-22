@@ -49,9 +49,10 @@ public static partial class Interpreter
         private object? CallUiElementMethod(BasicUiElement element, string name, object?[] arguments, SourceSpan span)
         {
             CheckAsyncCancellation();
-            if (InTransaction && !name.Equals("Find", StringComparison.OrdinalIgnoreCase))
+            string member = name.ToUpperInvariant();
+            if (InTransaction && member is not ("FIND" or "PROPOSEEDIT" or "COMMITEDIT"))
                 RejectTransactionEffect("UIElement." + name, span);
-            switch (name.ToUpperInvariant())
+            switch (member)
             {
                 case "ADD": element.Add((BasicUiElement?)arguments[0], span); return null;
                 case "REMOVE": return element.Remove((BasicUiElement?)arguments[0], span);
@@ -70,9 +71,22 @@ public static partial class Interpreter
                 case "BINDQUERY":
                     if (arguments[0] is not BasicDatabase database || arguments[1] is not DatabaseQuery query)
                         throw new BasicException(span, "BindQuery requires an existing Database and DBQuery.");
-                    element.BindQuery(database, query, UiQueryPollInterval(arguments, span), this, span);
+                    element.BindQuery(database, query, UiQueryPollInterval(arguments, 2, span), this, span);
                     return null;
-                case "UNBIND": return element.Unbind((string)arguments[0]!);
+                case "BINDEDITABLEQUERY":
+                    if (arguments[0] is not BasicDatabase editableDatabase || arguments[1] is not DatabaseQuery editableQuery ||
+                        arguments[2] is not DatabaseTable schema)
+                        throw new BasicException(span, "BindEditableQuery requires an existing Database, DBQuery and DBTable.");
+                    var plan = new DatabaseUiEditBinding(editableQuery, schema, DatabaseColumns(arguments[3], span), span);
+                    element.BindQuery(editableDatabase, editableQuery, UiQueryPollInterval(arguments, 4, span), this, span, plan);
+                    return null;
+                case "PROPOSEEDIT":
+                    return element.ProposeEdit((long)arguments[0]!, (long)arguments[1]!, (string)arguments[2]!, span);
+                case "COMMITEDIT":
+                    if (arguments[0] is not BasicUiEvent edit || arguments.Length == 2 && arguments[1] is not DatabaseValue)
+                        throw new BasicException(span, "CommitEdit requires a UIEvent and an optional existing DBValue.");
+                    return element.CommitEdit(edit, arguments.Length == 2 ? (DatabaseValue)arguments[1]! : null, this, span);
+                case "UNBIND": return element.Unbind((string)arguments[0]!, span);
                 default: throw new BasicException(span, $"UIElement has no method '{name}'.");
             }
         }
@@ -91,9 +105,9 @@ public static partial class Interpreter
             return TimeSpan.FromSeconds(seconds);
         }
 
-        private static TimeSpan UiQueryPollInterval(object?[] arguments, SourceSpan span)
+        private static TimeSpan UiQueryPollInterval(object?[] arguments, int index, SourceSpan span)
         {
-            double seconds = arguments.Length == 2 ? 1d : arguments[2] switch
+            double seconds = arguments.Length == index ? 1d : arguments[index] switch
             {
                 TimeSpan duration => duration.TotalSeconds,
                 long number => number,
@@ -198,7 +212,8 @@ public static partial class Interpreter
             }).ToArray()), span);
         }
 
-        CsvTable? IUiBindingContext.ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span)
+        UiQueryResult? IUiBindingContext.ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span,
+            DatabaseUiEditBinding? editing, IDatabaseConnection? expectedConnection)
         {
             CheckAsyncCancellation();
             RejectTransactionEffect("UI database query binding", span);
@@ -211,18 +226,23 @@ public static partial class Interpreter
             try
             {
                 var connection = database.Connection;
+                if (expectedConnection is not null && !ReferenceEquals(connection, expectedConnection))
+                    throw new BasicException(span, "The editable database connection changed. Bind the DataGrid again.");
                 var state = ReadDatabaseState(connection);
                 if (state == DatabaseTransactionState.Active && skipBusy)
                     return null;
                 if (state != DatabaseTransactionState.Inactive)
                     throw new BasicException(span, "UI database query bindings require a connection without an active or unknown transaction.");
+                if (editing is not null && expectedConnection is null)
+                    editing.ValidateConnection(connection, span);
 
                 var headings = query.OutputColumns;
                 if (headings.Count == 0)
                     throw new BasicException(span, "BindQuery requires explicit projected columns with stable output names.");
                 var rows = connection.Select(RequireDatabaseReadQuery(connection, query, span));
                 CheckAsyncCancellation();
-                return CsvTable.FromRows(headings.Count, rows.Select(row =>
+                editing?.ValidateRows(rows, span);
+                var display = CsvTable.FromRows(headings.Count, rows.Select(row =>
                 {
                     if (!row.Columns.SequenceEqual(headings, StringComparer.OrdinalIgnoreCase))
                         throw new BasicException(span, "Database query result columns do not match the UI binding projection.");
@@ -233,6 +253,7 @@ public static partial class Interpreter
                         object scalar => Format(scalar)
                     }).ToArray();
                 }), span);
+                return new UiQueryResult(connection, display, rows);
             }
             catch (Exception error) when (error is not BasicException and not OperationCanceledException)
             {
@@ -240,6 +261,10 @@ public static partial class Interpreter
             }
             finally { Monitor.Exit(database.Gate); }
         }
+
+        bool IUiBindingContext.CommitDatabaseUiEdit(BasicDatabase database, IDatabaseConnection expectedConnection,
+            DatabaseUiEdit edit, DatabaseValue? overrideValue, SourceSpan span) =>
+            CommitDatabaseUiEdit(database, expectedConnection, edit, overrideValue, span);
 
         void IUiBindingContext.WriteBinding(object target, string member, object? value, SourceSpan span)
         {

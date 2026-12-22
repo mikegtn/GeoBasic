@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.21.0.vsix
+code --install-extension .\geobasic-0.22.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -100,6 +100,25 @@ grid.BindQuery(db, ranked, Seconds(1))
 ```
 
 The controls display committed query results and update when the program pumps events with NextEvent, shows the window or calls Refresh. The optional polling interval defaults to one second. Zero disables periodic polling. CRUD routines in event handlers can update the database, and the subsequent refresh displays those changes. The same binding API works with all UI backends.
+
+### Editable database grids
+
+`UIElement.BindEditableQuery` enables two-way database bindings through explicit cell edit proposals. Supply a `DBTable` definition that matches the physical table and its primary key. The query must project the complete primary key directly and the editable column names must match its output labels. The editor provides completion and signature help for the binding, read-only `Editable` and `EditableColumns` properties and `UIEvent` cell metadata.
+
+```basic
+Dim schema = New DBTable("stations").Column("code", "String", False, 3).Column("platforms", "Integer").PrimaryKey("code")
+Dim query = New DBQuery("stations").ProjectAs("code", "Code").ProjectAs("platforms", "Platforms")
+grid.BindEditableQuery(db, query, schema, Split("Platforms", ","), Seconds(1))
+Dim edit = grid.ProposeEdit(0, 1, "5")
+Transaction
+    grid.CommitEdit(edit)
+End Transaction
+window.Refresh()
+```
+
+Native editing supports double-clicking an editable cell or using F2 or Enter on a selected row. A confirmed edit produces a `CellEdit` event from `NextEvent` with the proposed `Text`, `RowIndex`, `ColumnIndex`, `ColumnName`, `OldText` and typed `OldValue`. `ProposeEdit` creates the equivalent event for programmatic editing. Check the event in your handler and call `CommitEdit` to store it.
+
+The runtime checks the primary key, types, nullability and string lengths, together with stale database values and provider constraints. The optional `DBValue` argument to `CommitEdit` supplies a typed value, including SQL NULL. Calls made in a Transaction participate in its commit and rollback. The native grid displays committed data, and the program can call Refresh after the outer transaction completes.
 
 ## Exceptions
 

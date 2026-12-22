@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.29**
+**Language version 0.30**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -13,6 +13,8 @@ Version 0.27 adds DBColumn, DBTable and DBMigration definitions, portable schema
 Version 0.28 introduces DBExpr, composed predicates, aggregate expressions, grouping, HAVING and nested queries within the portable database API.
 
 Version 0.29 adds common table expressions, window functions, set operations and direct binding of database queries to UI collection controls.
+
+Version 0.30 adds editable DataGrid database bindings, typed cell validation, edit proposals and transactional cell updates across the four database drivers and native UI adapters.
 
 ## 1. Source text
 
@@ -395,7 +397,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit reads the existing committed UI snapshot, and DataGrid.CommitEdit writes to the enlisted database. Both methods may be called within a Transaction. Neither publishes changes to the native toolkit.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -1219,7 +1221,7 @@ The transport and discovery model follow the [MCP C# SDK transport documentation
 
 ### Abstract user interfaces
 
-The UI library describes windows and controls independently from a native toolkit. `New UIWindow(title)` constructs a window using the default Native backend. `New UIWindow(title, backend)` selects a named registered backend. `New UIElement(kind)` and `New UIElement(kind, name)` create abstract controls. UIEvent values are returned by windows and cannot be constructed directly.
+The UI library describes windows and controls independently from a native toolkit. `New UIWindow(title)` constructs a window using the default Native backend. `New UIWindow(title, backend)` selects a named registered backend. `New UIElement(kind)` and `New UIElement(kind, name)` create abstract controls. UIEvent values are returned by NextEvent and ProposeEdit. They cannot be constructed directly.
 
 The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button, CheckBox, ListBox, ComboBox, DataGrid, MenuBar, Menu, MenuItem and Separator. Their properties use the same names in program code and in UI markup. Controls have reference identity and are attached to one parent container at a time. A window owns a root container. Find searches its element tree by name.
 
@@ -1249,6 +1251,8 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Data | CsvTable (read/write) |
 | SelectedIndex | Integer (read/write) |
 | SelectedText | String (read-only) |
+| Editable | Boolean (read-only) |
+| EditableColumns | String[] (read-only snapshot) |
 | Add | (UIElement) → Sub |
 | Remove | (UIElement) → Boolean |
 | Find | (String) → UIElement |
@@ -1256,6 +1260,9 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | BindItems | (class or interface reference, String, String) → Sub |
 | BindRows | (class or interface reference, String) → Sub |
 | BindQuery | (Database, DBQuery [, Duration or Number]) → Sub |
+| BindEditableQuery | (Database, DBQuery, DBTable, String[] [, Duration or Number]) → Sub |
+| ProposeEdit | (Integer, Integer, String) → UIEvent |
+| CommitEdit | (UIEvent [, DBValue]) → Boolean |
 | Unbind | (String) → Boolean |
 
 | UIEvent member | Type |
@@ -1264,8 +1271,11 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Target | UIElement (read-only) |
 | Checked | Boolean (read-only) |
 | SelectedIndex | Integer (read-only) |
+| RowIndex, ColumnIndex | Integer (read-only) |
+| ColumnName, OldText | String (read-only) |
+| OldValue | DBValue (read-only) |
 
-The event kinds are Click, Change and Close. A Click event identifies a button or menu item. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
+The event kinds are Click, Change, CellEdit and Close. A Click event identifies a button or menu item. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. For other events, the cell indices are -1, the two cell-specific strings are empty and OldValue is Nothing. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
 #### Markup and data binding
 
@@ -1294,7 +1304,7 @@ Panel and StackPanel arrange their children according to Orientation. Grid arran
 
 ListBox and ComboBox display the Strings in Items. Assign a String array or use Bind to obtain the choices from a String array or List(Of String). BindItems(target, member, displayMember) projects the named public field or property of each item in an array or typed List of objects or records to a display string. The order of the source collection is retained. ComboBox allows selection from its choices.
 
-DataGrid displays read-only cells from the immutable CsvTable assigned to Data. Columns supplies optional heading strings. When headings are omitted, the grid generates headings from the table's column count. BindRows(target, member) reads an array or typed List of objects or records and uses the strings in Columns as public member names to project into Data. The collection and projected values are reevaluated on Refresh. If Columns and Data are both bound, their schema and contents are refreshed together, including a change to the number of columns. In XML, Items and Columns accept pipe-delimited strings, such as `Columns="Name|Code|Miles"`.
+DataGrid displays cells from the immutable CsvTable assigned to Data. Cells are read-only unless the control has an editable database binding. Columns supplies optional heading strings. When headings are omitted, the grid generates headings from the table's column count. BindRows(target, member) reads an array or typed List of objects or records and uses the strings in Columns as public member names to project into Data. The collection and projected values are reevaluated on Refresh. If Columns and Data are both bound, their schema and contents are refreshed together, including a change to the number of columns. In XML, Items and Columns accept pipe-delimited strings, such as `Columns="Name|Code|Miles"`.
 
 All three controls expose SelectedIndex, starting at zero. The value -1 represents no selection. A non-negative index outside the collection clears the selection. SelectedText returns the selected item or the first selected grid cell, and an empty string when nothing is selected. SelectedIndex can be bound to an Integer model member in both directions. Programmatic refreshes do not generate Change events. Unbind("Items") removes an item projection and Unbind("Data") removes a row projection.
 
@@ -1307,6 +1317,36 @@ BindQuery reads the initial result immediately. Show, Refresh and UI event proce
 The binding requires a connection with no active or uncertain transaction. During event-driven polling, a busy connection or active transaction is skipped and can be tried again on the next refresh. Initial binding, Show and explicit Refresh raise an exception if the connection is busy or its transaction state is unsuitable. If the connection is closed or the read fails, the error propagates to the caller and the last materialised result remains displayed. Binding and live UI refresh calls are excluded inside a GeoBasic Transaction. Commit the database changes before refreshing the control.
 
 Rebinding a control replaces the previous collection binding. A query binding owns Items on ListBox and ComboBox, or both Columns and Data on DataGrid. `Unbind("Items")`, `Unbind("Data")` or `Unbind("Columns")` detaches the corresponding binding. The last displayed result remains available. Existing bindings to other properties, including a two-way SelectedIndex binding, can operate independently.
+
+#### Editable database grids
+
+`BindEditableQuery(database As Database, query As DBQuery, schema As DBTable, editableColumns As String[] [, interval])` establishes a two-way database binding on a DataGrid. It accepts the same refresh interval and connection state as BindQuery. SQLite, PostgreSQL, MySQL and SQL Server provide the required primary-key inspection, write-compatible locking, transactions and savepoints.
+
+The query and schema must describe one physical table. The query must explicitly project the physical columns by name, with optional aliases, and each projected physical column must occur at most once. Filters, ordering and pagination can determine the displayed subset and order. Joins, computed projections, grouping, subqueries, common table expressions, window functions and set operations are excluded from editing. The complete primary key from the DBTable must be projected and must match the actual database primary key. Primary-key columns must be non-nullable and composite primary keys are supported. Each projected value is checked against its declared DBColumn type and constraints, and result rows must have distinct primary keys.
+
+The nonempty editableColumns array identifies projected output column names or aliases, without duplicates. Key and identity columns must be omitted. Editable returns True while the editable binding is active, and EditableColumns returns the eligible headings in displayed column order. Both properties are read-only. Columns and Data are owned by the binding and direct assignment to either raises an exception until the binding is detached. Unbind("Data"), Unbind("Columns") or another collection binding removes editing capability. An editable binding belongs to the particular open database connection and must be established again after that connection is closed and reopened.
+
+In the native UI adapters, double-click an editable cell to open a single-line editor. F2 or Enter opens the editor for an editable column of the selected row. The editor includes a choice among the eligible columns, and selecting a column loads its existing cell value. Accepting the value queues a CellEdit event, including when the text is unchanged. Cancelling leaves the event queue free of edit proposals. The editor captures the row and its values and revision at its opening. If the data or binding changes before delivery, NextEvent raises an exception instead of applying the coordinates to a different result row. No database operation or provisional grid update occurs when the proposal is received.
+
+`ProposeEdit(rowIndex As Integer, columnIndex As Integer, text As String) As UIEvent` constructs the equivalent CellEdit proposal from the current committed snapshot, including its original typed value and primary key. It is useful for Headless execution and programmatic editing. An out-of-range coordinate, read-only cell, disabled or hidden DataGrid, absent editable binding or NUL character in the text raises an exception.
+
+`CommitEdit(edit As UIEvent [, value As DBValue]) As Boolean` validates and applies a proposal associated with the current binding on that grid. Without the optional value, the proposed text is converted according to the DBColumn declaration.
+
+| Column type | Accepted edit text |
+|---|---|
+| String | Literal text, within the declared maximum length |
+| Integer | Signed 64-bit decimal integer |
+| Double | Finite number, with optional exponent |
+| Boolean | True, False, 0 or 1 |
+| DateTime | ISO date or timestamp, with an offset if supplied. UTC is assumed when the offset is absent. |
+| Duration | Invariant constant TimeSpan format (`[-][d.]hh:mm:ss[.fffffff]`) |
+| Blob | `0x` followed by an even number of hexadecimal digits |
+
+Numeric and temporal parsing uses invariant culture. An empty edit for a nullable non-String column represents SQL NULL. For a String column, an empty edit stores an empty String. Pass `New DBValue(Nothing)` as the optional value to store SQL NULL in a nullable String column, including when its displayed value already appears empty. An explicit DBValue permits a typed replacement and is subject to the same declared type, length and nullability constraints. The database also enforces its own constraints. The event handler may perform application-specific validation, reject the proposal by omitting CommitEdit or supply a replacement DBValue.
+
+CommitEdit addresses the row by its captured primary key and verifies the actual key metadata and original typed cell value while holding a write-compatible database lock. The target need not occupy its original display position when CommitEdit executes. A missing row, changed key or changed cell value raises an exception and preserves the current stored value. The runtime updates exactly one row and checks that the stored value matches the proposal, rolling back the edit if a constraint, conversion or affected-row check fails. CommitEdit returns True for an applied change and False when the validated proposal equals the current typed value.
+
+Outside a GeoBasic Transaction, CommitEdit manages an atomic native database transaction. Inside a Transaction, it enlists the bound database and uses an operation savepoint so a failed edit can be rolled back independently if its exception is handled within the surrounding block. Multiple successful edits may be grouped into one Transaction and an exception escaping that block rolls them all back. CommitEdit never changes the committed UI snapshot or sends an update to the toolkit. The next successful window refresh or UI event pump observes committed database values. BindEditableQuery, NextEvent, Refresh and dialog calls remain excluded within Transaction blocks. ProposeEdit and CommitEdit may be called within a Transaction because they only read the existing snapshot or modify the enlisted database.
 
 #### Modal dialogs
 
@@ -1754,5 +1794,7 @@ Version 0.27 introduces DBColumn, DBTable and DBMigration native types and DBQue
 Version 0.28 introduces the DBExpr native type and extends the DBQuery API. And, Or, Not and In can appear as member names after a dot. Existing native member-call bytecode supports the new operations, and earlier compiled programs remain supported.
 
 Version 0.29 introduces the DBWindow native type, analytic DBQuery and DBExpr builders, and UIElement.BindQuery. The new types and operations use existing native object and member-call bytecode. Earlier compiled programs remain supported.
+
+Version 0.30 introduces editable DataGrid query bindings, cell edit events and validated transactional database updates. They use existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

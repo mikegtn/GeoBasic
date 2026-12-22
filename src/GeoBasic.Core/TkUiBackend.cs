@@ -39,6 +39,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                 self.size = None
                 self.menu = None
                 self.menu_model = None
+                self.cell_editor = None
                 self.updating = False
                 self.closing = False
                 self.poll_id = None
@@ -97,7 +98,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                 frame = ttk.Frame(parent)
                 node = dict(frame=frame, widget=None, variable=None, content=None, parent=parent, kind=kind,
                             layout=None, pending=[], model=None, data=None, native_selection=-1,
-                            acknowledged_revision=0, enabled=True, tracks=(0, 0))
+                            acknowledged_revision=0, enabled=True, tracks=(0, 0),
+                            editable_columns=(), grid_revision=0)
                 self.nodes[ident] = node
                 if kind in ('StackPanel', 'Panel', 'Grid'):
                     node['content'] = ttk.Frame(frame)
@@ -127,6 +129,9 @@ internal sealed class TkUiBackend : PythonUiBackend
                     # disabled state to prevent keyboard and mouse interaction.
                     node['widget'].bind('<ButtonPress-1>', lambda _: 'break' if not node['enabled'] else None)
                     node['widget'].bind('<KeyPress>', lambda _: 'break' if not node['enabled'] else None)
+                    node['widget'].bind('<Double-Button-1>', lambda event: self.edit_grid_cell(ident, event))
+                    node['widget'].bind('<F2>', lambda event: self.edit_grid_cell(ident))
+                    node['widget'].bind('<Return>', lambda event: self.edit_grid_cell(ident))
                 else:
                     raise ValueError('Unknown Tk control kind: ' + kind)
                 if node['widget'] is not None:
@@ -192,6 +197,9 @@ internal sealed class TkUiBackend : PythonUiBackend
                     rows = tuple(tuple(row) for row in (control.get('rows') or ()))
                     data = (columns, rows)
                     count = len(rows)
+                    node['editable_columns'] = tuple(column for column in (control.get('editableColumns') or ())
+                                                     if 0 <= column < len(columns))
+                    node['grid_revision'] = control.get('gridRevision', 0)
                 else:
                     data = tuple(control.get('items') or ())
                     count = len(data)
@@ -256,6 +264,75 @@ internal sealed class TkUiBackend : PythonUiBackend
                     if current != index:
                         self.write_selection(node, index)
 
+            def edit_grid_cell(self, ident, event=None):
+                node = self.nodes.get(ident)
+                if node is None or not node['enabled'] or not node['editable_columns']:
+                    return
+                widget = node['widget']
+                editable = node['editable_columns']
+                if event is None:
+                    row = self.selection_index(node)
+                    column = editable[0]
+                else:
+                    if widget.identify_region(event.x, event.y) != 'cell':
+                        return
+                    item = widget.identify_row(event.y)
+                    hit_column = widget.identify_column(event.x)
+                    if not item or not hit_column:
+                        return
+                    row, column = int(item), int(hit_column[1:]) - 1
+                headings, rows = node['data']
+                if row < 0 or row >= len(rows) or column not in editable:
+                    return
+                # Keep the snapshot that the user actually edited. Background
+                # refreshes keep rendering committed rows and may advance its revision.
+                self.close_cell_editor()
+                revision = node['grid_revision']
+                values = rows[row]
+                dialog = tk.Toplevel(self.root)
+                dialog.title('Edit data grid cell')
+                dialog.transient(self.root)
+                panel = ttk.Frame(dialog, padding=12)
+                panel.grid(sticky='nsew')
+                dialog.columnconfigure(0, weight=1)
+                panel.columnconfigure(1, weight=1)
+                ttk.Label(panel, text='Column').grid(row=0, column=0, sticky='w', padx=(0, 8), pady=4)
+                choice = ttk.Combobox(panel, values=[headings[i] for i in editable], state='readonly')
+                choice.grid(row=0, column=1, columnspan=2, sticky='ew', pady=4)
+                choice.current(editable.index(column))
+                ttk.Label(panel, text='Value').grid(row=1, column=0, sticky='w', padx=(0, 8), pady=4)
+                entry = ttk.Entry(panel, width=42)
+                entry.grid(row=1, column=1, columnspan=2, sticky='ew', pady=4)
+                self.cell_editor = (ident, dialog)
+
+                def load_value(*unused):
+                    target = editable[choice.current()]
+                    entry.delete(0, tk.END)
+                    entry.insert(0, values[target])
+                    entry.selection_range(0, tk.END)
+
+                def save(*unused):
+                    target, value = editable[choice.current()], entry.get()
+                    self.close_cell_editor()
+                    self.event('CellEdit', ident, rowIndex=row, columnIndex=target,
+                               text=value, gridRevision=revision)
+
+                choice.bind('<<ComboboxSelected>>', load_value)
+                ttk.Button(panel, text='OK', command=save).grid(row=2, column=1, sticky='e', pady=(8, 0))
+                ttk.Button(panel, text='Cancel', command=self.close_cell_editor).grid(row=2, column=2, sticky='e', pady=(8, 0))
+                dialog.bind('<Return>', save)
+                dialog.bind('<Escape>', lambda _: self.close_cell_editor())
+                dialog.protocol('WM_DELETE_WINDOW', self.close_cell_editor)
+                load_value()
+                entry.focus_set()
+                return 'break'
+
+            def close_cell_editor(self):
+                if self.cell_editor is not None:
+                    ident, dialog = self.cell_editor
+                    self.cell_editor = None
+                    dialog.destroy()
+
             def arrange(self, node, control, children):
                 content = node['content']
                 spacing = control.get('spacing', 6)
@@ -311,6 +388,9 @@ internal sealed class TkUiBackend : PythonUiBackend
                 if widget is not None:
                     if kind in ('ListBox', 'ComboBox', 'DataGrid'):
                         self.update_choices(node, control)
+                    if kind == 'DataGrid' and self.cell_editor is not None and self.cell_editor[0] == ident and (
+                            not enabled or not control['visible'] or not node['editable_columns']):
+                        self.close_cell_editor()
                     if kind == 'ListBox':
                         widget.configure(state='normal' if enabled else 'disabled')
                     elif kind == 'ComboBox':
@@ -369,6 +449,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                 self.menu_model = (json.loads(json.dumps(bar)), enabled)
 
             def destroy_node(self, ident):
+                if self.cell_editor is not None and self.cell_editor[0] == ident:
+                    self.close_cell_editor()
                 node = self.nodes.pop(ident, None)
                 if node is None:
                     return

@@ -9,6 +9,8 @@ namespace GeoBasic.Core;
 internal sealed class Win32UiBackend : IUiBackend
 {
     private const string ClassName = "GeoBasic.NativeWindow";
+    private const string EditorClassName = "GeoBasic.CellEditor";
+    private const int EditorColumnId = 110, EditorValueId = 111, EditorOkId = 1, EditorCancelId = 2;
     private const uint WorkMessage = 0x8000 + 17, SelectionMessage = 0x8000 + 18;
     private const uint WindowStyle = 0x00cf0000 | 0x02000000;
     private const int ChildStyle = 0x40000000 | 0x04000000;
@@ -18,6 +20,7 @@ internal sealed class Win32UiBackend : IUiBackend
     [ThreadStatic]
     private static Win32UiBackend? activeBackend;
     private static readonly WindowProcedure Procedure = DispatchWindowMessage;
+    private static readonly WindowProcedure EditorProcedure = DispatchEditorMessage;
 
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<WorkItem> work = new();
@@ -38,9 +41,12 @@ internal sealed class Win32UiBackend : IUiBackend
     private Exception? failure;
     private bool updating;
     private int disposed;
+    private CellEditor? cellEditor;
 
     private sealed record WorkItem(Action Execute, TaskCompletionSource Completion);
     private sealed record Placement(UiControlSnapshot Element, int X, int Y, int Width, int Height, bool Enabled, bool Visible);
+    private sealed record CellEditor(nint Window, nint ColumnChoice, nint Entry, long Id, long Revision,
+        int Row, int[] Columns, string[] Values);
     private sealed class NativeControl(long id, string kind, nint handle)
     {
         public long Id { get; } = id;
@@ -54,6 +60,10 @@ internal sealed class Win32UiBackend : IUiBackend
         public int LastSelection { get; set; } = -1;
         public int NativeSelection { get; set; } = -1;
         public int ColumnWidth { get; set; } = -1;
+        public long GridRevision { get; set; }
+        public int[] EditableColumns { get; set; } = [];
+        public bool Enabled { get; set; }
+        public bool Visible { get; set; }
     }
 
     public void Open(UiWindowSnapshot window)
@@ -92,7 +102,7 @@ internal sealed class Win32UiBackend : IUiBackend
         }
         if (item!.ElementId is long id)
         {
-            if (item.Text is not null) deliveredText[id] = item.Text;
+            if (item.Text is not null && item.Kind == "Change") deliveredText[id] = item.Text;
             if (item.Checked.HasValue) deliveredCheck[id] = item.Checked.Value;
             if (item.SelectedIndex.HasValue) deliveredSelection[id] = item.SelectedIndex.Value;
         }
@@ -145,6 +155,11 @@ internal sealed class Win32UiBackend : IUiBackend
             };
             if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
+            windowClass.Class = EditorClassName;
+            windowClass.Procedure = EditorProcedure;
+            windowClass.Background = (nint)16; // COLOR_BTNFACE + 1
+            if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
 
             var dimensions = ClientDimensions(initial);
             nint window = CreateWindowExW(0, ClassName, initial.Title, WindowStyle, unchecked((int)0x80000000),
@@ -160,6 +175,8 @@ internal sealed class Win32UiBackend : IUiBackend
             int result;
             while ((result = GetMessageW(out var message, 0, 0, 0)) > 0)
             {
+                if (ProcessCellEditorKey(ref message)) continue;
+                if (cellEditor is { } editor && IsDialogMessageW(editor.Window, ref message)) continue;
                 var current = Volatile.Read(ref handle);
                 if (current != 0 && IsDialogMessageW(current, ref message)) continue;
                 TranslateMessage(ref message);
@@ -259,21 +276,29 @@ internal sealed class Win32UiBackend : IUiBackend
                 if (!updating && lParam != 0)
                 {
                     var header = Marshal.PtrToStructure<NotificationHeader>(lParam);
-                    if (header.Code == -101 && byHandle.TryGetValue(header.Window, out var grid) && grid.Kind == "DataGrid")
+                    if (byHandle.TryGetValue(header.Window, out var grid) && grid.Kind == "DataGrid")
                     {
-                        var change = Marshal.PtrToStructure<ListViewNotification>(lParam);
-                        bool wasSelected = (change.OldState & 2) != 0;
-                        bool isSelected = (change.NewState & 2) != 0;
-                        if (change.Item >= 0 && isSelected && !wasSelected)
+                        if (header.Code == -3) // NM_DBLCLK
                         {
-                            pendingSelections.Remove(grid.Id);
-                            CaptureSelection(grid, change.Item);
+                            var cell = Marshal.PtrToStructure<ListViewNotification>(lParam);
+                            StartCellEdit(grid, cell.Item, cell.SubItem);
                         }
-                        else if (wasSelected && !isSelected && pendingSelections.Add(grid.Id))
+                        else if (header.Code == -101)
                         {
-                            // A single selection change may deselect the previous row
-                            // before selecting the next one. Defer only a possible clear.
-                            PostMessageW(window, SelectionMessage, 0, 0);
+                            var change = Marshal.PtrToStructure<ListViewNotification>(lParam);
+                            bool wasSelected = (change.OldState & 2) != 0;
+                            bool isSelected = (change.NewState & 2) != 0;
+                            if (change.Item >= 0 && isSelected && !wasSelected)
+                            {
+                                pendingSelections.Remove(grid.Id);
+                                CaptureSelection(grid, change.Item);
+                            }
+                            else if (wasSelected && !isSelected && pendingSelections.Add(grid.Id))
+                            {
+                                // A single selection change may deselect the previous row
+                                // before selecting the next one. Defer only a possible clear.
+                                PostMessageW(window, SelectionMessage, 0, 0);
+                            }
                         }
                     }
                 }
@@ -287,6 +312,7 @@ internal sealed class Win32UiBackend : IUiBackend
                 DestroyWindow(window);
                 return 0;
             case 0x0002: // WM_DESTROY
+                CloseCellEditor();
                 nativeMenu = 0; // DestroyWindow owns the attached menu.
                 Volatile.Write(ref handle, 0);
                 events.Add(new UiBackendEvent("Close"));
@@ -335,6 +361,7 @@ internal sealed class Win32UiBackend : IUiBackend
             var ids = placements.Select(item => item.Element.Id).ToHashSet();
             foreach (var control in controls.Values.Where(control => !ids.Contains(control.Id)).ToArray())
             {
+                if (cellEditor?.Id == control.Id) CloseCellEditor();
                 controls.Remove(control.Id);
                 byHandle.Remove(control.Handle);
                 deliveredText.TryRemove(control.Id, out _);
@@ -470,6 +497,17 @@ internal sealed class Win32UiBackend : IUiBackend
     private void ApplyControl(NativeControl control, Placement placement, nint previousControl)
     {
         var element = placement.Element;
+        control.Enabled = placement.Enabled;
+        control.Visible = placement.Visible;
+        if (element.Kind == "DataGrid")
+        {
+            control.EditableColumns = (element.EditableColumns ?? [])
+                .Where(index => index >= 0 && index < (element.Columns?.Count ?? 0)).ToArray();
+            control.GridRevision = element.GridRevision;
+            if (cellEditor?.Id == control.Id &&
+                (!control.Enabled || !control.Visible || control.EditableColumns.Length == 0))
+                CloseCellEditor();
+        }
         if (!IsSelectionControl(element.Kind) && control.LastText != element.Text)
         {
             // Do not overwrite more recent native input when the interpreter
@@ -627,6 +665,155 @@ internal sealed class Win32UiBackend : IUiBackend
             return SendMessageW(window, message, parameter, pointer);
         }
         finally { Marshal.FreeHGlobal(pointer); }
+    }
+
+    private bool ProcessCellEditorKey(ref Message message)
+    {
+        if (message.Id != 0x0100) return false; // WM_KEYDOWN
+        if (cellEditor is { } editor && (message.Window == editor.Window || IsChild(editor.Window, message.Window)))
+        {
+            // The open drop-down consumes Return/Escape itself.
+            bool choosing = message.Window == editor.ColumnChoice &&
+                SendMessageW(editor.ColumnChoice, 0x0157, 0, 0) != 0; // CB_GETDROPPEDSTATE
+            if (choosing) return false;
+            if (message.WParam == 0x0d) { SubmitCellEdit(); return true; }
+            if (message.WParam == 0x1b) { CloseCellEditor(); return true; }
+        }
+        if ((message.WParam == 0x71 || message.WParam == 0x0d) &&
+            byHandle.TryGetValue(message.Window, out var grid) && grid.Kind == "DataGrid" &&
+            grid.EditableColumns.Length > 0 && grid.Enabled && grid.Visible)
+        {
+            int row = ReadSelection(grid);
+            if (row < 0) return false;
+            StartCellEdit(grid, row, grid.EditableColumns[0]);
+            return true;
+        }
+        return false;
+    }
+
+    private void StartCellEdit(NativeControl grid, int row, int column)
+    {
+        if (!grid.Enabled || !grid.Visible || grid.LastRows is not { } rows ||
+            grid.LastColumns is not { } headings || row < 0 || row >= rows.Length ||
+            !grid.EditableColumns.Contains(column))
+            return;
+        CloseCellEditor();
+
+        const uint style = 0x80c80000; // WS_POPUP | WS_CAPTION | WS_SYSMENU
+        const uint extendedStyle = 0x00010001; // WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME
+        var bounds = new Rect { Right = 440, Bottom = 134 };
+        if (!AdjustWindowRectEx(ref bounds, style, false, extendedStyle) || !GetWindowRect(handle, out var owner))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top;
+        nint dialog = CreateWindowExW(extendedStyle, EditorClassName, "Edit data grid cell", style,
+            owner.Left + (owner.Right - owner.Left - width) / 2,
+            owner.Top + (owner.Bottom - owner.Top - height) / 2,
+            width, height, handle, 0, GetModuleHandleW(null), 0);
+        if (dialog == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            CreateEditorControl(dialog, "STATIC", "&Column", 0, 0, 12, 16, 72, 22, 0);
+            var choice = CreateEditorControl(dialog, "COMBOBOX", "", 0, TabStop | 0x00200403,
+                92, 12, 336, 160, EditorColumnId);
+            CreateEditorControl(dialog, "STATIC", "&Value", 0, 0, 12, 51, 72, 22, 0);
+            var entry = CreateEditorControl(dialog, "EDIT", "", 0x200, TabStop | 0x80,
+                92, 46, 336, 26, EditorValueId);
+            CreateEditorControl(dialog, "BUTTON", "OK", 0, TabStop | 1, 254, 88, 82, 30, EditorOkId);
+            CreateEditorControl(dialog, "BUTTON", "Cancel", 0, TabStop, 346, 88, 82, 30, EditorCancelId);
+            foreach (int index in grid.EditableColumns)
+            {
+                var text = Marshal.StringToHGlobalUni(headings[index]);
+                try { SendMessageW(choice, 0x0143, 0, text); } // CB_ADDSTRING
+                finally { Marshal.FreeHGlobal(text); }
+            }
+            SendMessageW(choice, 0x014e, Array.IndexOf(grid.EditableColumns, column), 0); // CB_SETCURSEL
+            SendMessageW(entry, 0x00c5, 1_000_000, 0); // EM_SETLIMITTEXT
+            cellEditor = new CellEditor(dialog, choice, entry, grid.Id, grid.GridRevision,
+                row, grid.EditableColumns, rows[row]);
+            LoadCellEditorValue();
+            ShowWindow(dialog, 5);
+            SetFocus(entry);
+        }
+        catch
+        {
+            cellEditor = null;
+            DestroyWindow(dialog);
+            throw;
+        }
+    }
+
+    private static nint CreateEditorControl(nint dialog, string type, string text, uint extendedStyle, int style,
+        int x, int y, int width, int height, int id)
+    {
+        nint child = CreateWindowExW(extendedStyle, type, text, (uint)(ChildStyle | 0x10000000 | style),
+            x, y, width, height, dialog, id, GetModuleHandleW(null), 0);
+        if (child == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        SendMessageW(child, 0x0030, GetStockObject(17), 1); // WM_SETFONT
+        return child;
+    }
+
+    private void LoadCellEditorValue()
+    {
+        if (cellEditor is not { } editor) return;
+        int selected = (int)SendMessageW(editor.ColumnChoice, 0x0147, 0, 0); // CB_GETCURSEL
+        if (selected < 0 || selected >= editor.Columns.Length) return;
+        int column = editor.Columns[selected];
+        SetWindowTextW(editor.Entry, column < editor.Values.Length ? editor.Values[column] : string.Empty);
+        SendMessageW(editor.Entry, 0x00b1, 0, -1); // EM_SETSEL
+    }
+
+    private void SubmitCellEdit()
+    {
+        if (cellEditor is not { } editor) return;
+        int index = (int)SendMessageW(editor.ColumnChoice, 0x0147, 0, 0);
+        if (index < 0 || index >= editor.Columns.Length) return;
+        string value = GetText(editor.Entry);
+        CloseCellEditor();
+        events.Add(new UiBackendEvent("CellEdit", editor.Id, value, RowIndex: editor.Row,
+            ColumnIndex: editor.Columns[index], GridRevision: editor.Revision));
+    }
+
+    private void CloseCellEditor()
+    {
+        if (cellEditor is not { } editor) return;
+        cellEditor = null;
+        DestroyWindow(editor.Window);
+    }
+
+    private static nint DispatchEditorMessage(nint window, uint message, nint wParam, nint lParam)
+    {
+        try
+        {
+            if (activeBackend is { } backend && backend.cellEditor?.Window == window)
+            {
+                if (message == 0x0111) // WM_COMMAND
+                {
+                    int id = (int)((ulong)wParam & 0xffff), notification = (int)(((ulong)wParam >> 16) & 0xffff);
+                    if (id == EditorOkId && notification == 0) backend.SubmitCellEdit();
+                    else if (id == EditorCancelId && notification == 0) backend.CloseCellEditor();
+                    else if (id == EditorColumnId && notification == 1) backend.LoadCellEditorValue();
+                    return 0;
+                }
+                if (message == 0x0010) // WM_CLOSE
+                {
+                    backend.CloseCellEditor();
+                    return 0;
+                }
+                if (message == 0x0002) backend.cellEditor = null; // WM_DESTROY
+            }
+            return DefWindowProcW(window, message, wParam, lParam);
+        }
+        catch (Exception error)
+        {
+            // An unmanaged callback must never unwind through Windows.
+            if (activeBackend is { } backend)
+            {
+                backend.failure = error;
+                backend.CloseCellEditor();
+                PostMessageW(backend.handle, 0x0010, 0, 0);
+            }
+            return 0;
+        }
     }
 
     private static bool IsContainer(UiControlSnapshot element) => element.Kind is "Panel" or "StackPanel" or "Grid";
@@ -1010,6 +1197,9 @@ internal sealed class Win32UiBackend : IUiBackend
     [DllImport("user32.dll", EntryPoint = "UpdateWindow")] private static extern bool NativeUpdateWindow(nint window);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool AdjustWindowRectEx(ref Rect bounds, uint style, bool menu, uint exStyle);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect bounds);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowRect(nint window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool IsChild(nint parent, nint window);
+    [DllImport("user32.dll")] private static extern nint SetFocus(nint window);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool EnableWindow(nint window, bool enabled);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetWindowTextW(nint window, string text);
