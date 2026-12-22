@@ -243,6 +243,31 @@ internal static class OptimizedExecutionTests
             Function Remainder(value As Integer, divisor As Integer) As Integer
                 Return value Mod divisor
             End Function
+            Function LiteralRemainder(value As Integer) As Integer
+                Return value Mod 3
+            End Function
+            Function LiteralZeroRemainder(value As Integer) As Integer
+                Return value Mod 0
+            End Function
+            Function LiteralBoundary(value As Integer) As Integer
+                Dim n As Integer = 0
+                For n = value To value Step 2
+                Next n
+                Return n
+            End Function
+            Function DefaultBoundary(value As Integer) As Integer
+                Dim n As Integer = 0
+                For n = value To value
+                Next n
+                Return n
+            End Function
+            Function ChangedCounter(value As Integer) As Integer
+                Dim n As Integer = 0
+                For n = value To value Step 2
+                    n = 9223372036854775807
+                Next n
+                Return n
+            End Function
             Function Boundary(value As Integer, stride As Integer) As Integer
                 Dim n As Integer = 0
                 For n = value To value Step stride
@@ -284,6 +309,15 @@ internal static class OptimizedExecutionTests
         if (guard.TryInvoke([VmValue.FromBoolean(true), VmValue.FromInteger(0)], out _))
             throw new InvalidOperationException("Primitive division by zero did not request fallback.");
         Expect(Compile("Remainder"), [VmValue.FromInteger(long.MinValue), VmValue.FromInteger(-1)], 0L);
+        Expect(Compile("LiteralRemainder"), [VmValue.FromInteger(long.MinValue)], long.MinValue % 3);
+        Expect(Compile("LiteralRemainder"), [VmValue.FromInteger(19)], 1L);
+        if (Compile("LiteralZeroRemainder").TryInvoke([VmValue.FromInteger(1)], out _))
+            throw new InvalidOperationException("A literal zero remainder divisor must request fallback.");
+        Expect(Compile("LiteralBoundary"), [VmValue.FromInteger(long.MaxValue)], long.MaxValue);
+        Expect(Compile("LiteralBoundary"), [VmValue.FromInteger(5)], 7L);
+        Expect(Compile("DefaultBoundary"), [VmValue.FromInteger(long.MaxValue)], long.MaxValue);
+        Expect(Compile("DefaultBoundary"), [VmValue.FromInteger(5)], 6L);
+        Expect(Compile("ChangedCounter"), [VmValue.FromInteger(5)], long.MaxValue);
         var boundary = Compile("Boundary");
         Expect(boundary, [VmValue.FromInteger(long.MaxValue), VmValue.FromInteger(1)], long.MaxValue);
         Expect(boundary, [VmValue.FromInteger(long.MinValue), VmValue.FromInteger(-1)], long.MinValue);

@@ -6,6 +6,37 @@ internal static class NativeBlockExecutionTests
     {
         NativeEngagement();
         LegacyLoopArtifact();
+        VerifyProgram("literal loop step preserves writable counters and remainder faults", """
+            Dim n As Integer = 0
+            Dim value As Integer = -9223372036854775808
+            Dim result As Integer = 0
+            For n = 5 To 5 Step 2
+                result = value Mod 3
+            Next n
+            Print result
+            Print n
+            For n = 9223372036854775807 To 9223372036854775807
+            Next n
+            Print n
+            For n = 0 To 0 Step 2
+                n = 9223372036854775807
+            Next n
+            Print n
+            For n = -9223372036854775808 To -9223372036854775808 Step -1
+                result = value Mod -1
+            Next n
+            Print n
+            Print result
+            Try
+                For n = 1 To 2 Step 1
+                    result = value Mod 0
+                Next n
+            Catch problem
+                Print problem.Message
+                Print problem.Line
+                Print n
+            End Try
+            """, "-2\n7\n9223372036854775807\n9223372036854775807\n-9223372036854775808\n0\nDivision by zero.\n23\n1");
         VerifyProgram("main loop and native routine calls", """
             Function Twice(value As Integer) As Integer
                 Return value * 2

@@ -14,6 +14,7 @@ internal sealed partial class ClrClassEmitter
     private readonly Type returnType;
     private readonly int contextArgument;
     private readonly Stack<Dictionary<string, LocalBuilder>> scopes = new();
+    private readonly HashSet<LocalBuilder> nonNullLocals = [];
 
     private ClrClassEmitter(ClrClassPlan plan, ILGenerator il, ClassDecl? owner, Type returnType, int parameterCount)
     {
@@ -119,9 +120,15 @@ internal sealed partial class ClrClassEmitter
 
     private void EmitScoped(IEnumerable<Stmt> statements)
     {
+        // A scoped body may execute conditionally or repeatedly. Start each
+        // body with no facts about the preceding path, and do not merge its
+        // facts into subsequent statements. Only straight-line checks prove
+        // that a stable local reference is nonnull.
+        nonNullLocals.Clear();
         EnterScope();
         EmitStatements(statements);
         ExitScope();
+        nonNullLocals.Clear();
     }
 
     private void EmitStatement(Stmt statement)
@@ -137,7 +144,11 @@ internal sealed partial class ClrClassEmitter
                         declaration.InferredType is { } inferred ? plan.ResolveType(inferred) :
                         actual ?? throw new ClrClassUnsupportedException();
                     ConvertValue(actual, type);
-                    il.Emit(OpCodes.Stloc, Declare(declaration.Name, type));
+                    bool nonnull = IsKnownNonNull(initializer);
+                    var local = Declare(declaration.Name, type);
+                    il.Emit(OpCodes.Stloc, local);
+                    if (nonnull)
+                        nonNullLocals.Add(local);
                 }
                 else
                 {
@@ -152,6 +163,10 @@ internal sealed partial class ClrClassEmitter
                 var local = Find(name.Name);
                 ConvertValue(EmitExpression(assign.Value), local.LocalType);
                 il.Emit(OpCodes.Stloc, local);
+                if (IsKnownNonNull(assign.Value))
+                    nonNullLocals.Add(local);
+                else
+                    nonNullLocals.Remove(local);
                 break;
             }
             case AssignStmt { Target: MemberExpr member } assign:
@@ -181,16 +196,24 @@ internal sealed partial class ClrClassEmitter
                 il.Emit(OpCodes.Ret);
                 break;
             case IfStmt conditional:
+                nonNullLocals.Clear();
                 EmitIf(conditional);
+                nonNullLocals.Clear();
                 break;
             case WhileStmt loop:
+                nonNullLocals.Clear();
                 EmitWhile(loop);
+                nonNullLocals.Clear();
                 break;
             case ForStmt loop:
+                nonNullLocals.Clear();
                 EmitFor(loop);
+                nonNullLocals.Clear();
                 break;
             case ForEachStmt loop:
+                nonNullLocals.Clear();
                 EmitForEach(loop);
+                nonNullLocals.Clear();
                 break;
             default:
                 throw new ClrClassUnsupportedException();

@@ -572,13 +572,17 @@ internal sealed partial class NativeBlock
             else
                 step = IntegerTemporary(loop.Step);
 
-            var nonzero = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, step);
-            il.Emit(OpCodes.Brtrue, nonzero);
-            FaultAt(loop.Span);
-            il.Emit(OpCodes.Newobj, typeof(ZeroStepException).GetConstructor(Type.EmptyTypes)!);
-            il.Emit(OpCodes.Throw);
-            il.MarkLabel(nonzero);
+            long? constantStep = loop.Step switch { null => 1L, LiteralExpr { Value: long value } => value, _ => null };
+            if (constantStep is null || constantStep == 0)
+            {
+                var nonzero = il.DefineLabel();
+                il.Emit(OpCodes.Ldloc, step);
+                il.Emit(OpCodes.Brtrue, nonzero);
+                FaultAt(loop.Span);
+                il.Emit(OpCodes.Newobj, typeof(ZeroStepException).GetConstructor(Type.EmptyTypes)!);
+                il.Emit(OpCodes.Throw);
+                il.MarkLabel(nonzero);
+            }
 
             EnterScope();
             var variable = loop.TypeName is not null ? Declare(loop.Variable, ParseType(loop.TypeName)) : Find(loop.Variable);
@@ -587,11 +591,34 @@ internal sealed partial class NativeBlock
             Store(variable);
 
             var test = il.DefineLabel();
+            var done = il.DefineLabel();
+            if (constantStep is long constant && constant != 0)
+            {
+                il.MarkLabel(test);
+                il.Emit(OpCodes.Ldloc, variable.Storage);
+                il.Emit(OpCodes.Ldloc, end);
+                il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
+                ScopedStatements(loop.Body);
+
+                // Use the control variable's value after the body, which may
+                // have changed it, and do not increment beyond its integer range.
+                il.Emit(OpCodes.Ldloc, variable.Storage);
+                il.Emit(OpCodes.Ldc_I8, constant > 0 ? long.MaxValue - constant : long.MinValue - constant);
+                il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
+                il.Emit(OpCodes.Ldloc, variable.Storage);
+                il.Emit(OpCodes.Ldc_I8, constant);
+                il.Emit(OpCodes.Add);
+                Store(variable);
+                il.Emit(OpCodes.Br, test);
+                il.MarkLabel(done);
+                ExitScope();
+                return;
+            }
+
             var descendingTest = il.DefineLabel();
             var body = il.DefineLabel();
             var descendingAdvance = il.DefineLabel();
             var advance = il.DefineLabel();
-            var done = il.DefineLabel();
 
             il.MarkLabel(test);
             il.Emit(OpCodes.Ldloc, step);
@@ -976,8 +1003,13 @@ internal sealed partial class NativeBlock
                     il.Emit(OpCodes.Div);
                     return ValueType.Integer;
                 case "MOD" when !floating:
-                    FaultAt(binary.Span);
-                    il.Emit(OpCodes.Call, BlockMethod(nameof(Remainder)));
+                    if (binary.Right is LiteralExpr { Value: long literal } && literal != 0 && literal != -1)
+                        il.Emit(OpCodes.Rem);
+                    else
+                    {
+                        FaultAt(binary.Span);
+                        il.Emit(OpCodes.Call, BlockMethod(nameof(Remainder)));
+                    }
                     return ValueType.Integer;
                 default:
                     throw new UnsupportedBlockException();

@@ -27,6 +27,30 @@ public static class ClrCollectionRuntime
         list.Add(value);
     }
 
+    // Reservation is speculative and count-neutral. Only small, provably
+    // bounded append loops bypass the per-insertion count check.
+    public static bool TryPrepareListRange<T>(List<T>? list, long start, long end)
+    {
+        const int maximumReservation = 16_384;
+        if (list is null || start > end || end == long.MaxValue)
+            return false;
+        ulong distance = unchecked((ulong)end - (ulong)start);
+        int remaining = Math.Min(maximumReservation, BasicArray.MaxLength) - list.Count;
+        if (remaining <= 0 || distance >= (ulong)remaining)
+            return false;
+        try
+        {
+            list.EnsureCapacity(list.Count + (int)distance + 1);
+            return true;
+        }
+        catch (OutOfMemoryException)
+        {
+            // Keep the ordinary per-insert allocation and RHS fault order on
+            // a resource failure in this optional fast path.
+            return false;
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void ListInsert<T>(List<T> list, long index, T value, ClrClassFaultContext context, int span)
     {

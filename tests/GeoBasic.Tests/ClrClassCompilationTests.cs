@@ -342,6 +342,7 @@ internal static class ClrClassCompilationTests
         Verify(PrimitiveFields, "8.5");
         Verify(CapturedReferences, "119910007");
         Verify(Faults, FaultOutput);
+        Verify(NonNullFacts, NonNullOutput);
         Verify(Escapes, "14\n14\n14\n5");
         Verify(ObservableEffects, "81\n9\n7\n5");
         Verify(Recursion, "254\nRoutine nesting limit of 256 exceeded.\n6\n23\n2");
@@ -355,6 +356,7 @@ internal static class ClrClassCompilationTests
         PrimitiveEngagement();
         ReferenceCaptureEngagement();
         FaultEngagement();
+        NonNullFactEngagement();
         RejectedGraphs();
     }
 
@@ -362,6 +364,80 @@ internal static class ClrClassCompilationTests
         "Cannot access a member of Nothing.\n21\n5\n" +
         "Array index 1 is out of bounds for length 1.\n27\n10\n" +
         "Cannot index Nothing.\n33\n12\nInteger overflow.\n7\n25";
+
+    private const string NonNullFacts = """
+        Class ProofCell
+            Public Property Value As Integer
+            Public Function Read() As Integer
+                Return Me.Value
+            End Function
+            Public Function Take(flag As Boolean, input As Integer) As Integer
+                Return input
+            End Function
+        End Class
+        Function Straight() As Integer
+            Dim item = New ProofCell()
+            Dim alias = item
+            alias.Value = 4
+            Return item.Read() + alias.Read()
+        End Function
+        Function Rebound() As Integer
+            Dim item = New ProofCell()
+            Dim initial = item.Read()
+            item = Nothing
+            Return item.Take(True, 1 \ 0)
+        End Function
+        Function Conditional(flag As Boolean) As Integer
+            Dim item As ProofCell
+            Dim anchor = New ProofCell()
+            If flag Then
+                Dim initial = item.Read()
+            End If
+            Return item.Take(True, 1 \ 0)
+        End Function
+        Function ShortCircuit() As Integer
+            Dim item As ProofCell
+            Dim anchor = New ProofCell()
+            Return anchor.Take(False And item.Read() = 1, item.Take(True, 1 \ 0))
+        End Function
+        Function LoopRebound() As Integer
+            Dim item = New ProofCell()
+            For i As Integer = 1 To 2
+                Dim initial = item.Read()
+                item = Nothing
+            Next i
+            Return 1
+        End Function
+        Print Straight()
+        Try
+            Print Rebound()
+        Catch problem
+            Print problem.Message
+            Print problem.Line
+        End Try
+        Try
+            Print Conditional(False)
+        Catch problem
+            Print problem.Message
+            Print problem.Line
+        End Try
+        Try
+            Print ShortCircuit()
+        Catch problem
+            Print problem.Message
+            Print problem.Line
+        End Try
+        Try
+            Print LoopRebound()
+        Catch problem
+            Print problem.Message
+            Print problem.Line
+        End Try
+        """;
+
+    private const string NonNullOutput = "8\nCannot access a member of Nothing.\n20\n" +
+        "Cannot access a member of Nothing.\n28\nCannot access a member of Nothing.\n33\n" +
+        "Cannot access a member of Nothing.\n38";
 
     private static ProgramSyntax Check(string source)
     {
@@ -458,6 +534,36 @@ internal static class ClrClassCompilationTests
                 Require(error.Message == message && error.Span.Line == line && error.Span.Column == column &&
                     error.Span.SourceName == "direct-clr-classes.bas",
                     $"{routine} faulted at {error.Span}: {error.Message}, expected {line}:{column}: {message}");
+            }
+        }
+    }
+
+    private static void NonNullFactEngagement()
+    {
+        var syntax = Check(NonNullFacts);
+        var straight = Compile(syntax, "Straight") ??
+            throw new InvalidOperationException("Fresh-reference aliases did not enter the CLR class backend.");
+        Require(straight.TryInvoke([], out var result) && result.IntegerValue == 8,
+            "An alias changed after a proven nonnull receiver access.");
+
+        ExpectNullFault("Rebound", 20);
+        ExpectNullFault("Conditional", 28, VmValue.FromBoolean(false));
+        ExpectNullFault("ShortCircuit", 33);
+        ExpectNullFault("LoopRebound", 38);
+
+        void ExpectNullFault(string routine, int line, params VmValue[] arguments)
+        {
+            var plan = Compile(syntax, routine) ??
+                throw new InvalidOperationException($"{routine} did not enter the CLR class backend.");
+            try
+            {
+                plan.TryInvoke(arguments, out _);
+                throw new InvalidOperationException($"Expected a null receiver fault from {routine}.");
+            }
+            catch (BasicException error)
+            {
+                Require(error.Message == "Cannot access a member of Nothing." && error.Span.Line == line,
+                    $"{routine} changed the receiver fault order: {error.Span}: {error.Message}");
             }
         }
     }

@@ -71,6 +71,8 @@ The same backend compiles confined arrays and scalar-typed `List` and `Dictionar
 
 Confined routines can execute string built-ins against CLR strings and keep `Split` results in managed `String[]` storage. `Join` reads that storage directly, and checked string operations preserve the ordinary diagnostics and source locations. Builtin resolution respects user-defined routine shadowing. A counted insertion loop with an unchanged Integer key and one `Add` per iteration can reserve bounded capacity on an empty unordered dictionary, then use direct CLR insertion. The original checked loop handles any receiver or range that does not meet the guard.
 
+Guarded indexed loops use a 32-bit CLR index within proved array or list bounds and preserve the BASIC Integer counter. A confined list can reserve capacity before a bounded append loop, and a guarded indexed list loop can access its backing storage while the compiler proves that no operation can resize or rebind that list. Straight-line object code can reuse a successful null check until the local reference changes. Constant-step native loops, remainder operations with safe literal divisors and single-character ordinal searches use specialised CLR instructions.
+
 Arithmetic and bounds failures retain their source locations. Debugging, cancellable execution, pending asynchronous work and unsupported constructs use the VM. A native block can fall back before entry if dynamic code generation is unavailable. Once execution starts, completed effects and faults are preserved. Only side-effect-free primitive functions may be replayed through bytecode to recover an exact diagnostic.
 
 On Windows, build the Release programs and run the graphical benchmark to compare the first 500 primes across GeoBasic, Python and C#. The benchmark validates the complete output for every run and reports median calculation, display and process times.
@@ -103,6 +105,8 @@ python tests/benchmark_runtime.py --runtime path/to/geobasic.exe --baseline-runt
 ```
 
 The baseline and `--previous-runtime` comparisons are optional and run the same portable bytecode. Use `--compiler-runtime` to generate these bytecode files with an earlier GeoBasic version and verify their compatibility with the current runtime. Use `--case` and `--mode` to select workloads and runtimes, and `--runs` and `--target-ms` to adjust the number and duration of timing batches.
+
+Use `--disable-tiered-jit --steady-calibration` to compare CLR runtimes with tiered compilation disabled and calibrate longer batches after initial execution preparation. The JSON report records the JIT setting, calibration timings and executable paths alongside the samples.
 
 ## Interactive BASIC
 

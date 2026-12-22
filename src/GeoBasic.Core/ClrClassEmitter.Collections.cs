@@ -36,6 +36,8 @@ internal sealed partial class ClrClassEmitter
         var element = EmitIndexAddress(index, writing: false, out var container);
         if (container.IsArray)
             il.Emit(OpCodes.Ldelem, element);
+        else if (IsGuardedSpan(container))
+            il.Emit(OpCodes.Ldobj, element);
         else if (IsClrList(container))
             il.Emit(OpCodes.Callvirt, container.GetProperty("Item")!.GetMethod!);
         else
@@ -54,6 +56,8 @@ internal sealed partial class ClrClassEmitter
         ConvertValue(EmitExpression(value), element);
         if (container.IsArray)
             il.Emit(OpCodes.Stelem, element);
+        else if (IsGuardedSpan(container))
+            il.Emit(OpCodes.Stobj, element);
         else if (IsClrList(container))
             // The plan has proved that the RHS cannot structurally mutate a
             // list. Consequently the captured index still denotes its cell.

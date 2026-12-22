@@ -43,6 +43,28 @@ internal static class StringNativeTests
         }
         Verify(source, "9");
         Verify("""
+            Function FindParts(text As String, search As String) As Integer
+                Return InStr(text, "é") * 1000 + InStr(text, "E") * 100 + InStr(text, search) * 10 + InStr(text, "")
+            End Function
+            Function FindSplit(text As String, search As String) As Integer
+                Dim parts = Split(text, "|")
+                Return InStr(parts[0], "é") * 1000 + InStr(parts[0], "E") * 100 + InStr(parts[0], search) * 10 + InStr(parts[0], "")
+            End Function
+            Print FindParts("aéé", "éé")
+            Print FindSplit("aéé|other", "éé")
+            Print FindParts("", "x")
+            Print FindSplit("|other", "x")
+            """, "2021\n2021\n1\n1");
+        Verify("""
+            Function InStr(text As String, search As String) As Integer
+                Return 77
+            End Function
+            Function FindLiteral(text As String) As Integer
+                Return InStr(text, "x")
+            End Function
+            Print FindLiteral("x")
+            """, "77");
+        Verify("""
             Function Trim(value As String) As String
                 Return value & "custom"
             End Function

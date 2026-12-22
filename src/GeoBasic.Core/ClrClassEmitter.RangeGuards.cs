@@ -1,47 +1,91 @@
 using System.Reflection.Emit;
+using System.Runtime.InteropServices;
 
 namespace GeoBasic.Core;
 
 internal sealed partial class ClrClassEmitter
 {
-    private sealed record GuardedRange(LocalBuilder Counter, IReadOnlyList<LocalBuilder> Receivers);
+    private sealed record GuardedRange(LocalBuilder Counter, LocalBuilder Index,
+        IReadOnlyDictionary<LocalBuilder, LocalBuilder> Receivers);
 
     private GuardedRange? guardedRange;
 
-    // The normal checked path is always retained. A pre-loop guard establishes
-    // bounds only for stable named locals over a monotonic, step-one iteration.
+    // The checked path remains available when runtime bounds or the static
+    // stability proof fail. A successful guard admits an int induction local,
+    // a CLR exclusive limit and stable array/list storage for the body.
     private void EmitGuardedFor(ForStmt loop, LocalBuilder counter, LocalBuilder end, Label slow, Label done)
     {
-        if (TryEmitReservedDictionaryFor(loop, counter, end, slow, done))
+        if (TryEmitReservedDictionaryFor(loop, counter, end, slow, done) ||
+            TryEmitReservedListFor(loop, counter, end, slow, done))
             return;
         if (FindGuardedReceivers(loop) is not { Count: > 0 } receivers)
             return;
 
+        // On an empty iteration the control variable retains its start value,
+        // without narrowing or evaluating any of the body receivers.
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Bgt, done);
         il.Emit(OpCodes.Ldloc, counter);
         il.Emit(OpCodes.Ldc_I8, 0L);
         il.Emit(OpCodes.Blt, slow);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Ldc_I8, (long)int.MaxValue - 1);
+        il.Emit(OpCodes.Bgt, slow);
+
+        var index = il.DeclareLocal(typeof(int));
+        var limit = il.DeclareLocal(typeof(int));
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Stloc, index);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Conv_I4);
+        il.Emit(OpCodes.Ldc_I4_1);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, limit);
+
+        var storage = new Dictionary<LocalBuilder, LocalBuilder>();
         foreach (var receiver in receivers)
         {
             il.Emit(OpCodes.Ldloc, receiver);
             il.Emit(OpCodes.Brfalse, slow);
-            il.Emit(OpCodes.Ldloc, end);
-            il.Emit(OpCodes.Ldloc, receiver);
             if (receiver.LocalType.IsArray)
+            {
+                storage.Add(receiver, receiver);
+                il.Emit(OpCodes.Ldloc, limit);
+                il.Emit(OpCodes.Ldloc, receiver);
                 il.Emit(OpCodes.Ldlen);
+                il.Emit(OpCodes.Conv_I4);
+            }
             else
-                il.Emit(OpCodes.Callvirt, receiver.LocalType.GetProperty("Count")!.GetMethod!);
-            il.Emit(OpCodes.Conv_I8);
-            il.Emit(OpCodes.Bge, slow);
+            {
+                // This body's proof excludes all calls, constructors and local
+                // receiver reassignments, so list backing storage cannot
+                // change. GeoBasic iteration takes a snapshot.
+                Type element = receiver.LocalType.GetGenericArguments()[0];
+                var span = il.DeclareLocal(typeof(Span<>).MakeGenericType(element));
+                storage.Add(receiver, span);
+                il.Emit(OpCodes.Ldloc, receiver);
+                il.Emit(OpCodes.Call, typeof(CollectionsMarshal).GetMethod(nameof(CollectionsMarshal.AsSpan))!.MakeGenericMethod(element));
+                il.Emit(OpCodes.Stloc, span);
+                il.Emit(OpCodes.Ldloc, limit);
+                il.Emit(OpCodes.Ldloca, span);
+                il.Emit(OpCodes.Call, span.LocalType.GetProperty(nameof(Span<long>.Length))!.GetMethod!);
+            }
+            il.Emit(OpCodes.Bgt, slow);
         }
 
+        var body = il.DefineLabel();
         var test = il.DefineLabel();
-        il.MarkLabel(test);
-        il.Emit(OpCodes.Ldloc, counter);
-        il.Emit(OpCodes.Ldloc, end);
-        il.Emit(OpCodes.Bgt, done);
-
+        il.Emit(OpCodes.Br, test);
+        il.MarkLabel(body);
+        // Keep the original Integer variable synchronized before any BASIC
+        // expression runs, including an early Return from the loop body.
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Conv_U8);
+        il.Emit(OpCodes.Stloc, counter);
         var previous = guardedRange;
-        guardedRange = new GuardedRange(counter, receivers);
+        guardedRange = new GuardedRange(counter, index, storage);
         try
         {
             EmitScoped(loop.Body);
@@ -50,14 +94,21 @@ internal sealed partial class ClrClassEmitter
         {
             guardedRange = previous;
         }
-
-        // The guard proves end < a nonnegative CLR length/count, so this
-        // unchanged monotonic counter cannot overflow its Integer storage.
-        il.Emit(OpCodes.Ldloc, counter);
-        il.Emit(OpCodes.Ldc_I8, 1L);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, index);
+        il.MarkLabel(test);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldloc, limit);
+        il.Emit(OpCodes.Blt, body);
+
+        // The ordinary step-one loop retains end+1 after completing. This is
+        // representable as int and Integer under the established bounds.
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Conv_U8);
         il.Emit(OpCodes.Stloc, counter);
-        il.Emit(OpCodes.Br, test);
+        il.Emit(OpCodes.Br, done);
     }
 
     // One Add of the unchanged induction variable per iteration produces
@@ -113,6 +164,49 @@ internal sealed partial class ClrClassEmitter
         return true;
     }
 
+    // A single nonmutating Add or Append per iteration can reserve the exact
+    // number of items while preserving the normal receiver-before-RHS order.
+    private bool TryEmitReservedListFor(ForStmt loop, LocalBuilder counter, LocalBuilder end,
+        Label slow, Label done)
+    {
+        if (loop.Body is not [ExprStmt { Expression: CallExpr
+            { Callee: MemberExpr { Receiver: NameExpr receiver, Name: var member },
+              Arguments: [var value] } }] ||
+            !(member.Equals("Add", StringComparison.OrdinalIgnoreCase) ||
+              member.Equals("Append", StringComparison.OrdinalIgnoreCase)) ||
+            receiver.Name.Equals("Me", StringComparison.OrdinalIgnoreCase) ||
+            !ClrClassPlan.IsNonMutatingExpression(value))
+            return false;
+        var list = Find(receiver.Name);
+        Type type = list.LocalType;
+        if (!IsClrList(type))
+            return false;
+        Type element = type.GetGenericArguments()[0];
+        il.Emit(OpCodes.Ldloc, list);
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Call, CollectionMethod(nameof(ClrCollectionRuntime.TryPrepareListRange), element));
+        il.Emit(OpCodes.Brfalse, slow);
+
+        var test = il.DefineLabel();
+        il.MarkLabel(test);
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Bgt, done);
+        il.Emit(OpCodes.Ldloc, list);
+        ConvertValue(EmitExpression(value), element);
+        il.Emit(OpCodes.Callvirt, type.GetMethod(nameof(List<long>.Add), [element])!);
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Ldc_I8, 1L);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, counter);
+        il.Emit(OpCodes.Br, test);
+        return true;
+    }
+
+    private static bool IsGuardedSpan(Type type) =>
+        type.IsGenericType && type.GetGenericTypeDefinition() == typeof(Span<>);
+
     private bool TryEmitGuardedIndex(IndexExpr expression, out Type container, out Type element)
     {
         container = typeof(void);
@@ -122,16 +216,24 @@ internal sealed partial class ClrClassEmitter
             return false;
 
         var receiverLocal = Find(receiver.Name);
-        if (!guardedRange.Receivers.Contains(receiverLocal))
+        if (!guardedRange.Receivers.TryGetValue(receiverLocal, out var storage))
             return false;
 
-        // Both reads are side-effect-free, and the guard established that the
-        // receiver stays non-null with constant shape throughout the loop.
-        container = receiverLocal.LocalType;
+        container = storage.LocalType;
         element = container.IsArray ? container.GetElementType()! : container.GetGenericArguments()[0];
-        il.Emit(OpCodes.Ldloc, receiverLocal);
-        il.Emit(OpCodes.Ldloc, guardedRange.Counter);
-        il.Emit(OpCodes.Conv_I4);
+        if (container.IsArray)
+        {
+            il.Emit(OpCodes.Ldloc, storage);
+            il.Emit(OpCodes.Ldloc, guardedRange.Index);
+        }
+        else
+        {
+            // Capture the managed element reference before evaluating a RHS.
+            // The span remains valid throughout the nonmutating-body guard.
+            il.Emit(OpCodes.Ldloca, storage);
+            il.Emit(OpCodes.Ldloc, guardedRange.Index);
+            il.Emit(OpCodes.Call, container.GetProperty("Item")!.GetMethod!);
+        }
         return true;
     }
 
@@ -140,6 +242,7 @@ internal sealed partial class ClrClassEmitter
         const int maximumDuplicatedNodes = 96;
         const int maximumReceivers = 4;
         int remaining = maximumDuplicatedNodes;
+        bool mayMutateLists = false;
         var candidates = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var changed = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -153,7 +256,7 @@ internal sealed partial class ClrClassEmitter
             if (changed.Contains(name))
                 continue;
             var receiver = Find(name);
-            if (receiver.LocalType.IsArray || IsClrList(receiver.LocalType))
+            if (receiver.LocalType.IsArray || !mayMutateLists && IsClrList(receiver.LocalType))
                 receivers.Add(receiver);
             if (receivers.Count > maximumReceivers)
                 return null;
@@ -173,13 +276,15 @@ internal sealed partial class ClrClassEmitter
                     if (assignment.Target is NameExpr target)
                         changed.Add(target.Name);
                     return VisitExpression(assignment.Target) && VisitExpression(assignment.Value);
+                case ExprStmt expression:
+                    return VisitExpression(expression.Expression);
                 case IfStmt conditional:
                     return VisitExpression(conditional.Condition) && conditional.Then.All(VisitStatement) && conditional.Else.All(VisitStatement);
                 case ReturnStmt returned:
                     return returned.Value is null || VisitExpression(returned.Value);
                 default:
-                    // No calls, nested loops or unrecognised statements. In
-                    // particular, list structural mutation must be impossible.
+                    // Nested loops or unrecognized control flow cannot enter
+                    // this guarded body.
                     return false;
             }
         }
@@ -190,7 +295,7 @@ internal sealed partial class ClrClassEmitter
                 return false;
             switch (expression)
             {
-                case LiteralExpr or NameExpr or BaseExpr:
+                case LiteralExpr or NameExpr or BaseExpr or BuiltinNameExpr:
                     return true;
                 case UnaryExpr unary:
                     return VisitExpression(unary.Operand);
@@ -205,9 +310,18 @@ internal sealed partial class ClrClassEmitter
                     return VisitExpression(indexed.Receiver) && VisitExpression(indexed.Index);
                 case CastExpr cast:
                     return VisitExpression(cast.Value);
+                case NewArrayExpr array:
+                    return VisitExpression(array.Length);
+                case CallExpr call:
+                    // Confined calls take their arguments by value. They may
+                    // structurally mutate a list but cannot change a local
+                    // array binding or its length.
+                    mayMutateLists = true;
+                    return VisitExpression(call.Callee) && call.Arguments.All(VisitExpression);
+                case NewExpr creation:
+                    mayMutateLists = true;
+                    return creation.Arguments.All(VisitExpression);
                 default:
-                    // Method calls and constructors can affect aliased storage;
-                    // no such expressions qualify for the guarded version.
                     return false;
             }
         }

@@ -22,6 +22,7 @@ internal static class ClrCollectionRuntimeTests
             $"List count cannot exceed {maximum}.", span);
         Require(list.Count == maximum && list[0] == 0);
 
+        CheckListRangeReservation();
         CheckDictionaryLimits(context, span, maximum);
         CheckDictionaryAddress(context, span);
         CheckDictionaryRangeReservation();
@@ -101,6 +102,25 @@ internal static class ClrCollectionRuntimeTests
         ref long address = ref ClrCollectionRuntime.DictionaryExistingValueAddress(dictionary, 3L, context, 0);
         address += 2;
         Require(dictionary.Count == 1 && dictionary[3] == 7);
+    }
+
+    private static void CheckListRangeReservation()
+    {
+        var list = new List<long>();
+        Require(!ClrCollectionRuntime.TryPrepareListRange<long>(null, 0, 7));
+        Require(!ClrCollectionRuntime.TryPrepareListRange(list, long.MaxValue, -1));
+        Require(!ClrCollectionRuntime.TryPrepareListRange(list, long.MinValue, long.MaxValue));
+        Require(!ClrCollectionRuntime.TryPrepareListRange(list, long.MaxValue - 1, long.MaxValue));
+        Require(!ClrCollectionRuntime.TryPrepareListRange(list, 0, BasicArray.MaxLength));
+        Require(list.Count == 0 && list.Capacity == 0);
+        Require(ClrCollectionRuntime.TryPrepareListRange(list, -100, 3995));
+        Require(list.Count == 0 && list.Capacity >= 4096);
+        list.Add(9);
+        Require(ClrCollectionRuntime.TryPrepareListRange(list, long.MinValue, long.MinValue + 3));
+        Require(list.Count == 1 && list[0] == 9);
+        var full = new List<long>(Enumerable.Repeat(0L, BasicArray.MaxLength));
+        Require(!ClrCollectionRuntime.TryPrepareListRange(full, 0, 0));
+        Require(full.Count == BasicArray.MaxLength);
     }
 
     private static void CheckDictionaryRangeReservation()

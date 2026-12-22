@@ -260,11 +260,73 @@ internal static class ClrCollectionCompilationTests
         End Function
         """;
 
+    private const string GuardedRanges = """
+        Class ArraySource
+            Public Property Values As Integer[]
+            Public Sub New()
+                Me.Values = New Integer[3]
+            End Sub
+            Public Function Replace(index As Integer) As Integer
+                Me.Values = New Integer[1]
+                Return index + 2
+            End Function
+        End Class
+        Function ArrayCalls() As Integer
+            Dim source = New ArraySource()
+            Dim values = source.Values
+            Dim i As Integer = -1
+            For i = 0 To 2
+                values[i] = source.Replace(i)
+            Next i
+            Return values[0] + values[1] + values[2] + i * 100
+        End Function
+        Function ListRange() As Integer
+            Dim values = New List(Of Integer)()
+            Dim alias = values
+            For i As Integer = -2 To 3
+                values.Append(i * 2)
+            Next i
+            Dim index As Integer = -1
+            For index = 0 To 5
+                values[index] = alias[index] + 1
+            Next index
+            alias.Add(17)
+            Return values[0] + alias[5] + values[6] + index * 100
+        End Function
+        Function EmptyRangeCounter() As Integer
+            Dim list As List(Of Integer)
+            Dim values = New Integer[1]
+            Dim i As Integer = 0
+            For i = 9223372036854775807 To -1
+                list.Add(i)
+            Next i
+            For i = i To -1
+                values[i] = i
+            Next i
+            Return i
+        End Function
+        Function GuardedReturn() As Integer
+            Dim values = New Integer[5]
+            For i As Integer = 1 To 4
+                values[i] = i * 4
+                If i = 3 Then
+                    Return values[i] + i
+                End If
+            Next i
+            Return -1
+        End Function
+        Print ArrayCalls()
+        Print ListRange()
+        Print EmptyRangeCounter()
+        Print GuardedReturn()
+        """;
+
     internal static void ExecutionParity()
     {
         Verify(Workloads, "115\n5\n33\n6.5\n18\n111330401\n7");
         Verify(ClassCollections, "330\n56\n80\n1");
         Verify(DictionaryInsertRanges, "500\n2\n4\n7\n13\n10\n3");
+        Verify(GuardedRanges, "309\n621\n9223372036854775807\n15");
         if (!RuntimeFeature.IsDynamicCodeSupported || !RuntimeFeature.IsDynamicCodeCompiled)
             return;
 
@@ -277,6 +339,12 @@ internal static class ClrCollectionCompilationTests
         ExpectInteger(workloads, "DictionaryWork", 18);
         ExpectInteger(workloads, "OrderedWork", 111330401);
         ExpectInteger(workloads, "EmptyLoop", 7);
+
+        var guarded = Check(GuardedRanges);
+        ExpectInteger(guarded, "ArrayCalls", 309);
+        ExpectInteger(guarded, "ListRange", 621);
+        ExpectInteger(guarded, "EmptyRangeCounter", long.MaxValue);
+        ExpectInteger(guarded, "GuardedReturn", 15);
 
         var ranges = Check(DictionaryInsertRanges);
         ExpectInteger(ranges, "FreshRange", 500, VmValue.FromInteger(-2), VmValue.FromInteger(2));

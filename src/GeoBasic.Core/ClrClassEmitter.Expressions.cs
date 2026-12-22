@@ -121,10 +121,28 @@ internal sealed partial class ClrClassEmitter
         var type = EmitExpression(receiver);
         if (type is null || !IsReference(type) || type == typeof(string))
             throw new ClrClassUnsupportedException();
-        bool isThis = receiver is BaseExpr || receiver is NameExpr name && name.Name.Equals("Me", StringComparison.OrdinalIgnoreCase);
-        if (!isThis)
-            CheckNotNull("NullMember", receiver.Span);
+        CheckReceiverNotNull(receiver, "NullMember");
         return type;
+    }
+
+    private bool IsKnownNonNull(Expr expression) => expression switch
+    {
+        NewExpr or NewArrayExpr or BaseExpr => true,
+        NameExpr name => name.Name.Equals("Me", StringComparison.OrdinalIgnoreCase) ||
+            nonNullLocals.Contains(Find(name.Name)),
+        _ => false
+    };
+
+    private void CheckReceiverNotNull(Expr receiver, string fault)
+    {
+        if (IsKnownNonNull(receiver))
+            return;
+        CheckNotNull(fault, receiver.Span);
+        // Native routines pass references by value; no admitted invocation
+        // can change a caller's local slot. Field and element reads can still
+        // change via aliases and are deliberately not recorded as facts.
+        if (receiver is NameExpr name)
+            nonNullLocals.Add(Find(name.Name));
     }
 
     private void CheckNotNull(string fault, SourceSpan span)
@@ -155,7 +173,7 @@ internal sealed partial class ClrClassEmitter
             throw new ClrClassUnsupportedException();
         container = type;
         // Capture and null-check the receiver before evaluating the subscript.
-        CheckNotNull("NullIndex", expression.Receiver.Span);
+        CheckReceiverNotNull(expression.Receiver, "NullIndex");
         var captured = il.DeclareLocal(type);
         il.Emit(OpCodes.Stloc, captured);
         if (IsClrDictionary(type))
@@ -253,6 +271,7 @@ internal sealed partial class ClrClassEmitter
         if (operation is "AND" or "OR")
         {
             Require(EmitExpression(binary.Left), typeof(bool));
+            var leftFacts = new HashSet<LocalBuilder>(nonNullLocals);
             var shortCircuit = il.DefineLabel();
             var done = il.DefineLabel();
             bool isOr = operation == "OR";
@@ -262,6 +281,9 @@ internal sealed partial class ClrClassEmitter
             il.MarkLabel(shortCircuit);
             il.Emit(isOr ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
             il.MarkLabel(done);
+            // A check inside the right operand may never execute. Retain
+            // only the facts that hold after evaluating the left operand.
+            nonNullLocals.IntersectWith(leftFacts);
             return typeof(bool);
         }
         var left = EmitExpression(binary.Left);

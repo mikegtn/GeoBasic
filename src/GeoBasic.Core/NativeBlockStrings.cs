@@ -112,8 +112,23 @@ internal sealed partial class NativeBlock
                     result = ValueType.String;
                     return true;
                 case "INSTR":
-                    Arguments(ValueType.String, ValueType.String);
-                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.InStr)));
+                    RequireArgumentCount(2);
+                    Require(Expression(arguments[0]), ValueType.String);
+                    if (arguments[1] is LiteralExpr { Value: string { Length: 1 } character })
+                    {
+                        // The char overload has the same ordinal, UTF-16
+                        // code-unit search semantics as the string overload.
+                        il.Emit(OpCodes.Ldc_I4, (int)character[0]);
+                        il.Emit(OpCodes.Callvirt, StringMethod(nameof(string.IndexOf), typeof(char)));
+                        il.Emit(OpCodes.Conv_I8);
+                        il.Emit(OpCodes.Ldc_I8, 1L);
+                        il.Emit(OpCodes.Add);
+                    }
+                    else
+                    {
+                        Require(Expression(arguments[1]), ValueType.String);
+                        il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.InStr)));
+                    }
                     result = ValueType.Integer;
                     return true;
                 case "REPLACE":

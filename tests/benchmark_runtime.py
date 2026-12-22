@@ -3,6 +3,7 @@
 import argparse
 import json
 import math
+import os
 import statistics
 import subprocess
 import sys
@@ -56,6 +57,10 @@ def main():
     parser.add_argument("--csharp", type=Path, default=SUITE / "csharp/bin/Release/net10.0/RuntimeBenchmarks.exe")
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--target-ms", type=int, default=150, help="Approximate timed duration per batch")
+    parser.add_argument("--disable-tiered-jit", action="store_true",
+                        help="Disable tiered JIT compilation in every CLR subprocess")
+    parser.add_argument("--steady-calibration", action="store_true",
+                        help="Recalibrate warm batches to amortise initial CLR preparation")
     parser.add_argument("--case", action="append", help="Select individual case identifiers")
     parser.add_argument("--mode", action="append", choices=("interpreted", "compiled", "python", "csharp", "baseline", "previous"),
                         help="Select a subset of the runtime modes")
@@ -63,6 +68,9 @@ def main():
     args = parser.parse_args()
     if args.runs < 1 or args.target_ms < 1:
         parser.error("--runs and --target-ms must be positive")
+    if args.disable_tiered_jit:
+        os.environ["DOTNET_TieredCompilation"] = "0"
+        os.environ["COMPlus_TieredCompilation"] = "0"
 
     all_cases = json.loads((SUITE / "manifest.json").read_text(encoding="utf-8-sig"))
     cases = {name: case for name, case in all_cases.items() if not args.case or name in args.case}
@@ -108,9 +116,17 @@ def main():
             for label, (command, geobasic) in programs.items():
                 pilot = run_workload(command, case["checksum"], 10, 10, geobasic)
                 repetitions = max(3, min(10000, round(args.target_ms / pilot)))
+                calibrated = pilot
+                if args.steady_calibration:
+                    calibration_reps = min(5000, repetitions)
+                    calibration_warmups = max(10, min(100, calibration_reps // 10))
+                    calibrated = run_workload(command, case["checksum"], calibration_warmups,
+                                              calibration_reps, geobasic)
+                    repetitions = max(3, min(100000, round(args.target_ms / calibrated)))
                 warmups = max(10, min(100, repetitions // 10))
-                measured[label] = {"pilot_ms": pilot, "warmups": warmups, "repetitions": repetitions, "samples_ms": []}
-                print(f"  {label:28} pilot {pilot:9.4f} ms  reps {repetitions}", flush=True)
+                measured[label] = {"pilot_ms": pilot, "calibrated_ms": calibrated,
+                                   "warmups": warmups, "repetitions": repetitions, "samples_ms": []}
+                print(f"  {label:28} pilot {pilot:9.4f} ms  calibrated {calibrated:9.4f} ms  reps {repetitions}", flush=True)
 
             labels = list(programs)
             for trial in range(args.runs):
@@ -135,7 +151,14 @@ def main():
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
         args.json.write_text(json.dumps({"runs": args.runs, "target_ms": args.target_ms,
-                                         "compiler_runtime": compiler_runtime, "cases": results}, indent=2), encoding="utf-8")
+                                         "compiler_runtime": compiler_runtime,
+                                         "runtime": runtime,
+                                         "csharp_runtime": str(args.csharp.resolve()),
+                                         "previous_runtime": str(args.previous_runtime.resolve()) if args.previous_runtime else None,
+                                         "baseline_runtime": str(args.baseline_runtime.resolve()) if args.baseline_runtime else None,
+                                         "dotnet_tiered_compilation": os.environ.get("DOTNET_TieredCompilation"),
+                                         "steady_calibration": args.steady_calibration,
+                                         "cases": results}, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

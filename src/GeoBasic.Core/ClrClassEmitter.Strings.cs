@@ -65,8 +65,21 @@ internal sealed partial class ClrClassEmitter
                 il.Emit(OpCodes.Call, StringRuntimeMethod(nameof(ClrStringRuntime.Mid)));
                 break;
             case "INSTR":
-                EmitArgumentsOfTypes(typeof(string), typeof(string));
-                il.Emit(OpCodes.Call, StringRuntimeMethod(nameof(ClrStringRuntime.InStr)));
+                RequireCount(2);
+                Require(EmitExpression(arguments[0]), typeof(string));
+                if (arguments[1] is LiteralExpr { Value: string { Length: 1 } character })
+                {
+                    il.Emit(OpCodes.Ldc_I4, (int)character[0]);
+                    il.Emit(OpCodes.Callvirt, StringMethod(nameof(string.IndexOf), typeof(char)));
+                    il.Emit(OpCodes.Conv_I8);
+                    il.Emit(OpCodes.Ldc_I8, 1L);
+                    il.Emit(OpCodes.Add);
+                }
+                else
+                {
+                    Require(EmitExpression(arguments[1]), typeof(string));
+                    il.Emit(OpCodes.Call, StringRuntimeMethod(nameof(ClrStringRuntime.InStr)));
+                }
                 result = typeof(long);
                 break;
             case "REPLACE":

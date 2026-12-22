@@ -334,14 +334,18 @@ internal sealed class PrimitiveRoutine
                 step = IntegerTemporary(loop.Step);
             }
 
-            var nonzero = il.DefineLabel();
-            il.Emit(OpCodes.Ldloc, step);
-            il.Emit(OpCodes.Brtrue, nonzero);
-            // Trigger the same deoptimisation as an arithmetic error so the VM
-            // can report its dedicated For Step cannot be zero diagnostic.
-            il.Emit(OpCodes.Newobj, DivideByZero);
-            il.Emit(OpCodes.Throw);
-            il.MarkLabel(nonzero);
+            long? constantStep = loop.Step switch { null => 1L, LiteralExpr { Value: long value } => value, _ => null };
+            if (constantStep is null || constantStep == 0)
+            {
+                var nonzero = il.DefineLabel();
+                il.Emit(OpCodes.Ldloc, step);
+                il.Emit(OpCodes.Brtrue, nonzero);
+                // Trigger the same deoptimisation as an arithmetic error so the VM
+                // can report its dedicated For Step cannot be zero diagnostic.
+                il.Emit(OpCodes.Newobj, DivideByZero);
+                il.Emit(OpCodes.Throw);
+                il.MarkLabel(nonzero);
+            }
 
             EnterScope();
             var variable = loop.TypeName is not null
@@ -352,11 +356,34 @@ internal sealed class PrimitiveRoutine
             il.Emit(OpCodes.Stloc, variable.Storage);
 
             var test = il.DefineLabel();
+            var done = il.DefineLabel();
+            if (constantStep is long constant && constant != 0)
+            {
+                il.MarkLabel(test);
+                il.Emit(OpCodes.Ldloc, variable.Storage);
+                il.Emit(OpCodes.Ldloc, end);
+                il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
+                ScopedStatements(loop.Body);
+
+                // The body can modify the control variable. Test its actual
+                // value against the last representable increment before advancing.
+                il.Emit(OpCodes.Ldloc, variable.Storage);
+                il.Emit(OpCodes.Ldc_I8, constant > 0 ? long.MaxValue - constant : long.MinValue - constant);
+                il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
+                il.Emit(OpCodes.Ldloc, variable.Storage);
+                il.Emit(OpCodes.Ldc_I8, constant);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Stloc, variable.Storage);
+                il.Emit(OpCodes.Br, test);
+                il.MarkLabel(done);
+                ExitScope();
+                return;
+            }
+
             var descendingTest = il.DefineLabel();
             var body = il.DefineLabel();
             var descendingAdvance = il.DefineLabel();
             var advance = il.DefineLabel();
-            var done = il.DefineLabel();
 
             il.MarkLabel(test);
             il.Emit(OpCodes.Ldloc, step);
@@ -473,7 +500,12 @@ internal sealed class PrimitiveRoutine
                 case "-": il.Emit(OpCodes.Sub_Ovf); break;
                 case "*": il.Emit(OpCodes.Mul_Ovf); break;
                 case "\\": il.Emit(OpCodes.Div); break;
-                case "MOD": Remainder(); break;
+                case "MOD":
+                    if (binary.Right is LiteralExpr { Value: long literal } && literal != 0 && literal != -1)
+                        il.Emit(OpCodes.Rem);
+                    else
+                        Remainder();
+                    break;
                 case "<":
                     il.Emit(OpCodes.Clt);
                     return PrimitiveType.Boolean;
