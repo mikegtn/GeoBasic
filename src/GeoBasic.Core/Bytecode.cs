@@ -13,7 +13,8 @@ internal enum OpCode : byte
     ForStart, ForTest, ForNext, ForEnd, PackArguments,
     TryEnter, CatchStart, FinallyStart, EndTry, Throw, Rethrow,
     ForEachStart, ForEachTest, ForEachNext, ForEachEnd,
-    AsyncStart, AsyncStartRoutine, AsyncStartMethod
+    AsyncStart, AsyncStartRoutine, AsyncStartMethod,
+    WaitStartRoutine, WaitStartMethod
 }
 
 internal sealed record Instruction(

@@ -474,7 +474,7 @@ async function asyncSmoke(extension) {
             'Dim target = New Receiver()',
             'Dim worker = New Workers.Worker()',
             'Async(Workers.Fetch(42) As Integer?, target.Done)',
-            'Async(worker.Fetch(21) As Integer?, target.Done)'
+            'Wait(worker.Fetch(21) As Integer?, target.Done, Seconds(5))'
         ].join('\n'));
         const doc = await vscode.workspace.openTextDocument(program);
         await vscode.window.showTextDocument(doc);
@@ -489,6 +489,10 @@ async function asyncSmoke(extension) {
         const senderSignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
             new vscode.Position(9, memberLine.indexOf('21')));
         assert.ok(senderSignature.signatures[0].label.includes('Fetch(value As Integer)'));
+        const waitSignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            new vscode.Position(9, memberLine.indexOf('Seconds')));
+        assert.ok(waitSignature.signatures[0].label.includes('timeout As Duration'));
+        assert.equal(waitSignature.activeParameter, 2);
         const handler = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(line.indexOf('Done')));
         assert.ok(handler.items.some(item => item.label === 'Done' && item.kind === vscode.CompletionItemKind.Function));
         const signature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(line.indexOf(',') + 2));

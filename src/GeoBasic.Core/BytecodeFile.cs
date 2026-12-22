@@ -178,7 +178,7 @@ internal static class BytecodeFile
                 throw new InvalidDataException("Bytecode jump target is outside its body.");
         }
         if (code is OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments or
-            OpCode.AsyncStartRoutine or OpCode.AsyncStartMethod)
+            OpCode.AsyncStartRoutine or OpCode.AsyncStartMethod or OpCode.WaitStartRoutine or OpCode.WaitStartMethod)
         {
             if (operand < 0)
                 throw new InvalidDataException("Negative bytecode argument count.");
@@ -188,6 +188,10 @@ internal static class BytecodeFile
             throw new InvalidDataException("Async bytecode instruction requires a sender and result type.");
         if (code == OpCode.AsyncStartMethod && string.IsNullOrWhiteSpace(type))
             throw new InvalidDataException("Async method bytecode instruction requires a result type.");
+        if (code == OpCode.WaitStartRoutine && (string.IsNullOrWhiteSpace(text) || string.IsNullOrWhiteSpace(type)))
+            throw new InvalidDataException("Wait bytecode instruction requires a sender and result type.");
+        if (code == OpCode.WaitStartMethod && string.IsNullOrWhiteSpace(type))
+            throw new InvalidDataException("Wait method bytecode instruction requires a result type.");
 
         return new Instruction(code, span, text, type, operand, integer, number, flag);
     }

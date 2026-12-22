@@ -748,7 +748,8 @@ internal sealed class GenericSpecializer
         {
             Sender = Expression(async.Sender, bindings),
             ResultType = TypeName(async.ResultType, async.Span, bindings),
-            Handler = Expression(async.Handler, bindings)
+            Handler = Expression(async.Handler, bindings),
+            Timeout = async.Timeout is null ? null : Expression(async.Timeout, bindings)
         },
         ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, bindings) },
         TryStmt attempt => attempt with

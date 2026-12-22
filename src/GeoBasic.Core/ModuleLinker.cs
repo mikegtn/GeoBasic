@@ -273,7 +273,8 @@ internal static class ModuleLinker
             {
                 Sender = async.Sender is CallExpr call ? RewriteExpression(call, locals) : RewriteCallee(async.Sender, locals),
                 ResultType = TypeName(async.ResultType, async.Span),
-                Handler = RewriteAsyncReference(async.Handler, locals)
+                Handler = RewriteAsyncReference(async.Handler, locals),
+                Timeout = async.Timeout is null ? null : RewriteExpression(async.Timeout, locals)
             },
             ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, locals) },
             TryStmt attempt => RewriteTry(attempt, locals),

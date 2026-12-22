@@ -1616,6 +1616,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("typed JSON call validation", TypedJsonBindingTests.Validation),
     ("typed JSON object and collection roundtrip", TypedJsonTests.RoundTrip),
     ("typed JSON mapping errors and cycles", TypedJsonTests.Errors),
+    ("Wait sender, handler ordering and failures", WaitRuntimeTests.WaitOrderingAndFailures),
+    ("Wait timeouts and asynchronous isolation", WaitRuntimeTests.TimeoutAndIsolation),
     ("date strings", () =>
     {
         using var output = new StringWriter();

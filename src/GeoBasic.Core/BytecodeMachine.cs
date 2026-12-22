@@ -300,6 +300,17 @@ public static partial class Interpreter
                                 instruction.TypeName!, handler, span);
                             break;
                         }
+                        case OpCode.WaitStartRoutine:
+                        case OpCode.WaitStartMethod:
+                        {
+                            var timeout = Take()!;
+                            var handler = Take()!;
+                            var arguments = TakeArguments(instruction.Operand);
+                            var method = instruction.Code == OpCode.WaitStartMethod ? (PreparedMethod)Take()! : null;
+                            WaitForSender(new PreparedCall(instruction.Text, instruction.Flag, method, arguments, span),
+                                instruction.TypeName!, handler, timeout, span);
+                            break;
+                        }
                         case OpCode.Throw:
                             throw CreateThrownException(Take(), span);
                         case OpCode.Rethrow:

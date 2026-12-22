@@ -2,19 +2,24 @@ namespace GeoBasic.Core;
 
 public static partial class Interpreter
 {
+    internal const long DefaultWaitSeconds = 60L;
+
     internal sealed partial class Execution
     {
         private sealed record AsyncWork(Task<object?> Sender, string ResultType, object Handler, SourceSpan Span);
 
         private readonly List<AsyncWork> pendingAsync = [];
         private CancellationToken workerCancellation;
+        private CancellationToken? waitCancellation;
         private CancellationTokenSource? pendingCancellation;
         private bool dispatchingAsync;
         private HashSet<(string? SourceName, int Line)>? asyncStatementLocations;
 
         private bool HasPendingAsync => pendingAsync.Count > 0;
 
-        private void CheckAsyncCancellation() => workerCancellation.ThrowIfCancellationRequested();
+        private CancellationToken ActiveCancellation => waitCancellation ?? workerCancellation;
+
+        private void CheckAsyncCancellation() => ActiveCancellation.ThrowIfCancellationRequested();
 
         private bool IsStatementStart(SourceSpan span)
         {
@@ -28,21 +33,110 @@ public static partial class Interpreter
             CheckAsyncCancellation();
             pendingCancellation ??= CancellationTokenSource.CreateLinkedTokenSource(workerCancellation);
 
+            var task = StartAsyncWorker(sender, pendingCancellation.Token);
+            pendingAsync.Add(new AsyncWork(task, resultType, handler, span));
+        }
+
+        private Task<object?> StartAsyncWorker(PreparedCall sender, CancellationToken cancellation)
+        {
+
             // The receiver and arguments have already been evaluated in the caller's scope.
             // Each sender has its own interpreter, routine stack and scheduling queue, with
             // the same linked declarations, reference values and bytecode.
             var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput)
             {
-                workerCancellation = pendingCancellation.Token
+                workerCancellation = cancellation
             };
             worker.AddBytecode(new BytecodeProgram(compiledBodies.Values));
             var workerDebugging = StartWorkerDebugging(worker, sender);
-            var task = Task.Run(() =>
+            return Task.Run(() =>
             {
                 using (workerDebugging)
                     return worker.RunAsyncSender(sender);
             });
-            pendingAsync.Add(new AsyncWork(task, resultType, handler, span));
+        }
+
+        private void WaitForSender(PreparedCall sender, string resultType, object handler, object timeout, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            var duration = WaitDuration(timeout, span);
+            CancellationToken parentCancellation = ActiveCancellation;
+            CancellationToken? previousCancellation = waitCancellation;
+            bool previouslyDispatching = dispatchingAsync;
+            var deadline = CancellationTokenSource.CreateLinkedTokenSource(parentCancellation);
+            Task<object?>? task = null;
+            try
+            {
+                waitCancellation = deadline.Token;
+                dispatchingAsync = true;
+                deadline.CancelAfter(duration);
+                task = StartAsyncWorker(sender, deadline.Token);
+                while (!task.IsCompleted)
+                {
+                    CheckAsyncCancellation();
+                    CheckDebugWait();
+                    // Waiting on the task avoids busy spinning. Check for debugger
+                    // requests and cooperative cancellation between short waits.
+                    Task.WaitAny([task], 25);
+                }
+
+                CheckAsyncCancellation();
+                var result = RuntimeValues.ConvertValue(resultType, task.GetAwaiter().GetResult());
+                CheckAsyncCancellation();
+                InvokeCompletionHandler(handler, result, span);
+                CheckAsyncCancellation();
+            }
+            catch (OperationCanceledException) when (deadline.IsCancellationRequested && !parentCancellation.IsCancellationRequested)
+            {
+                throw new BasicException(span, "Wait timed out.");
+            }
+            finally
+            {
+                waitCancellation = previousCancellation;
+                dispatchingAsync = previouslyDispatching;
+                if (task is { IsCompleted: false })
+                {
+                    // Abandon an uncooperative sender without delaying the caller.
+                    // Cancel just this operation and observe its eventual completion.
+                    deadline.Cancel();
+                    _ = task.ContinueWith(completed =>
+                    {
+                        _ = completed.Exception;
+                        deadline.Dispose();
+                    }, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
+                }
+                else
+                {
+                    _ = task?.Exception;
+                    deadline.Dispose();
+                }
+            }
+        }
+
+        private static TimeSpan WaitDuration(object value, SourceSpan span)
+        {
+            double seconds = value switch
+            {
+                TimeSpan duration => duration.TotalSeconds,
+                long integer => integer,
+                double number => number,
+                _ => double.NaN
+            };
+            // CancellationTokenSource uses a millisecond timer with a 32-bit
+            // unsigned interval (one value is reserved for infinite waits).
+            const double maxSeconds = (uint.MaxValue - 1) / 1000d;
+            if (!double.IsFinite(seconds) || seconds <= 0 || seconds > maxSeconds)
+                throw new BasicException(span,
+                    "Wait timeout must be a positive finite Duration or number of seconds within the supported range.");
+            return TimeSpan.FromSeconds(seconds);
+        }
+
+        private void InvokeCompletionHandler(object handler, object? result, SourceSpan span)
+        {
+            if (handler is string routine)
+                CallRoutine(routine, [result], false, span);
+            else
+                CallMethod((PreparedMethod)handler, [result], span);
         }
 
         private object? RunAsyncSender(PreparedCall sender)
@@ -87,10 +181,7 @@ public static partial class Interpreter
                     var work = pendingAsync[index];
                     pendingAsync.RemoveAt(index);
                     var result = RuntimeValues.ConvertValue(work.ResultType, work.Sender.GetAwaiter().GetResult());
-                    if (work.Handler is string routine)
-                        CallRoutine(routine, [result], false, work.Span);
-                    else
-                        CallMethod((PreparedMethod)work.Handler, [result], work.Span);
+                    InvokeCompletionHandler(work.Handler, result, work.Span);
                 }
             }
             finally

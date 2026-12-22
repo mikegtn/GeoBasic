@@ -91,6 +91,11 @@ public sealed record TryStmt(IReadOnlyList<Stmt> Body, CatchClause? Catch, Final
 public sealed record ThrowStmt(Expr? Value, SourceSpan Span) : Stmt(Span);
 public sealed record AsyncStmt(Expr Sender, string ResultType, Expr Handler, SourceSpan Span) : Stmt(Span)
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault)]
+    public bool IsWait { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Expr? Timeout { get; init; }
+
     // Rebound on type checking. Keep a bare sender name in persisted metadata so
     // previously compiled parameterless Async statements keep their instructions.
     internal CallExpr? BoundSender { get; set; }

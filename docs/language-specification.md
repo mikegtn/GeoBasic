@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.18**
+**Language version 0.19**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -392,6 +392,17 @@ Scheduling does not block execution of the calling program. Completed jobs are p
 
 Results follow ordinary assignment and copying rules, including numeric widening and record value semantics. A sender's runtime exception is delivered as a language exception at a completion boundary and retains its original diagnostic location. The corresponding success handler is skipped. Handler errors propagate normally. Failure or cancellation of the calling execution requests cooperative cancellation of outstanding jobs at their execution boundaries. Synchronous host I/O can delay cancellation until it returns. Sender executions share synchronized program input and output with their caller, and input or output order between workers depends on scheduling.
 
+### Timed waiting
+
+`Wait(Sender(arguments) As R, Handler[, timeout])` has the same typed sender and handler binding rules as Async. It starts the sender on a worker and suspends the scheduling execution until that sender completes and its completion handler returns. The handler runs on the scheduling execution thread. Other queued Async completions remain pending until ordinary dispatch resumes.
+
+The timeout defaults to 60 seconds. An explicit timeout may be a positive finite Integer or Double representing seconds, or a positive Duration. A timeout outside the supported runtime range is an error. The deadline covers sender and handler execution. If it expires before the sender completes, the worker is cancelled cooperatively and the handler is suppressed. An expired deadline raises a language exception at the Wait statement. Handler code already executed before timeout retains its effects. A synchronous host operation may delay cooperative cancellation until it returns. An exception from a sender or handler propagates under the normal structured exception rules.
+
+```basic
+Wait(Sender(21) As Integer?, Handler, Seconds(10))
+Print "The completion handler has returned"
+```
+
 ## 7. Classes and objects
 
 ```basic
@@ -713,7 +724,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.18. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.19. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -763,7 +774,7 @@ qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
 statement     = simple, EOL | ifStatement | whileStatement | forStatement | forEachStatement | tryStatement ;
-simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement ;
+simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement | waitStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
 target        = identifier | memberExpression | indexExpression ;
@@ -771,6 +782,7 @@ print         = "Print", expression ;
 return        = "Return", [ expression ] ;
 throw         = "Throw", [ expression ] ;
 asyncStatement = "Async", "(", asyncSender, "As", type, ",", asyncHandler, ")" ;
+waitStatement  = "Wait", "(", asyncSender, "As", type, ",", asyncHandler, [ ",", expression ], ")" ;
 asyncSender   = callExpression | qualifiedName | memberExpression ;
 asyncHandler  = qualifiedName | memberExpression ;
 callStatement = callExpression ;
@@ -1238,5 +1250,7 @@ Version 0.16 extends Async to parameterised calls and instance methods and intro
 Version 0.17 introduces the HttpResponse native type name, HTTP POST and DELETE requests, custom headers, authentication and detailed response inspection. Existing HttpGet and HttpPut signatures and earlier compiled artifacts remain supported.
 
 Version 0.18 introduces typed JSON serialisation and deserialisation. Existing JsonValue operations and earlier compiled artifacts remain supported.
+
+Version 0.19 adds Wait with an optional completion timeout and reserves Wait as a keyword. Previously compiled Async calls remain executable.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

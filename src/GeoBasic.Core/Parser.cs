@@ -11,7 +11,7 @@ public sealed class Parser
         "ReadOnly", "Get", "Set", "New", "Me", "Return", "Let", "True", "False",
         "Nothing", "And", "Or", "Not", "Mod", "Type", "Enum", "Interface", "Inherits",
         "Implements", "Protected", "Overridable", "Overrides", "MyBase", "Abstract", "Cast", "TryCast",
-        "Module", "Import", "Try", "Catch", "Finally", "Throw", "Structure", "Async"
+        "Module", "Import", "Try", "Catch", "Finally", "Throw", "Structure", "Async", "Wait"
     };
 
     private readonly IReadOnlyList<Token> tokens;
@@ -614,7 +614,9 @@ public sealed class Parser
         }
 
         if (Match("Async"))
-            return ParseAsync(start);
+            return ParseAsync(start, false);
+        if (Match("Wait"))
+            return ParseAsync(start, true);
         if (Match("Try"))
             return ParseTry(start);
         if (Match("If"))
@@ -641,26 +643,28 @@ public sealed class Parser
         return new ExprStmt(target, start.Span);
     }
 
-    private AsyncStmt ParseAsync(Token start)
+    private AsyncStmt ParseAsync(Token start, bool isWait)
     {
+        string operation = isWait ? "Wait" : "Async";
         Expect("(");
         Expr sender = ParsePostfix();
         if (sender is not (NameExpr or MemberExpr or CallExpr))
-            throw new BasicException(sender.Span, "Async sender must be a routine or method call or name.");
+            throw new BasicException(sender.Span, $"{operation} sender must be a routine or method call or name.");
         Expect("As");
         string resultType = ParseTypeName();
         Expect(",");
-        Expr handler = ParseAsyncReference("handler");
+        Expr handler = ParseAsyncReference(operation, "handler");
+        Expr? timeout = isWait && Match(",") ? ParseExpression() : null;
         Expect(")");
         EndLine();
-        return new AsyncStmt(sender, resultType, handler, start.Span);
+        return new AsyncStmt(sender, resultType, handler, start.Span) { IsWait = isWait, Timeout = timeout };
     }
 
-    private Expr ParseAsyncReference(string role)
+    private Expr ParseAsyncReference(string operation, string role)
     {
         Expr reference = ParsePostfix();
         if (reference is not (NameExpr or MemberExpr))
-            throw new BasicException(reference.Span, $"Async {role} must be a routine or method name without arguments.");
+            throw new BasicException(reference.Span, $"{operation} {role} must be a routine or method name without arguments.");
         return reference;
     }
 

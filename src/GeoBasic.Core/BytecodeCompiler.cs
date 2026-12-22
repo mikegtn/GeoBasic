@@ -203,7 +203,7 @@ internal static class BytecodeCompiler
             var sender = schedule.BoundSender!;
             // Preserve the original instruction format for existing parameterless
             // named senders, including in already compiled modules.
-            if (schedule.Sender is NameExpr && sender.Callee is NameExpr name)
+            if (!schedule.IsWait && schedule.Sender is NameExpr && sender.Callee is NameExpr name)
             {
                 AsyncHandler(schedule.Handler);
                 Emit(OpCode.AsyncStart, schedule.Span, name.Name, schedule.ResultType);
@@ -211,7 +211,17 @@ internal static class BytecodeCompiler
             }
             var (routine, forceBuiltin, count) = PrepareCall(sender);
             AsyncHandler(schedule.Handler);
-            Emit(routine is null ? OpCode.AsyncStartMethod : OpCode.AsyncStartRoutine,
+            if (schedule.IsWait)
+            {
+                if (schedule.Timeout is not null)
+                    Expression(schedule.Timeout);
+                else
+                    Emit(OpCode.PushInteger, schedule.Span, integer: Interpreter.DefaultWaitSeconds);
+            }
+            OpCode operation = schedule.IsWait
+                ? routine is null ? OpCode.WaitStartMethod : OpCode.WaitStartRoutine
+                : routine is null ? OpCode.AsyncStartMethod : OpCode.AsyncStartRoutine;
+            Emit(operation,
                 sender.Span, routine, schedule.ResultType, operand: count, flag: forceBuiltin);
         }
 

@@ -39,6 +39,7 @@ const keywords = {
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
     Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
     Async: 'Schedules a Sub, Function or instance method on a worker and invokes the completion handler with the declared result type. Sender arguments are evaluated when scheduled. A Sub supplies Nothing.',
+    Wait: 'Runs an asynchronous sender and pauses the scheduling execution until its typed completion handler returns. The default timeout is 60 seconds. Pass a Duration or a positive number of seconds to change it.',
     For: 'Begins a counted loop with an Integer iterator or a For Each collection loop.',
     Each: 'Introduces a collection iterator in a For Each statement.',
     In: 'Specifies the collection traversed by a For Each iterator.',
@@ -974,7 +975,7 @@ function expressionAt(line, column) {
 }
 
 function asyncCallContext(call) {
-    if (!call || !sameName(call.name, 'Async')) return undefined;
+    if (!call || !['async', 'wait'].includes(key(call.name)) || call.activeParameter > 1) return undefined;
     const sender = call.arguments[0] || '';
     let depth = 0;
     let asClause;
@@ -1111,6 +1112,12 @@ function signatureAt(doc, all, line, source) {
     if (sameName(call.name, 'Async')) return {
         symbol: { name: 'Async', kind: 'routine', type: '', parameters: ['Sender(arguments) As Type', 'Handler'],
             description: keywords.Async },
+        activeParameter: call.activeParameter
+    };
+    if (sameName(call.name, 'Wait')) return {
+        symbol: { name: 'Wait', kind: 'routine', type: '',
+            parameters: ['Sender(arguments) As Type', 'Handler', 'timeout As Duration or Number (optional)'],
+            description: keywords.Wait },
         activeParameter: call.activeParameter
     };
     const current = context(doc, all, line);

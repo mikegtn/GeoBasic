@@ -610,6 +610,56 @@ def async_multiple_workers(runtime, directory, source, program):
         adapter.close()
 
 
+def wait_worker_stepping(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert all(item["verified"] for item in adapter.breakpoints(source, [9, 6]))
+        adapter.request("configurationDone")
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == 1 and adapter.stack()[0]["line"] == 9, stop
+        adapter.resume("stepIn")
+        stop = adapter.event("stopped")
+        sender = stop["threadId"]
+        assert sender != 1 and stop["reason"] == "step", stop
+        frame = adapter.stack(sender)[0]
+        assert frame["line"] == 2 and adapter.variables(frame)["value"]["value"] == "21"
+        adapter.resume("next", sender, single_thread=True)
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == sender, stop
+        frame = adapter.stack(sender)[0]
+        assert frame["line"] == 3 and adapter.variables(frame)["result"]["value"] == "42"
+        adapter.resume("continue", sender)
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == 1 and stop["reason"] == "breakpoint", stop
+        frame = adapter.stack()[0]
+        assert frame["line"] == 6 and adapter.variables(frame)["value"]["value"] == "42"
+        adapter.resume("next")
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == 1 and adapter.stack()[0]["line"] == 7, stop
+        adapter.resume("stepOut")
+        stop = adapter.event("stopped")
+        assert stop["threadId"] == 1 and adapter.stack()[0]["line"] == 10, stop
+        adapter.resume()
+        assert "42\ncaller\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
+def wait_timeout_during_breakpoint(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [2])[0]["verified"]
+        adapter.request("configurationDone")
+        stop = adapter.event("stopped")
+        assert stop["threadId"] != 1 and stop["reason"] == "breakpoint", stop
+        output = adapter.completed()
+        assert "Wait timed out.\nresumed\n" in output and "unexpected handler" not in output, output
+    finally:
+        adapter.close()
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime", required=True, help="Path to geobasic.exe or geobasic.dll")
@@ -811,7 +861,48 @@ Async(Sender As Integer?, Handler)
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} completion and debugging in source and bytecode")
-        print("34/34 DAP protocol smoke tests passed")
+        wait_sender = write(directory, "wait-sender.bas", """Function Sender(value As Integer) As Integer
+    Dim result = value * 2
+    Return result
+End Function
+Sub Handler(value As Integer)
+    Dim final = value
+    Print final
+End Sub
+Wait(Sender(21) As Integer, Handler)
+Print "caller"
+""")
+        wait_loop = write(directory, "wait-loop.bas", """Sub Sender()
+    While True
+    End While
+End Sub
+Sub Handler(value As Integer?)
+    Print value
+End Sub
+Wait(Sender As Integer?, Handler)
+""")
+        wait_timeout = write(directory, "wait-timeout.bas", """Sub Sender()
+    While True
+    End While
+End Sub
+Sub Handler(value As Integer?)
+    Print "unexpected handler"
+End Sub
+Try
+    Wait(Sender As Integer?, Handler, Seconds(2))
+Catch err
+    Print err.Message
+End Try
+Print "resumed"
+""")
+        for source, exercise in [(wait_sender, wait_worker_stepping), (wait_loop, async_paused_termination),
+                                 (wait_timeout, wait_timeout_during_breakpoint)]:
+            compiled = source.with_suffix(".blc")
+            compile_file(runtime, source, compiled)
+            exercise(runtime, directory, source, source)
+            exercise(runtime, directory, source, compiled)
+            print(f"PASS {source.stem} waiting and debugging in source and bytecode")
+        print("40/40 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

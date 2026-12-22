@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.18 is implemented in C# on .NET 10 and adds typed JSON serialisation and deserialisation for objects, records and collections.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.19 is implemented in C# on .NET 10 and adds timed waiting for asynchronous sender and handler completion.
 
 ## Run locally
 
@@ -167,6 +167,19 @@ Print "Main program continues"
 
 A Sub supplies Nothing to a compatible nullable or reference result type. A Function can also return Nothing when its declared result type permits it. The handler may be a standalone routine or a bound instance method taking one compatible parameter. Sender arguments and method receivers are evaluated when the call is scheduled. Completion handlers run serially on the scheduling execution thread. Pending completions are processed before the program exits or the interactive prompt returns. Sender errors propagate as language exceptions.
 
+`Wait(Sender(arguments) As Type, Handler[, timeout])` uses the same sender and handler rules. It pauses the scheduling execution until the sender has completed and its handler returns. The default timeout is 60 seconds. Supply a Duration such as `Seconds(10)` or a positive number of seconds to override it.
+
+```basic
+Try
+    Wait(Sender(21) As Integer?, Handler, Seconds(10))
+    Print "Completed"
+Catch error
+    Print error.Message
+End Try
+```
+
+A timed-out sender is cancelled and its handler is suppressed. The deadline also covers handler execution at cooperative cancellation boundaries. Sender and handler failures propagate through ordinary exception handling.
+
 ## HTTP requests
 
 The text-returning HTTP functions support GET, POST, PUT and DELETE over HTTP or HTTPS. Each accepts an optional `Dictionary(Of String,String)` containing request headers. POST and PUT send UTF-8 text, with `text/plain` as the default content type.
@@ -235,14 +248,14 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.10.0.vsix
+code --install-extension vscode-extension/geobasic-0.11.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
 A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path.
 
-Async senders appear as individual threads in the debugger. Select a suspended sender in Call Stack to inspect its arguments and local variables, and step through its statements.
+Async and Wait senders appear as individual threads in the debugger. Select a suspended sender in Call Stack to inspect its arguments and local variables, and step through its statements.
 
 After building the CLI, run the independent Debug Adapter Protocol integration tests with Python 3.
 

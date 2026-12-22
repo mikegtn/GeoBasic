@@ -825,20 +825,21 @@ public static class TypeChecker
 
         private void CheckAsync(AsyncStmt async, Context context)
         {
+            string operation = async.IsWait ? "Wait" : "Async";
             string resultType = ResolveType(async.ResultType, async.Span);
             var sender = async.Sender as CallExpr ?? new CallExpr(async.Sender, [], async.Sender.Span);
             string senderType = CheckCall(sender, context);
             async.BoundSender = sender;
             RequireAssignable(resultType, senderType == VoidType ? NothingType : senderType, async.Sender.Span,
-                "Async sender result");
+                $"{operation} sender result");
 
             RoutineDecl handlerRoutine;
             if (async.Handler is NameExpr handler)
-                handlerRoutine = ResolveAsyncRoutine(handler, "handler");
+                handlerRoutine = ResolveAsyncRoutine(handler, operation, "handler");
             else if (async.Handler is MemberExpr member)
             {
                 if (NameIs(member.Name, "New"))
-                    throw new BasicException(member.Span, "An Async handler cannot be a constructor.");
+                    throw new BasicException(member.Span, $"The {operation} handler cannot be a constructor.");
                 string receiverType = CheckReceiverType(member.Receiver, context);
                 if (specializer is not null)
                 {
@@ -848,34 +849,43 @@ public static class TypeChecker
                     {
                         for (ClassInfo? owner = receiverClass; owner is not null; owner = owner.BaseClass)
                             if (specializer.HasMethod(owner.Declaration.Name, member.Name))
-                                throw new BasicException(member.Span, "An Async handler must be a non-generic routine or method.");
+                                throw new BasicException(member.Span, $"The {operation} handler must be a non-generic routine or method.");
                     }
                     if (interfaces.TryGetValue(receiverType, out var receiverInterface) &&
                         new[] { receiverInterface.Declaration.Name }.Concat(receiverInterface.Ancestors)
                             .Any(owner => specializer.HasMethod(owner, member.Name)))
-                        throw new BasicException(member.Span, "An Async handler must be a non-generic routine or method.");
+                        throw new BasicException(member.Span, $"The {operation} handler must be a non-generic routine or method.");
                 }
                 if (ResolveReferenceMember(member, context, receiverType) is not RoutineDecl method)
-                    throw new BasicException(member.Span, $"Async handler '{member.Name}' is not a method.");
+                    throw new BasicException(member.Span, $"{operation} handler '{member.Name}' is not a method.");
                 handlerRoutine = method;
             }
             else
-                throw new BasicException(async.Handler.Span, "Async handler must name a user routine or method.");
+                throw new BasicException(async.Handler.Span, $"{operation} handler must name a user routine or method.");
 
             if (handlerRoutine.Parameters.Count != 1)
-                throw new BasicException(async.Handler.Span, "Async handler must have exactly one parameter.");
+                throw new BasicException(async.Handler.Span, $"{operation} handler must have exactly one parameter.");
             var parameter = handlerRoutine.Parameters[0];
             RequireAssignable(ResolveType(parameter.TypeName, parameter.Span), resultType, async.Handler.Span,
-                "Async handler parameter");
+                $"{operation} handler parameter");
+
+            if (async.Timeout is not null)
+            {
+                if (!async.IsWait)
+                    throw new BasicException(async.Timeout.Span, "Only Wait may have a timeout.");
+                string timeoutType = CheckValue(async.Timeout, context);
+                if (!IsNumeric(timeoutType) && timeoutType != DurationType)
+                    throw new BasicException(async.Timeout.Span, "Wait timeout must be a Duration or number of seconds.");
+            }
         }
 
-        private RoutineDecl ResolveAsyncRoutine(NameExpr reference, string role)
+        private RoutineDecl ResolveAsyncRoutine(NameExpr reference, string operation, string role)
         {
             if (specializer is not null && specializer.HasRoutine(reference.Name))
-                throw new BasicException(reference.Span, $"An Async {role} must be a non-generic routine.");
+                throw new BasicException(reference.Span, $"The {operation} {role} must be a non-generic routine.");
             return routines.TryGetValue(reference.Name, out var routine)
                 ? routine
-                : throw new BasicException(reference.Span, $"Async {role} '{reference.Name}' must name a user routine.");
+                : throw new BasicException(reference.Span, $"{operation} {role} '{reference.Name}' must name a user routine.");
         }
 
         private void CheckThrow(ThrowStmt thrown, Context context)

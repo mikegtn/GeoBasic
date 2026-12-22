@@ -113,7 +113,7 @@ public static class BasicEngine
                 break;
             case OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext:
             case OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments:
-            case OpCode.AsyncStartRoutine or OpCode.AsyncStartMethod:
+            case OpCode.AsyncStartRoutine or OpCode.AsyncStartMethod or OpCode.WaitStartRoutine or OpCode.WaitStartMethod:
             case OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart:
             case OpCode.ForEachTest or OpCode.ForEachNext:
             case OpCode.ReadMember:

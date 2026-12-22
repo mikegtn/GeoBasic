@@ -690,4 +690,13 @@ test('Async syntax provides typed result signature and contextual sender and han
     const signature = ls.signatureAt(doc, all, line, 'Async(target.Fetch(42) As Integer?, ');
     assert.equal(signature.symbol.name, 'Async');
     assert.equal(signature.activeParameter, 1);
+    assert.match(ls.hoverSymbol(doc, all, line, 'Wait').description, /60 seconds/);
+    assert.ok(complete('Wait(').includes('Sender'));
+    assert.ok(complete('Wait(Sender(42) As Integer?, ').includes('Handler'));
+    assert.ok(!complete('Wait(Sender(42) As Integer?, ').includes('Incompatible'));
+    assert.ok(complete('Wait(Sender(42) As Integer?, Handler, ').includes('Seconds'));
+    const waitSignature = ls.signatureAt(doc, all, line, 'Wait(Sender(42) As Integer?, Handler, ');
+    assert.equal(waitSignature.symbol.name, 'Wait');
+    assert.equal(waitSignature.activeParameter, 2);
+    assert.match(waitSignature.symbol.parameters[2], /Duration or Number/);
 });

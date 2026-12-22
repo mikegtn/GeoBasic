@@ -310,7 +310,12 @@ public static partial class Interpreter
                             member.Receiver is BaseExpr, scope, member.Span, member.Receiver.Span),
                         _ => throw new InvalidOperationException("Unresolved Async handler.")
                     };
-                    ScheduleAsync(sender, asynchronous.ResultType, handler, asynchronous.Span);
+                    if (asynchronous.IsWait)
+                        WaitForSender(sender, asynchronous.ResultType, handler,
+                            asynchronous.Timeout is null ? DefaultWaitSeconds : Evaluate(asynchronous.Timeout, scope)!,
+                            asynchronous.Span);
+                    else
+                        ScheduleAsync(sender, asynchronous.ResultType, handler, asynchronous.Span);
                     break;
                 case ReturnStmt result:
                     throw new ReturnSignal(result.Value is null ? null : Evaluate(result.Value, scope));
@@ -685,7 +690,7 @@ public static partial class Interpreter
                 definition.Equals("JsonDeserialize", StringComparison.OrdinalIgnoreCase))
                 result = DeserializeTypedJson(types[0], arguments[0], span);
             else
-                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, workerCancellation);
+                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation);
             // A synchronous library operation may have been blocked when its worker was cancelled.
             CheckAsyncCancellation();
             return result;
