@@ -1,7 +1,7 @@
 namespace GeoBasic.Core;
 
 /// <summary>Maintains BASIC declarations and runtime state across submissions.</summary>
-public sealed class BasicSession(TextWriter output, TextReader? input = null)
+public sealed class BasicSession(TextWriter output, TextReader? input = null) : IDisposable
 {
     private readonly List<ClassDecl> classes = [];
     private readonly List<RoutineDecl> routines = [];
@@ -123,6 +123,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
     public void Reset()
     {
         execution.CancelAsync();
+        execution.CloseNativeResources();
         classes.Clear();
         routines.Clear();
         records.Clear();
@@ -137,6 +138,12 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null)
         moduleLoader = new ModuleLoader();
         visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         execution = NewExecution(output, input);
+    }
+
+    public void Dispose()
+    {
+        execution.CancelAsync();
+        execution.CloseNativeResources();
     }
 
     private void CheckPreviouslyDeclaredTypes(ProgramSyntax submission)

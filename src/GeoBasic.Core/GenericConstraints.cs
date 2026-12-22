@@ -10,7 +10,8 @@ internal static class GenericConstraints
     };
     private static readonly HashSet<string> NativeReferences = new(Names)
     {
-        "Exception", "CsvTable", "JsonValue", "HttpResponse"
+        "Exception", "CsvTable", "JsonValue", "HttpResponse",
+        McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType
     };
 
     public static void Validate(ProgramSyntax program, string argumentType, IReadOnlyList<string> requirements, SourceSpan span)

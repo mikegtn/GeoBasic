@@ -265,6 +265,22 @@ public static partial class Interpreter
                     return new DebugVariable(name, type, $"HttpResponse ({response.StatusCode} {response.ReasonPhrase})",
                         responseProperties.Length, ReadChildren: (start, count) => ReadPage(responseProperties.Length,
                             start, count, index => responseProperties[index]));
+                case BasicMcpServer server:
+                    // Inspecting a remote reference must never perform MCP requests.
+                    return DescribeNativeMcpFields(name, type, McpBindings.ServerType,
+                        DescribeValue("Url", "String", server.Url), DescribeValue("IsClosed", "Boolean", server.IsClosed));
+                case BasicMcpTool tool:
+                    return DescribeNativeMcpFields(name, type, tool.Name,
+                        DescribeValue("Name", "String", tool.Name), DescribeValue("Description", "String", tool.Description),
+                        DescribeValue("InputSchema", "JsonValue", tool.InputSchema));
+                case BasicMcpPrompt prompt:
+                    return DescribeNativeMcpFields(name, type, prompt.Name,
+                        DescribeValue("Name", "String", prompt.Name), DescribeValue("Description", "String", prompt.Description),
+                        DescribeValue("Arguments", "JsonValue", prompt.Arguments));
+                case BasicMcpResource resource:
+                    return DescribeNativeMcpFields(name, type, resource.Name,
+                        DescribeValue("Name", "String", resource.Name), DescribeValue("Description", "String", resource.Description),
+                        DescribeValue("Uri", "String", resource.Uri), DescribeValue("MimeType", "String", resource.MimeType));
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:
@@ -278,6 +294,10 @@ public static partial class Interpreter
                     return new DebugVariable(name, type, Format(value));
             }
         }
+
+        private static DebugVariable DescribeNativeMcpFields(string name, string type, string value, params DebugVariable[] fields) =>
+            new(name, type, value, fields.Length,
+                ReadChildren: (start, count) => ReadPage(fields.Length, start, count, index => fields[index]));
 
         // Another running execution may change a shared collection. Use one stable
         // snapshot for each page instead of reading a live size and then indexing it.

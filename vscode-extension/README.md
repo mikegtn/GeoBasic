@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.11.0.vsix
+code --install-extension .\geobasic-0.12.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -68,6 +68,10 @@ During debugging, Async senders appear as separate threads in Call Stack. Set a 
 Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only status, body and header properties. Completion and contextual help expose these members in ordinary code and Async completion handlers.
 
 `JsonSerialize(value)` serialises a typed value to JSON text. `JsonDeserialize(Of T)(source)` accepts text or a JsonValue and returns the specified type. The editor provides type completion, contextual signatures and member completion on the deserialised value, including for user types imported from compiled modules.
+
+## MCP servers
+
+The native `MCPServer`, `MCPTool`, `MCPPrompt` and `MCPResource` types support highlighting, typed member completion and signature help. The editor supplies the static discovery and invocation members, and recognises named tool calls as String-returning methods. Dynamic tool names and argument schemas are discovered by the running program from its configured server.
 
 ## Exceptions
 

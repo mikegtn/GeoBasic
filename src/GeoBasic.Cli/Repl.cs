@@ -17,7 +17,7 @@ internal static class Repl
 
     public static int Run(TextReader input, TextWriter output, TextWriter error, bool interactive)
     {
-        var session = new BasicSession(output, input);
+        using var session = new BasicSession(output, input);
         var pending = new StringBuilder();
         BasicException? incomplete = null;
         int submission = 1;
@@ -76,7 +76,7 @@ internal static class Repl
         }
 
         if (interactive)
-            output.WriteLine("GeoBasic 0.19.0 interactive session. Type :help for commands.");
+            output.WriteLine("GeoBasic 0.20.0 interactive session. Type :help for commands.");
 
         while (true)
         {

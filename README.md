@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.19 is implemented in C# on .NET 10 and adds timed waiting for asynchronous sender and handler completion.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.20 is implemented in C# on .NET 10 and adds a native Model Context Protocol client for tool, prompt and resource discovery and invocation.
 
 ## Run locally
 
@@ -236,6 +236,30 @@ Async(HttpRequest("GET", "http://localhost:8080/stations") As HttpResponse, Comp
 
 Class mapping uses public readable members for serialisation and public writable members for deserialisation. JSON names match GeoBasic members case-insensitively. Unknown fields in an incoming object are ignored, and missing fields retain the constructed object's defaults. A concrete class needs an accessible parameterless constructor or its implicit constructor.
 
+## MCP servers
+
+`MCPServer` connects to a remote HTTP or HTTPS Model Context Protocol server. It exposes server-advertised tools, prompts and resources through typed metadata and supports direct named tool invocations.
+
+```basic
+Dim railinfo = New MCPServer("https://example.invalid/mcp")
+
+Try
+    For Each tool In railinfo.Tools
+        Print tool.Name
+        Print tool.Description
+    Next tool
+
+    ' Invoke a named tool advertised by this server.
+    Print railinfo.getStationData("BRI")
+Finally
+    railinfo.Close()
+End Try
+```
+
+Use the endpoint of the service you intend to call. Positional tool arguments are mapped using its advertised JSON input schema. To pass arguments by name, use a JsonValue object and `server.Call(name, arguments)`. Call returns the full tool result as a JsonValue. CallText and dynamic named methods return text or structured result JSON text as a String. Use `server.Prompts` (also available as `server.Skills`) and `server.Resources` to discover reusable instructions and resources. The MCP protocol calls its standard reusable instruction facility prompts.
+
+Methods execute synchronously and can be scheduled with either Async or Wait. For a waiting tool call, use `Wait(server.CallText(name, arguments) As String, Completed, Seconds(30))`. An optional request-header dictionary supports HTTP authentication.
+
 ## Visual Studio Code
 
 The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members and Async sender/handler references participate in completion, signature hints and hover help.
@@ -248,7 +272,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.11.0.vsix
+code --install-extension vscode-extension/geobasic-0.12.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -280,6 +304,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
+- MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.19**
+**Language version 0.20**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -42,6 +42,10 @@ Every expression has a type determined before execution. The compiler resolves t
 | JsonValue | Reference to an immutable JSON value | Nothing |
 | Exception | Reference to an immutable runtime error value | Nothing |
 | HttpResponse | Reference to an immutable HTTP response | Nothing |
+| MCPServer | Reference to a remote MCP client connection | Nothing |
+| MCPTool | Reference to an immutable advertised tool descriptor | Nothing |
+| MCPPrompt | Reference to an immutable advertised prompt descriptor | Nothing |
+| MCPResource | Reference to an immutable advertised resource descriptor | Nothing |
 | Any declared class | Reference to an instance of that class or a derived class | Nothing |
 | Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
@@ -55,7 +59,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception and HttpResponse references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt and MCPResource references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -258,7 +262,7 @@ Arithmetic requires numeric operands. Addition, subtraction and multiplication y
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue, Exception and HttpResponse values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt and MCPResource values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
 
 DateTime and Duration values have additional arithmetic operators.
 
@@ -724,7 +728,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.19. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.20. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1109,6 +1113,50 @@ Print JsonSerialize(stations)
 
 These routines can be combined directly with HTTP. An HttpResponse's Body is JSON text when supplied by a JSON endpoint, and JsonSerialize produces a compatible String body for HttpPost or HttpPut. Both routines participate in Async sender calls with the ordinary typed result rules.
 
+### Model Context Protocol clients
+
+`New MCPServer(url)` creates a client for a remote HTTP or HTTPS MCP endpoint. Alternatively, `New MCPServer(url, headers)` accepts a `Dictionary(Of String,String)` of HTTP request headers, including Authorization when supplied. The client uses the official MCP C# SDK and the Streamable HTTP transport with compatible protocol negotiation. Authentication credentials are provided by the program through the headers dictionary.
+
+An MCPServer is a reference value whose server capabilities and tool schemas are obtained at runtime. Its public members are as follows.
+
+| Member | Type or signature | Meaning |
+|---|---|---|
+| Url | String | Configured endpoint |
+| ServerName | String | Server identity |
+| IsClosed | Boolean | The connection has been closed |
+| Tools | MCPTool[] | Advertised tool descriptors |
+| Prompts, Skills | MCPPrompt[] | Advertised reusable prompts |
+| Resources | MCPResource[] | Advertised resource descriptors |
+| ListTools | () → MCPTool[] | Method form of tool discovery |
+| ListPrompts, ListSkills | () → MCPPrompt[] | Method form of prompt discovery |
+| ListResources | () → MCPResource[] | Method form of resource discovery |
+| Call | (String [, JsonValue]) → JsonValue | Calls a tool and returns its complete MCP result |
+| CallText | (String [, JsonValue]) → String | Calls a tool and returns its text or structured result as JSON text |
+| GetPrompt | (String [, JsonValue]) → JsonValue | Retrieves an advertised prompt with optional argument object |
+| ReadResource | (String) → JsonValue | Reads a resource by URI |
+| Close | () → Sub | Closes the client connection |
+
+The optional arguments for Call, CallText and GetPrompt are JSON objects. Tool descriptors contain read-only properties Name and Description of type String and InputSchema of type JsonValue. Prompt descriptors contain Name and Description of type String and Arguments of type JsonValue. Resource descriptors contain Name, Description, Uri and MimeType of type String. Skills and ListSkills are aliases for prompt discovery, which is the MCP standard mechanism for reusable prompt templates. Resource discovery and reading can also expose instruction documents published by a server.
+
+An otherwise unknown method name on an MCPServer is interpreted as an advertised MCP tool invocation. The method's GeoBasic result type is String. At runtime the method name is resolved against the advertised tools. An explicit argument object or positional arguments are accepted. Positional values follow the order of properties in the tool's advertised input schema and use typed JSON mapping. For ambiguous schemas, tool names that cannot be written as GeoBasic identifiers or names that coincide with connection members, construct a JSON argument object and use Call or CallText by name. The explicit Call form preserves the complete result, including structured content and the tool error flag. CallText and named calls raise a language exception for a failed tool. Transport and protocol failures raise language exceptions.
+
+```basic
+Dim server = New MCPServer("https://example.invalid/mcp")
+
+Try
+    For Each tool In server.Tools
+        Print tool.Name
+    Next tool
+    Print server.getStationData("BRI")
+Finally
+    server.Close()
+End Try
+```
+
+MCP operations are synchronous on the calling execution and can participate in Async and Wait, including discovery through the List methods. Each connection serialises its own operations, while independent connections can run concurrently. Requests have a 60-second default deadline. A worker cancellation or a Wait timeout cancels a pending MCP request cooperatively. The client is closed explicitly or by its owning runtime when execution finishes. The editor can complete standard connection and descriptor members without contacting the remote server. Dynamic names and schemas are discovered during execution. GeoBasic performs client-initiated operations and does not provide model sampling, elicitation or unsolicited server-message handlers.
+
+The transport and discovery model follow the [MCP C# SDK transport documentation](https://github.com/modelcontextprotocol/csharp-sdk/blob/main/docs/concepts/transports/transports.md) and the [MCP specification](https://modelcontextprotocol.io/specification/).
+
 ## 11. Diagnostics and execution
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
@@ -1252,5 +1300,7 @@ Version 0.17 introduces the HttpResponse native type name, HTTP POST and DELETE 
 Version 0.18 introduces typed JSON serialisation and deserialisation. Existing JsonValue operations and earlier compiled artifacts remain supported.
 
 Version 0.19 adds Wait with an optional completion timeout and reserves Wait as a keyword. Previously compiled Async calls remain executable.
+
+Version 0.20 adds MCPServer, MCPTool, MCPPrompt and MCPResource native type names and remote MCP discovery and invocation. Earlier compiled artifacts remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -640,6 +640,28 @@ async function run() {
         at(9, httpDoc.lineAt(9).text.indexOf('Completed')));
     assert.ok(handlerCompletion.items.some(item => item.label === 'Completed' && item.kind === vscode.CompletionItemKind.Function));
     console.log('GeoBasic VS Code HTTP response and overload integration passed');
+    const mcpDoc = await vscode.workspace.openTextDocument({
+        language: 'geobasic',
+        content: [
+            'Dim headers = New Dictionary(Of String,String)()',
+            'Dim railinfo = New MCPServer("https://example.invalid/mcp", headers)',
+            'Dim tools = railinfo.ListTools()',
+            'Print tools[0].Name',
+            'Dim result = railinfo.getStationData("BRI")',
+            'Print result.Len()'
+        ].join('\n')
+    });
+    await vscode.window.showTextDocument(mcpDoc);
+    const mcpCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', mcpDoc.uri,
+        at(2, 'Dim tools = railinfo.'.length));
+    assert.ok(mcpCompletion.items.some(item => item.label === 'ListTools' && item.kind === vscode.CompletionItemKind.Function));
+    const toolCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', mcpDoc.uri,
+        at(3, 'Print tools[0].'.length));
+    assert.ok(toolCompletion.items.some(item => item.label === 'InputSchema' && item.kind === vscode.CompletionItemKind.Property));
+    const mcpHover = await vscode.commands.executeCommand('vscode.executeHoverProvider', mcpDoc.uri,
+        at(4, 'Dim result = railinfo.get'.length));
+    assert.ok(mcpHover.some(item => item.contents.some(content => String(content.value || content).includes('Dynamic MCP tool call'))));
+    console.log('GeoBasic VS Code MCP descriptor and named tool integration passed');
     await compiledModulesSmoke(extension);
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
     await genericModuleSmoke(extension);

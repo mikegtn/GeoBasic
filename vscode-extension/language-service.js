@@ -92,6 +92,10 @@ const types = {
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
     HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup.',
+    MCPServer: 'Connection to a remote Model Context Protocol server. Discover tools, prompts (Skills) and resources, then invoke named tools or use Call and CallText. Calls can be scheduled with Async or Wait.',
+    MCPTool: 'Read-only description of an advertised MCP tool, including its name, description and input schema.',
+    MCPPrompt: 'Read-only description of a server-advertised reusable MCP prompt.',
+    MCPResource: 'Read-only description of an MCP resource offered by a server.',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',
     List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
     Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().',
@@ -664,7 +668,8 @@ function knownArgumentKind(actual, current) {
     if (declared) return declared.symbol.kind;
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
-    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse'].includes(name)) return 'reference';
+    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
+        'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
     if (name === 'integer?') return 'nullable';
 }
@@ -848,6 +853,38 @@ function httpResponseMembers() {
     ];
 }
 
+function mcpMembers(type) {
+    const property = (name, valueType, description) => ({ name, kind: 'property', type: valueType, description });
+    const routine = (name, parameters, valueType, description, overloads) =>
+        ({ name, kind: 'routine', parameters, type: valueType, description, overloads });
+    const metadata = [property('Name', 'String', 'Name advertised by the MCP server.'),
+        property('Description', 'String', 'Description supplied by the MCP server.')];
+    const argumentsOverload = [['name As String', 'arguments As JsonValue']];
+    switch (key(type)) {
+        case 'mcpserver': return [
+            property('Url', 'String', 'Remote HTTP or HTTPS endpoint.'),
+            property('ServerName', 'String', 'Identity supplied by the connected MCP server.'),
+            property('IsClosed', 'Boolean', 'Whether this connection was closed.'),
+            property('Tools', 'MCPTool[]', 'Discovers the available MCP tools.'),
+            property('Prompts', 'MCPPrompt[]', 'Discovers reusable prompts advertised by the server.'),
+            property('Skills', 'MCPPrompt[]', 'Alias for the server-advertised reusable prompts.'),
+            property('Resources', 'MCPResource[]', 'Discovers resources advertised by the server.'),
+            routine('ListTools', [], 'MCPTool[]', 'Discovers tool descriptors; can be scheduled with Async or Wait.'),
+            routine('ListPrompts', [], 'MCPPrompt[]', 'Discovers prompt descriptors.'),
+            routine('ListSkills', [], 'MCPPrompt[]', 'Discovers reusable prompt descriptors.'),
+            routine('ListResources', [], 'MCPResource[]', 'Discovers resource descriptors.'),
+            routine('Call', ['name As String'], 'JsonValue', 'Invokes an advertised MCP tool and returns its complete result.', argumentsOverload),
+            routine('CallText', ['name As String'], 'String', 'Invokes an advertised MCP tool and returns text or JSON text.', argumentsOverload),
+            routine('GetPrompt', ['name As String'], 'JsonValue', 'Retrieves an advertised MCP prompt.', argumentsOverload),
+            routine('ReadResource', ['uri As String'], 'JsonValue', 'Reads a resource by URI.'),
+            routine('Close', [], '', 'Closes the MCP connection.')
+        ];
+        case 'mcptool': return [...metadata, property('InputSchema', 'JsonValue', 'JSON schema describing tool arguments.')];
+        case 'mcpprompt': return [...metadata, property('Arguments', 'JsonValue', 'Prompt argument descriptors.')];
+        case 'mcpresource': return [...metadata, property('Uri', 'String', 'Resource URI.'), property('MimeType', 'String', 'Advertised MIME type.')];
+    }
+}
+
 function memberList(receiver, current) {
     if (!receiver) return [];
     if (receiver.module) return receiver.module.declarations.map(symbol => ({ ...symbol, declarationDocument: receiver.module }));
@@ -855,7 +892,7 @@ function memberList(receiver, current) {
     const members = receiver.array ? [
         { name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' },
         { name: 'Len', kind: 'property', type: 'Integer?', description: 'Number of elements, including zero for an allocated empty array or Nothing for an absent array.' }
-    ] : collectionMembers(receiver.valueType?.name || '') || (
+    ] : collectionMembers(receiver.valueType?.name || '') || mcpMembers(receiver.valueType?.name || '') || (
         sameName(receiver.valueType?.name || '', 'Exception') ? [
             { name: 'Message', kind: 'property', type: 'String', description: 'Read-only exception message.' },
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
@@ -941,6 +978,10 @@ function resolveChain(parts, current, visited = new Set()) {
         const name = partName(parts[i]);
         if (!name) return undefined;
         symbol = memberList(receiver, current).find(item => sameName(item.name, name));
+        if (!symbol && sameName(receiver?.valueType?.name || '', 'MCPServer')) {
+            symbol = { name, kind: 'routine', type: 'String', parameters: ['tool arguments'],
+                description: 'Dynamic MCP tool call. Arguments are mapped using the advertised input schema when invoked. Use Call for the complete JSON result.' };
+        }
         if (!symbol) return undefined;
         doc = symbol.declarationDocument || doc;
         symbol = specializePart(symbol, parts[i], current, visited);
@@ -1128,6 +1169,9 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'Exception')) {
         symbol = { name: 'New Exception', kind: 'routine', type: 'Exception', parameters: ['message As String'],
             description: 'Creates an exception value that can be raised using Throw.' };
+    } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'MCPServer')) {
+        symbol = { name: 'New MCPServer', kind: 'routine', type: 'MCPServer', parameters: ['url As String'],
+            overloads: [['url As String', 'headers As Dictionary(Of String,String)']], description: types.MCPServer };
     } else if (call.constructor && symbol?.kind === 'type' && symbol.constraints?.some(constraint => sameName(constraint, 'New'))) {
         symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name, parameters: [], description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'class') {

@@ -45,7 +45,8 @@ public static partial class Interpreter
             // the same linked declarations, reference values and bytecode.
             var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput)
             {
-                workerCancellation = cancellation
+                workerCancellation = cancellation,
+                nativeLifetime = this.nativeLifetime
             };
             worker.AddBytecode(new BytecodeProgram(compiledBodies.Values));
             var workerDebugging = StartWorkerDebugging(worker, sender);

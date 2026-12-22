@@ -30,7 +30,7 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -637,7 +637,7 @@ public static class TypeChecker
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
                     expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or NullableIntegerType ||
-                    TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
+                    McpBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -1045,6 +1045,11 @@ public static class TypeChecker
                 HttpResponseMemberType(member);
                 throw new BasicException(member.Span, $"HttpResponse property '{member.Name}' is read-only.");
             }
+            if (McpBindings.IsType(receiverType))
+            {
+                McpMemberType(member, receiverType);
+                throw new BasicException(member.Span, $"{receiverType} property '{member.Name}' is read-only.");
+            }
             if (TryPairType(receiverType, out var pairArguments))
             {
                 PairPropertyType(member, pairArguments);
@@ -1184,6 +1189,8 @@ public static class TypeChecker
                 return ExceptionMemberType(member);
             if (receiverType == HttpResponseType)
                 return HttpResponseMemberType(member);
+            if (McpBindings.IsType(receiverType))
+                return McpMemberType(member, receiverType);
             if (TryPairType(receiverType, out var pairArguments))
                 return PairPropertyType(member, pairArguments);
             member.IsNullableArrayLength = false;
@@ -1354,6 +1361,8 @@ public static class TypeChecker
                         throw new BasicException(member.Span,
                             "A base constructor call MyBase.New must be the first statement of a derived constructor.");
                     var receiverType = CheckReceiverType(member.Receiver, context);
+                    if (receiverType == McpBindings.ServerType)
+                        return CheckMcpCall(call, member, context);
                     if (specializer is not null && classes.TryGetValue(receiverType, out var receiverClass))
                     {
                         for (ClassInfo? owner = receiverClass; owner is not null; owner = owner.BaseClass)
@@ -1436,6 +1445,51 @@ public static class TypeChecker
                 throw new BasicException(call.Span, "Explicit generic arguments require a generic routine or method.");
         }
 
+        private static string McpMemberType(MemberExpr member, string receiverType) =>
+            McpBindings.PropertyType(receiverType, member.Name) ??
+            throw new BasicException(member.Span, $"{receiverType} has no property named '{member.Name}'.");
+
+        private string CheckMcpCall(CallExpr call, MemberExpr member, Context context)
+        {
+            RejectGenericArguments(call);
+            if (McpBindings.PropertyType(McpBindings.ServerType, member.Name) is not null)
+                throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
+            int count = call.Arguments.Count;
+            string operation = member.Name.ToUpperInvariant();
+            string? noArgumentResult = operation switch
+            {
+                "CLOSE" => VoidType,
+                "LISTTOOLS" => McpBindings.ToolType + "[]",
+                "LISTPROMPTS" or "LISTSKILLS" => McpBindings.PromptType + "[]",
+                "LISTRESOURCES" => McpBindings.ResourceType + "[]",
+                _ => null
+            };
+            if (noArgumentResult is not null)
+            {
+                if (count != 0)
+                    throw new BasicException(call.Span, $"'{member.Name}' expects 0 arguments, but received {count}.");
+                return noArgumentResult;
+            }
+
+            bool optionalArguments = operation is "CALL" or "CALLTEXT" or "GETPROMPT";
+            if (optionalArguments || operation == "READRESOURCE")
+            {
+                if (count != 1 && (!optionalArguments || count != 2))
+                    throw new BasicException(call.Span,
+                        $"'{member.Name}' expects {(optionalArguments ? "1 or 2" : "1")} arguments, but received {count}.");
+                RequireAssignable(StringType, CheckValue(call.Arguments[0], context), call.Arguments[0].Span, $"Argument 1 of '{member.Name}'");
+                if (count == 2)
+                    RequireAssignable(JsonValueType, CheckValue(call.Arguments[1], context), call.Arguments[1].Span, $"Argument 2 of '{member.Name}'");
+                return operation == "CALLTEXT" ? StringType : JsonValueType;
+            }
+
+            // Tool names and schemas are discovered at run time. Every positional
+            // expression must nevertheless have a GeoBasic type that maps to JSON.
+            foreach (var argument in call.Arguments)
+                ValidateJsonMappedType(CheckValue(argument, context), argument.Span);
+            return StringType;
+        }
+
         private string CheckTypedJsonCall(CallExpr call, string name, IReadOnlyList<string> argumentTypes)
         {
             if (argumentTypes.Count != 1)
@@ -1501,6 +1555,8 @@ public static class TypeChecker
                 return ExceptionPropertyType(name) is not null;
             if (receiverType == HttpResponseType)
                 return HttpResponsePropertyType(name) is not null || NameIs(name, "HeaderValues");
+            if (McpBindings.IsType(receiverType))
+                return McpBindings.PropertyType(receiverType, name) is not null;
             if (TryPairType(receiverType, out _))
                 return NameIs(name, "Key") || NameIs(name, "Value");
             if (TryCollectionType(receiverType, out _, out _))
@@ -1548,6 +1604,17 @@ public static class TypeChecker
         {
             if (specializer is not null && specializer.HasClass(creation.TypeName))
                 specializer.SpecializeCreation(creation, creation.Arguments.Select(argument => CheckValue(argument, context)).ToArray());
+            if (NameIs(creation.TypeName, McpBindings.ServerType))
+            {
+                if (creation.Arguments.Count is not (1 or 2))
+                    throw new BasicException(creation.Span, $"MCPServer expects 1 or 2 arguments, but received {creation.Arguments.Count}.");
+                RequireAssignable(StringType, CheckValue(creation.Arguments[0], context), creation.Arguments[0].Span, "MCPServer URL");
+                if (creation.Arguments.Count == 2)
+                    RequireAssignable(McpBindings.HeadersType, CheckValue(creation.Arguments[1], context), creation.Arguments[1].Span, "MCPServer headers");
+                return McpBindings.ServerType;
+            }
+            if (McpBindings.IsType(creation.TypeName))
+                throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; it is produced by MCP server discovery.");
             if (TryPairType(creation.TypeName, out _) || NameIs(creation.TypeName, "KeyValuePair"))
                 throw new BasicException(creation.Span, "KeyValuePair cannot be constructed directly; it is produced by dictionary iteration.");
             if (NameIs(creation.TypeName, ExceptionType))

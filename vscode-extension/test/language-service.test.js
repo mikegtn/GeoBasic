@@ -173,6 +173,34 @@ test('HTTP response properties, header arrays and Async handlers resolve their t
     assert.ok(!complete('Async(HttpRequest("GET", "https://example.invalid") As HttpResponse, ').includes('Unrelated'));
 });
 
+test('MCP server descriptors, constructor and named tool results have typed editor support', () => {
+    const source = ls.parseDocument([
+        'Dim headers = New Dictionary(Of String,String)()',
+        'Dim railinfo = New MCPServer("https://example.invalid/mcp", headers)',
+        'Dim tools = railinfo.Tools',
+        'Dim result = railinfo.getStationData("BRI")',
+        'Dim raw = railinfo.Call("getStationData", ParseJson("{}"))',
+        'Sub Complete(value As MCPTool[])',
+        'End Sub',
+        'Wait(railinfo.ListTools() As MCPTool[], Complete, Seconds(5))',
+        'Print result.Len()'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const complete = before => names(ls.completionSymbols(source, all, 8, before));
+    assert.ok(complete('railinfo.').includes('Tools'));
+    assert.ok(complete('railinfo.').includes('CallText'));
+    assert.ok(complete('railinfo.').includes('ListSkills'));
+    assert.ok(complete('tools[0].').includes('InputSchema'));
+    assert.equal(ls.hoverSymbol(source, all, 8, 'tools[0].Name').type, 'String');
+    assert.equal(ls.hoverSymbol(source, all, 8, 'result').type, 'String');
+    assert.equal(ls.hoverSymbol(source, all, 8, 'raw').type, 'JsonValue');
+    assert.ok(complete('result.').includes('Len'));
+    assert.ok(complete('Wait(railinfo.ListTools() As MCPTool[], ').includes('Complete'));
+    const signature = ls.signatureAt(source, all, 8, 'Dim server = New MCPServer("https://example.invalid/mcp", ');
+    assert.equal(signature.symbol.parameters[1], 'headers As Dictionary(Of String,String)');
+    assert.equal(ls.signatureAt(source, all, 8, 'railinfo.getStationData(').symbol.type, 'String');
+});
+
 test('HTTP overload signature help follows optional content types and request headers', () => {
     const source = ls.parseDocument([
         'Dim url As String',
