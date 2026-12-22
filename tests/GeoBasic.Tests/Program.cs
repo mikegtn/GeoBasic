@@ -6,6 +6,12 @@ if (args is ["--tk-bridge-fixture", var mode])
     return 0;
 }
 
+if (args is ["--native-win32"])
+{
+    Win32UiBackendTests.NativeFixture();
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1628,6 +1634,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("MCP asynchronous waiting and connection lifetime", McpTests.WaitingAndLifetime),
     ("MCP native type and argument validation", McpTests.Validation),
     ("UI model, events and data binding", UiTests.ModelAndBinding),
+    ("Rich UI menus, layouts, collection binding, selection and dialogs", UiTests.RichControls),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>

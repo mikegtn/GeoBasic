@@ -58,6 +58,138 @@ def wait_for_size(window, width, height):
     )
 
 
+def test_extended_controls():
+    messages = []
+    window = Gtk.Window()
+    bridge = GtkBridge(Gtk, Gdk, window, GLib.MainLoop(), messages.append)
+    menu = control(10, 'MenuBar', children=[control(11, 'Menu', text='File', children=[
+        control(12, 'MenuItem', text='Open'), control(13, 'Separator'),
+        control(14, 'MenuItem', text='Close', enabled=False),
+    ])])
+    listing = control(21, 'ListBox', items=['Bath', 'Bristol'], selectedIndex=-1, row=0, column=0)
+    combo = control(22, 'ComboBox', items=['Bath', 'Bristol'], selectedIndex=0, row=0, column=1)
+    table = control(23, 'DataGrid', columns=['Station', 'Code'], rows=[['Bath', 'BTH'], ['Bristol', 'BRI']],
+                    selectedIndex=-1, row=1, column=0, columnSpan=2)
+    grid = control(20, 'Grid', spacing=9, children=[listing, combo, table])
+    snapshot = dict(title='GTK extended controls', width=550, height=380,
+                    root=control(1, 'Panel', children=[menu, grid]))
+    bridge.apply(snapshot, show=True)
+    native_grid = bridge.nodes[20]['widget']
+    native_list = bridge.nodes[21]['input']
+    native_combo = bridge.nodes[22]['widget']
+    native_table = bridge.nodes[23]['input']
+    assert isinstance(bridge.nodes[10]['widget'], Gtk.PopoverMenuBar)
+    assert isinstance(native_grid, Gtk.Grid) and native_grid.get_column_spacing() == 9
+    assert native_grid.query_child(bridge.nodes[23]['widget']) == (0, 1, 2, 1)
+    assert isinstance(native_list, Gtk.ListView) and isinstance(native_combo, Gtk.DropDown)
+    assert isinstance(native_table, Gtk.ColumnView) and native_table.get_columns().get_n_items() == 2
+    rendering = GLib.MainLoop()
+
+    def finish_rendering():
+        rendering.quit()
+        return False
+    GLib.timeout_add(50, finish_rendering)
+    rendering.run()
+
+    def labels(widget):
+        if isinstance(widget, Gtk.Label):
+            yield widget.get_text()
+        child = widget.get_first_child()
+        while child is not None:
+            yield from labels(child)
+            child = child.get_next_sibling()
+
+    assert 'BRI' in list(labels(native_table))
+    assert native_combo.get_selected() == 0
+    assert not messages
+    native_list.get_model().set_selected(0)
+    native_list.get_model().set_selected(1)
+    native_combo.set_selected(1)
+    native_table.get_model().set_selected(1)
+    actions = bridge.nodes[10]['actions']
+    assert not actions.lookup_action('item14').get_enabled()
+    actions.lookup_action('item12').activate(None)
+    assert messages == [
+        dict(type='event', kind='Change', elementId=21, selectedIndex=0, selectionRevision=1),
+        dict(type='event', kind='Change', elementId=21, selectedIndex=1, selectionRevision=2),
+        dict(type='event', kind='Change', elementId=22, selectedIndex=1, selectionRevision=1),
+        dict(type='event', kind='Change', elementId=23, selectedIndex=1, selectionRevision=1),
+        dict(type='event', kind='Click', elementId=12),
+    ], messages
+    messages.clear()
+    bridge.apply(snapshot)
+    listing['selectedIndex'] = 0
+    bridge.apply(snapshot)
+    assert native_list.get_model().get_selected() == 1
+    assert native_combo.get_selected() == 1 and native_table.get_model().get_selected() == 1
+    listing['selectedIndex'] = combo['selectedIndex'] = table['selectedIndex'] = 1
+    bridge.apply(snapshot)
+    table['rows'] = [['Cardiff', 'CDF']]
+    table['selectedIndex'] = -1
+    listing['items'] = ['Bath']
+    listing['selectedIndex'] = -1
+    listing['selectionRevision'] = 2
+    bridge.apply(snapshot)
+    # GTK may report a deselection after the removed row is released and its
+    # model update has already completed. That is not new user input.
+    native_list.get_model().notify('selected')
+    GLib.timeout_add(50, finish_rendering)
+    rendering.run()
+    assert native_table.get_model().get_model().get_n_items() == 1
+    assert native_table.get_model().get_selected() == Gtk.INVALID_LIST_POSITION
+    assert native_list.get_model().get_selected() == Gtk.INVALID_LIST_POSITION, messages
+    table['column'] = 1
+    table['columnSpan'] = 1
+    menu['children'][0]['enabled'] = False
+    bridge.apply(snapshot)
+    assert native_grid.query_child(bridge.nodes[23]['widget']) == (1, 1, 1, 1)
+    assert not bridge.nodes[10]['widget'].get_first_child().get_sensitive()
+    assert not bridge.nodes[10]['actions'].lookup_action('item12').get_enabled()
+    snapshot['root']['children'].remove(menu)
+    bridge.apply(snapshot)
+    assert window.get_child() is bridge.nodes[1]['widget']
+    assert 10 not in bridge.nodes
+    assert not messages
+
+    combo['items'] = ['A', 'B', 'C']
+    combo['selectedIndex'] = 0
+    combo['selectionRevision'] = 7
+    bridge.apply(snapshot)
+    native_combo.set_selected(1)
+    assert messages.pop() == dict(type='event', kind='Change', elementId=22,
+                                  selectedIndex=1, selectionRevision=8)
+    combo['selectionRevision'] = 8
+    bridge.apply(snapshot)
+    assert native_combo.get_selected() == 0
+    native_combo.set_selected(1)
+    native_combo.set_selected(2)
+    assert [event['selectionRevision'] for event in messages] == [9, 10]
+    messages.clear()
+    combo['selectionRevision'] = 9
+    bridge.apply(snapshot)
+    assert native_combo.get_selected() == 2
+    combo['selectionRevision'] = 10
+    bridge.apply(snapshot)
+    assert native_combo.get_selected() == 0
+    combo['items'] = ['X', 'Y']
+    bridge.apply(snapshot)
+    assert not messages
+    native_combo.set_selected(1)
+    assert messages.pop()['selectionRevision'] == 11
+
+    def respond():
+        for dialog in Gtk.Window.list_toplevels():
+            if isinstance(dialog, Gtk.MessageDialog):
+                dialog.response(Gtk.ResponseType.YES)
+                return False
+        return True
+    GLib.timeout_add(5, respond)
+    bridge.commands.put(dict(command='dialog', id=9, dialog=dict(kind='Confirm', title='Proceed', message='Confirm?')))
+    assert bridge.poll()
+    assert messages == [dict(type='ack', id=9, value='Yes')]
+    bridge.close()
+
+
 def main():
     if not Gtk.init_check():
         raise RuntimeError('GTK cannot connect to a graphical display.')
@@ -170,7 +302,8 @@ def main():
     bridge.commands.put(dict(command='close', id=2))
     assert not bridge.poll()
     assert messages == [dict(type='ack', id=2)]
-    print('PASS GTK native controls, visible window resizing, user signals, reconciliation and close protocol')
+    test_extended_controls()
+    print('PASS GTK native controls, visible window resizing, user signals, reconciliation, menus, grid, selections and dialogs')
 
 
 if __name__ == '__main__':

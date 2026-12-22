@@ -18,12 +18,13 @@ internal sealed class TkUiBackend : PythonUiBackend
     // commands; the Tk event loop applies them and writes acknowledgements and events.
     internal const string BridgeScript = """
         import json
+        import os
         import queue
         import sys
         import threading
 
         import tkinter as tk
-        from tkinter import ttk
+        from tkinter import filedialog, messagebox, ttk
 
         def emit(message):
             print(json.dumps(message, ensure_ascii=True), flush=True)
@@ -33,10 +34,14 @@ internal sealed class TkUiBackend : PythonUiBackend
                 self.root = root
                 self.output = output
                 self.nodes = {}
+                self.selection_counters = {}
                 self.root_id = None
                 self.size = None
+                self.menu = None
+                self.menu_model = None
                 self.updating = False
                 self.closing = False
+                self.poll_id = None
                 self.commands = queue.Queue()
                 root.withdraw()
                 root.protocol('WM_DELETE_WINDOW', self.user_close)
@@ -59,13 +64,42 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['pending'].append(value)
                     self.event('Change', ident, checked=value)
 
+            def selection_index(self, node):
+                widget, kind = node['widget'], node['kind']
+                if kind == 'ComboBox':
+                    return widget.current()
+                if kind == 'ListBox':
+                    selected = widget.curselection()
+                    return int(selected[0]) if selected else -1
+                selected = widget.selection()
+                return int(selected[0]) if selected else -1
+
+            def selection_change(self, ident):
+                if self.updating or self.closing or ident not in self.nodes:
+                    return
+                node = self.nodes[ident]
+                index = self.selection_index(node)
+                # Treeview may queue a virtual selection event even when its
+                # selection was applied by the bridge itself.
+                if index == node['native_selection']:
+                    return
+                node['native_selection'] = index
+                if node['enabled']:
+                    revision = self.selection_counters.get(ident, 0) + 1
+                    self.selection_counters[ident] = revision
+                    node['pending'].append((revision, index))
+                    self.event('Change', ident, selectedIndex=index, selectionRevision=revision)
+                else:
+                    self.write_selection(node, node['model'])
+
             def create_node(self, control, parent):
                 ident, kind = control['id'], control['kind']
                 frame = ttk.Frame(parent)
                 node = dict(frame=frame, widget=None, variable=None, content=None, parent=parent, kind=kind,
-                            layout=None, pending=[], model=None)
+                            layout=None, pending=[], model=None, data=None, native_selection=-1,
+                            acknowledged_revision=0, enabled=True, tracks=(0, 0))
                 self.nodes[ident] = node
-                if kind in ('StackPanel', 'Panel'):
+                if kind in ('StackPanel', 'Panel', 'Grid'):
                     node['content'] = ttk.Frame(frame)
                     node['content'].grid(row=0, column=0, sticky='nsew')
                 elif kind == 'Label':
@@ -80,10 +114,29 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['variable'] = tk.BooleanVar(frame)
                     node['widget'] = ttk.Checkbutton(frame, variable=node['variable'],
                                                      command=lambda: self.checkbox_change(ident))
+                elif kind == 'ListBox':
+                    node['widget'] = tk.Listbox(frame, selectmode='browse', exportselection=False)
+                    node['widget'].bind('<<ListboxSelect>>', lambda _: self.selection_change(ident))
+                elif kind == 'ComboBox':
+                    node['widget'] = ttk.Combobox(frame, state='readonly')
+                    node['widget'].bind('<<ComboboxSelected>>', lambda _: self.selection_change(ident))
+                elif kind == 'DataGrid':
+                    node['widget'] = ttk.Treeview(frame, show='headings', selectmode='browse')
+                    node['widget'].bind('<<TreeviewSelect>>', lambda _: self.selection_change(ident))
+                    # The standard Treeview bindings need an explicit guard for
+                    # disabled state to prevent keyboard and mouse interaction.
+                    node['widget'].bind('<ButtonPress-1>', lambda _: 'break' if not node['enabled'] else None)
+                    node['widget'].bind('<KeyPress>', lambda _: 'break' if not node['enabled'] else None)
                 else:
                     raise ValueError('Unknown Tk control kind: ' + kind)
                 if node['widget'] is not None:
                     node['widget'].grid(row=0, column=0, sticky='nsew')
+                if kind in ('ListBox', 'DataGrid'):
+                    vertical = ttk.Scrollbar(frame, orient='vertical', command=node['widget'].yview)
+                    vertical.grid(row=0, column=1, sticky='ns')
+                    horizontal = ttk.Scrollbar(frame, orient='horizontal', command=node['widget'].xview)
+                    horizontal.grid(row=1, column=0, sticky='ew')
+                    node['widget'].configure(yscrollcommand=vertical.set, xscrollcommand=horizontal.set)
                 frame.columnconfigure(0, weight=1)
                 frame.rowconfigure(0, weight=1)
                 return node
@@ -104,6 +157,140 @@ internal sealed class TkUiBackend : PythonUiBackend
                 if node['variable'].get() != value:
                     node['variable'].set(value)
 
+            def write_selection(self, node, index):
+                widget, kind = node['widget'], node['kind']
+                if kind == 'ListBox':
+                    widget.configure(state='normal')
+                    widget.selection_clear(0, tk.END)
+                    if index >= 0:
+                        widget.selection_set(index)
+                        widget.activate(index)
+                        widget.see(index)
+                    widget.configure(state='normal' if node['enabled'] else 'disabled')
+                elif kind == 'ComboBox':
+                    if index >= 0:
+                        widget.current(index)
+                    else:
+                        widget.set('')
+                else:
+                    if index >= 0:
+                        ident = str(index)
+                        widget.selection_set(ident)
+                        widget.focus(ident)
+                        widget.see(ident)
+                    else:
+                        widget.selection_remove(widget.selection())
+                # A cleared readonly Combobox displays an empty string. Tk
+                # current() reports a matching empty item as selected, although
+                # the user has not selected that item. Preserve the distinction.
+                node['native_selection'] = index if kind == 'ComboBox' else self.selection_index(node)
+
+            def update_choices(self, node, control):
+                widget, kind = node['widget'], node['kind']
+                if kind == 'DataGrid':
+                    columns = tuple(control.get('columns') or ())
+                    rows = tuple(tuple(row) for row in (control.get('rows') or ()))
+                    data = (columns, rows)
+                    count = len(rows)
+                else:
+                    data = tuple(control.get('items') or ())
+                    count = len(data)
+                index = control.get('selectedIndex', -1)
+                if index < 0 or index >= count:
+                    index = -1
+                revision = control.get('selectionRevision', 0)
+                ident = control['id']
+                self.selection_counters[ident] = max(self.selection_counters.get(ident, 0), revision)
+                acknowledged = revision > node['acknowledged_revision']
+                node['acknowledged_revision'] = max(node['acknowledged_revision'], revision)
+                if data != node['data']:
+                    # A changed data source invalidates queued selection
+                    # acknowledgements for the previous set of rows.
+                    node['data'] = data
+                    node['pending'].clear()
+                    if kind == 'ListBox':
+                        widget.configure(state='normal')
+                        widget.delete(0, tk.END)
+                        if data:
+                            widget.insert(tk.END, *data)
+                    elif kind == 'ComboBox':
+                        widget.configure(values=data)
+                    else:
+                        widget.delete(*widget.get_children())
+                        column_ids = tuple('column' + str(i) for i in range(len(columns)))
+                        widget.configure(columns=column_ids)
+                        for column, title in zip(column_ids, columns):
+                            widget.heading(column, text=title)
+                            widget.column(column, minwidth=40, width=120, stretch=True)
+                        for row_index, row in enumerate(rows):
+                            widget.insert('', tk.END, iid=str(row_index), values=row)
+                    node['model'] = index
+                    self.write_selection(node, index)
+                elif acknowledged:
+                    # A delivered event may be rejected or normalised by the
+                    # model's setter. A revision acknowledges it even when the
+                    # selected index in the model did not change.
+                    node['pending'][:] = [pending for pending in node['pending'] if pending[0] > revision]
+                    node['model'] = index
+                    if not node['pending']:
+                        current = node['native_selection'] if kind == 'ComboBox' else self.selection_index(node)
+                        if current != index:
+                            self.write_selection(node, index)
+                elif index != node['model']:
+                    node['model'] = index
+                    if 'selectionRevision' not in control:
+                        # Older snapshot producers acknowledge by value.
+                        try:
+                            acknowledgement = next(i for i, pending in enumerate(node['pending'])
+                                                   if pending[1] == index)
+                            del node['pending'][:acknowledgement + 1]
+                            if node['pending']:
+                                return
+                        except StopIteration:
+                            node['pending'].clear()
+                    else:
+                        # An external model assignment supersedes pending user
+                        # edits if the snapshot did not acknowledge an event.
+                        node['pending'].clear()
+                    current = node['native_selection'] if kind == 'ComboBox' else self.selection_index(node)
+                    if current != index:
+                        self.write_selection(node, index)
+
+            def arrange(self, node, control, children):
+                content = node['content']
+                spacing = control.get('spacing', 6)
+                orientation = control['orientation']
+                visible = [child for child in children if child['visible']]
+                positions = tuple((child['id'], child.get('row', 0), child.get('column', 0),
+                                   child.get('rowSpan', 1), child.get('columnSpan', 1)) for child in visible)
+                layout = (orientation, spacing, positions)
+                if node['layout'] == layout:
+                    return
+                for packed in content.pack_slaves():
+                    packed.pack_forget()
+                for gridded in content.grid_slaves():
+                    gridded.grid_forget()
+                padding = (spacing // 2, spacing - spacing // 2)
+                if node['kind'] == 'Grid':
+                    rows = max((row + row_span for _, row, _, row_span, _ in positions), default=0)
+                    columns = max((column + column_span for _, _, column, _, column_span in positions), default=0)
+                    old_rows, old_columns = node['tracks']
+                    for row in range(max(rows, old_rows)):
+                        content.rowconfigure(row, weight=1 if row < rows else 0)
+                    for column in range(max(columns, old_columns)):
+                        content.columnconfigure(column, weight=1 if column < columns else 0)
+                    node['tracks'] = (rows, columns)
+                    for ident, row, column, row_span, column_span in positions:
+                        self.nodes[ident]['frame'].grid(row=row, column=column, rowspan=row_span,
+                            columnspan=column_span, sticky='nsew', padx=padding, pady=padding)
+                else:
+                    side = 'top' if orientation == 'Vertical' else 'left'
+                    fill = 'x' if side == 'top' else 'y'
+                    for child in visible:
+                        self.nodes[child['id']]['frame'].pack(side=side, anchor='nw', fill=fill,
+                                                               padx=padding, pady=padding)
+                node['layout'] = layout
+
             def reconcile(self, control, parent, enabled, seen):
                 ident, kind = control['id'], control['kind']
                 seen.add(ident)
@@ -116,12 +303,20 @@ internal sealed class TkUiBackend : PythonUiBackend
 
                 frame, widget = node['frame'], node['widget']
                 enabled = enabled and control['enabled']
+                node['enabled'] = enabled
                 width, height = control['width'], control['height']
                 # Do not clip a toolkit widget below its natural dimensions.
                 frame.columnconfigure(0, minsize=width)
                 frame.rowconfigure(0, minsize=height)
                 if widget is not None:
-                    widget.state(['!disabled'] if enabled else ['disabled'])
+                    if kind in ('ListBox', 'ComboBox', 'DataGrid'):
+                        self.update_choices(node, control)
+                    if kind == 'ListBox':
+                        widget.configure(state='normal' if enabled else 'disabled')
+                    elif kind == 'ComboBox':
+                        widget.configure(state='readonly' if enabled else 'disabled')
+                    else:
+                        widget.state(['!disabled'] if enabled else ['disabled'])
                     if kind in ('Label', 'Button', 'CheckBox') and widget.cget('text') != control['text']:
                         widget.configure(text=control['text'])
                     if kind == 'TextBox':
@@ -130,20 +325,48 @@ internal sealed class TkUiBackend : PythonUiBackend
                         self.set_input(node, control['checked'])
                 else:
                     content = node['content']
-                    children = control['children']
+                    children = [child for child in control['children'] if child['kind'] != 'MenuBar']
                     for child in children:
                         self.reconcile(child, content, enabled, seen)
-                    layout = (control['orientation'], tuple(child['id'] for child in children if child['visible']))
-                    if node['layout'] != layout:
-                        for packed in content.pack_slaves():
-                            packed.pack_forget()
-                        side = 'top' if control['orientation'] == 'Vertical' else 'left'
-                        fill = 'x' if side == 'top' else 'y'
-                        for child in children:
-                            if child['visible']:
-                                self.nodes[child['id']]['frame'].pack(side=side, anchor='nw', fill=fill, padx=3, pady=3)
-                        node['layout'] = layout
+                    self.arrange(node, control, children)
                 return node
+
+            def fill_menu(self, menu, control, enabled):
+                for child in control['children']:
+                    if not child['visible']:
+                        continue
+                    kind, ident = child['kind'], child['id']
+                    active = enabled and child['enabled']
+                    state = 'normal' if active else 'disabled'
+                    if kind == 'Menu':
+                        submenu = tk.Menu(menu, tearoff=False)
+                        self.fill_menu(submenu, child, active)
+                        menu.add_cascade(label=child['text'], menu=submenu, state=state)
+                    elif kind == 'MenuItem':
+                        menu.add_command(label=child['text'], state=state,
+                                         command=lambda ident=ident: self.event('Click', ident))
+                    elif kind == 'Separator':
+                        menu.add_separator()
+
+            def update_menu(self, control):
+                bar = next((child for child in control['children'] if child['kind'] == 'MenuBar'), None)
+                if bar is not None and (not bar['visible'] or not control['visible']):
+                    bar = None
+                enabled = control['enabled']
+                model = (bar, enabled)
+                if model == self.menu_model:
+                    return
+                previous = self.menu
+                self.menu = None
+                if bar is not None:
+                    self.menu = tk.Menu(self.root, tearoff=False)
+                    self.fill_menu(self.menu, bar, enabled and bar['enabled'])
+                self.root.configure(menu=self.menu if self.menu is not None else '')
+                if previous is not None:
+                    previous.destroy()
+                # Keep an immutable copy because callers may update the same
+                # snapshot dictionary in an embedding host or test.
+                self.menu_model = (json.loads(json.dumps(bar)), enabled)
 
             def destroy_node(self, ident):
                 node = self.nodes.pop(ident, None)
@@ -164,6 +387,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                         self.root.geometry(f'{size[0]}x{size[1]}')
                         self.size = size
                     control = snapshot['root']
+                    self.update_menu(control)
                     if self.root_id is not None and self.root_id != control['id']:
                         self.destroy_node(self.root_id)
                     self.root_id = control['id']
@@ -182,6 +406,30 @@ internal sealed class TkUiBackend : PythonUiBackend
                 finally:
                     self.updating = False
 
+            def show_dialog(self, dialog):
+                kind, title = dialog['kind'], dialog['title']
+                message = dialog.get('message') or ''
+                if kind == 'Message':
+                    messagebox.showinfo(title, message, parent=self.root)
+                    return 'OK'
+                if kind == 'Confirm':
+                    answer = messagebox.askyesnocancel(title, message, parent=self.root)
+                    return 'Cancel' if answer is None else 'Yes' if answer else 'No'
+                if kind in ('OpenFile', 'SaveFile'):
+                    options = dict(title=title, parent=self.root)
+                    if message:
+                        if os.path.isdir(message):
+                            options['initialdir'] = message
+                        else:
+                            directory, name = os.path.split(message)
+                            if directory:
+                                options['initialdir'] = directory
+                            if name:
+                                options['initialfile'] = name
+                    chooser = filedialog.askopenfilename if kind == 'OpenFile' else filedialog.asksaveasfilename
+                    return chooser(**options) or ''
+                raise ValueError('Unknown dialog kind: ' + kind)
+
             def user_close(self):
                 if not self.closing:
                     self.output(dict(type='event', kind='Close'))
@@ -190,6 +438,9 @@ internal sealed class TkUiBackend : PythonUiBackend
             def close(self):
                 if not self.closing:
                     self.closing = True
+                    if self.poll_id is not None:
+                        self.root.after_cancel(self.poll_id)
+                        self.poll_id = None
                     self.root.destroy()
 
             def read_commands(self):
@@ -200,6 +451,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                     self.commands.put(None)
 
             def poll(self):
+                self.poll_id = None
                 # Use a bounded poll so command bursts do not starve actual UI events.
                 for unused in range(64):
                     try:
@@ -215,6 +467,10 @@ internal sealed class TkUiBackend : PythonUiBackend
                             self.apply(message['window'], show=True)
                         elif command == 'update':
                             self.apply(message['window'])
+                        elif command == 'dialog':
+                            value = self.show_dialog(message['dialog'])
+                            self.output(dict(type='ack', id=message['id'], value=value))
+                            continue
                         elif command == 'close':
                             self.output(dict(type='ack', id=message['id']))
                             self.close()
@@ -225,14 +481,14 @@ internal sealed class TkUiBackend : PythonUiBackend
                     except Exception as error:
                         self.output(dict(type='error', id=message['id'], message=str(error)))
                 if not self.closing:
-                    self.root.after(15, self.poll)
+                    self.poll_id = self.root.after(15, self.poll)
 
         def main():
             try:
                 root = tk.Tk()
                 bridge = TkBridge(root)
                 threading.Thread(target=bridge.read_commands, daemon=True).start()
-                root.after(0, bridge.poll)
+                bridge.poll_id = root.after(0, bridge.poll)
                 root.mainloop()
             except Exception as error:
                 emit(dict(type='error', message=str(error)))

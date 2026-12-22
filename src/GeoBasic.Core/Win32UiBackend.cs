@@ -9,11 +9,11 @@ namespace GeoBasic.Core;
 internal sealed class Win32UiBackend : IUiBackend
 {
     private const string ClassName = "GeoBasic.NativeWindow";
-    private const uint WorkMessage = 0x8000 + 17;
+    private const uint WorkMessage = 0x8000 + 17, SelectionMessage = 0x8000 + 18;
     private const uint WindowStyle = 0x00cf0000 | 0x02000000;
     private const int ChildStyle = 0x40000000 | 0x04000000;
     private const int TabStop = 0x00010000;
-    private const int Gap = 8, Padding = 12;
+    private const int Padding = 12, ListViewFirst = 0x1000;
     private const int ShowNoActivate = 4;
     [ThreadStatic]
     private static Win32UiBackend? activeBackend;
@@ -24,8 +24,14 @@ internal sealed class Win32UiBackend : IUiBackend
     private readonly BlockingCollection<UiBackendEvent> events = new();
     private readonly ConcurrentDictionary<long, string> deliveredText = new();
     private readonly ConcurrentDictionary<long, bool> deliveredCheck = new();
+    private readonly ConcurrentDictionary<long, int> deliveredSelection = new();
     private readonly Dictionary<long, NativeControl> controls = new();
     private readonly Dictionary<nint, NativeControl> byHandle = new();
+    private readonly Dictionary<int, UiControlSnapshot> menuCommands = new();
+    private readonly HashSet<long> pendingSelections = [];
+    private nint nativeMenu;
+    private UiControlSnapshot? lastMenu;
+    private bool lastMenuEnabled;
     private Thread? uiThread;
     private nint handle;
     private UiWindowSnapshot? snapshot;
@@ -42,6 +48,12 @@ internal sealed class Win32UiBackend : IUiBackend
         public nint Handle { get; } = handle;
         public string? LastText { get; set; }
         public bool? LastCheck { get; set; }
+        public string[]? LastItems { get; set; }
+        public string[]? LastColumns { get; set; }
+        public string[][]? LastRows { get; set; }
+        public int LastSelection { get; set; } = -1;
+        public int NativeSelection { get; set; } = -1;
+        public int ColumnWidth { get; set; } = -1;
     }
 
     public void Open(UiWindowSnapshot window)
@@ -82,6 +94,7 @@ internal sealed class Win32UiBackend : IUiBackend
         {
             if (item.Text is not null) deliveredText[id] = item.Text;
             if (item.Checked.HasValue) deliveredCheck[id] = item.Checked.Value;
+            if (item.SelectedIndex.HasValue) deliveredSelection[id] = item.SelectedIndex.Value;
         }
         return item;
     }
@@ -103,11 +116,23 @@ internal sealed class Win32UiBackend : IUiBackend
         if (Interlocked.Exchange(ref disposed, 1) == 0) Close();
     }
 
+    public string ShowDialog(UiDialogRequest request)
+    {
+        request.Cancellation.ThrowIfCancellationRequested();
+        string result = request.Kind is "OpenFile" or "SaveFile" ? string.Empty : "Cancel";
+        RunOnUiThread(() => result = ShowCancelableDialog(handle, request), modal: true);
+        request.Cancellation.ThrowIfCancellationRequested();
+        return result;
+    }
+
     private void ThreadMain(UiWindowSnapshot initial)
     {
         activeBackend = this;
         try
         {
+            var commonControls = new CommonControls { Size = (uint)Marshal.SizeOf<CommonControls>(), Classes = 1 };
+            if (!InitCommonControlsEx(ref commonControls))
+                throw new Win32Exception(Marshal.GetLastWin32Error());
             nint module = GetModuleHandleW(null);
             var windowClass = new WindowClass
             {
@@ -162,7 +187,7 @@ internal sealed class Win32UiBackend : IUiBackend
         }
     }
 
-    private void RunOnUiThread(Action execute)
+    private void RunOnUiThread(Action execute, bool modal = false)
     {
         if (ReferenceEquals(Thread.CurrentThread, uiThread)) { execute(); return; }
         var window = Volatile.Read(ref handle);
@@ -179,7 +204,8 @@ internal sealed class Win32UiBackend : IUiBackend
             if (Volatile.Read(ref handle) == 0) return;
             throw new Win32Exception(Marshal.GetLastWin32Error());
         }
-        completion.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        if (modal) completion.Task.GetAwaiter().GetResult();
+        else completion.Task.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
     }
 
     private static nint DispatchWindowMessage(nint window, uint message, nint wParam, nint lParam)
@@ -212,21 +238,56 @@ internal sealed class Win32UiBackend : IUiBackend
                 if (snapshot is not null && !updating && Volatile.Read(ref handle) != 0) ApplyLayout(snapshot);
                 return 0;
             case 0x0111: // WM_COMMAND
-                if (!updating && byHandle.TryGetValue(lParam, out var control))
+                if (updating) return 0;
+                int notification = (int)((unchecked((ulong)wParam) >> 16) & 0xffff);
+                if (byHandle.TryGetValue(lParam, out var control))
                 {
-                    int notification = (int)((unchecked((ulong)wParam) >> 16) & 0xffff);
                     if (control.Kind == "TextBox" && notification == 0x0300) // EN_CHANGE
                         events.Add(new UiBackendEvent("Change", control.Id, GetText(control.Handle)));
                     else if (notification == 0 && control.Kind == "Button") // BN_CLICKED
                         events.Add(new UiBackendEvent("Click", control.Id, GetText(control.Handle)));
                     else if (notification == 0 && control.Kind == "CheckBox")
                         events.Add(new UiBackendEvent("Change", control.Id, Checked: SendMessageW(control.Handle, 0x00f0, 0, 0) == 1));
+                    else if (notification == 1 && control.Kind is "ListBox" or "ComboBox") // LBN_SELCHANGE / CBN_SELCHANGE
+                        CaptureSelection(control);
                 }
+                else if (lParam == 0 && notification == 0 &&
+                    menuCommands.TryGetValue((int)(unchecked((ulong)wParam) & 0xffff), out var item) && item.Enabled)
+                    events.Add(new UiBackendEvent("Click", item.Id, item.Text));
+                return 0;
+            case 0x004e: // WM_NOTIFY
+                if (!updating && lParam != 0)
+                {
+                    var header = Marshal.PtrToStructure<NotificationHeader>(lParam);
+                    if (header.Code == -101 && byHandle.TryGetValue(header.Window, out var grid) && grid.Kind == "DataGrid")
+                    {
+                        var change = Marshal.PtrToStructure<ListViewNotification>(lParam);
+                        bool wasSelected = (change.OldState & 2) != 0;
+                        bool isSelected = (change.NewState & 2) != 0;
+                        if (change.Item >= 0 && isSelected && !wasSelected)
+                        {
+                            pendingSelections.Remove(grid.Id);
+                            CaptureSelection(grid, change.Item);
+                        }
+                        else if (wasSelected && !isSelected && pendingSelections.Add(grid.Id))
+                        {
+                            // A single selection change may deselect the previous row
+                            // before selecting the next one. Defer only a possible clear.
+                            PostMessageW(window, SelectionMessage, 0, 0);
+                        }
+                    }
+                }
+                return 0;
+            case SelectionMessage:
+                foreach (long id in pendingSelections)
+                    if (controls.TryGetValue(id, out var selected)) CaptureSelection(selected);
+                pendingSelections.Clear();
                 return 0;
             case 0x0010: // WM_CLOSE
                 DestroyWindow(window);
                 return 0;
             case 0x0002: // WM_DESTROY
+                nativeMenu = 0; // DestroyWindow owns the attached menu.
                 Volatile.Write(ref handle, 0);
                 events.Add(new UiBackendEvent("Close"));
                 PostQuitMessage(0);
@@ -243,7 +304,8 @@ internal sealed class Win32UiBackend : IUiBackend
         var previous = snapshot;
         snapshot = current;
         if (previous?.Title != current.Title) SetWindowTextW(window, current.Title);
-        if (previous?.Width != current.Width || previous?.Height != current.Height)
+        if (previous?.Width != current.Width || previous?.Height != current.Height ||
+            (previous is not null && HasMenu(previous) != HasMenu(current)))
         {
             var dimensions = ClientDimensions(current);
             SetWindowPos(window, 0, 0, 0, dimensions.Width, dimensions.Height, 0x0002 | 0x0004 | 0x0010);
@@ -254,17 +316,19 @@ internal sealed class Win32UiBackend : IUiBackend
     private static (int Width, int Height) ClientDimensions(UiWindowSnapshot window)
     {
         Rect bounds = new() { Right = window.Width, Bottom = window.Height };
-        if (!AdjustWindowRectEx(ref bounds, WindowStyle, false, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+        if (!AdjustWindowRectEx(ref bounds, WindowStyle, HasMenu(window), 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
         return (bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
     }
 
     private void ApplyLayout(UiWindowSnapshot window)
     {
         nint parent = Volatile.Read(ref handle);
-        if (parent == 0 || !GetClientRect(parent, out var rect)) return;
+        if (parent == 0) return;
         updating = true;
         try
         {
+            ApplyMenu(parent, window);
+            if (!GetClientRect(parent, out var rect)) return;
             var placements = new List<Placement>();
             Arrange(window.Root, Padding, Padding, Math.Max(0, rect.Right - 2 * Padding),
                 Math.Max(0, rect.Bottom - 2 * Padding), true, true, placements);
@@ -275,6 +339,8 @@ internal sealed class Win32UiBackend : IUiBackend
                 byHandle.Remove(control.Handle);
                 deliveredText.TryRemove(control.Id, out _);
                 deliveredCheck.TryRemove(control.Id, out _);
+                deliveredSelection.TryRemove(control.Id, out _);
+                pendingSelections.Remove(control.Id);
                 DestroyWindow(control.Handle);
             }
 
@@ -294,6 +360,81 @@ internal sealed class Win32UiBackend : IUiBackend
         finally { updating = false; }
     }
 
+    private static UiControlSnapshot? VisibleMenu(UiWindowSnapshot window) => window.Root.Visible
+        ? window.Root.Children.FirstOrDefault(child => child.Kind == "MenuBar" && child.Visible) : null;
+
+    private static bool HasMenu(UiWindowSnapshot window) => VisibleMenu(window) is not null;
+
+    private static bool SameMenu(UiControlSnapshot? left, UiControlSnapshot? right)
+    {
+        if (left is null || right is null) return left is null && right is null;
+        return left.Id == right.Id && left.Kind == right.Kind && left.Text == right.Text &&
+            left.Enabled == right.Enabled && left.Visible == right.Visible &&
+            left.Children.Count == right.Children.Count && left.Children.Zip(right.Children).All(pair => SameMenu(pair.First, pair.Second));
+    }
+
+    private void ApplyMenu(nint window, UiWindowSnapshot current)
+    {
+        var menu = VisibleMenu(current);
+        bool enabled = current.Root.Enabled;
+        if (SameMenu(lastMenu, menu) && lastMenuEnabled == enabled) return;
+        var commands = new Dictionary<int, UiControlSnapshot>();
+        var nextMenu = menu is null ? 0 : BuildMenu(menu, false, enabled, commands);
+        if (!SetMenu(window, nextMenu))
+        {
+            if (nextMenu != 0) DestroyMenu(nextMenu);
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        }
+        if (nativeMenu != 0) DestroyMenu(nativeMenu);
+        nativeMenu = nextMenu;
+        lastMenu = menu;
+        lastMenuEnabled = enabled;
+        menuCommands.Clear();
+        foreach (var pair in commands) menuCommands.Add(pair.Key, pair.Value);
+        DrawMenuBar(window);
+    }
+
+    private static nint BuildMenu(UiControlSnapshot control, bool popup, bool enabled, Dictionary<int, UiControlSnapshot> commands)
+    {
+        var menu = popup ? CreatePopupMenu() : CreateMenu();
+        if (menu == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+        try
+        {
+            enabled &= control.Enabled;
+            foreach (var child in control.Children.Where(child => child.Visible))
+            {
+                uint flags = enabled && child.Enabled ? 0u : 0x0003u; // MF_DISABLED | MF_GRAYED
+                switch (child.Kind)
+                {
+                    case "Menu":
+                        var submenu = BuildMenu(child, true, enabled, commands);
+                        if (!AppendMenuW(menu, flags | 0x0010u, (nuint)submenu, child.Text)) // MF_POPUP
+                        {
+                            DestroyMenu(submenu);
+                            throw new Win32Exception(Marshal.GetLastWin32Error());
+                        }
+                        break;
+                    case "MenuItem":
+                        int command = commands.Count + 1;
+                        if (!AppendMenuW(menu, flags, (nuint)command, child.Text))
+                            throw new Win32Exception(Marshal.GetLastWin32Error());
+                        commands.Add(command, child with { Enabled = enabled && child.Enabled });
+                        break;
+                    case "Separator":
+                        if (!AppendMenuW(menu, 0x0800u, 0, null)) // MF_SEPARATOR
+                            throw new Win32Exception(Marshal.GetLastWin32Error());
+                        break;
+                }
+            }
+            return menu;
+        }
+        catch
+        {
+            DestroyMenu(menu);
+            throw;
+        }
+    }
+
     private static NativeControl CreateControl(nint parent, Placement placement)
     {
         var element = placement.Element;
@@ -302,27 +443,34 @@ internal sealed class Win32UiBackend : IUiBackend
             "Label" => "STATIC",
             "TextBox" => "EDIT",
             "Button" or "CheckBox" => "BUTTON",
+            "ListBox" => "LISTBOX",
+            "ComboBox" => "COMBOBOX",
+            "DataGrid" => "SysListView32",
             _ => throw new InvalidOperationException($"The Windows UI backend cannot render '{element.Kind}'.")
         };
         uint style = (uint)(ChildStyle | (element.Kind == "Label" ? 0 : TabStop) | (element.Kind switch
         {
             "TextBox" => 0x0080, // ES_AUTOHSCROLL
             "CheckBox" => 0x0003, // BS_AUTOCHECKBOX
+            "ListBox" => 0x00200101, // WS_VSCROLL | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY
+            "ComboBox" => 0x00200403, // WS_VSCROLL | CBS_NOINTEGRALHEIGHT | CBS_DROPDOWNLIST
+            "DataGrid" => 0x0000800d, // LVS_NOSORTHEADER | LVS_SHOWSELALWAYS | LVS_SINGLESEL | LVS_REPORT
             _ => 0
         }));
-        uint extendedStyle = element.Kind == "TextBox" ? 0x00000200u : 0; // WS_EX_CLIENTEDGE
+        uint extendedStyle = element.Kind is "TextBox" or "ListBox" or "DataGrid" ? 0x00000200u : 0; // WS_EX_CLIENTEDGE
         var control = CreateWindowExW(extendedStyle, nativeClass, element.Text, style, placement.X, placement.Y,
             placement.Width, placement.Height, parent, 0, GetModuleHandleW(null), 0);
         if (control == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
         SendMessageW(control, 0x0030, GetStockObject(17), 1); // WM_SETFONT / DEFAULT_GUI_FONT
         if (element.Kind == "TextBox") SendMessageW(control, 0x00c5, 1_000_000, 0); // EM_SETLIMITTEXT
+        if (element.Kind == "DataGrid") SendMessageW(control, ListViewFirst + 54, 0, 0x21); // LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES
         return new NativeControl(element.Id, element.Kind, control);
     }
 
     private void ApplyControl(NativeControl control, Placement placement, nint previousControl)
     {
         var element = placement.Element;
-        if (control.LastText != element.Text)
+        if (!IsSelectionControl(element.Kind) && control.LastText != element.Text)
         {
             // Do not overwrite more recent native input when the interpreter
             // acknowledges an earlier queued change event.
@@ -336,61 +484,296 @@ internal sealed class Win32UiBackend : IUiBackend
             if (!acknowledgement) SendMessageW(control.Handle, 0x00f1, element.Checked ? 1 : 0, 0); // BM_SETCHECK
             control.LastCheck = element.Checked;
         }
+        if (IsSelectionControl(element.Kind)) ApplySelectionControl(control, placement);
         EnableWindow(control.Handle, placement.Enabled);
-        SetWindowPos(control.Handle, previousControl, placement.X, placement.Y, placement.Width, placement.Height,
+        // The combobox's window height also specifies the dropdown list height.
+        int height = element.Kind == "ComboBox" ? Math.Max(160, placement.Height + 120) : placement.Height;
+        SetWindowPos(control.Handle, previousControl, placement.X, placement.Y, placement.Width, height,
             0x0010 | (placement.Visible ? 0x0040u : 0x0080u)); // SWP_NOACTIVATE / SHOW/HIDEWINDOW
     }
 
-    private static bool IsContainer(UiControlSnapshot element) => element.Kind is "Panel" or "StackPanel";
+    private static bool IsSelectionControl(string kind) => kind is "ListBox" or "ComboBox" or "DataGrid";
+
+    private static int ReadSelection(NativeControl control) => (int)SendMessageW(control.Handle, control.Kind switch
+    {
+        "ListBox" => 0x0188, // LB_GETCURSEL
+        "ComboBox" => 0x0147, // CB_GETCURSEL
+        _ => ListViewFirst + 12 // LVM_GETNEXTITEM
+    }, control.Kind == "DataGrid" ? -1 : 0, control.Kind == "DataGrid" ? 2 : 0); // LVNI_SELECTED
+
+    private void CaptureSelection(NativeControl control, int? selection = null)
+    {
+        int index = selection ?? ReadSelection(control);
+        if (control.NativeSelection == index) return;
+        control.NativeSelection = index;
+        events.Add(new UiBackendEvent("Change", control.Id, SelectedIndex: index));
+    }
+
+    private void ApplySelectionControl(NativeControl control, Placement placement)
+    {
+        var element = placement.Element;
+        bool rebuilt = element.Kind == "DataGrid"
+            ? PopulateGrid(control, element, placement.Width)
+            : PopulateList(control, element);
+        if (rebuilt)
+        {
+            pendingSelections.Remove(control.Id);
+            deliveredSelection.TryRemove(control.Id, out _);
+        }
+        int input = -1;
+        bool delivered = !rebuilt && deliveredSelection.TryRemove(control.Id, out input);
+        if (!rebuilt && !delivered && control.LastSelection == element.SelectedIndex) return;
+        bool acknowledgement = delivered && input == element.SelectedIndex;
+        if (!acknowledgement)
+        {
+            int index = element.SelectedIndex;
+            if (element.Kind == "DataGrid")
+            {
+                SendStructure(control.Handle, ListViewFirst + 43, -1, new ListViewItem { StateMask = 3 });
+                if (index >= 0)
+                {
+                    SendStructure(control.Handle, ListViewFirst + 43, index, new ListViewItem { StateMask = 3, State = 3 });
+                    SendMessageW(control.Handle, ListViewFirst + 19, index, 0); // LVM_ENSUREVISIBLE
+                }
+            }
+            else SendMessageW(control.Handle, element.Kind == "ListBox" ? 0x0186u : 0x014eu, index, 0);
+            control.NativeSelection = ReadSelection(control);
+        }
+        control.LastSelection = element.SelectedIndex;
+    }
+
+    private static bool PopulateList(NativeControl control, UiControlSnapshot element)
+    {
+        var items = element.Items ?? [];
+        if (control.LastItems is not null && control.LastItems.SequenceEqual(items)) return false;
+        bool list = control.Kind == "ListBox";
+        SendMessageW(control.Handle, list ? 0x0184u : 0x014bu, 0, 0); // LB_RESETCONTENT / CB_RESETCONTENT
+        foreach (string item in items)
+        {
+            var text = Marshal.StringToHGlobalUni(item);
+            try
+            {
+                if (SendMessageW(control.Handle, list ? 0x0180u : 0x0143u, 0, text) < 0)
+                    throw new InvalidOperationException("Cannot insert a UI list item.");
+            }
+            finally { Marshal.FreeHGlobal(text); }
+        }
+        control.LastItems = items.ToArray();
+        return true;
+    }
+
+    private static bool PopulateGrid(NativeControl control, UiControlSnapshot element, int width)
+    {
+        var columns = element.Columns ?? [];
+        var rows = element.Rows ?? [];
+        bool changed = control.LastColumns is null || !control.LastColumns.SequenceEqual(columns) ||
+            control.LastRows is null || control.LastRows.Length != rows.Count ||
+            !control.LastRows.Zip(rows).All(pair => pair.First.SequenceEqual(pair.Second));
+        if (changed)
+        {
+            SendMessageW(control.Handle, ListViewFirst + 9, 0, 0); // LVM_DELETEALLITEMS
+            int oldCount = control.LastColumns?.Length ?? 0;
+            for (int i = oldCount - 1; i >= 0; i--)
+                SendMessageW(control.Handle, ListViewFirst + 28, i, 0); // LVM_DELETECOLUMN
+            for (int i = 0; i < columns.Count; i++)
+            {
+                var text = Marshal.StringToHGlobalUni(columns[i]);
+                try
+                {
+                    var column = new ListViewColumn { Mask = 0x000e, Width = 100, Text = text, SubItem = i };
+                    if (SendStructure(control.Handle, ListViewFirst + 97, i, column) < 0)
+                        throw new InvalidOperationException("Cannot insert a data grid column.");
+                }
+                finally { Marshal.FreeHGlobal(text); }
+            }
+            for (int row = 0; row < rows.Count; row++)
+            {
+                if (columns.Count == 0) break;
+                for (int column = 0; column < columns.Count; column++)
+                {
+                    string value = column < rows[row].Count ? rows[row][column] : string.Empty;
+                    var text = Marshal.StringToHGlobalUni(value);
+                    try
+                    {
+                        var item = new ListViewItem { Mask = 1, Item = row, SubItem = column, Text = text };
+                        var result = column == 0
+                            ? SendStructure(control.Handle, ListViewFirst + 77, 0, item) // LVM_INSERTITEMW
+                            : SendStructure(control.Handle, ListViewFirst + 116, row, item); // LVM_SETITEMTEXTW
+                        if (column == 0 ? result < 0 : result == 0)
+                            throw new InvalidOperationException("Cannot insert a data grid cell.");
+                    }
+                    finally { Marshal.FreeHGlobal(text); }
+                }
+            }
+            control.LastColumns = columns.ToArray();
+            control.LastRows = rows.Select(row => row.ToArray()).ToArray();
+        }
+        int columnWidth = Math.Max(80, (width - 4) / Math.Max(1, columns.Count));
+        if (changed || control.ColumnWidth != columnWidth)
+        {
+            for (int i = 0; i < columns.Count; i++)
+                SendMessageW(control.Handle, ListViewFirst + 30, i, columnWidth); // LVM_SETCOLUMNWIDTH
+            control.ColumnWidth = columnWidth;
+        }
+        return changed;
+    }
+
+    private static nint SendStructure<T>(nint window, uint message, nint parameter, T value) where T : struct
+    {
+        var pointer = Marshal.AllocHGlobal(Marshal.SizeOf<T>());
+        try
+        {
+            Marshal.StructureToPtr(value, pointer, false);
+            return SendMessageW(window, message, parameter, pointer);
+        }
+        finally { Marshal.FreeHGlobal(pointer); }
+    }
+
+    private static bool IsContainer(UiControlSnapshot element) => element.Kind is "Panel" or "StackPanel" or "Grid";
+
+    private static bool IsMenu(UiControlSnapshot element) => element.Kind is "MenuBar" or "Menu" or "MenuItem" or "Separator";
+
+    private static IEnumerable<UiControlSnapshot> LayoutChildren(UiControlSnapshot element) =>
+        element.Children.Where(child => !IsMenu(child));
 
     private static void Arrange(UiControlSnapshot element, int x, int y, int width, int height,
         bool enabled, bool visible, List<Placement> output)
     {
         enabled &= element.Enabled;
         visible &= element.Visible;
+        if (IsMenu(element)) return;
         if (!IsContainer(element))
         {
             output.Add(new Placement(element, x, y, width, height, enabled, visible));
             return;
         }
 
+        if (element.Kind == "Grid")
+        {
+            ArrangeGrid(element, x, y, width, height, enabled, visible, output);
+            return;
+        }
         bool horizontal = element.Orientation == "Horizontal";
         int available = horizontal ? width : height;
-        var visibleChildren = element.Children.Where(child => child.Visible).ToArray();
-        int gaps = Math.Max(0, visibleChildren.Length - 1) * Gap;
+        var children = LayoutChildren(element).ToArray();
+        var visibleChildren = children.Where(child => child.Visible).ToArray();
+        int gaps = Math.Max(0, visibleChildren.Length - 1) * element.Spacing;
         int preferred = visibleChildren.Sum(child => horizontal ? PreferredWidth(child) : PreferredHeight(child));
         int remaining = Math.Max(0, available - gaps - preferred);
         int automaticWidths = horizontal ? visibleChildren.Count(child => child.Width == 0) : 0;
+        int automaticHeights = horizontal ? 0 : visibleChildren.Count(ExpandsVertically);
         int cursor = 0;
-        foreach (var child in element.Children)
+        foreach (var child in children)
         {
             int childWidth = horizontal ? PreferredWidth(child) + (child.Width == 0 && automaticWidths > 0 ? remaining / automaticWidths : 0) :
                 child.Width > 0 ? Math.Min(child.Width, width) : width;
-            int childHeight = horizontal ? Math.Min(child.Height > 0 ? child.Height : PreferredHeight(child), height) : PreferredHeight(child);
+            int childHeight = horizontal ? Math.Min(child.Height > 0 ? child.Height : PreferredHeight(child), height) :
+                PreferredHeight(child) + (ExpandsVertically(child) && automaticHeights > 0 ? remaining / automaticHeights : 0);
             if (horizontal) childWidth = Math.Max(0, Math.Min(childWidth, width - cursor));
             else childHeight = Math.Max(0, Math.Min(childHeight, height - cursor));
             Arrange(child, horizontal ? x + cursor : x, horizontal ? y : y + cursor,
                 childWidth, childHeight, enabled, visible, output);
-            if (child.Visible) cursor += (horizontal ? childWidth : childHeight) + Gap;
+            if (child.Visible) cursor += (horizontal ? childWidth : childHeight) + element.Spacing;
         }
+    }
+
+    private static bool ExpandsVertically(UiControlSnapshot element) =>
+        element.Height == 0 && element.Kind is "Grid" or "DataGrid" or "ListBox";
+
+    private static void ArrangeGrid(UiControlSnapshot element, int x, int y, int width, int height,
+        bool enabled, bool visible, List<Placement> output)
+    {
+        var columns = PreferredTracks(element, true);
+        var rows = PreferredTracks(element, false);
+        int columnGap = FitTracks(columns, width, element.Spacing);
+        int rowGap = FitTracks(rows, height, element.Spacing);
+        foreach (var child in LayoutChildren(element))
+        {
+            int left = columns.Take(child.Column).Sum() + columnGap * child.Column;
+            int top = rows.Take(child.Row).Sum() + rowGap * child.Row;
+            int cellWidth = columns.Skip(child.Column).Take(child.ColumnSpan).Sum() + columnGap * (child.ColumnSpan - 1);
+            int cellHeight = rows.Skip(child.Row).Take(child.RowSpan).Sum() + rowGap * (child.RowSpan - 1);
+            int childWidth = child.Width > 0 ? Math.Min(cellWidth, child.Width) : cellWidth;
+            int childHeight = child.Height > 0 ? Math.Min(cellHeight, child.Height) :
+                child.Kind == "ComboBox" ? Math.Min(cellHeight, PreferredHeight(child)) : cellHeight;
+            Arrange(child, x + left, y + top, childWidth, childHeight, enabled, visible, output);
+        }
+    }
+
+    private static int[] PreferredTracks(UiControlSnapshot grid, bool horizontal)
+    {
+        var children = LayoutChildren(grid).ToArray();
+        if (children.Length == 0) return [];
+        var tracks = new int[children.Max(child => horizontal ? child.Column + child.ColumnSpan : child.Row + child.RowSpan)];
+        foreach (var child in children.Where(child => child.Visible))
+        {
+            int first = horizontal ? child.Column : child.Row;
+            int span = horizontal ? child.ColumnSpan : child.RowSpan;
+            int desired = horizontal ? PreferredWidth(child) : PreferredHeight(child);
+            int perTrack = (Math.Max(0, desired - grid.Spacing * (span - 1)) + span - 1) / span;
+            for (int i = first; i < first + span; i++) tracks[i] = Math.Max(tracks[i], perTrack);
+        }
+        return tracks;
+    }
+
+    // Return the actual gap, keeping all tracks inside the available client area
+    // even when the user shrinks the window below the preferred dimensions.
+    private static int FitTracks(int[] tracks, int available, int spacing)
+    {
+        if (tracks.Length == 0) return 0;
+        int gap = tracks.Length > 1 ? Math.Min(spacing, available / (tracks.Length - 1)) : 0;
+        int area = Math.Max(0, available - gap * (tracks.Length - 1));
+        int required = tracks.Sum();
+        int allocated = 0;
+        for (int i = 0; i < tracks.Length; i++)
+        {
+            int size = required > area
+                ? (int)((long)tracks[i] * area / required)
+                : tracks[i] + (area - required) / tracks.Length;
+            tracks[i] = size;
+            allocated += size;
+        }
+        tracks[^1] += area - allocated;
+        return gap;
     }
 
     private static int PreferredWidth(UiControlSnapshot element)
     {
         if (element.Width > 0) return element.Width;
-        if (!IsContainer(element)) return element.Kind == "TextBox" ? 160 : 100;
-        var visible = element.Children.Where(child => child.Visible).ToArray();
+        if (!IsContainer(element)) return element.Kind switch
+        {
+            "TextBox" or "ComboBox" or "ListBox" => 160,
+            "DataGrid" => 320,
+            _ => 100
+        };
+        if (element.Kind == "Grid")
+        {
+            var tracks = PreferredTracks(element, true);
+            return tracks.Sum() + Math.Max(0, tracks.Length - 1) * element.Spacing;
+        }
+        var visible = LayoutChildren(element).Where(child => child.Visible).ToArray();
         if (visible.Length == 0) return 0;
-        return element.Orientation == "Horizontal" ? visible.Sum(PreferredWidth) + Gap * (visible.Length - 1) : visible.Max(PreferredWidth);
+        return element.Orientation == "Horizontal" ? visible.Sum(PreferredWidth) + element.Spacing * (visible.Length - 1) : visible.Max(PreferredWidth);
     }
 
     private static int PreferredHeight(UiControlSnapshot element)
     {
         if (element.Height > 0) return element.Height;
-        if (!IsContainer(element)) return element.Kind == "Label" ? 24 : 30;
-        var visible = element.Children.Where(child => child.Visible).ToArray();
+        if (!IsContainer(element)) return element.Kind switch
+        {
+            "Label" => 24,
+            "ListBox" => 120,
+            "DataGrid" => 180,
+            _ => 30
+        };
+        if (element.Kind == "Grid")
+        {
+            var tracks = PreferredTracks(element, false);
+            return tracks.Sum() + Math.Max(0, tracks.Length - 1) * element.Spacing;
+        }
+        var visible = LayoutChildren(element).Where(child => child.Visible).ToArray();
         if (visible.Length == 0) return 0;
-        return element.Orientation == "Horizontal" ? visible.Max(PreferredHeight) : visible.Sum(PreferredHeight) + Gap * (visible.Length - 1);
+        return element.Orientation == "Horizontal" ? visible.Max(PreferredHeight) : visible.Sum(PreferredHeight) + element.Spacing * (visible.Length - 1);
     }
 
     private static string GetText(nint window)
@@ -400,8 +783,129 @@ internal sealed class Win32UiBackend : IUiBackend
         return text.ToString();
     }
 
+    private static string ShowNativeDialog(nint owner, UiDialogRequest request)
+    {
+        switch (request.Kind)
+        {
+            case "Message":
+                if (MessageBoxW(owner, request.Message, request.Title, 0x0040u) == 0)
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                return "OK";
+            case "Confirm":
+                return MessageBoxW(owner, request.Message, request.Title, 0x0023u) switch
+                {
+                    6 => "Yes",
+                    7 => "No",
+                    2 => "Cancel",
+                    _ => throw new Win32Exception(Marshal.GetLastWin32Error())
+                };
+            case "OpenFile":
+            case "SaveFile":
+                return SelectFile(owner, request, request.Kind == "SaveFile");
+            default:
+                throw new InvalidOperationException($"Unsupported Windows dialog kind '{request.Kind}'.");
+        }
+    }
+
+    private static string ShowCancelableDialog(nint owner, UiDialogRequest request)
+    {
+        request.Cancellation.ThrowIfCancellationRequested();
+        if (!request.Cancellation.CanBeCanceled) return ShowNativeDialog(owner, request);
+
+        uint thread = GetCurrentThreadId();
+        var gate = new object();
+        bool active = true;
+        // A cancellation can occur before the native dialog creates its HWND.
+        // Retry until the modal loop exits, targeting only this STA's owned dialogs.
+        using var timer = new Timer(_ =>
+        {
+            lock (gate)
+            {
+                if (!active) return;
+                EnumThreadWindows(thread, (window, _) =>
+                {
+                    var type = new StringBuilder(32);
+                    GetClassNameW(window, type, type.Capacity);
+                    if (type.ToString() == "#32770")
+                    {
+                        for (nint parent = GetWindow(window, 4); parent != 0; parent = GetWindow(parent, 4)) // GW_OWNER
+                        {
+                            if (parent != owner) continue;
+                            PostMessageW(window, 0x0010, 0, 0); // WM_CLOSE
+                            break;
+                        }
+                    }
+                    return true;
+                }, 0);
+            }
+        }, null, Timeout.Infinite, Timeout.Infinite);
+        using var registration = request.Cancellation.Register(() => timer.Change(0, 25));
+        try
+        {
+            request.Cancellation.ThrowIfCancellationRequested();
+            string result = ShowNativeDialog(owner, request);
+            request.Cancellation.ThrowIfCancellationRequested();
+            return result;
+        }
+        finally
+        {
+            lock (gate) active = false;
+        }
+    }
+
+    private static string SelectFile(nint owner, UiDialogRequest request, bool save)
+    {
+        const int capacity = 32768;
+        string initial = request.Message;
+        bool isDirectory = Directory.Exists(initial);
+        string directory = isDirectory ? Path.GetFullPath(initial) : Path.GetDirectoryName(initial) ?? string.Empty;
+        string filename = isDirectory ? string.Empty : Path.GetFileName(initial);
+        // Specify the directory independently from the filename. Explorer may
+        // otherwise keep the previously used directory when a full file path
+        // is supplied for a subsequent Open or Save dialog.
+        if (directory.Length != 0) directory = Path.GetFullPath(directory);
+        if (filename.Length >= capacity) throw new ArgumentException("The initial file path is too long.");
+
+        var buffer = Marshal.AllocHGlobal(capacity * sizeof(char));
+        var filter = Marshal.StringToHGlobalUni("All files (*.*)\0*.*\0\0");
+        var title = Marshal.StringToHGlobalUni(request.Title);
+        var initialDirectory = directory.Length > 0 ? Marshal.StringToHGlobalUni(directory) : 0;
+        try
+        {
+            char[] file = (filename + '\0').ToCharArray();
+            Marshal.Copy(file, 0, buffer, file.Length);
+            var parameters = new OpenFileName
+            {
+                Size = (uint)Marshal.SizeOf<OpenFileName>(),
+                Owner = owner,
+                Filter = filter,
+                FilterIndex = 1,
+                File = buffer,
+                MaxFile = capacity,
+                Title = title,
+                InitialDir = initialDirectory,
+                Flags = 0x0008080cu | (save ? 0x0002u : 0x1000u) // EXPLORER, PATHMUSTEXIST, NOCHANGEDIR, HIDEREADONLY
+            };
+            bool accepted = save ? GetSaveFileNameW(ref parameters) : GetOpenFileNameW(ref parameters);
+            if (accepted) return Marshal.PtrToStringUni(buffer) ?? string.Empty;
+            uint error = CommDlgExtendedError();
+            if (error != 0) throw new InvalidOperationException($"Windows file dialog failed (0x{error:x}).");
+            return string.Empty;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(initialDirectory);
+            Marshal.FreeHGlobal(title);
+            Marshal.FreeHGlobal(filter);
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     [UnmanagedFunctionPointer(CallingConvention.Winapi)]
     private delegate nint WindowProcedure(nint window, uint message, nint wParam, nint lParam);
+
+    [UnmanagedFunctionPointer(CallingConvention.Winapi)]
+    private delegate bool EnumWindowProcedure(nint window, nint parameter);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WindowClass
@@ -428,7 +932,70 @@ internal sealed class Win32UiBackend : IUiBackend
         public uint Reserved;
     }
 
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CommonControls { public uint Size, Classes; }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NotificationHeader
+    {
+        public nint Window;
+        public nuint Id;
+        public int Code;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ListViewNotification
+    {
+        public NotificationHeader Header;
+        public int Item, SubItem;
+        public uint NewState, OldState, Changed;
+        public int X, Y;
+        public nint Parameter;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ListViewColumn
+    {
+        public uint Mask;
+        public int Format, Width;
+        public nint Text;
+        public int TextLength, SubItem, Image, Order, MinWidth, DefaultWidth, IdealWidth;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ListViewItem
+    {
+        public uint Mask;
+        public int Item, SubItem;
+        public uint State, StateMask;
+        public nint Text;
+        public int TextLength, Image;
+        public nint Parameter;
+        public int Indent, Group;
+        public uint ColumnCount;
+        public nint Columns, ColumnFormats;
+        public int GroupIndex;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct OpenFileName
+    {
+        public uint Size;
+        public nint Owner, Instance, Filter, CustomFilter;
+        public uint MaxCustomFilter, FilterIndex;
+        public nint File;
+        public uint MaxFile;
+        public nint FileTitle;
+        public uint MaxFileTitle;
+        public nint InitialDir, Title;
+        public uint Flags;
+        public ushort FileOffset, FileExtension;
+        public nint DefaultExtension, CustomData, Hook, Template, ReservedPointer;
+        public uint Reserved, FlagsEx;
+    }
+
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint GetModuleHandleW(string? name);
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern ushort RegisterClassExW(ref WindowClass windowClass);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern nint CreateWindowExW(uint exStyle, string className, string name, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint args);
     [DllImport("user32.dll")] private static extern nint DefWindowProcW(nint window, uint message, nint wParam, nint lParam);
@@ -449,6 +1016,20 @@ internal sealed class Win32UiBackend : IUiBackend
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextLengthW(nint window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowTextW(nint window, StringBuilder text, int capacity);
     [DllImport("user32.dll")] private static extern nint SendMessageW(nint window, uint message, nint wParam, nint lParam);
+    [DllImport("comctl32.dll", SetLastError = true)] private static extern bool InitCommonControlsEx(ref CommonControls controls);
+    [DllImport("user32.dll", SetLastError = true)] private static extern nint CreateMenu();
+    [DllImport("user32.dll", SetLastError = true)] private static extern nint CreatePopupMenu();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern bool AppendMenuW(nint menu, uint flags, nuint item, string? text);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetMenu(nint window, nint menu);
+    [DllImport("user32.dll")] private static extern bool DestroyMenu(nint menu);
+    [DllImport("user32.dll")] private static extern bool DrawMenuBar(nint window);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern int MessageBoxW(nint owner, string text, string title, uint flags);
+    [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, EnumWindowProcedure callback, nint parameter);
+    [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(nint window, StringBuilder text, int capacity);
+    [DllImport("comdlg32.dll", CharSet = CharSet.Unicode)] private static extern bool GetOpenFileNameW(ref OpenFileName parameters);
+    [DllImport("comdlg32.dll", CharSet = CharSet.Unicode)] private static extern bool GetSaveFileNameW(ref OpenFileName parameters);
+    [DllImport("comdlg32.dll")] private static extern uint CommDlgExtendedError();
     [DllImport("user32.dll")] private static extern nint LoadCursorW(nint instance, nint resource);
     [DllImport("gdi32.dll")] private static extern nint GetStockObject(int index);
 }

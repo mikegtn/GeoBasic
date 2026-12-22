@@ -26,6 +26,10 @@ internal static class TkUiBackendTests
             Require(change is { Kind: "Change", ElementId: 3, Text: "Café" }, $"Missing {toolkit} text change event.");
             var check = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
             Require(check is { Kind: "Change", ElementId: 4, Checked: true }, $"Missing {toolkit} checkbox change event.");
+            var selection = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
+            Require(selection is { Kind: "Change", ElementId: 5, SelectedIndex: 1, SelectionRevision: 2 }, $"Missing {toolkit} selection event.");
+            Require(adapter.ShowDialog(new UiDialogRequest("Confirm", "Dialog title", "Question")) == "Yes",
+                $"Missing {toolkit} dialog result.");
             Require(adapter.NextEvent(TimeSpan.Zero, default) is null, "Unexpected extra event.");
             Require(adapter.NextEvent(TimeSpan.FromMilliseconds(20), default) is null, "Expected event timeout.");
             using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
@@ -51,6 +55,17 @@ internal static class TkUiBackendTests
                 Require(error.Message.Contains(toolkit == "Tk" ? "GEOBASIC_PYTHON" : "Toolkit fixture installation instructions.", StringComparison.Ordinal),
                     $"Missing {toolkit} startup troubleshooting instructions.");
             }
+        }
+        using (var adapter = Create(toolkit, "dialog-wait"))
+        {
+            adapter.Open(window);
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            try
+            {
+                adapter.ShowDialog(new UiDialogRequest("Confirm", "Dialog title", "Question", cancellation.Token));
+                throw new Exception($"Expected {toolkit} modal cancellation.");
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         }
         using (var adapter = Create(toolkit, "startup-stderr"))
         {
@@ -141,7 +156,18 @@ internal static class TkUiBackendTests
                     Emit(new { type = "event", kind = "Click", elementId = 2 });
                     Emit(new { type = "event", kind = "Change", elementId = 3, text = "Café" });
                     Emit(new { type = "event", kind = "Change", elementId = 4, @checked = true });
+                    Emit(new { type = "event", kind = "Change", elementId = 5, selectedIndex = 1, selectionRevision = 2 });
                 }
+            }
+            if (operation == "dialog")
+            {
+                var dialog = request.GetProperty("dialog");
+                Require(dialog.GetProperty("kind").GetString() == "Confirm" &&
+                    dialog.GetProperty("title").GetString() == "Dialog title" &&
+                    dialog.GetProperty("message").GetString() == "Question", "Invalid dialog request.");
+                if (mode == "dialog-wait") Thread.Sleep(Timeout.Infinite);
+                Emit(new { type = "ack", id, value = "Yes" });
+                continue;
             }
             Emit(new { type = "ack", id });
             if (mode == "user-close")

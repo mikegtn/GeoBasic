@@ -1,0 +1,21 @@
+<Window Title="GeoBasic stations" Width="760" Height="480">
+  <MenuBar Name="menu">
+    <Menu Text="File">
+      <MenuItem Name="open" Text="Open file" />
+      <Separator />
+      <MenuItem Name="quit" Text="Exit" />
+    </Menu>
+    <Menu Text="Help">
+      <MenuItem Name="about" Text="About" />
+    </Menu>
+  </MenuBar>
+  <Grid Name="form" Height="420" Spacing="8">
+    <Label Text="Stations" Row="0" Column="0" />
+    <Label Text="Selected station" Row="0" Column="1" />
+    <ListBox Name="stations" Row="1" Column="0" Height="110" />
+    <ComboBox Name="choice" Row="1" Column="1" />
+    <DataGrid Name="details" Row="2" Column="0" ColumnSpan="2"
+              Height="190" Columns="Name|Code|Miles" />
+    <Label Name="status" Row="3" Column="0" ColumnSpan="2" />
+  </Grid>
+</Window>

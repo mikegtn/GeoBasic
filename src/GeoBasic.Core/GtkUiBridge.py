@@ -1,6 +1,7 @@
 """GTK 4 adapter for the GeoBasic UI snapshot and event protocol."""
 
 import json
+import os
 import queue
 import sys
 import threading
@@ -12,8 +13,11 @@ def emit(message):
 
 class GtkBridge:
     def __init__(self, gtk, gdk, window, loop, output=emit):
+        from gi.repository import Gio, GLib
         self.gtk = gtk
         self.gdk = gdk
+        self.gio = Gio
+        self.glib = GLib
         self.window = window
         self.loop = loop
         self.output = output
@@ -22,6 +26,7 @@ class GtkBridge:
         self.updating = False
         self.closing = False
         self.commands = queue.Queue()
+        self.menu_host = None
         window.connect('close-request', self.user_close)
 
     def event(self, kind, ident, **values):
@@ -30,14 +35,28 @@ class GtkBridge:
 
     def input_change(self, ident, value, field):
         if not self.updating and not self.closing and ident in self.nodes:
-            self.nodes[ident]['pending'].append(value)
-            self.event('Change', ident, **{field: value})
+            node = self.nodes[ident]
+            if field == 'selectedIndex':
+                pending = node['pending']
+                current = pending[-1][1] if pending else node['model']
+                if value == current:
+                    return
+                node['selection_revision'] += 1
+                revision = node['selection_revision']
+                pending.append((revision, value))
+                self.event('Change', ident, selectedIndex=value, selectionRevision=revision)
+            else:
+                node['pending'].append(value)
+                self.event('Change', ident, **{field: value})
 
     def create_node(self, control):
         ident, kind = control['id'], control['kind']
         gtk = self.gtk
+        native_input = None
         if kind in ('Panel', 'StackPanel'):
             widget = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=6)
+        elif kind == 'Grid':
+            widget = gtk.Grid()
         elif kind == 'Label':
             widget = gtk.Label(xalign=0)
         elif kind == 'Button':
@@ -49,12 +68,53 @@ class GtkBridge:
         elif kind == 'CheckBox':
             widget = gtk.CheckButton()
             widget.connect('toggled', lambda box: self.input_change(ident, box.get_active(), 'checked'))
+        elif kind == 'ListBox':
+            model = gtk.StringList.new([])
+            selection = gtk.SingleSelection.new(model)
+            selection.set_autoselect(False)
+            selection.set_can_unselect(True)
+            selection.connect('notify::selected', lambda selection, _: self.input_change(
+                ident, self.selection_index(selection.get_selected()), 'selectedIndex'))
+            factory = gtk.SignalListItemFactory()
+            factory.connect('setup', lambda _, item: item.set_child(gtk.Label(xalign=0)))
+            factory.connect('bind', lambda _, item: item.get_child().set_text(item.get_item().get_string()))
+            native_input = gtk.ListView.new(selection, factory)
+            widget = self.scrollable(native_input)
+        elif kind == 'ComboBox':
+            widget = gtk.DropDown.new_from_strings([])
+            widget.connect('notify::selected', lambda dropdown, _: self.input_change(
+                ident, self.selection_index(dropdown.get_selected()), 'selectedIndex'))
+        elif kind == 'DataGrid':
+            model = gtk.StringList.new([])
+            selection = gtk.SingleSelection.new(model)
+            selection.set_autoselect(False)
+            selection.set_can_unselect(True)
+            selection.connect('notify::selected', lambda selection, _: self.input_change(
+                ident, self.selection_index(selection.get_selected()), 'selectedIndex'))
+            native_input = gtk.ColumnView.new(selection)
+            native_input.set_show_row_separators(True)
+            native_input.set_show_column_separators(True)
+            widget = self.scrollable(native_input)
+        elif kind == 'MenuBar':
+            widget = gtk.PopoverMenuBar.new_from_model(self.gio.Menu.new())
         else:
             raise ValueError('Unknown GTK control kind: ' + kind)
 
-        node = dict(widget=widget, kind=kind, pending=[], model=None)
+        node = dict(widget=widget, input=native_input, kind=kind, pending=[], model=None, data=None,
+                    selection_revision=0, selection_ack=0)
         self.nodes[ident] = node
         return node
+
+    def scrollable(self, native_input):
+        widget = self.gtk.ScrolledWindow()
+        widget.set_policy(self.gtk.PolicyType.AUTOMATIC, self.gtk.PolicyType.AUTOMATIC)
+        widget.set_min_content_height(90)
+        widget.set_child(native_input)
+        widget.set_vexpand(True)
+        return widget
+
+    def selection_index(self, native_index):
+        return -1 if native_index == self.gtk.INVALID_LIST_POSITION else native_index
 
     def set_input(self, node, value, read, write):
         # Snapshots can arrive after newer native edits have already been queued.
@@ -72,6 +132,140 @@ class GtkBridge:
         if read() != value:
             write(value)
 
+    def set_selection(self, node, control, getter, setter):
+        value = control.get('selectedIndex', -1)
+        revision = control.get('selectionRevision', 0) or 0
+        node['selection_revision'] = max(node['selection_revision'], revision)
+        if revision > node['selection_ack']:
+            # An explicit acknowledgement also covers a rejected change whose
+            # binding setter leaves the model at its previous value.
+            node['selection_ack'] = revision
+            node['pending'] = [(number, index) for number, index in node['pending'] if number > revision]
+            node['model'] = value
+        else:
+            if value == node['model']:
+                return
+            node['model'] = value
+            try:
+                acknowledged = next(i for i, (_, index) in enumerate(node['pending']) if index == value)
+                del node['pending'][:acknowledged + 1]
+            except StopIteration:
+                node['pending'].clear()
+        if not node['pending'] and getter() != value:
+            setter(value)
+
+    def grid_column(self, title, index):
+        gtk = self.gtk
+        factory = gtk.SignalListItemFactory()
+        factory.connect('setup', lambda _, item: item.set_child(gtk.Label(xalign=0)))
+
+        def bind(_, item):
+            cells = json.loads(item.get_item().get_string())
+            item.get_child().set_text(cells[index] if index < len(cells) else '')
+        factory.connect('bind', bind)
+        column = gtk.ColumnViewColumn.new(title, factory)
+        column.set_resizable(True)
+        column.set_expand(True)
+        return column
+
+    def update_selection(self, node, control):
+        kind, widget = node['kind'], node['widget']
+        if kind == 'DataGrid':
+            view = node['input']
+            columns = tuple(control.get('columns') or [])
+            rows = tuple(tuple(row) for row in control.get('rows') or [])
+            data = (columns, rows)
+            selection = view.get_model()
+            if data != node['data']:
+                if node['data'] is None or columns != node['data'][0]:
+                    native_columns = view.get_columns()
+                    while native_columns.get_n_items():
+                        view.remove_column(native_columns.get_item(0))
+                    for i, title in enumerate(columns):
+                        view.append_column(self.grid_column(title, i))
+                model = selection.get_model()
+                model.splice(0, model.get_n_items(), [json.dumps(row, ensure_ascii=False) for row in rows])
+                node['pending'].clear()
+                node['model'] = None
+                node['data'] = data
+            getter = lambda: self.selection_index(selection.get_selected())
+            setter = lambda index: selection.set_selected(index if index >= 0 else self.gtk.INVALID_LIST_POSITION)
+        elif kind == 'ListBox':
+            selection = node['input'].get_model()
+            items = tuple(control.get('items') or [])
+            if items != node['data']:
+                model = selection.get_model()
+                model.splice(0, model.get_n_items(), list(items))
+                node['pending'].clear()
+                node['model'] = None
+                node['data'] = items
+            getter = lambda: self.selection_index(selection.get_selected())
+            setter = lambda index: selection.set_selected(index if index >= 0 else self.gtk.INVALID_LIST_POSITION)
+        else:
+            items = tuple(control.get('items') or [])
+            if items != node['data']:
+                widget.set_model(self.gtk.StringList.new(list(items)))
+                node['pending'].clear()
+                node['model'] = None
+                node['data'] = items
+            getter = lambda: self.selection_index(widget.get_selected())
+            setter = lambda index: widget.set_selected(index if index >= 0 else self.gtk.INVALID_LIST_POSITION)
+        self.set_selection(node, control, getter, setter)
+
+    def update_menu(self, node, control, enabled):
+        gio = self.gio
+        signature = (json.dumps(control, sort_keys=True), enabled)
+        if signature == node['data']:
+            return
+        actions = gio.SimpleActionGroup.new()
+
+        def add_items(items, parent_enabled, top_level=False):
+            model = gio.Menu.new()
+            group = gio.Menu.new()
+            separated = any(item['kind'] == 'Separator' and item['visible'] for item in items)
+            for item in items:
+                if not item['visible']:
+                    continue
+                active = parent_enabled and item['enabled']
+                if item['kind'] == 'Menu':
+                    if active or top_level:
+                        submenu = add_items(item['children'], active)
+                        entry = gio.MenuItem.new_submenu(item['text'], submenu)
+                    else:
+                        name = 'item' + str(item['id'])
+                        action = gio.SimpleAction.new(name, None)
+                        action.set_enabled(False)
+                        actions.add_action(action)
+                        entry = gio.MenuItem.new(item['text'], 'geobasic.' + name)
+                    (group if separated else model).append_item(entry)
+                elif item['kind'] == 'MenuItem':
+                    name = 'item' + str(item['id'])
+                    action = gio.SimpleAction.new(name, None)
+                    action.set_enabled(active)
+                    action.connect('activate', lambda _, parameter, ident=item['id']: self.event('Click', ident))
+                    actions.add_action(action)
+                    (group if separated else model).append(item['text'], 'geobasic.' + name)
+                elif item['kind'] == 'Separator' and group.get_n_items():
+                    model.append_section(None, group)
+                    group = gio.Menu.new()
+            if separated and group.get_n_items():
+                model.append_section(None, group)
+            return model
+
+        menu = add_items(control['children'], enabled, top_level=True)
+        node['widget'].insert_action_group('geobasic', actions)
+        node['widget'].set_menu_model(menu)
+        # PopoverMenuBar requires a submenu model for top-level headings. Its
+        # native heading widgets can be made insensitive, while action groups
+        # enforce the disabled state for the contents of those menus.
+        heading = node['widget'].get_first_child()
+        for item in control['children']:
+            if item['visible'] and heading is not None:
+                heading.set_sensitive(enabled and item['enabled'])
+                heading = heading.get_next_sibling()
+        node['actions'] = actions
+        node['data'] = signature
+
     def detach(self, widget):
         parent = widget.get_parent()
         if parent is self.window:
@@ -84,7 +278,7 @@ class GtkBridge:
         if node is not None:
             self.detach(node['widget'])
 
-    def reconcile(self, control, parent, seen):
+    def reconcile(self, control, parent, seen, enabled=True):
         ident, kind = control['id'], control['kind']
         seen.add(ident)
         node = self.nodes.get(ident)
@@ -95,20 +289,24 @@ class GtkBridge:
             node = self.create_node(control)
 
         widget = node['widget']
-        if widget.get_parent() is not parent:
+        grid_position = (control.get('column', 0), control.get('row', 0),
+                         control.get('columnSpan', 1), control.get('rowSpan', 1))
+        if widget.get_parent() is not parent or isinstance(parent, self.gtk.Grid) and parent.query_child(widget) != grid_position:
             self.detach(widget)
             if parent is self.window:
                 parent.set_child(widget)
+            elif isinstance(parent, self.gtk.Grid):
+                parent.attach(widget, *grid_position)
             else:
                 parent.append(widget)
 
         # GTK's sensitivity and visibility inherit through the native widget tree.
-        widget.set_sensitive(control['enabled'])
+        widget.set_sensitive(enabled and control['enabled'])
         widget.set_visible(control['visible'])
         widget.set_name(control['name'] or kind)
         width, height = control['width'], control['height']
         widget.set_size_request(width if width > 0 else -1, height if height > 0 else -1)
-        margin = 8 if parent is self.window else 0
+        margin = 8 if (parent is self.window or parent is self.menu_host) and kind != 'MenuBar' else 0
         widget.set_margin_top(margin)
         widget.set_margin_bottom(margin)
         widget.set_margin_start(margin)
@@ -118,12 +316,22 @@ class GtkBridge:
             orientation = self.gtk.Orientation
             widget.set_orientation(orientation.VERTICAL if control['orientation'] == 'Vertical'
                                    else orientation.HORIZONTAL)
+            widget.set_spacing(control.get('spacing', 6))
             previous = None
             for child in control['children']:
+                if child['kind'] == 'MenuBar':
+                    continue
                 child_widget = self.reconcile(child, widget, seen)
                 if child_widget.get_prev_sibling() is not previous:
                     widget.reorder_child_after(child_widget, previous)
                 previous = child_widget
+        elif kind == 'Grid':
+            spacing = control.get('spacing', 6)
+            widget.set_row_spacing(spacing)
+            widget.set_column_spacing(spacing)
+            for child in control['children']:
+                if child['kind'] != 'MenuBar':
+                    self.reconcile(child, widget, seen)
         elif kind == 'Label':
             if widget.get_text() != control['text']:
                 widget.set_text(control['text'])
@@ -136,6 +344,10 @@ class GtkBridge:
             self.set_input(node, control['checked'], widget.get_active, widget.set_active)
         elif kind == 'TextBox':
             self.set_input(node, control['text'], widget.get_text, widget.set_text)
+        elif kind in ('ListBox', 'ComboBox', 'DataGrid'):
+            self.update_selection(node, control)
+        elif kind == 'MenuBar':
+            self.update_menu(node, control, enabled and control['enabled'])
         return widget
 
     def apply(self, snapshot, show=False):
@@ -143,7 +355,22 @@ class GtkBridge:
         try:
             self.window.set_title(snapshot['title'])
             seen = set()
-            self.reconcile(snapshot['root'], self.window, seen)
+            root = snapshot['root']
+            menu = next((child for child in root['children'] if child['kind'] == 'MenuBar'), None)
+            if menu is not None:
+                if self.menu_host is None:
+                    self.menu_host = self.gtk.Box(orientation=self.gtk.Orientation.VERTICAL)
+                    self.window.set_child(self.menu_host)
+                bar = self.reconcile(menu, self.menu_host, seen, root['enabled'])
+                bar.set_visible(menu['visible'] and root['visible'])
+                self.menu_host.reorder_child_after(bar, None)
+                content = self.reconcile(root, self.menu_host, seen)
+                content.set_vexpand(True)
+            else:
+                if self.menu_host is not None:
+                    self.window.set_child(None)
+                    self.menu_host = None
+                self.reconcile(root, self.window, seen)
             for ident in list(self.nodes):
                 if ident not in seen:
                     self.destroy_node(ident)
@@ -182,6 +409,63 @@ class GtkBridge:
         finally:
             self.commands.put(None)
 
+    def show_dialog(self, request):
+        kind, title, message = request['kind'], request['title'], request['message']
+        gtk = self.gtk
+        loop = self.glib.MainLoop()
+        result = []
+        if kind in ('Message', 'Confirm'):
+            confirm = kind == 'Confirm'
+            dialog = gtk.MessageDialog(transient_for=self.window, modal=True, text=message,
+                                       message_type=gtk.MessageType.QUESTION if confirm else gtk.MessageType.INFO)
+            dialog.set_title(title)
+            if confirm:
+                dialog.add_button('_Yes', gtk.ResponseType.YES)
+                dialog.add_button('_No', gtk.ResponseType.NO)
+                dialog.add_button('_Cancel', gtk.ResponseType.CANCEL)
+            else:
+                dialog.add_button('_OK', gtk.ResponseType.OK)
+
+            def respond(_, response):
+                result.append({gtk.ResponseType.YES: 'Yes', gtk.ResponseType.NO: 'No'}.get(response, 'Cancel')
+                              if confirm else 'OK')
+                loop.quit()
+            dialog.connect('response', respond)
+            dialog.present()
+            if not result:
+                loop.run()
+            dialog.destroy()
+        elif kind in ('OpenFile', 'SaveFile'):
+            saving = kind == 'SaveFile'
+            mode = gtk.FileChooserAction.SAVE if saving else gtk.FileChooserAction.OPEN
+            dialog = gtk.FileChooserNative.new(title, self.window, mode, '_Save' if saving else '_Open', '_Cancel')
+            dialog.set_modal(True)
+            if message:
+                path = os.path.abspath(message)
+                if os.path.isdir(path):
+                    dialog.set_current_folder(self.gio.File.new_for_path(path))
+                elif saving:
+                    if os.path.isdir(os.path.dirname(path)):
+                        dialog.set_current_folder(self.gio.File.new_for_path(os.path.dirname(path)))
+                    dialog.set_current_name(os.path.basename(path))
+                elif os.path.isfile(path):
+                    dialog.set_file(self.gio.File.new_for_path(path))
+                elif os.path.isdir(os.path.dirname(path)):
+                    dialog.set_current_folder(self.gio.File.new_for_path(os.path.dirname(path)))
+
+            def respond(_, response):
+                selected = dialog.get_file() if response == gtk.ResponseType.ACCEPT else None
+                result.append((selected.get_path() or '') if selected is not None else '')
+                loop.quit()
+            dialog.connect('response', respond)
+            dialog.show()
+            if not result:
+                loop.run()
+            dialog.destroy()
+        else:
+            raise ValueError('Unknown dialog kind: ' + kind)
+        return result[0]
+
     def poll(self):
         # A bounded poll leaves time for keyboard, pointer and paint events.
         for _ in range(64):
@@ -198,6 +482,9 @@ class GtkBridge:
                     self.apply(message['window'], show=True)
                 elif command == 'update':
                     self.apply(message['window'])
+                elif command == 'dialog':
+                    self.output(dict(type='ack', id=message['id'], value=self.show_dialog(message['dialog'])))
+                    continue
                 elif command == 'close':
                     self.output(dict(type='ack', id=message['id']))
                     self.close()

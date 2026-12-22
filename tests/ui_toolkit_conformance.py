@@ -67,40 +67,123 @@ EXPECTED = [
     "Updated", "Submit", "True", "False",
 ]
 
+RICH_PROGRAM = """
+Class Station
+    Public Name As String
+    Public Code As String
+    Public Miles As Integer
+End Class
+Class Model
+    Public Stations As List(Of Station)
+    Public Selection As Integer
+End Class
+Dim model = New Model()
+model.Stations = New List(Of Station)()
+Dim first = New Station()
+first.Name = "Bath Spa"
+first.Code = "BTH"
+first.Miles = 106
+model.Stations.Add(first)
+Dim second = New Station()
+second.Name = "Bristol Temple Meads"
+second.Code = "BRI"
+second.Miles = 118
+model.Stations.Add(second)
+model.Selection = -1
+Dim backend = ReadLine()
+Dim window = New UIWindow("Stations", backend)
+window.LoadFile("ui-controls.xml")
+Dim stations = window.Find("stations")
+Dim choice = window.Find("choice")
+Dim details = window.Find("details")
+stations.BindItems(model, "Stations", "Name")
+choice.BindItems(model, "Stations", "Name")
+details.BindRows(model, "Stations")
+stations.Bind(model, "Selection", "SelectedIndex", True)
+choice.Bind(model, "Selection", "SelectedIndex", True)
+details.Bind(model, "Selection", "SelectedIndex", True)
+Try
+    window.Show()
+    Print stations.Items.Len()
+    Print CsvCell(details.Data, 1, 1)
+    Print details.SelectedIndex
+    model.Selection = 1
+    window.Refresh()
+    Print stations.SelectedText
+    Print choice.SelectedIndex
+    Print details.SelectedText
+    second.Name = "Bristol"
+    window.Find("about").Enabled = False
+    window.Find("open").Visible = False
+    window.Find("status").Row = 4
+    details.RowSpan = 2
+    window.Refresh()
+    Print CsvCell(details.Data, 1, 0)
+    Print choice.SelectedText
+    model.Stations.RemoveAt(1)
+    model.Selection = -1
+    window.Refresh()
+    Print stations.Items.Len()
+    Print details.SelectedIndex
+    Dim event = window.NextEvent(0)
+    Print event = Nothing
+    If event <> Nothing Then
+        Print event.Kind
+        Print event.Name
+        Print event.SelectedIndex
+    End If
+Finally
+    window.Close()
+End Try
+Print window.IsOpen
+"""
+
+RICH_EXPECTED = [
+    "2", "BRI", "-1", "Bristol Temple Meads", "1", "Bristol Temple Meads",
+    "Bristol", "Bristol", "1", "-1", "True", "False",
+]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
+    parser.add_argument("--form", choices=["basic", "rich", "both"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
     available = ["Windows", "Tk", "GTK", "Qt"] if sys.platform == "win32" else ["Tk", "GTK", "Qt"]
     backends = args.backend or available
-    example = Path(__file__).resolve().parents[1] / "examples" / "ui-form.xml"
+    examples = Path(__file__).resolve().parents[1] / "examples"
+    forms = {
+        "basic": ("ui-form.xml", PROGRAM, EXPECTED),
+        "rich": ("ui-controls.xml", RICH_PROGRAM, RICH_EXPECTED),
+    }
+    selected_forms = forms if args.form == "both" else {args.form: forms[args.form]}
 
     with tempfile.TemporaryDirectory(prefix="geobasic-toolkit-") as directory:
         directory = Path(directory)
-        shutil.copyfile(example, directory / example.name)
-        source = directory / "form.bas"
-        source.write_text(PROGRAM, encoding="utf-8")
-        compiled = source.with_suffix(".blc")
-        compilation = subprocess.run([*command, "compile", str(source), str(compiled)],
-                                     cwd=directory, timeout=30, capture_output=True,
-                                     text=True, encoding="utf-8")
-        if compilation.returncode:
-            raise RuntimeError(compilation.stderr)
-        for backend in backends:
-            for program in (source, compiled):
-                result = subprocess.run(
-                    [*command, "run", str(program)], cwd=directory,
-                    input=backend + "\n", capture_output=True, text=True,
-                    encoding="utf-8", timeout=30,
-                )
-                if result.returncode or result.stdout.splitlines() != EXPECTED:
-                    raise AssertionError(f"{backend} {program.suffix}: {result.stdout}\n{result.stderr}")
-                print(f"PASS {backend} {program.suffix}")
+        for form, (markup, program_text, expected) in selected_forms.items():
+            shutil.copyfile(examples / markup, directory / markup)
+            source = directory / f"{form}.bas"
+            source.write_text(program_text, encoding="utf-8")
+            compiled = source.with_suffix(".blc")
+            compilation = subprocess.run([*command, "compile", str(source), str(compiled)],
+                                         cwd=directory, timeout=30, capture_output=True,
+                                         text=True, encoding="utf-8")
+            if compilation.returncode:
+                raise RuntimeError(compilation.stderr)
+            for backend in backends:
+                for program in (source, compiled):
+                    result = subprocess.run(
+                        [*command, "run", str(program)], cwd=directory,
+                        input=backend + "\n", capture_output=True, text=True,
+                        encoding="utf-8", timeout=30,
+                    )
+                    if result.returncode or result.stdout.splitlines() != expected:
+                        raise AssertionError(f"{backend} {program.name}: {result.stdout}\n{result.stderr}")
+                    print(f"PASS {backend} {program.name}")
 
 
 if __name__ == "__main__":

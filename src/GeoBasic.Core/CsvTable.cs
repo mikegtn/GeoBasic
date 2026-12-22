@@ -23,6 +23,21 @@ internal sealed class CsvTable
         return new CsvTable((int)columns, []);
     }
 
+    internal static CsvTable FromRows(int columns, IEnumerable<string[]> values, SourceSpan span)
+    {
+        var result = new List<string[]>();
+        foreach (var row in values)
+        {
+            CheckRowWidth(columns, row.Length, result.Count, span);
+            CheckSize(columns, result.Count + 1, span);
+            result.Add((string[])row.Clone());
+        }
+        return new CsvTable(columns, result.ToArray());
+    }
+
+    internal IReadOnlyList<IReadOnlyList<string>> SnapshotRows() =>
+        rows.Select(row => (IReadOnlyList<string>)Array.AsReadOnly(row)).ToArray();
+
     public static CsvTable Parse(string text, SourceSpan span)
     {
         var rows = new List<string[]>();

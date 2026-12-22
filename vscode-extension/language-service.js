@@ -97,8 +97,8 @@ const types = {
     MCPPrompt: 'Read-only description of a server-advertised reusable MCP prompt.',
     MCPResource: 'Read-only description of an MCP resource offered by a server.',
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
-    UIElement: 'A backend-independent UI control or container. Supports properties, child elements and data binding.',
-    UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target control, text and checked state.',
+    UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox or DataGrid. Supports properties, child elements and data binding.',
+    UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target, text, checked state and selected index.',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',
     List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
     Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().',
@@ -907,6 +907,8 @@ function uiMembers(type) {
             routine('Show', [], '', 'Opens the window using the selected UI backend.'),
             routine('Close', [], '', 'Closes the window.'),
             routine('Refresh', [], '', 'Refreshes the window and its bound data.'),
+            routine('ShowDialog', ['kind As String', 'title As String'], 'String', 'Shows a modal Message, Confirm, OpenFile or SaveFile dialog. Confirm returns Yes, No or Cancel.',
+                [['kind As String', 'title As String', 'message As String']]),
             routine('NextEvent', [], 'UIEvent', 'Waits for a UI event, returning Nothing on timeout. The default is 60 seconds.',
                 [['timeout As Duration or Number']])
         ];
@@ -920,12 +922,24 @@ function uiMembers(type) {
             property('Orientation', 'String', 'Layout direction of a panel.'),
             property('Width', 'Integer', 'Requested element width.'),
             property('Height', 'Integer', 'Requested element height.'),
+            property('Row', 'Integer', 'Zero-based Grid row.'),
+            property('Column', 'Integer', 'Zero-based Grid column.'),
+            property('RowSpan', 'Integer', 'Number of Grid rows occupied.'),
+            property('ColumnSpan', 'Integer', 'Number of Grid columns occupied.'),
+            property('Spacing', 'Integer', 'Space between controls in a Grid or stack layout.'),
+            property('Items', 'String[]', 'ListBox or ComboBox choices, including choices bound from a List(Of String).'),
+            property('Columns', 'String[]', 'DataGrid headings or public member names used by BindRows.'),
+            property('Data', 'CsvTable', 'DataGrid rows displayed in read-only cells.'),
+            property('SelectedIndex', 'Integer', 'Zero-based selection in ListBox, ComboBox or DataGrid. -1 means no selection. Supports two-way binding.'),
+            property('SelectedText', 'String', 'Read-only label or first cell of the selected row.'),
             property('Children', 'UIElement[]', 'Child elements of the container.'), add, find,
             routine('Remove', ['element As UIElement'], 'Boolean', 'Removes a child element.'),
-            routine('Bind', ['target As Class', 'member As String'], '', 'Binds a public member to a UI property. Text is the default. Two-way bindings support TextBox.Text and CheckBox.Checked.',
+            routine('Bind', ['target As Class', 'member As String'], '', 'Binds a public member to a UI property. Two-way bindings support TextBox.Text, CheckBox.Checked and collection controls’ SelectedIndex.',
                 [['target As Class', 'member As String', 'property As String'],
                     ['target As Class', 'member As String', 'twoWay As Boolean'],
                     ['target As Class', 'member As String', 'property As String', 'twoWay As Boolean']]),
+            routine('BindRows', ['target As Class', 'member As String'], '', 'Projects an array or typed List of class, interface or record values into DataGrid.Data using Columns as member names.'),
+            routine('BindItems', ['target As Class', 'member As String', 'displayMember As String'], '', 'Projects a public member of each object or record in an array or typed List into ListBox or ComboBox choices.'),
             routine('Unbind', ['property As String'], 'Boolean', 'Removes a property binding.')
         ];
         case 'uievent': return [
@@ -933,7 +947,8 @@ function uiMembers(type) {
             property('Name', 'String', 'Target element name.'),
             property('Target', 'UIElement', 'Target control, or Nothing for a window close.'),
             property('Text', 'String', 'Text value associated with the event.'),
-            property('Checked', 'Boolean', 'Checked value associated with the event.')
+            property('Checked', 'Boolean', 'Checked value associated with the event.'),
+            property('SelectedIndex', 'Integer', 'Selected zero-based index associated with a selection event, or -1.')
         ];
     }
 }

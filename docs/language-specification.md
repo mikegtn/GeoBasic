@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.22**
+**Language version 0.23**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -731,7 +731,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.22. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.23. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1164,7 +1164,7 @@ The transport and discovery model follow the [MCP C# SDK transport documentation
 
 The UI library describes windows and controls independently from a native toolkit. `New UIWindow(title)` constructs a window using the default Native backend. `New UIWindow(title, backend)` selects a named registered backend. `New UIElement(kind)` and `New UIElement(kind, name)` create abstract controls. UIEvent values are returned by windows and cannot be constructed directly.
 
-The supported element kinds are Panel, StackPanel, Label, TextBox, Button and CheckBox. Their properties use the same names in program code and in UI markup. Controls have reference identity and are attached to one parent container at a time. A window owns a root container. Find searches its element tree by name.
+The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button, CheckBox, ListBox, ComboBox, DataGrid, MenuBar, Menu, MenuItem and Separator. Their properties use the same names in program code and in UI markup. Controls have reference identity and are attached to one parent container at a time. A window owns a root container. Find searches its element tree by name.
 
 | UIWindow member | Type or signature |
 |---|---|
@@ -1178,6 +1178,7 @@ The supported element kinds are Panel, StackPanel, Label, TextBox, Button and Ch
 | LoadXml, LoadFile | (String) → Sub |
 | Show, Close, Refresh | () → Sub |
 | NextEvent | ([Duration or Number]) → UIEvent |
+| ShowDialog | (String, String [, String]) → String |
 
 | UIElement member | Type or signature |
 |---|---|
@@ -1186,10 +1187,17 @@ The supported element kinds are Panel, StackPanel, Label, TextBox, Button and Ch
 | Text, Orientation | String (read/write) |
 | Enabled, Visible, Checked | Boolean (read/write) |
 | Width, Height | Integer (read/write) |
+| Row, Column, RowSpan, ColumnSpan, Spacing | Integer (read/write) |
+| Items, Columns | String[] (read/write snapshot) |
+| Data | CsvTable (read/write) |
+| SelectedIndex | Integer (read/write) |
+| SelectedText | String (read-only) |
 | Add | (UIElement) → Sub |
 | Remove | (UIElement) → Boolean |
 | Find | (String) → UIElement |
 | Bind | (class or interface reference, String [, String] [, Boolean]) → Sub |
+| BindItems | (class or interface reference, String, String) → Sub |
+| BindRows | (class or interface reference, String) → Sub |
 | Unbind | (String) → Boolean |
 
 | UIEvent member | Type |
@@ -1197,8 +1205,9 @@ The supported element kinds are Panel, StackPanel, Label, TextBox, Button and Ch
 | Kind, Name, Text | String (read-only) |
 | Target | UIElement (read-only) |
 | Checked | Boolean (read-only) |
+| SelectedIndex | Integer (read-only) |
 
-The event kinds are Click, Change and Close. A Click event identifies a button. A Change event identifies an edited text box or check box and carries the updated text or Boolean value. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
+The event kinds are Click, Change and Close. A Click event identifies a button or menu item. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
 #### Markup and data binding
 
@@ -1217,7 +1226,32 @@ The XML format is a restricted XAML-like vocabulary, with element names identify
 
 LoadXml accepts markup text and LoadFile accepts a path to a file containing the same markup. Unsupported elements or attributes and invalid descriptions raise language exceptions. XML document types and external entities are disallowed. Elements can also be constructed directly and added to the tree after loading markup.
 
-Bind associates a control property with a public readable field or property on a class instance. The source member's declared type must be compatible with the control property. The UI property name defaults to Text, and the two-way flag defaults to False. Passing a Boolean as the third argument selects one-way or two-way binding for Text. A two-way binding must reference a public writable member and is supported for TextBox.Text and CheckBox.Checked. Bindings are refreshed when the window is shown, on explicit Refresh calls and while processing UI events. An edited value in a two-way binding is assigned using the ordinary language setter or field assignment semantics.
+Bind associates a control property with a public readable field or property on a class instance. The source member's declared type must be compatible with the control property. The UI property name defaults to Text, and the two-way flag defaults to False. Passing a Boolean as the third argument selects one-way or two-way binding for Text. A two-way binding must reference a public writable member and is supported for TextBox.Text, CheckBox.Checked and the SelectedIndex property of ListBox, ComboBox and DataGrid. Bindings are refreshed when the window is shown, on explicit Refresh calls and while processing UI events. An edited value in a two-way binding is assigned using the ordinary language setter or field assignment semantics.
+
+#### Layouts and menus
+
+Panel and StackPanel arrange their children according to Orientation. Grid arranges its children at zero-based Row and Column positions. RowSpan and ColumnSpan default to one and allow a control to span multiple tracks. Spacing sets the gap between children or tracks. Row, Column and the spans accept values up to 1000. A window may have one MenuBar directly under its root. MenuBar contains Menu elements, and a Menu may contain MenuItem, Separator and further Menu elements. Selecting an enabled menu item generates a Click event with the item's name and target. Menu visibility and enabled state are updated from the shared model.
+
+#### Collection controls
+
+ListBox and ComboBox display the Strings in Items. Assign a String array or use Bind to obtain the choices from a String array or List(Of String). BindItems(target, member, displayMember) projects the named public field or property of each item in an array or typed List of objects or records to a display string. The order of the source collection is retained. ComboBox allows selection from its choices.
+
+DataGrid displays read-only cells from the immutable CsvTable assigned to Data. Columns supplies optional heading strings. When headings are omitted, the grid generates headings from the table's column count. BindRows(target, member) reads an array or typed List of objects or records and uses the strings in Columns as public member names to project into Data. The collection and projected values are reevaluated on Refresh. If Columns and Data are both bound, their schema and contents are refreshed together, including a change to the number of columns. In XML, Items and Columns accept pipe-delimited strings, such as `Columns="Name|Code|Miles"`.
+
+All three controls expose SelectedIndex, starting at zero. The value -1 represents no selection. A non-negative index outside the collection clears the selection. SelectedText returns the selected item or the first selected grid cell, and an empty string when nothing is selected. SelectedIndex can be bound to an Integer model member in both directions. Programmatic refreshes do not generate Change events. Unbind("Items") removes an item projection and Unbind("Data") removes a row projection.
+
+#### Modal dialogs
+
+ShowDialog(kind, title [, message]) shows a native modal dialog attached to an open window and waits for its response. Kind is case-insensitive.
+
+| Kind | Third argument | Return value |
+|---|---|---|
+| Message | Message text | OK |
+| Confirm | Question text | Yes, No or Cancel |
+| OpenFile | Optional initial path | Selected file path or an empty string |
+| SaveFile | Optional initial path | Selected file path or an empty string |
+
+The file dialogs return a path for the caller to use with the file library. Cancelling the execution during a modal dialog dismisses it and closes its window. Headless returns OK for Message, Cancel for Confirm and an empty string for file dialogs.
 
 ```basic
 Class FormModel
@@ -1392,5 +1426,7 @@ Version 0.20 adds MCPServer, MCPTool, MCPPrompt and MCPResource native type name
 Version 0.21 adds UIWindow, UIElement and UIEvent native type names, markup loading, UI events and object binding. Earlier compiled artifacts remain supported.
 
 Version 0.22 adds the GTK/GNOME and Qt/KDE backend names. The UI API and bytecode format are compatible with version 0.21.
+
+Version 0.23 adds menus, dialogs, grid layouts and collection controls. The extended UI methods and properties use the established native-object bytecode representation.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

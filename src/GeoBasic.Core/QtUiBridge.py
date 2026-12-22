@@ -6,7 +6,9 @@ import sys
 import threading
 
 from PySide6.QtCore import Qt, QTimer
-from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLabel, QLineEdit, QPushButton, QWidget
+from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox,
+                              QFileDialog, QGridLayout, QLabel, QLineEdit, QListWidget, QMenuBar,
+                              QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QWidget)
 
 
 def emit(message):
@@ -46,15 +48,26 @@ class QtBridge:
 
     def input_change(self, ident, field, value):
         if not self.updating and not self.closing and ident in self.nodes:
-            self.nodes[ident]['pending'].append(value)
-            self.event('Change', ident, **{field: value})
+            node = self.nodes[ident]
+            if field == 'selectedIndex':
+                pending = node['pending']
+                current = pending[-1][1] if pending else node['model']
+                if value == current:
+                    return
+                node['selection_revision'] += 1
+                revision = node['selection_revision']
+                pending.append((revision, value))
+                self.event('Change', ident, selectedIndex=value, selectionRevision=revision)
+            else:
+                node['pending'].append(value)
+                self.event('Change', ident, **{field: value})
 
     def create_node(self, control, parent):
         ident, kind = control['id'], control['kind']
         layout = None
-        if kind in ('StackPanel', 'Panel'):
+        if kind in ('StackPanel', 'Panel', 'Grid'):
             widget = QWidget(parent)
-            layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, widget)
+            layout = QGridLayout(widget) if kind == 'Grid' else QBoxLayout(QBoxLayout.Direction.TopToBottom, widget)
             layout.setContentsMargins(0, 0, 0, 0)
             layout.setSpacing(6)
         elif kind == 'Label':
@@ -70,9 +83,26 @@ class QtBridge:
         elif kind == 'CheckBox':
             widget = QCheckBox(parent)
             widget.clicked.connect(lambda value: self.input_change(ident, 'checked', bool(value)))
+        elif kind == 'ListBox':
+            widget = QListWidget(parent)
+            widget.itemSelectionChanged.connect(lambda: self.input_change(ident, 'selectedIndex', self.list_selection(widget)))
+        elif kind == 'ComboBox':
+            widget = QComboBox(parent)
+            widget.currentIndexChanged.connect(lambda index: self.input_change(ident, 'selectedIndex', index))
+        elif kind == 'DataGrid':
+            widget = QTableWidget(parent)
+            widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
+            widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            widget.verticalHeader().hide()
+            widget.horizontalHeader().setStretchLastSection(True)
+            widget.itemSelectionChanged.connect(lambda: self.input_change(ident, 'selectedIndex', self.table_selection(widget)))
+        elif kind == 'MenuBar':
+            widget = QMenuBar(parent)
         else:
             raise ValueError('Unknown Qt control kind: ' + kind)
-        node = dict(widget=widget, layout=layout, kind=kind, pending=[], model=None)
+        node = dict(widget=widget, layout=layout, kind=kind, pending=[], model=None, data=None,
+                    arrangement=None, selection_revision=0, selection_ack=0)
         self.nodes[ident] = node
         return node
 
@@ -91,6 +121,117 @@ class QtBridge:
             node['pending'].clear()
         if getter() != value:
             setter(value)
+
+    def set_selection(self, node, control, getter, setter):
+        value = control.get('selectedIndex', -1)
+        revision = control.get('selectionRevision', 0) or 0
+        node['selection_revision'] = max(node['selection_revision'], revision)
+        if revision > node['selection_ack']:
+            # An explicit acknowledgement also covers a rejected change whose
+            # binding setter leaves the model at its previous value.
+            node['selection_ack'] = revision
+            node['pending'] = [(number, index) for number, index in node['pending'] if number > revision]
+            node['model'] = value
+        else:
+            if value == node['model']:
+                return
+            node['model'] = value
+            try:
+                acknowledged = next(i for i, (_, index) in enumerate(node['pending']) if index == value)
+                del node['pending'][:acknowledged + 1]
+            except StopIteration:
+                node['pending'].clear()
+        if not node['pending'] and getter() != value:
+            setter(value)
+
+    @staticmethod
+    def list_selection(widget):
+        selected = widget.selectedItems()
+        return widget.row(selected[0]) if selected else -1
+
+    @staticmethod
+    def select_list_row(widget, row):
+        if row < 0:
+            widget.clearSelection()
+        widget.setCurrentRow(row)
+
+    @staticmethod
+    def table_selection(widget):
+        indexes = widget.selectedIndexes()
+        return indexes[0].row() if indexes else -1
+
+    @staticmethod
+    def select_table_row(widget, row):
+        if row < 0:
+            widget.clearSelection()
+            widget.setCurrentCell(-1, -1)
+        else:
+            widget.selectRow(row)
+
+    def update_selection(self, node, control):
+        widget, kind = node['widget'], node['kind']
+        if kind == 'DataGrid':
+            columns = tuple(control.get('columns') or [])
+            rows = tuple(tuple(row) for row in control.get('rows') or [])
+            data = (columns, rows)
+            if data != node['data']:
+                widget.clear()
+                widget.setColumnCount(len(columns))
+                widget.setHorizontalHeaderLabels(list(columns))
+                widget.setRowCount(len(rows))
+                for r, row in enumerate(rows):
+                    for c, cell in enumerate(row[:len(columns)]):
+                        widget.setItem(r, c, QTableWidgetItem(cell))
+                node['pending'].clear()
+                node['model'] = None
+                node['data'] = data
+            getter = lambda: self.table_selection(widget)
+            setter = lambda index: self.select_table_row(widget, index)
+        else:
+            items = tuple(control.get('items') or [])
+            if items != node['data']:
+                widget.clear()
+                widget.addItems(list(items))
+                node['pending'].clear()
+                node['model'] = None
+                node['data'] = items
+            if kind == 'ListBox':
+                getter = lambda: self.list_selection(widget)
+                setter = lambda index: self.select_list_row(widget, index)
+            else:
+                getter, setter = widget.currentIndex, widget.setCurrentIndex
+        self.set_selection(node, control, getter, setter)
+
+    def update_menu(self, node, control, enabled):
+        # Rebuild only on changes to the menu model. Regular UI refreshes leave
+        # a visible popup and its keyboard navigation untouched.
+        signature = (json.dumps(control, sort_keys=True), enabled)
+        if signature == node['data']:
+            return
+        bar = node['widget']
+        menus = [action.menu() for action in bar.actions() if action.menu() is not None]
+        bar.clear()
+        for menu in menus:
+            menu.deleteLater()
+
+        def add_items(parent, entries, parent_enabled):
+            for item in entries:
+                if not item['visible']:
+                    continue
+                active = parent_enabled and item['enabled']
+                kind = item['kind']
+                if kind == 'Menu':
+                    menu = parent.addMenu(item['text'])
+                    menu.setEnabled(active)
+                    add_items(menu, item['children'], active)
+                elif kind == 'MenuItem':
+                    action = parent.addAction(item['text'])
+                    action.setEnabled(active)
+                    action.triggered.connect(lambda _=False, ident=item['id']: self.event('Click', ident))
+                elif kind == 'Separator':
+                    parent.addSeparator()
+        add_items(bar, control['children'], enabled)
+        node['data'] = signature
 
     @staticmethod
     def arrange(layout, widgets):
@@ -129,14 +270,32 @@ class QtBridge:
             self.set_input(node, control['text'], widget.text, widget.setText)
         elif kind == 'CheckBox':
             self.set_input(node, control['checked'], widget.isChecked, widget.setChecked)
+        elif kind in ('ListBox', 'ComboBox', 'DataGrid'):
+            self.update_selection(node, control)
+        elif kind == 'MenuBar':
+            self.update_menu(node, control, enabled)
         elif layout is not None:
-            vertical = control['orientation'] == 'Vertical'
-            direction = QBoxLayout.Direction.TopToBottom if vertical else QBoxLayout.Direction.LeftToRight
-            if layout.direction() != direction:
-                layout.setDirection(direction)
-            layout.setAlignment(Qt.AlignmentFlag.AlignTop if vertical else Qt.AlignmentFlag.AlignLeft)
-            children = [self.reconcile(child, widget, enabled, seen) for child in control['children']]
-            self.arrange(layout, children)
+            layout.setSpacing(control.get('spacing', 6))
+            descriptions = [child for child in control['children'] if child['kind'] != 'MenuBar']
+            children = [self.reconcile(child, widget, enabled, seen) for child in descriptions]
+            if kind == 'Grid':
+                arrangement = [
+                    (child['id'], child.get('row', 0), child.get('column', 0),
+                     child.get('rowSpan', 1), child.get('columnSpan', 1)) for child in descriptions
+                ]
+                if arrangement != node['arrangement']:
+                    while layout.count():
+                        layout.takeAt(0)
+                    for child, (_, row, column, row_span, column_span) in zip(children, arrangement):
+                        layout.addWidget(child, row, column, row_span, column_span)
+                    node['arrangement'] = arrangement
+            else:
+                vertical = control['orientation'] == 'Vertical'
+                direction = QBoxLayout.Direction.TopToBottom if vertical else QBoxLayout.Direction.LeftToRight
+                if layout.direction() != direction:
+                    layout.setDirection(direction)
+                layout.setAlignment(Qt.AlignmentFlag.AlignTop if vertical else Qt.AlignmentFlag.AlignLeft)
+                self.arrange(layout, children)
 
         visible = control['visible']
         # Compare explicit hidden state, not effective visibility through ancestors.
@@ -166,7 +325,13 @@ class QtBridge:
                 self.size = size
             seen = set()
             widget = self.reconcile(snapshot['root'], self.root, True, seen)
-            self.arrange(self.layout, [widget])
+            menu = next((child for child in snapshot['root']['children'] if child['kind'] == 'MenuBar'), None)
+            if menu is not None:
+                menu_bar = self.reconcile(menu, self.root, snapshot['root']['enabled'], seen)
+                menu_bar.setVisible(menu['visible'] and snapshot['root']['visible'])
+                self.arrange(self.layout, [menu_bar, widget])
+            else:
+                self.arrange(self.layout, [widget])
             for ident in list(self.nodes):
                 if ident not in seen:
                     self.destroy_node(ident)
@@ -196,6 +361,26 @@ class QtBridge:
         finally:
             self.commands.put(None)
 
+    def show_dialog(self, request):
+        kind, title, message = request['kind'], request['title'], request['message']
+        buttons = QMessageBox.StandardButton
+        if kind in ('Message', 'Confirm'):
+            confirm = kind == 'Confirm'
+            dialog = QMessageBox(self.root)
+            dialog.setWindowTitle(title)
+            dialog.setTextFormat(Qt.TextFormat.PlainText)
+            dialog.setText(message)
+            dialog.setIcon(QMessageBox.Icon.Question if confirm else QMessageBox.Icon.Information)
+            dialog.setStandardButtons(buttons.Yes | buttons.No | buttons.Cancel if confirm else buttons.Ok)
+            result = dialog.exec()
+            dialog.deleteLater()
+            return {buttons.Yes: 'Yes', buttons.No: 'No'}.get(result, 'Cancel') if confirm else 'OK'
+        if kind == 'OpenFile':
+            return QFileDialog.getOpenFileName(self.root, title, message)[0]
+        if kind == 'SaveFile':
+            return QFileDialog.getSaveFileName(self.root, title, message)[0]
+        raise ValueError('Unknown dialog kind: ' + kind)
+
     def poll(self):
         # Bound each pass so requests cannot starve the toolkit's event loop.
         for unused in range(64):
@@ -212,6 +397,9 @@ class QtBridge:
                     self.apply(message['window'], show=True)
                 elif command == 'update':
                     self.apply(message['window'])
+                elif command == 'dialog':
+                    self.output(dict(type='ack', id=message['id'], value=self.show_dialog(message['dialog'])))
+                    continue
                 elif command == 'close':
                     self.output(dict(type='ack', id=message['id']))
                     self.close()

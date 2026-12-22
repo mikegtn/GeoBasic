@@ -368,6 +368,34 @@ def collection_inspection(runtime, directory, source, program):
         adapter.close()
 
 
+def ui_collection_inspection(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [7])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        variables = adapter.variables(frame)
+        properties = adapter.request("variables", {
+            "variablesReference": variables["table"]["variablesReference"],
+        })["variables"]
+        fields = {field["name"]: field for field in properties}
+        assert fields["SelectedIndex"]["value"] == "0", fields
+        assert fields["SelectedText"]["value"] == "Bath", fields
+        assert fields["Columns"]["type"] == "String[]" and fields["Data"]["type"] == "CsvTable", fields
+        rows = adapter.request("variables", {
+            "variablesReference": fields["Data"]["variablesReference"],
+        })["variables"]
+        cells = adapter.request("variables", {"variablesReference": rows[0]["variablesReference"]})["variables"]
+        assert [cell["value"] for cell in cells] == ["Bath", "42"], cells
+        assert adapter.request("evaluate", {"expression": "table.SelectedIndex", "frameId": frame["id"]})["result"] == "0"
+        adapter.resume()
+        assert "Bath\nCancel\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
 def foreach_inspection(runtime, directory, source, program):
     adapter = Client(runtime, directory)
     try:
@@ -743,6 +771,21 @@ Print items[0]
         collection_inspection(runtime, directory, collection, collection)
         collection_inspection(runtime, directory, collection, compiled)
         print("PASS typed collections and nullable length inspection in source and bytecode")
+        ui_program = write(directory, "ui-collections.bas", """Dim window = New UIWindow("Test", "Headless")
+window.LoadXml("<DataGrid Name=""table"" Columns=""Name|Miles""/>")
+Dim table = window.Find("table")
+table.Data = ParseCsv("Bath,42")
+table.SelectedIndex = 0
+window.Show()
+Print table.SelectedText
+Print window.ShowDialog("Confirm", "Exit", "Close?")
+window.Close()
+""")
+        compiled = ui_program.with_suffix(".blc")
+        compile_file(runtime, ui_program, compiled)
+        ui_collection_inspection(runtime, directory, ui_program, ui_program)
+        ui_collection_inspection(runtime, directory, ui_program, compiled)
+        print("PASS UI collection data and selection inspection in source and bytecode")
         iteration = write(directory, "iteration.bas", """Dim lookup = New Dictionary(Of String,Integer)()
 lookup.Add("Bath", 2)
 lookup.Add("Bristol", 15)
@@ -902,7 +945,7 @@ Print "resumed"
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} waiting and debugging in source and bytecode")
-        print("40/40 DAP protocol smoke tests passed")
+        print("42/42 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

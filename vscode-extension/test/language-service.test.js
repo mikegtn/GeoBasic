@@ -219,12 +219,22 @@ test('abstract UI elements, event properties, constructors and binding overloads
     const complete = before => names(ls.completionSymbols(source, all, 10, before));
     assert.ok(complete('window.').includes('LoadXml'));
     assert.ok(complete('window.').includes('NextEvent'));
+    assert.ok(complete('window.').includes('ShowDialog'));
     assert.ok(complete('window.Root.Children[0].').includes('Bind'));
     assert.ok(complete('field.').includes('Checked'));
+    assert.ok(complete('field.').includes('BindRows'));
+    assert.ok(complete('field.').includes('BindItems'));
+    assert.ok(complete('field.').includes('SelectedIndex'));
+    assert.ok(complete('field.').includes('ColumnSpan'));
     assert.ok(complete('other.').includes('Text'));
     assert.ok(complete('event.').includes('Target'));
     assert.equal(ls.hoverSymbol(source, all, 10, 'event.Target').type, 'UIElement');
     assert.equal(ls.hoverSymbol(source, all, 10, 'event.Checked').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, 10, 'event.SelectedIndex').type, 'Integer');
+    assert.equal(ls.hoverSymbol(source, all, 10, 'field.Data').type, 'CsvTable');
+    assert.equal(ls.signatureAt(source, all, 10, 'window.ShowDialog("Confirm", ').symbol.type, 'String');
+    assert.deepEqual(ls.signatureAt(source, all, 10, 'field.BindItems(data, "Stations", ').symbol.parameters,
+        ['target As Class', 'member As String', 'displayMember As String']);
     const constructor = ls.signatureAt(source, all, 10, 'New UIWindow("Form", ');
     assert.deepEqual(constructor.symbol.parameters, ['title As String', 'backend As String']);
     assert.match(constructor.symbol.description, /GTK \(GNOME\), Qt \(KDE\)/);

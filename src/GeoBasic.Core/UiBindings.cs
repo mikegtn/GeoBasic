@@ -24,7 +24,7 @@ internal static class UiBindings
         },
         ElementType => property.ToUpperInvariant() switch
         {
-            "KIND" or "NAME" => "String",
+            "KIND" or "NAME" or "SELECTEDTEXT" => "String",
             "CHILDREN" => ElementType + "[]",
             _ => BasicUiElement.PropertyType(property)
         },
@@ -33,6 +33,7 @@ internal static class UiBindings
             "KIND" or "NAME" or "TEXT" => "String",
             "TARGET" => ElementType,
             "CHECKED" => "Boolean",
+            "SELECTEDINDEX" => "Integer",
             _ => null
         },
         _ => null
@@ -45,8 +46,8 @@ internal static class UiBindings
     internal static bool HasMethod(string type, string name) => type switch
     {
         WindowType => name.ToUpperInvariant() is "ADD" or "FIND" or "LOADXML" or "LOADFILE" or "SHOW" or
-            "CLOSE" or "REFRESH" or "NEXTEVENT",
-        ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "UNBIND",
+            "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG",
+        ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or "UNBIND",
         _ => false
     };
 
@@ -77,6 +78,18 @@ internal static class UiBindings
                 if (arguments.Length > 1 || arguments.Length == 1 && arguments[0] is not ("Integer" or "Double" or "Duration"))
                     throw new BasicException(span, "NextEvent expects an optional Duration or numeric timeout in seconds.");
                 return EventType;
+            case "SHOWDIALOG":
+                if (arguments.Length is < 2 or > 3 || arguments.Any(argument => argument != "String"))
+                    throw new BasicException(span, "ShowDialog expects a kind, title and optional message or initial path.");
+                return "String";
+            case "BINDROWS":
+                if (arguments.Length != 2 || !isClassReference(arguments[0]) || arguments[1] != "String")
+                    throw new BasicException(span, "BindRows expects a class or interface object and collection member name.");
+                return "Void";
+            case "BINDITEMS":
+                if (arguments.Length != 3 || !isClassReference(arguments[0]) || arguments[1] != "String" || arguments[2] != "String")
+                    throw new BasicException(span, "BindItems expects a class or interface object, collection member name and display member name.");
+                return "Void";
             case "BIND":
                 if (arguments.Length is < 2 or > 4 || !isClassReference(arguments[0]) || arguments[1] != "String" ||
                     arguments.Length == 3 && arguments[2] is not ("String" or "Boolean") ||

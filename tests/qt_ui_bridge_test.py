@@ -15,9 +15,9 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 BRIDGE = Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core' / 'QtUiBridge.py'
 sys.path.insert(0, str(BRIDGE.parent))
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLabel, QLineEdit, QPushButton
+from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox
 
 from QtUiBridge import QtBridge, Window
 
@@ -160,6 +160,112 @@ class QtBridgeTests(unittest.TestCase):
         self.root.close()
         self.bridge.close()
         self.assertEqual(self.messages, [dict(type='event', kind='Close')])
+
+    def test_selection_grid_and_menus(self):
+        menu = control(10, 'MenuBar', children=[control(11, 'Menu', text='File', children=[
+            control(12, 'MenuItem', text='Open'), control(13, 'Separator'),
+            control(14, 'MenuItem', text='Close', enabled=False),
+        ])])
+        listing = control(21, 'ListBox', items=['Bath', 'Bristol'], selectedIndex=-1, row=0, column=0)
+        combo = control(22, 'ComboBox', items=['Bath', 'Bristol'], selectedIndex=0, row=0, column=1)
+        table = control(23, 'DataGrid', columns=['Station', 'Code'], rows=[['Bath', 'BTH'], ['Bristol', 'BRI']],
+                        selectedIndex=-1, row=1, column=0, columnSpan=2)
+        grid = control(20, 'Grid', spacing=9, children=[listing, combo, table])
+        self.snapshot['root']['children'] = [menu, grid]
+        self.update()
+        widgets = [self.widget(i) for i in [10, 20, 21, 22, 23]]
+        self.assertIsInstance(widgets[0], QMenuBar)
+        self.assertIsInstance(widgets[1].layout(), QGridLayout)
+        self.assertEqual(widgets[1].layout().spacing(), 9)
+        self.assertEqual(widgets[1].layout().getItemPosition(2), (1, 0, 1, 2))
+        self.assertIsInstance(widgets[2], QListWidget)
+        self.assertIsInstance(widgets[3], QComboBox)
+        self.assertIsInstance(widgets[4], QTableWidget)
+        self.assertEqual(widgets[4].item(1, 1).text(), 'BRI')
+        self.assertEqual(self.messages, [])
+        widgets[2].setCurrentRow(0)
+        widgets[2].setCurrentRow(1)
+        widgets[3].setCurrentIndex(1)
+        widgets[4].selectRow(1)
+        actions = widgets[0].actions()[0].menu().actions()
+        self.assertFalse(actions[2].isEnabled())
+        actions[0].trigger()
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Change', elementId=21, selectedIndex=0, selectionRevision=1),
+            dict(type='event', kind='Change', elementId=21, selectedIndex=1, selectionRevision=2),
+            dict(type='event', kind='Change', elementId=22, selectedIndex=1, selectionRevision=1),
+            dict(type='event', kind='Change', elementId=23, selectedIndex=1, selectionRevision=1),
+            dict(type='event', kind='Click', elementId=12),
+        ])
+        self.messages.clear()
+        self.update()
+        listing['selectedIndex'] = 0
+        self.update()
+        self.assertEqual(widgets[2].currentRow(), 1)
+        self.assertEqual(widgets[3].currentIndex(), 1)
+        self.assertEqual(widgets[4].selectedIndexes()[0].row(), 1)
+        listing['selectedIndex'] = 1
+        combo['selectedIndex'] = 1
+        table['selectedIndex'] = 1
+        self.update()
+        table['rows'] = [['Cardiff', 'CDF']]
+        table['selectedIndex'] = -1
+        table['column'] = 1
+        table['columnSpan'] = 1
+        self.update()
+        self.assertEqual(widgets[4].item(0, 1).text(), 'CDF')
+        self.assertEqual(widgets[4].selectedIndexes(), [])
+        self.assertEqual(widgets[1].layout().getItemPosition(2), (1, 1, 1, 1))
+        menu['children'][0]['children'][0]['visible'] = False
+        menu['children'][0]['children'][2]['enabled'] = True
+        self.update()
+        actions = widgets[0].actions()[0].menu().actions()
+        self.assertEqual([action.text() for action in actions if not action.isSeparator()], ['Close'])
+        self.assertTrue(actions[-1].isEnabled())
+        self.snapshot['root']['children'].remove(menu)
+        self.update()
+        self.assertIs(self.bridge.layout.itemAt(0).widget(), self.widget(1))
+        self.assertNotIn(10, self.bridge.nodes)
+        self.assertEqual(self.messages, [])
+
+    def test_modal_dialog_protocol(self):
+        def accept():
+            dialog = QApplication.activeModalWidget()
+            if isinstance(dialog, QMessageBox):
+                dialog.button(QMessageBox.StandardButton.Yes).click()
+            else:
+                QTimer.singleShot(5, accept)
+        QTimer.singleShot(5, accept)
+        self.bridge.commands.put(dict(command='dialog', id=9, dialog=dict(kind='Confirm', title='Proceed', message='Confirm?')))
+        self.bridge.poll()
+        self.assertEqual(self.messages, [dict(type='ack', id=9, value='Yes')])
+
+    def test_selection_rejection_and_pending_acknowledgement(self):
+        combo = control(20, 'ComboBox', items=['A', 'B', 'C'], selectedIndex=0, selectionRevision=7)
+        self.snapshot['root']['children'] = [combo]
+        self.update()
+        widget = self.widget(20)
+        widget.setCurrentIndex(1)
+        self.assertEqual(self.messages.pop(), dict(type='event', kind='Change', elementId=20,
+                                                  selectedIndex=1, selectionRevision=8))
+        combo['selectionRevision'] = 8
+        self.update()
+        self.assertEqual(widget.currentIndex(), 0)
+        widget.setCurrentIndex(1)
+        widget.setCurrentIndex(2)
+        self.assertEqual([event['selectionRevision'] for event in self.messages], [9, 10])
+        self.messages.clear()
+        combo['selectionRevision'] = 9
+        self.update()
+        self.assertEqual(widget.currentIndex(), 2)
+        combo['selectionRevision'] = 10
+        self.update()
+        self.assertEqual(widget.currentIndex(), 0)
+        combo['items'] = ['X', 'Y']
+        self.update()
+        self.assertEqual(self.messages, [])
+        widget.setCurrentIndex(1)
+        self.assertEqual(self.messages.pop()['selectionRevision'], 11)
 
     def test_program_close_emits_no_event(self):
         self.bridge.close()

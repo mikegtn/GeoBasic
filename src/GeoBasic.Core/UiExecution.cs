@@ -28,6 +28,8 @@ public static partial class Interpreter
                 case "SHOW": window.Show(this, span); return null;
                 case "CLOSE": window.Close(span); return null;
                 case "REFRESH": window.Refresh(this, span); return null;
+                case "SHOWDIALOG": return window.ShowDialog((string)arguments[0]!, (string)arguments[1]!,
+                    arguments.Length == 3 ? (string)arguments[2]! : string.Empty, ActiveCancellation, span);
                 case "NEXTEVENT":
                     return window.NextEvent(UiEventTimeout(arguments, span), ActiveCancellation, this, span, () =>
                     {
@@ -49,6 +51,16 @@ public static partial class Interpreter
                 case "REMOVE": return element.Remove((BasicUiElement?)arguments[0], span);
                 case "FIND": return element.Find((string)arguments[0]!);
                 case "BIND": BindUiElement(element, arguments, span); return null;
+                case "BINDROWS":
+                    if (arguments[0] is not ObjectInstance rowsTarget)
+                        throw new BasicException(span, "UI binding requires an existing class instance.");
+                    element.BindRows(rowsTarget, (string)arguments[1]!, this, span);
+                    return null;
+                case "BINDITEMS":
+                    if (arguments[0] is not ObjectInstance itemsTarget)
+                        throw new BasicException(span, "UI binding requires an existing class instance.");
+                    element.BindItems(itemsTarget, (string)arguments[1]!, (string)arguments[2]!, this, span);
+                    return null;
                 case "UNBIND": return element.Unbind((string)arguments[0]!);
                 default: throw new BasicException(span, $"UIElement has no method '{name}'.");
             }
@@ -84,7 +96,8 @@ public static partial class Interpreter
             });
             string? propertyType = BasicUiElement.PropertyType(property);
             if (propertyType is null) throw new BasicException(span, $"UI property '{property}' cannot be bound.");
-            if (memberType != propertyType)
+            bool stringList = propertyType == "String[]" && memberType == GenericTypeNames.Format("List", ["String"]);
+            if (memberType != propertyType && !stringList)
                 throw new BasicException(span, $"UI property '{property}' requires a public member of type '{propertyType}', but '{member}' is '{memberType}'.");
             if (twoWay && publicMember.Declaration is PropertyDecl { IsReadOnly: true })
                 throw new BasicException(span, $"Two-way binding requires a writable member; '{member}' is read-only.");
@@ -111,6 +124,53 @@ public static partial class Interpreter
             var instance = (ObjectInstance)target;
             PublicBindingMember(instance, member, span);
             return ReadMember(instance, member, false, new Scope(), span, span);
+        }
+
+        CsvTable IUiBindingContext.ReadRows(object target, string member, string[] columns, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            var instance = (ObjectInstance)target;
+            var bound = PublicBindingMember(instance, member, span);
+            string type = CanonicalTypeName(bound.Declaration switch
+            {
+                FieldDecl field => field.TypeName,
+                PropertyDecl property => property.TypeName,
+                _ => throw new InvalidOperationException("Unresolved row binding member.")
+            });
+            string? elementType = type.EndsWith("[]", StringComparison.Ordinal) ? type[..^2] :
+                GenericTypeNames.TryParse(type, out string definition, out var arguments) &&
+                    definition.Equals("List", StringComparison.OrdinalIgnoreCase) ? arguments[0] : null;
+            if (elementType is null || !(classes.ContainsKey(elementType) || records.ContainsKey(elementType) ||
+                interfaces.ContainsKey(elementType)))
+                throw new BasicException(span, "Collection binding requires an array or List of class, interface or record values.");
+            if (columns.Any(string.IsNullOrWhiteSpace))
+                throw new BasicException(span, "Collection binding requires non-empty public member names.");
+            object? value = ReadMember(instance, member, false, new Scope(), span, span);
+            IEnumerable<object?> rows = value switch
+            {
+                BasicArray array => array.Values,
+                BasicList list => list.Values,
+                null => [],
+                _ => throw new BasicException(span, "Collection binding requires an array or List.")
+            };
+            return CsvTable.FromRows(columns.Length, rows.Select(row => columns.Select(column =>
+            {
+                object? cell;
+                switch (row)
+                {
+                    case ObjectInstance item:
+                        PublicBindingMember(item, column, span);
+                        cell = ReadMember(item, column, false, new Scope(), span, span);
+                        break;
+                    case BasicRecord record when record.Fields.TryGetValue(column, out var field):
+                        cell = field.Value; break;
+                    case null: cell = null; break;
+                    default: throw new BasicException(span, $"DataGrid row has no readable member '{column}'.");
+                }
+                string text = cell is null ? string.Empty : Format(cell);
+                if (text.Contains('\0')) throw new BasicException(span, "DataGrid cells cannot contain NUL characters.");
+                return text;
+            }).ToArray()), span);
         }
 
         void IUiBindingContext.WriteBinding(object target, string member, object? value, SourceSpan span)

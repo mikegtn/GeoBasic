@@ -21,7 +21,7 @@ internal class PythonUiBackend : IUiBackend
     private Process? process;
     private Task? receiver;
     private Task? diagnosticReader;
-    private TaskCompletionSource<bool>? reply;
+    private TaskCompletionSource<string?>? reply;
     private Exception? terminalError;
     private long commandId;
     private volatile bool userClosed, closing;
@@ -147,9 +147,22 @@ internal class PythonUiBackend : IUiBackend
         }
     }
 
-    private void Send(string command, UiWindowSnapshot? window, TimeSpan timeout)
+    public string ShowDialog(UiDialogRequest request)
     {
-        var pending = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        request.Cancellation.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (userClosed || closing || process is null)
+                throw new InvalidOperationException($"The {name} window is not open.");
+            return Send("dialog", null, Timeout.InfiniteTimeSpan, request, request.Cancellation) ??
+                (request.Kind == "Confirm" ? "Cancel" : string.Empty);
+        }
+    }
+
+    private string? Send(string command, UiWindowSnapshot? window, TimeSpan timeout, UiDialogRequest? dialog = null,
+        CancellationToken cancellation = default)
+    {
+        var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         long id;
         lock (replyGate)
         {
@@ -159,8 +172,9 @@ internal class PythonUiBackend : IUiBackend
         }
         try
         {
-            string request = JsonSerializer.Serialize(new { id, command, window }, Json);
-            using var deadline = new CancellationTokenSource(timeout);
+            string request = JsonSerializer.Serialize(new { id, command, window, dialog }, Json);
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(timeout);
             try
             {
                 // Bound the write as well as the acknowledgement: a blocked pipe must
@@ -168,11 +182,12 @@ internal class PythonUiBackend : IUiBackend
                 var input = process!.StandardInput;
                 input.WriteLineAsync(request.AsMemory(), deadline.Token).WaitAsync(deadline.Token).GetAwaiter().GetResult();
                 input.FlushAsync(deadline.Token).WaitAsync(deadline.Token).GetAwaiter().GetResult();
-                pending.Task.WaitAsync(deadline.Token).GetAwaiter().GetResult();
+                return pending.Task.WaitAsync(deadline.Token).GetAwaiter().GetResult();
             }
             catch (OperationCanceledException error) when (deadline.IsCancellationRequested)
             {
-                var failure = new InvalidOperationException($"{name} backend did not respond to '{command}'.", error);
+                Exception failure = cancellation.IsCancellationRequested ? new OperationCanceledException(cancellation) :
+                    new InvalidOperationException($"{name} backend did not respond to '{command}'.", error);
                 lock (replyGate) terminalError = failure;
                 events.Writer.TryComplete(failure);
                 // Killing only this helper also releases a pipe writer that ignored cancellation.
@@ -203,7 +218,7 @@ internal class PythonUiBackend : IUiBackend
                     case "ack":
                         lock (replyGate)
                             if (message.GetProperty("id").GetInt64() == commandId)
-                                reply?.TrySetResult(true);
+                                reply?.TrySetResult(message.TryGetProperty("value", out var value) ? value.GetString() : null);
                         break;
                     case "event":
                         var item = message.Deserialize<UiBackendEvent>(Json) ?? throw new InvalidOperationException($"{name} backend returned an invalid event.");
@@ -255,7 +270,7 @@ internal class PythonUiBackend : IUiBackend
             }
             else
             {
-                lock (replyGate) reply?.TrySetResult(true);
+                lock (replyGate) reply?.TrySetResult(null);
                 events.Writer.TryComplete();
             }
         }
@@ -311,7 +326,7 @@ internal class PythonUiBackend : IUiBackend
                 {
                     if (!userClosed && !current.HasExited) Send("close", null, TimeSpan.FromSeconds(2));
                 }
-                catch (Exception error) when (error is IOException or InvalidOperationException or ObjectDisposedException) { }
+                catch (Exception error) when (error is IOException or InvalidOperationException or ObjectDisposedException or OperationCanceledException) { }
                 try { current.StandardInput.Close(); }
                 catch (Exception error) when (error is IOException or InvalidOperationException or ObjectDisposedException) { }
                 try

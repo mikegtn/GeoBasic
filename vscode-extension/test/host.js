@@ -578,6 +578,15 @@ async function uiSmoke(extension) {
         'Print window.IsOpen',
         'Dim event = window.NextEvent(0)',
         'Print event = Nothing',
+        'Dim choices = New UIElement("ListBox")',
+        'Dim items = New String[2]',
+        'items[0] = "Bath"',
+        'items[1] = "Bristol"',
+        'choices.Items = items',
+        'window.Add(choices)',
+        'choices.SelectedIndex = 1',
+        'Print choices.SelectedText',
+        'Print window.ShowDialog("Confirm", "Exit", "Close?")',
         'window.Close()',
         'Print window.IsOpen'
     ];
@@ -588,14 +597,17 @@ async function uiSmoke(extension) {
         const completion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
             new vscode.Position(10, 'Print field.'.length));
         assert.ok(completion.items.some(item => item.label === 'Text' && item.kind === vscode.CompletionItemKind.Property));
+        assert.ok(completion.items.some(item => item.label === 'SelectedIndex' && item.kind === vscode.CompletionItemKind.Property));
+        assert.ok(completion.items.some(item => item.label === 'BindRows' && item.kind === vscode.CompletionItemKind.Function));
         const binding = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
             new vscode.Position(8, lines[8].indexOf('True')));
         assert.ok(binding.signatures[binding.activeSignature].label.includes('twoWay As Boolean'));
         const windowCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
             new vscode.Position(12, 'Dim event = window.'.length));
         assert.ok(windowCompletion.items.some(item => item.label === 'NextEvent' && item.kind === vscode.CompletionItemKind.Function));
+        assert.ok(windowCompletion.items.some(item => item.label === 'ShowDialog' && item.kind === vscode.CompletionItemKind.Function));
         const result = execFileSync('dotnet', [runtime, 'run', program], { cwd: directory, windowsHide: true, encoding: 'utf8' });
-        assert.deepEqual(result.trim().split(/\r?\n/), ['Bath', 'True', 'True', 'False']);
+        assert.deepEqual(result.trim().split(/\r?\n/), ['Bath', 'True', 'True', 'Bristol', 'Cancel', 'False']);
         console.log('GeoBasic VS Code UI model, binding and editor integration passed');
     } finally {
         await fs.unlink(program).catch(() => {});

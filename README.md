@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.22 is implemented in C# on .NET 10 and supports a backend-independent UI model with Windows, Tk, GTK and Qt adapters, XML markup, control events and object binding.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.23 is implemented in C# on .NET 10 and extends its Windows, Tk, GTK and Qt UI adapters with menus, native modal dialogs, grid layouts, ListBox, ComboBox and DataGrid.
 
 ## Run locally
 
@@ -305,7 +305,20 @@ End Try
 
 `LoadFile(path)` loads the same XML vocabulary from disk. `Bind` connects a public class member to a control property. TextBox.Text and CheckBox.Checked support two-way binding. `Refresh` updates one-way bindings from the data model, while `NextEvent` receives control events and processes queued Async completions.
 
-The abstraction includes panels, labels, text boxes, buttons and check boxes. Each graphical adapter creates the corresponding native toolkit controls. You can run [the station form example](examples/ui.bas) with any of the four backends by changing the backend argument.
+The abstraction includes panels, labels, text boxes, buttons, check boxes, menus and collection controls. Each graphical adapter creates native toolkit controls. Run the [station form example](examples/ui.bas) or the [collection-bound station browser](examples/ui-controls.bas) with any of the four backends by changing the backend argument.
+
+Grid layouts position children using Row and Column, with RowSpan and ColumnSpan for larger controls. MenuBar contains menus and their commands, and `window.ShowDialog("Confirm", "Exit", "Close the form?")` returns Yes, No or Cancel. Message, OpenFile and SaveFile dialogs are also available.
+
+ListBox and ComboBox can bind a String array or typed List of Strings directly. Use BindItems to display a member of each object in a collection. DataGrid displays read-only cells from a CsvTable or a typed object collection projected through BindRows. All three controls support two-way binding to an Integer selection index and emit Change events when the user selects an item.
+
+```basic
+window.Find("stations").BindItems(model, "Stations", "Name")
+window.Find("details").BindRows(model, "Stations")
+window.Find("stations").Bind(model, "Selection", "SelectedIndex", True)
+window.Find("details").Bind(model, "Selection", "SelectedIndex", True)
+```
+
+The example's [XML description](examples/ui-controls.xml) gives the DataGrid its column member names and lays out the controls and menus.
 
 The Python adapters use `python` on Windows and `python3` on other platforms by default. Set `GEOBASIC_PYTHON` to select another executable. `GEOBASIC_GTK_PYTHON` and `GEOBASIC_QT_PYTHON` override that setting for their respective toolkits, allowing each to use a separate Python environment.
 
@@ -317,7 +330,9 @@ With the toolkit dependencies available, run the shared form conformance test ag
 python tests/ui_toolkit_conformance.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
-The GTK and Qt adapters also have native widget tests in `tests/gtk_ui_bridge.py` and `tests/qt_ui_bridge_test.py`. Run each with its toolkit's Python executable. The Qt tests use an offscreen display, while the GTK tests require a graphical or virtual display. To run the shared Qt conformance test without opening a desktop window, set `QT_QPA_PLATFORM=offscreen`.
+The Tk, GTK and Qt adapters also have native widget tests in `tests/tk_ui_bridge_test.py`, `tests/gtk_ui_bridge.py` and `tests/qt_ui_bridge_test.py`. Run each with its toolkit's Python executable. The Qt tests use an offscreen display, while Tk and GTK require a graphical or virtual display. To run the shared Qt conformance test without opening a desktop window, set `QT_QPA_PLATFORM=offscreen`.
+
+On Windows, the executable language test suite accepts `--native-win32` to exercise native menus and controls, selection events, modal dialog results and cancellation.
 
 ## Visual Studio Code
 
@@ -331,7 +346,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.14.0.vsix
+code --install-extension vscode-extension/geobasic-0.15.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -364,7 +379,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
-- Backend-neutral UI windows, controls, XML descriptions, event handling and one-way or two-way object binding with Win32, Tk, GTK 4 and Qt 6 adapters.
+- Backend-neutral UI windows, menus, dialogs, grid layouts, collection-bound ListBox, ComboBox and DataGrid, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

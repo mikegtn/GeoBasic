@@ -11,6 +11,7 @@ internal interface IUiBindingContext
 {
     object? ReadBinding(object target, string member, SourceSpan span);
     void WriteBinding(object target, string member, object? value, SourceSpan span);
+    CsvTable ReadRows(object target, string member, string[] columns, SourceSpan span);
 }
 
 internal sealed class BasicUiElement
@@ -22,7 +23,10 @@ internal sealed class BasicUiElement
     private string text = string.Empty;
     private bool enabled = true, visible = true, isChecked;
     private string orientation = "Vertical";
-    private int width, height;
+    private int width, height, row, column, rowSpan = 1, columnSpan = 1, spacing = 6, selectedIndex = -1;
+    private long selectionRevision;
+    private string[] items = [], columns = [];
+    private CsvTable? data;
 
     public long Id { get; } = Interlocked.Increment(ref nextId);
     public string Kind { get; }
@@ -30,7 +34,8 @@ internal sealed class BasicUiElement
     internal BasicUiElement? Parent { get; private set; }
     internal BasicUiWindow? Owner { get; private set; }
 
-    internal sealed record UiBinding(BasicUiElement Element, string Property, object Target, string Member, bool TwoWay);
+    internal sealed record UiBinding(BasicUiElement Element, string Property, object Target, string Member, bool TwoWay,
+        bool ProjectRows = false, string? DisplayMember = null);
 
     public BasicUiElement(string kind, string name, SourceSpan span)
     {
@@ -38,10 +43,18 @@ internal sealed class BasicUiElement
         {
             "PANEL" => "Panel",
             "STACKPANEL" => "StackPanel",
+            "GRID" => "Grid",
             "LABEL" => "Label",
             "TEXTBOX" => "TextBox",
             "BUTTON" => "Button",
             "CHECKBOX" => "CheckBox",
+            "LISTBOX" => "ListBox",
+            "COMBOBOX" => "ComboBox",
+            "DATAGRID" => "DataGrid",
+            "MENUBAR" => "MenuBar",
+            "MENU" => "Menu",
+            "MENUITEM" => "MenuItem",
+            "SEPARATOR" => "Separator",
             _ => throw new BasicException(span, $"Unknown UI element kind '{kind}'.")
         };
         if (name.Length > 128 || name.Any(char.IsControl))
@@ -49,9 +62,14 @@ internal sealed class BasicUiElement
         Name = name;
     }
 
-    private bool IsContainer => Kind is "Panel" or "StackPanel";
+    private bool IsLayoutContainer => Kind is "Panel" or "StackPanel" or "Grid";
+    private bool IsContainer => IsLayoutContainer || Kind is "MenuBar" or "Menu";
+    internal bool IsSelectionControl => Kind is "ListBox" or "ComboBox" or "DataGrid";
+    private int SelectionCount => Kind == "DataGrid" ? data?.Rows ?? 0 : items.Length;
+    private string SelectedText => selectedIndex < 0 || selectedIndex >= SelectionCount ? string.Empty :
+        Kind == "DataGrid" ? data!.Cell(selectedIndex, 0, default) : items[selectedIndex];
 
-    internal object ReadMember(string name, SourceSpan span)
+    internal object? ReadMember(string name, SourceSpan span)
     {
         lock (TreeGate)
             return name.ToUpperInvariant() switch
@@ -65,6 +83,16 @@ internal sealed class BasicUiElement
                 "ORIENTATION" => orientation,
                 "WIDTH" => (long)width,
                 "HEIGHT" => (long)height,
+                "ROW" => (long)row,
+                "COLUMN" => (long)column,
+                "ROWSPAN" => (long)rowSpan,
+                "COLUMNSPAN" => (long)columnSpan,
+                "SPACING" => (long)spacing,
+                "SELECTEDINDEX" => (long)selectedIndex,
+                "SELECTEDTEXT" => SelectedText,
+                "ITEMS" => BasicArray.FromValues("String", items, span),
+                "COLUMNS" => BasicArray.FromValues("String", columns, span),
+                "DATA" => data,
                 "CHILDREN" => BasicArray.FromValues("UIElement", children.Cast<object?>().ToArray(), span),
                 _ => throw new BasicException(span, $"UIElement has no property '{name}'.")
             };
@@ -74,7 +102,9 @@ internal sealed class BasicUiElement
     {
         "TEXT" or "ORIENTATION" => "String",
         "CHECKED" or "ENABLED" or "VISIBLE" => "Boolean",
-        "WIDTH" or "HEIGHT" => "Integer",
+        "WIDTH" or "HEIGHT" or "ROW" or "COLUMN" or "ROWSPAN" or "COLUMNSPAN" or "SPACING" or "SELECTEDINDEX" => "Integer",
+        "ITEMS" or "COLUMNS" => "String[]",
+        "DATA" => "CsvTable",
         _ => null
     };
 
@@ -87,7 +117,7 @@ internal sealed class BasicUiElement
             {
                 case "TEXT" when value is string newText:
                     if (newText.Contains('\0')) throw new BasicException(span, "UI text cannot contain NUL characters.");
-                    if (IsContainer) throw new BasicException(span, "A UI container has no text.");
+                    if (IsLayoutContainer || Kind is "MenuBar" or "Separator") throw new BasicException(span, "This UI element has no text.");
                     if (text == newText) return;
                     text = newText;
                     break;
@@ -105,7 +135,7 @@ internal sealed class BasicUiElement
                     isChecked = newChecked;
                     break;
                 case "ORIENTATION" when value is string newOrientation:
-                    if (!IsContainer) throw new BasicException(span, "Orientation is only valid on a UI container.");
+                    if (Kind is not ("Panel" or "StackPanel")) throw new BasicException(span, "Orientation is only valid on a stack container.");
                     string canonical = newOrientation.ToUpperInvariant() switch
                     {
                         "VERTICAL" => "Vertical",
@@ -125,6 +155,35 @@ internal sealed class BasicUiElement
                     if (height == checkedHeight) return;
                     height = checkedHeight;
                     break;
+                case "ROW" when value is long newRow:
+                    row = GridDimension(newRow, 0, span); break;
+                case "COLUMN" when value is long newColumn:
+                    column = GridDimension(newColumn, 0, span); break;
+                case "ROWSPAN" when value is long newRowSpan:
+                    rowSpan = GridDimension(newRowSpan, 1, span); break;
+                case "COLUMNSPAN" when value is long newColumnSpan:
+                    columnSpan = GridDimension(newColumnSpan, 1, span); break;
+                case "SPACING" when value is long newSpacing && IsLayoutContainer:
+                    spacing = Dimension(newSpacing, span); break;
+                case "ITEMS" when Kind is "ListBox" or "ComboBox":
+                    items = ReadStrings(value, span);
+                    if (selectedIndex >= items.Length) selectedIndex = -1;
+                    break;
+                case "COLUMNS" when Kind == "DataGrid":
+                    var newColumns = ReadStrings(value, span);
+                    ValidateGridColumns(newColumns, data, span);
+                    columns = newColumns;
+                    break;
+                case "DATA" when Kind == "DataGrid" && (value is null || value is CsvTable):
+                    var newData = (CsvTable?)value;
+                    ValidateGridData(columns, newData, span);
+                    data = newData;
+                    if (selectedIndex >= SelectionCount) selectedIndex = -1;
+                    break;
+                case "SELECTEDINDEX" when value is long newIndex && IsSelectionControl:
+                    if (newIndex < -1) throw new BasicException(span, "SelectedIndex must be -1 or non-negative.");
+                    selectedIndex = newIndex >= SelectionCount ? -1 : (int)newIndex;
+                    break;
                 default:
                     throw new BasicException(span, $"Cannot set UIElement property '{name}' to that value.");
             }
@@ -140,6 +199,57 @@ internal sealed class BasicUiElement
         return (int)value;
     }
 
+    private static int GridDimension(long value, int min, SourceSpan span)
+    {
+        if (value < min || value > 1000) throw new BasicException(span, $"UI grid coordinates and spans must be between {min} and 1000.");
+        return (int)value;
+    }
+
+    internal static string[] ReadStrings(object? value, SourceSpan span)
+    {
+        if (value is null) return [];
+        IEnumerable<object?> values = value switch
+        {
+            BasicArray { ElementType: "String" } array => array.Values,
+            BasicList { ElementType: "String" } list => list.Values,
+            _ => throw new BasicException(span, "UI collections require a String array or List(Of String).")
+        };
+        return values.Select(item => item is string text && !text.Contains('\0') ? text :
+            throw new BasicException(span, "UI collection strings cannot contain NUL characters.")).ToArray();
+    }
+
+    private static void ValidateGridColumns(string[] headings, CsvTable? table, SourceSpan span)
+    {
+        if (headings.Length > 0 && table is { Columns: > 0 } && table.Columns != headings.Length)
+            throw new BasicException(span, "DataGrid column count must match its data.");
+    }
+
+    private static void ValidateGridData(string[] headings, CsvTable? table, SourceSpan span)
+    {
+        ValidateGridColumns(headings, table, span);
+        if (table is not null && table.SnapshotRows().Any(row => row.Any(cell => cell.Contains('\0'))))
+            throw new BasicException(span, "DataGrid cells cannot contain NUL characters.");
+    }
+
+    internal void RefreshPairedGridBinding(string[] headings, UiBinding dataBinding, IUiBindingContext context, SourceSpan span)
+    {
+        if (dataBinding.ProjectRows && headings.Length == 0)
+            throw new BasicException(span, "BindRows requires DataGrid.Columns containing public member names.");
+        object? value = dataBinding.ProjectRows
+            ? context.ReadRows(dataBinding.Target, dataBinding.Member, headings, span)
+            : context.ReadBinding(dataBinding.Target, dataBinding.Member, span);
+        if (value is not (null or CsvTable))
+            throw new BasicException(span, "DataGrid.Data requires a CsvTable.");
+        var newData = (CsvTable?)value;
+        ValidateGridData(headings, newData, span);
+        lock (TreeGate)
+        {
+            columns = headings;
+            data = newData;
+            if (selectedIndex >= SelectionCount) selectedIndex = -1;
+        }
+    }
+
     internal void Add(BasicUiElement? child, SourceSpan span)
     {
         BasicUiWindow? owner;
@@ -147,6 +257,10 @@ internal sealed class BasicUiElement
         {
             if (!IsContainer) throw new BasicException(span, "Only UI containers can contain children.");
             if (child is null) throw new BasicException(span, "Cannot add Nothing to a UI container.");
+            if (Kind == "MenuBar" && child.Kind != "Menu" ||
+                Kind == "Menu" && child.Kind is not ("Menu" or "MenuItem" or "Separator") ||
+                IsLayoutContainer && child.Kind is "Menu" or "MenuItem" or "Separator")
+                throw new BasicException(span, $"A {child.Kind} cannot be added to a {Kind}.");
             if (child.Parent is not null || child.Owner is not null)
                 throw new BasicException(span, "The UI element already belongs to a parent or window.");
             BasicUiElement root = this;
@@ -156,6 +270,9 @@ internal sealed class BasicUiElement
             var names = new HashSet<string>(root.Descendants().Where(item => item.Name != string.Empty)
                 .Select(item => item.Name), StringComparer.OrdinalIgnoreCase);
             var incoming = child.Descendants().ToArray();
+            if (incoming.Any(element => element.Kind == "MenuBar" && !ReferenceEquals(element, child)) ||
+                child.Kind == "MenuBar" && (Parent is not null || root.Descendants().Any(element => element.Kind == "MenuBar")))
+                throw new BasicException(span, "A window may contain one MenuBar as a direct child of its root.");
             if (root.Descendants().Count() + incoming.Length > 1000)
                 throw new BasicException(span, "A UI tree may contain at most 1000 elements.");
             foreach (var element in incoming)
@@ -218,8 +335,9 @@ internal sealed class BasicUiElement
         if (PropertyType(property) is null)
             throw new BasicException(span, $"UI property '{property}' cannot be bound.");
         if (twoWay && !(Kind == "TextBox" && property.Equals("Text", StringComparison.OrdinalIgnoreCase)) &&
-            !(Kind == "CheckBox" && property.Equals("Checked", StringComparison.OrdinalIgnoreCase)))
-            throw new BasicException(span, "Two-way binding is supported for TextBox.Text and CheckBox.Checked.");
+            !(Kind == "CheckBox" && property.Equals("Checked", StringComparison.OrdinalIgnoreCase)) &&
+            !(IsSelectionControl && property.Equals("SelectedIndex", StringComparison.OrdinalIgnoreCase)))
+            throw new BasicException(span, "Two-way binding is supported for TextBox.Text, CheckBox.Checked and selection controls' SelectedIndex.");
         var initial = context.ReadBinding(target, member, span);
         SetMember(property, initial, span, refresh: false);
         BasicUiWindow? owner;
@@ -229,6 +347,51 @@ internal sealed class BasicUiElement
             owner = Owner;
         }
         owner?.PushSnapshot(span);
+    }
+
+    internal void BindRows(object target, string member, IUiBindingContext context, SourceSpan span)
+    {
+        if (Kind != "DataGrid") throw new BasicException(span, "BindRows is only valid on a DataGrid.");
+        var initial = context.ReadRows(target, member, ColumnsForProjection(span), span);
+        SetMember("Data", initial, span, refresh: false);
+        BasicUiWindow? owner;
+        lock (TreeGate)
+        {
+            bindings["Data"] = new UiBinding(this, "Data", target, member, false, ProjectRows: true);
+            owner = Owner;
+        }
+        owner?.PushSnapshot(span);
+    }
+
+    internal string[] ColumnsForProjection(SourceSpan span)
+    {
+        lock (TreeGate)
+        {
+            if (columns.Length == 0)
+                throw new BasicException(span, "BindRows requires DataGrid.Columns containing public member names.");
+            return (string[])columns.Clone();
+        }
+    }
+
+    internal void BindItems(object target, string member, string displayMember, IUiBindingContext context, SourceSpan span)
+    {
+        if (Kind is not ("ListBox" or "ComboBox")) throw new BasicException(span, "BindItems requires a ListBox or ComboBox.");
+        var initial = ProjectItems(context, target, member, displayMember, span);
+        SetMember("Items", initial, span, refresh: false);
+        BasicUiWindow? owner;
+        lock (TreeGate)
+        {
+            bindings["Items"] = new UiBinding(this, "Items", target, member, false, DisplayMember: displayMember);
+            owner = Owner;
+        }
+        owner?.PushSnapshot(span);
+    }
+
+    internal static BasicArray ProjectItems(IUiBindingContext context, object target, string member,
+        string displayMember, SourceSpan span)
+    {
+        var table = context.ReadRows(target, member, [displayMember], span);
+        return BasicArray.FromValues("String", table.SnapshotRows().Select(row => (object?)row[0]).ToArray(), span);
     }
 
     internal bool Unbind(string property)
@@ -246,17 +409,31 @@ internal sealed class BasicUiElement
         SetMember(property, value, span, refresh: false);
         UiBinding? binding;
         lock (TreeGate) bindings.TryGetValue(property, out binding);
-        if (binding is { TwoWay: true }) context.WriteBinding(binding.Target, binding.Member, value, span);
+        if (binding is { TwoWay: true })
+            context.WriteBinding(binding.Target, binding.Member,
+                property.Equals("SelectedIndex", StringComparison.OrdinalIgnoreCase) ? ReadMember(property, span) : value, span);
+    }
+
+    internal void AcknowledgeSelection(long revision)
+    {
+        lock (TreeGate) selectionRevision = Math.Max(selectionRevision, revision);
     }
 
     internal UiControlSnapshot Snapshot()
     {
-        lock (TreeGate) return new UiControlSnapshot(Id, Kind, Name, text, enabled, visible, isChecked,
-            orientation, width, height, children.Select(child => child.Snapshot()).ToArray());
+        lock (TreeGate)
+        {
+            IReadOnlyList<string>? headings = Kind != "DataGrid" ? null :
+                columns.Length > 0 ? columns : Enumerable.Range(1, data?.Columns ?? 0).Select(index => $"Column {index}").ToArray();
+            return new UiControlSnapshot(Id, Kind, Name, text, enabled, visible, isChecked,
+                orientation, width, height, children.Select(child => child.Snapshot()).ToArray(),
+                row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
+                headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision);
+        }
     }
 }
 
-internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked)
+internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1)
 {
     internal object? ReadMember(string name, SourceSpan span) => name.ToUpperInvariant() switch
     {
@@ -265,6 +442,7 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
         "NAME" => target?.Name ?? string.Empty,
         "TEXT" => text,
         "CHECKED" => isChecked,
+        "SELECTEDINDEX" => (long)selectedIndex,
         _ => throw new BasicException(span, $"UIEvent has no property '{name}'.")
     };
 }
@@ -399,8 +577,67 @@ internal sealed class BasicUiWindow : IDisposable
 
     private void RefreshBindings(IUiBindingContext context, SourceSpan span)
     {
-        foreach (var binding in Root.AllBindings())
-            binding.Element.SetMember(binding.Property, context.ReadBinding(binding.Target, binding.Member, span), span, refresh: false);
+        // Establish collection contents and column definitions before applying a selection.
+        var bindings = Root.AllBindings();
+        var boundDataGrids = bindings.Where(binding => binding.Element.Kind == "DataGrid" &&
+            binding.Property.Equals("Data", StringComparison.OrdinalIgnoreCase)).Select(binding => binding.Element).ToHashSet();
+        var stagedColumns = new Dictionary<BasicUiElement, string[]>();
+        foreach (var binding in bindings.OrderBy(binding =>
+            binding.Property.Equals("SelectedIndex", StringComparison.OrdinalIgnoreCase) ? 2 :
+            binding.Property.Equals("Data", StringComparison.OrdinalIgnoreCase) ? 1 : 0))
+        {
+            if (binding.Property.Equals("Columns", StringComparison.OrdinalIgnoreCase) && boundDataGrids.Contains(binding.Element))
+            {
+                // A width change must update both headings and data together.
+                // Project rows against the new headings, preserving the old valid
+                // grid until the new rectangular table has been validated.
+                stagedColumns[binding.Element] = BasicUiElement.ReadStrings(context.ReadBinding(binding.Target, binding.Member, span), span);
+                continue;
+            }
+            if (binding.Property.Equals("Data", StringComparison.OrdinalIgnoreCase) && stagedColumns.TryGetValue(binding.Element, out var headings))
+            {
+                binding.Element.RefreshPairedGridBinding(headings, binding, context, span);
+                continue;
+            }
+            object? value = binding.ProjectRows
+                ? context.ReadRows(binding.Target, binding.Member, binding.Element.ColumnsForProjection(span), span)
+                : binding.DisplayMember is string displayMember
+                ? BasicUiElement.ProjectItems(context, binding.Target, binding.Member, displayMember, span)
+                : context.ReadBinding(binding.Target, binding.Member, span);
+            binding.Element.SetMember(binding.Property, value, span, refresh: false);
+        }
+    }
+
+    internal string ShowDialog(string kind, string title, string message, CancellationToken cancellation, SourceSpan span)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        string canonical = kind.ToUpperInvariant() switch
+        {
+            "MESSAGE" => "Message",
+            "CONFIRM" => "Confirm",
+            "OPENFILE" => "OpenFile",
+            "SAVEFILE" => "SaveFile",
+            _ => throw new BasicException(span, $"Unknown UI dialog kind '{kind}'.")
+        };
+        if (title.Contains('\0') || message.Contains('\0'))
+            throw new BasicException(span, "UI dialog text cannot contain NUL characters.");
+        lock (backendGate)
+        {
+            if (backend is null) throw new BasicException(span, "Show the UI window before opening a dialog.");
+            string result = string.Empty;
+            try
+            {
+                InvokeBackend(() => result = backend.ShowDialog(new UiDialogRequest(canonical, title, message, cancellation)), span);
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                // A toolkit may have shut down its modal event loop to honour cancellation.
+                try { Close(span); }
+                catch (BasicException) { }
+                throw;
+            }
+            return result;
+        }
     }
 
     internal BasicUiEvent? NextEvent(TimeSpan timeout, CancellationToken cancellation, IUiBindingContext context,
@@ -441,10 +678,17 @@ internal sealed class BasicUiWindow : IDisposable
             {
                 if (item.Text is not null && target.Kind == "TextBox") target.ApplyInput("Text", item.Text, context, span);
                 if (item.Checked.HasValue && target.Kind == "CheckBox") target.ApplyInput("Checked", item.Checked.Value, context, span);
+                if (item.SelectedIndex.HasValue && target.IsSelectionControl)
+                {
+                    if (item.SelectionRevision.HasValue) target.AcknowledgeSelection(item.SelectionRevision.Value);
+                    target.ApplyInput("SelectedIndex", (long)item.SelectedIndex.Value, context, span);
+                }
                 var kind = item.Kind.Equals("Click", StringComparison.OrdinalIgnoreCase) ? "Click" :
                     item.Kind.Equals("Change", StringComparison.OrdinalIgnoreCase) ? "Change" : item.Kind;
-                var result = new BasicUiEvent(kind, target, item.Text ?? (string)target.ReadMember("Text", span),
-                    item.Checked ?? (bool)target.ReadMember("Checked", span));
+                int selection = target.IsSelectionControl ? (int)(long)target.ReadMember("SelectedIndex", span)! : -1;
+                var result = new BasicUiEvent(kind, target,
+                    item.Text ?? (string)target.ReadMember(target.IsSelectionControl ? "SelectedText" : "Text", span)!,
+                    item.Checked ?? (bool)target.ReadMember("Checked", span)!, selection);
                 Refresh(context, span);
                 return result;
             }
@@ -483,7 +727,7 @@ internal sealed class BasicUiWindow : IDisposable
     private static void InvokeBackend(Action action, SourceSpan span)
     {
         try { action(); }
-        catch (Exception error) when (error is InvalidOperationException or PlatformNotSupportedException or
+        catch (Exception error) when (error is InvalidOperationException or NotSupportedException or
             System.ComponentModel.Win32Exception or IOException or TimeoutException)
         {
             throw new BasicException(span, $"UI backend error: {error.Message}");
@@ -549,7 +793,8 @@ internal static class UiMarkup
         attributes.Remove("Name", out string? name);
         if (!string.IsNullOrEmpty(name) && !names.Add(name)) throw new BasicException(span, $"Duplicate UI element name '{name}'.");
         var element = new BasicUiElement(node.Name.LocalName, name ?? string.Empty, span);
-        foreach (var (property, value) in attributes)
+        foreach (var (property, value) in attributes.OrderBy(pair =>
+            pair.Key.Equals("SelectedIndex", StringComparison.OrdinalIgnoreCase) ? 1 : 0))
         {
             var type = BasicUiElement.PropertyType(property);
             object parsed = type switch
@@ -558,6 +803,7 @@ internal static class UiMarkup
                 "Boolean" when bool.TryParse(value, out bool boolean) => boolean,
                 "Boolean" => throw new BasicException(span, $"UI markup attribute '{property}' requires True or False."),
                 "Integer" => ParseInteger(value, span),
+                "String[]" => BasicArray.FromValues("String", value.Length == 0 ? [] : value.Split('|'), span),
                 _ => throw new BasicException(span, $"Invalid UI attribute '{property}'.")
             };
             element.SetMember(property, parsed, span, refresh: false);

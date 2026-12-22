@@ -2,6 +2,165 @@ using GeoBasic.Core;
 
 internal static class UiTests
 {
+    public static void RichControls()
+    {
+        var name = "UIRich_" + Guid.NewGuid().ToString("N");
+        UiSnapshotFixture? fixture = null;
+        UiBackends.Register(name, () => fixture = new UiSnapshotFixture());
+        string source = $$"""
+            Class Station
+                Public Name As String
+                Public Distance As Integer
+            End Class
+            Class Model
+                Public Choices As List(Of String)
+                Public Stations As List(Of Station)
+                Public Headers As List(Of String)
+                Public TableData As CsvTable
+                Private stored As Integer
+                Public Property Selection As Integer
+                    Get
+                        Return Me.stored
+                    End Get
+                    Set
+                        If Value <> 0 Then
+                            Me.stored = Value
+                        End If
+                    End Set
+                End Property
+            End Class
+            Type RowValue
+                Label As String
+                Count As Integer
+            End Type
+            Class RecordModel
+                Public Rows As RowValue[]
+            End Class
+            Dim model = New Model()
+            model.Choices = New List(Of String)()
+            model.Choices.Add("Bath")
+            model.Choices.Add("Bristol")
+            model.Stations = New List(Of Station)()
+            Dim station = New Station()
+            station.Name = "Bristol"
+            station.Distance = 42
+            model.Stations.Add(station)
+            model.Headers = New List(Of String)()
+            model.Headers.Add("Name")
+            model.Headers.Add("Distance")
+            model.TableData = ParseCsv("Bristol,42")
+            model.Selection = -1
+            Dim window = New UIWindow("Rich form", "{{name}}")
+            window.LoadXml("<Window><MenuBar><Menu Text=""File""><MenuItem Name=""quit"" Text=""Exit""/><Separator/></Menu></MenuBar><Grid Name=""grid"" Spacing=""12""><ListBox Name=""list"" Row=""0"" Column=""0""/><ComboBox Name=""choice"" Row=""0"" Column=""1""/><DataGrid Name=""table"" Row=""1"" ColumnSpan=""2"" Columns=""Name|Distance""/></Grid></Window>")
+            Dim list = window.Find("list")
+            Dim choice = window.Find("choice")
+            Dim table = window.Find("table")
+            Dim projected = New UIElement("ComboBox", "projected")
+            projected.Row = 2
+            window.Find("grid").Add(projected)
+            projected.BindItems(model, "Stations", "Name")
+            list.Bind(model, "Choices", "Items")
+            choice.Bind(model, "Choices", "Items")
+            list.Bind(model, "Selection", "SelectedIndex", True)
+            choice.Bind(model, "Selection", "SelectedIndex", True)
+            table.Bind(model, "Headers", "Columns")
+            table.BindRows(model, "Stations")
+            Dim direct = New UIElement("DataGrid", "direct")
+            direct.Row = 3
+            window.Find("grid").Add(direct)
+            direct.Bind(model, "Headers", "Columns")
+            direct.Bind(model, "TableData", "Data")
+            window.Show()
+            Print CsvCell(table.Data, 0, 1)
+            Print window.Find("grid").Spacing
+            Print table.ColumnSpan
+            Dim changed = window.NextEvent(1)
+            Print changed.SelectedIndex
+            Print changed.Text
+            Print model.Selection
+            Print choice.SelectedText
+            station.Name = "Bristol Temple Meads"
+            window.Refresh()
+            Print CsvCell(table.Data, 0, 0)
+            Print projected.Items[0]
+            Dim rejected = window.NextEvent(1)
+            Print rejected.SelectedIndex
+            Print list.SelectedIndex
+            Dim clicked = window.NextEvent(1)
+            Print clicked.Kind
+            Print clicked.Name
+            Print window.ShowDialog("Confirm", "Exit", "Close the window?")
+            direct.SelectedIndex = 0
+            table.SelectedIndex = 0
+            model.Headers.RemoveAt(0)
+            model.TableData = ParseCsv("42")
+            window.Refresh()
+            Print CsvCell(table.Data, 0, 0)
+            Print CsvCell(direct.Data, 0, 0)
+            Print direct.SelectedIndex
+            Print table.SelectedIndex
+            model.Stations.Clear()
+            model.TableData = ParseCsv("")
+            window.Refresh()
+            Print direct.SelectedIndex
+            Print table.SelectedIndex
+            window.Close()
+            Dim records = New RecordModel()
+            records.Rows = New RowValue[1]
+            records.Rows[0].Label = "record"
+            records.Rows[0].Count = 17
+            Dim recordGrid = New UIElement("DataGrid")
+            Dim headers = New String[2]
+            headers[0] = "Label"
+            headers[1] = "Count"
+            recordGrid.Columns = headers
+            recordGrid.BindRows(records, "Rows")
+            Print CsvCell(recordGrid.Data, 0, 1)
+            """;
+        var directory = Directory.CreateTempSubdirectory("geobasic-rich-ui-");
+        try
+        {
+            var sourcePath = Path.Combine(directory.FullName, "form.bas");
+            File.WriteAllText(sourcePath, source);
+            var compiled = Path.ChangeExtension(sourcePath, ".blc");
+            foreach (bool bytecode in new[] { false, true })
+            {
+                if (bytecode) BasicEngine.CompileFile(sourcePath, compiled);
+                using var output = new StringWriter();
+                BasicEngine.RunFile(bytecode ? compiled : sourcePath, output);
+                string[] expected = ["42", "12", "2", "1", "Bristol", "1", "Bristol", "Bristol Temple Meads",
+                    "Bristol Temple Meads", "0", "1", "Click", "quit", "Yes", "42", "42", "0", "0", "-1", "-1", "17"];
+                if (!output.ToString().Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries).SequenceEqual(expected))
+                    throw new Exception($"Unexpected rich UI result: {output}");
+                if (fixture is null || !fixture.Snapshots.Any(snapshot =>
+                    Find(snapshot.Root, "table")?.Rows?[0][0] == "Bristol Temple Meads" &&
+                    Find(snapshot.Root, "choice")?.SelectedIndex == 1 &&
+                    Find(snapshot.Root, "list") is { SelectedIndex: 1, SelectionRevision: 2 }))
+                    throw new Exception("Rich UI snapshot did not carry bound rows and selection.");
+            }
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private sealed class UiSnapshotFixture : IUiBackend
+    {
+        public List<UiWindowSnapshot> Snapshots { get; } = [];
+        private readonly Queue<UiBackendEvent> events = [];
+        public void Open(UiWindowSnapshot snapshot)
+        {
+            Snapshots.Add(snapshot);
+            events.Enqueue(new("Change", Find(snapshot.Root, "list")!.Id, SelectedIndex: 1, SelectionRevision: 1));
+            events.Enqueue(new("Change", Find(snapshot.Root, "list")!.Id, SelectedIndex: 0, SelectionRevision: 2));
+            events.Enqueue(new("Click", Find(snapshot.Root, "quit")!.Id));
+        }
+        public void Update(UiWindowSnapshot snapshot) => Snapshots.Add(snapshot);
+        public UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken) =>
+            events.TryDequeue(out var result) ? result : null;
+        public string ShowDialog(UiDialogRequest request) => request.Kind == "Confirm" ? "Yes" : "OK";
+        public void Close() { }
+        public void Dispose() { }
+    }
+
     public static void ModelAndBinding()
     {
         var directory = Directory.CreateTempSubdirectory("geobasic-ui-");
@@ -147,6 +306,12 @@ internal static class UiTests
         ExpectRunError("Class Model\n    Public count As Integer\nEnd Class\nDim item = New UIElement(\"TextBox\")\nitem.Bind(New Model(), \"count\")", "requires");
         ExpectRunError("Class Model\n    Public ReadOnly Property Name As String\n        Get\n            Return \"name\"\n        End Get\n    End Property\nEnd Class\nDim item = New UIElement(\"TextBox\")\nitem.Bind(New Model(), \"Name\", True)", "read-only");
         ExpectRunError("Class Model\n    Public Name As String\nEnd Class\nDim item = New UIElement(\"Label\")\nitem.Bind(New Model(), \"Name\", True)", "Two-way");
+        ExpectCheckError("Dim item = New UIElement(\"ListBox\")\nitem.SelectedText = \"updated\"", "read-only");
+        ExpectRunError("Dim window = New UIWindow(\"Test\", \"Headless\")\nwindow.ShowDialog(\"Message\", \"Test\")", "Show the UI window");
+        ExpectRunError("Dim item = New UIElement(\"Grid\")\nitem.RowSpan = 0", "grid coordinates");
+        ExpectRunError("Dim window = New UIWindow(\"Test\", \"Headless\")\nwindow.LoadXml(\"<Window><Grid><MenuBar/></Grid></Window>\")", "direct child");
+        ExpectRunError("Dim bar = New UIElement(\"MenuBar\")\nbar.Add(New UIElement(\"Button\"))", "cannot be added");
+        ExpectRunError("Class Model\n    Public Rows As String[]\nEnd Class\nDim grid = New UIElement(\"DataGrid\")\ngrid.Columns = New String[1]\ngrid.BindRows(New Model(), \"Rows\")", "requires an array or List of class");
 
         var directory = Directory.CreateTempSubdirectory("geobasic-ui-modules-");
         try

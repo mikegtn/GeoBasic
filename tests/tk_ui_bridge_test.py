@@ -1,0 +1,248 @@
+"""Exercise the Tk adapter's real widgets in a withdrawn native window."""
+
+from pathlib import Path
+import textwrap
+import tkinter as tk
+from tkinter import ttk
+import unittest
+from unittest.mock import patch
+
+
+def load_bridge():
+    source = (Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core' /
+              'TkUiBackend.cs').read_text(encoding='utf-8')
+    script = source.split('internal const string BridgeScript = """', 1)[1].split('""";', 1)[0]
+    module = {'__name__': 'tk_bridge_fixture'}
+    exec(textwrap.dedent(script), module)
+    return module['TkBridge']
+
+
+TkBridge = load_bridge()
+
+
+def element(ident, kind, **overrides):
+    return dict(dict(id=ident, kind=kind, name='control' + str(ident), text='',
+                     enabled=True, visible=True, checked=False, orientation='Vertical',
+                     width=0, height=0, children=[], row=0, column=0, rowSpan=1, columnSpan=1,
+                     spacing=6, items=None, columns=None, rows=None, selectedIndex=-1),
+                **overrides)
+
+
+def snapshot():
+    items = ['Bath', 'Temple Meads', 'Clifton']
+    menu = element(2, 'MenuBar', children=[element(3, 'Menu', text='File', children=[
+        element(4, 'MenuItem', text='Open'),
+        element(5, 'Separator'),
+        element(6, 'Menu', text='Recent', children=[element(7, 'MenuItem', text='Rail')]),
+        element(8, 'MenuItem', text='Disabled', enabled=False),
+        element(9, 'MenuItem', text='Hidden', visible=False)
+    ])])
+    grid = element(10, 'Grid', children=[
+        element(11, 'ListBox', items=items, row=0, column=0),
+        element(12, 'ComboBox', items=items, row=0, column=1, selectedIndex=1),
+        element(13, 'DataGrid', columns=['Station', 'Distance'],
+                rows=[['Bath', '10'], ['Bristol', '22']], row=1, column=0, columnSpan=2)
+    ])
+    return dict(title='Tk UI', width=500, height=400,
+                root=element(1, 'StackPanel', children=[menu, grid]))
+
+
+class TkUiBridgeTest(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.messages = []
+        self.bridge = TkBridge(self.root, self.messages.append)
+        self.snapshot = snapshot()
+        self.apply()
+
+    def tearDown(self):
+        self.bridge.close()
+
+    def apply(self):
+        self.bridge.apply(self.snapshot)
+        self.root.update()
+
+    def widget(self, ident):
+        return self.bridge.nodes[ident]['widget']
+
+    def controls(self):
+        return self.snapshot['root']['children'][1]['children']
+
+    def test_native_controls_and_layout(self):
+        self.assertIsInstance(self.widget(11), tk.Listbox)
+        self.assertIsInstance(self.widget(12), ttk.Combobox)
+        self.assertIsInstance(self.widget(13), ttk.Treeview)
+        self.assertEqual(self.widget(11).get(0, tk.END), tuple(self.controls()[0]['items']))
+        self.assertEqual(self.widget(12).current(), 1)
+        self.assertEqual(str(self.widget(12).cget('state')), 'readonly')
+        tree = self.widget(13)
+        self.assertEqual(tuple(tree.heading(column, 'text') for column in tree['columns']),
+                         ('Station', 'Distance'))
+        self.assertEqual(tuple(tree.item(row, 'values') for row in tree.get_children()),
+                         (('Bath', '10'), ('Bristol', '22')))
+        data_frame = self.bridge.nodes[13]['frame']
+        self.assertEqual(data_frame.grid_info()['row'], 1)
+        self.assertEqual(data_frame.grid_info()['columnspan'], 2)
+        self.controls()[2]['columnSpan'] = 1
+        self.controls()[2]['column'] = 1
+        self.apply()
+        self.assertEqual(data_frame.grid_info()['columnspan'], 1)
+        self.assertEqual(data_frame.grid_info()['column'], 1)
+        self.assertEqual(self.messages, [])
+
+    def test_selection_pending_and_programmatic_refresh(self):
+        listbox = self.widget(11)
+        listbox.selection_set(0)
+        self.assertTrue(listbox.bind('<<ListboxSelect>>'))
+        # Tk suppresses Listbox virtual events on a withdrawn toplevel.
+        # Deliver its native selection to the registered handler directly.
+        self.bridge.selection_change(11)
+        listbox.selection_clear(0, tk.END)
+        listbox.selection_set(2)
+        self.bridge.selection_change(11)
+        combo = self.widget(12)
+        combo.current(0)
+        combo.event_generate('<<ComboboxSelected>>')
+        grid = self.widget(13)
+        grid.selection_set(grid.get_children()[1])
+        self.root.update()
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Change', elementId=11, selectedIndex=0, selectionRevision=1),
+            dict(type='event', kind='Change', elementId=11, selectedIndex=2, selectionRevision=2),
+            dict(type='event', kind='Change', elementId=12, selectedIndex=0, selectionRevision=1),
+            dict(type='event', kind='Change', elementId=13, selectedIndex=1, selectionRevision=1),
+        ])
+        self.messages.clear()
+        self.apply()  # model still holds previous selection
+        self.assertEqual(listbox.curselection(), (2,))
+        self.controls()[0]['selectedIndex'] = 0
+        self.apply()  # acknowledgement of first input keeps newer input
+        self.assertEqual(listbox.curselection(), (2,))
+        self.controls()[0]['selectedIndex'] = 2
+        self.controls()[1]['selectedIndex'] = 0
+        self.controls()[2]['selectedIndex'] = 1
+        self.apply()
+        self.controls()[0]['selectedIndex'] = -1
+        self.controls()[1]['selectedIndex'] = 2
+        self.controls()[2]['selectedIndex'] = -1
+        self.apply()
+        self.assertEqual(listbox.curselection(), ())
+        self.assertEqual(combo.current(), 2)
+        self.assertEqual(grid.selection(), ())
+        self.assertEqual(self.messages, [])
+
+        # Replacing a data source clears stale selection and applies new model.
+        self.controls()[0]['items'] = ['Wells']
+        self.controls()[0]['selectedIndex'] = 0
+        self.controls()[2]['rows'] = [['Wells', '7']]
+        self.controls()[2]['selectedIndex'] = 0
+        self.apply()
+        self.assertEqual(listbox.get(0, tk.END), ('Wells',))
+        self.assertEqual(listbox.curselection(), (0,))
+        self.assertEqual(grid.selection(), (grid.get_children()[0],))
+        self.assertEqual(self.messages, [])
+
+    def test_native_menus(self):
+        bar = self.root.nametowidget(str(self.root['menu']))
+        menu = self.root.nametowidget(bar.entrycget(0, 'menu'))
+        self.assertEqual(menu.entrycget(0, 'label'), 'Open')
+        self.assertEqual(menu.type(1), 'separator')
+        self.assertEqual(menu.entrycget(3, 'state'), 'disabled')
+        self.assertEqual(menu.index('end'), 3)
+        menu.invoke(0)
+        recent = self.root.nametowidget(menu.entrycget(2, 'menu'))
+        recent.invoke(0)
+        menu.invoke(3)
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Click', elementId=4),
+            dict(type='event', kind='Click', elementId=7)
+        ])
+        bar_model = self.snapshot['root']['children'][0]
+        bar_model['children'][0]['children'][0]['text'] = 'Open updated'
+        self.apply()
+        replaced_bar = self.root.nametowidget(str(self.root['menu']))
+        replaced_menu = self.root.nametowidget(replaced_bar.entrycget(0, 'menu'))
+        self.assertEqual(replaced_menu.entrycget(0, 'label'), 'Open updated')
+        bar_model['visible'] = False
+        self.apply()
+        self.assertEqual(str(self.root['menu']), '')
+        self.assertEqual(len(self.messages), 2)
+
+    def test_blank_combo_choice_is_distinct_from_no_selection(self):
+        model = self.controls()[1]
+        model.update(items=['', 'Another'], selectedIndex=-1)
+        self.apply()
+        self.assertEqual(self.messages, [])
+        combo = self.widget(12)
+        combo.current(0)
+        combo.event_generate('<<ComboboxSelected>>')
+        self.root.update()
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Change', elementId=12, selectedIndex=0, selectionRevision=1)])
+        self.messages.clear()
+        model['selectedIndex'] = 0
+        self.apply()
+        model['selectedIndex'] = -1
+        self.apply()
+        self.assertEqual(self.messages, [])
+        combo.current(0)
+        combo.event_generate('<<ComboboxSelected>>')
+        self.root.update()
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Change', elementId=12, selectedIndex=0, selectionRevision=2)])
+
+    def test_selection_revision_acknowledges_rejected_input(self):
+        model = self.controls()[0]
+        model.update(selectedIndex=0, selectionRevision=5)
+        self.apply()
+        listbox = self.widget(11)
+
+        def select(index):
+            listbox.selection_clear(0, tk.END)
+            listbox.selection_set(index)
+            self.bridge.selection_change(11)
+
+        select(1)
+        select(2)
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Change', elementId=11, selectedIndex=1, selectionRevision=6),
+            dict(type='event', kind='Change', elementId=11, selectedIndex=2, selectionRevision=7)
+        ])
+        self.messages.clear()
+        model['selectionRevision'] = 6
+        self.apply()  # rejected first selection, keep newer pending selection
+        self.assertEqual(listbox.curselection(), (2,))
+        model['selectionRevision'] = 7
+        self.apply()  # rejected latest selection, restore previous model
+        self.assertEqual(listbox.curselection(), (0,))
+        self.assertEqual(self.messages, [])
+        model.update(items=['Wells', 'Bath', 'Bristol'])
+        self.apply()
+        select(1)
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Change', elementId=11, selectedIndex=1, selectionRevision=8)])
+        model['selectedIndex'] = 2  # external model change, no event acknowledged
+        self.apply()
+        self.assertEqual(listbox.curselection(), (2,))
+
+    def test_dialog_acknowledgements(self):
+        with patch('tkinter.messagebox.askyesnocancel', return_value=None) as confirm, \
+                patch('tkinter.messagebox.showinfo', return_value='ok') as message, \
+                patch('tkinter.filedialog.askopenfilename', return_value='C:/stations.txt') as opened, \
+                patch('tkinter.filedialog.asksaveasfilename', return_value='') as saved:
+            for index, kind in enumerate(('Message', 'Confirm', 'OpenFile', 'SaveFile'), 1):
+                self.bridge.commands.put(dict(id=index, command='dialog',
+                                              dialog=dict(kind=kind, title='Title', message='Text')))
+            self.bridge.poll()
+            self.assertEqual(self.messages, [
+                dict(type='ack', id=1, value='OK'),
+                dict(type='ack', id=2, value='Cancel'),
+                dict(type='ack', id=3, value='C:/stations.txt'),
+                dict(type='ack', id=4, value='')
+            ])
+            for function in (confirm, message, opened, saved):
+                self.assertIs(function.call_args.kwargs['parent'], self.root)
+
+
+if __name__ == '__main__':
+    unittest.main()

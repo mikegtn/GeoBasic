@@ -4,13 +4,20 @@ namespace GeoBasic.Core;
 
 /// <summary>A backend-neutral, immutable description of an element in a UI tree.</summary>
 public sealed record UiControlSnapshot(long Id, string Kind, string Name, string Text, bool Enabled,
-    bool Visible, bool Checked, string Orientation, int Width, int Height, IReadOnlyList<UiControlSnapshot> Children);
+    bool Visible, bool Checked, string Orientation, int Width, int Height, IReadOnlyList<UiControlSnapshot> Children,
+    int Row = 0, int Column = 0, int RowSpan = 1, int ColumnSpan = 1, int Spacing = 6,
+    IReadOnlyList<string>? Items = null, IReadOnlyList<string>? Columns = null,
+    IReadOnlyList<IReadOnlyList<string>>? Rows = null, int SelectedIndex = -1, long SelectionRevision = 0);
 
 /// <summary>The complete state supplied to a UI toolkit adapter.</summary>
 public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);
 
 /// <summary>An event from a toolkit. Close events have no element id.</summary>
-public sealed record UiBackendEvent(string Kind, long? ElementId = null, string? Text = null, bool? Checked = null);
+public sealed record UiBackendEvent(string Kind, long? ElementId = null, string? Text = null, bool? Checked = null,
+    int? SelectedIndex = null, long? SelectionRevision = null);
+
+public sealed record UiDialogRequest(string Kind, string Title, string Message,
+    [property: System.Text.Json.Serialization.JsonIgnore] CancellationToken Cancellation = default);
 
 /// <summary>
 /// A toolkit adapter. Adapters own their toolkit's event loop and never execute
@@ -22,6 +29,7 @@ public interface IUiBackend : IDisposable
     void Open(UiWindowSnapshot window);
     void Update(UiWindowSnapshot window);
     UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken);
+    string ShowDialog(UiDialogRequest request) => throw new NotSupportedException("This UI backend does not support dialogs.");
     void Close();
 }
 
@@ -76,6 +84,12 @@ public static class UiBackends
 
         public void Open(UiWindowSnapshot window) { }
         public void Update(UiWindowSnapshot window) { }
+        public string ShowDialog(UiDialogRequest request) => request.Kind switch
+        {
+            "Message" => "OK",
+            "Confirm" => "Cancel",
+            _ => string.Empty
+        };
 
         public UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken)
         {
