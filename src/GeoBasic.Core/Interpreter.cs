@@ -456,12 +456,15 @@ public static partial class Interpreter
 
         private sealed record SetterAddress(ObjectInstance Instance, BoundMember Member, SourceSpan Span);
         private sealed record DictionaryAddress(BasicDictionary Dictionary, object Key, SourceSpan Span);
+        private sealed record UiPropertyAddress(object Receiver, string Property, SourceSpan Span);
 
         private object MemberAddress(object? receiver, string name, bool baseAccess, Scope scope,
             SourceSpan span, SourceSpan receiverSpan)
         {
             if (receiver is BasicRecord record)
                 return record.Fields[name];
+            if (receiver is BasicUiWindow or BasicUiElement)
+                return new UiPropertyAddress(receiver, name, span);
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
@@ -481,6 +484,15 @@ public static partial class Interpreter
             if (address is DictionaryAddress indexed)
             {
                 indexed.Dictionary.Set(indexed.Key, value, indexed.Span);
+                return;
+            }
+
+            if (address is UiPropertyAddress ui)
+            {
+                if (ui.Receiver is BasicUiWindow window)
+                    window.SetMember(ui.Property, value, ui.Span);
+                else
+                    ((BasicUiElement)ui.Receiver).SetMember(ui.Property, value, ui.Span);
                 return;
             }
 
@@ -635,6 +647,12 @@ public static partial class Interpreter
                 return response.ReadMember(name, span);
             if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource)
                 return ReadMcpMember(receiver, name, span);
+            if (receiver is BasicUiWindow window)
+                return window.ReadMember(name, span);
+            if (receiver is BasicUiElement element)
+                return element.ReadMember(name, span);
+            if (receiver is BasicUiEvent uiEvent)
+                return uiEvent.ReadMember(name, span);
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
@@ -707,7 +725,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicUiWindow or BasicUiElement)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -720,6 +738,8 @@ public static partial class Interpreter
             BasicHttpResponse response when prepared.Name.Equals("HeaderValues", StringComparison.OrdinalIgnoreCase) =>
                 response.HeaderValues((string)arguments[0]!, span),
             BasicMcpServer server => CallMcpMethod(server, prepared.Name, arguments, span),
+            BasicUiWindow window => CallUiWindowMethod(window, prepared.Name, arguments, span),
+            BasicUiElement element => CallUiElementMethod(element, prepared.Name, arguments, span),
             ObjectInstance instance => Invoke((RoutineDecl)prepared.Member!.Declaration, instance, arguments, span, prepared.Member.Owner),
             _ => throw new InvalidOperationException("Unresolved method receiver.")
         };
@@ -733,6 +753,8 @@ public static partial class Interpreter
                 return new BasicErrorValue((string)arguments[0]!);
             if (typeName.Equals(McpBindings.ServerType, StringComparison.OrdinalIgnoreCase))
                 return CreateMcpServer(arguments, span);
+            if (UiBindings.IsType(typeName))
+                return CreateUiInstance(typeName, arguments, span);
             if (GenericTypeNames.TryParse(typeName, out var definition, out var types))
             {
                 if (definition.Equals("List", StringComparison.OrdinalIgnoreCase))
@@ -874,7 +896,7 @@ public static partial class Interpreter
                 "JSONVALUE" => "JsonValue",
                 "EXCEPTION" => "Exception",
                 "HTTPRESPONSE" => "HttpResponse",
-                _ => McpBindings.CanonicalType(typeName) ?? typeName
+                _ => McpBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? typeName
             };
         }
 
@@ -1129,6 +1151,9 @@ public static partial class Interpreter
         BasicMcpTool => McpBindings.ToolType,
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
+        BasicUiWindow => UiBindings.WindowType,
+        BasicUiElement => UiBindings.ElementType,
+        BasicUiEvent => UiBindings.EventType,
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
@@ -1159,6 +1184,9 @@ public static partial class Interpreter
         BasicMcpTool => McpBindings.ToolType,
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
+        BasicUiWindow => UiBindings.WindowType,
+        BasicUiElement => UiBindings.ElementType,
+        BasicUiEvent => UiBindings.EventType,
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

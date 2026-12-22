@@ -201,6 +201,37 @@ test('MCP server descriptors, constructor and named tool results have typed edit
     assert.equal(ls.signatureAt(source, all, 8, 'railinfo.getStationData(').symbol.type, 'String');
 });
 
+test('abstract UI elements, event properties, constructors and binding overloads resolve', () => {
+    const source = ls.parseDocument([
+        'Class Model',
+        '    Public Property Name As String',
+        'End Class',
+        'Dim data = New Model()',
+        'Dim window = New UIWindow("Form", "Headless")',
+        'Dim field = New UIElement("TextBox", "name")',
+        'window.Root.Add(field)',
+        'field.Bind(data, "Name", "Text", True)',
+        'Dim event = window.NextEvent(0)',
+        'Dim other = window.Find("name")',
+        'Print event.Name'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const complete = before => names(ls.completionSymbols(source, all, 10, before));
+    assert.ok(complete('window.').includes('LoadXml'));
+    assert.ok(complete('window.').includes('NextEvent'));
+    assert.ok(complete('window.Root.Children[0].').includes('Bind'));
+    assert.ok(complete('field.').includes('Checked'));
+    assert.ok(complete('other.').includes('Text'));
+    assert.ok(complete('event.').includes('Target'));
+    assert.equal(ls.hoverSymbol(source, all, 10, 'event.Target').type, 'UIElement');
+    assert.equal(ls.hoverSymbol(source, all, 10, 'event.Checked').type, 'Boolean');
+    const constructor = ls.signatureAt(source, all, 10, 'New UIWindow("Form", ');
+    assert.deepEqual(constructor.symbol.parameters, ['title As String', 'backend As String']);
+    const binding = ls.signatureAt(source, all, 10, 'field.Bind(data, "Name", "Text", ');
+    assert.equal(binding.symbol.parameters.at(-1), 'twoWay As Boolean');
+    assert.equal(ls.signatureAt(source, all, 10, 'window.NextEvent(').symbol.type, 'UIEvent');
+});
+
 test('HTTP overload signature help follows optional content types and request headers', () => {
     const source = ls.parseDocument([
         'Dim url As String',

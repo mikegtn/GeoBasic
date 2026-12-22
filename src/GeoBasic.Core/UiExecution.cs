@@ -1,0 +1,126 @@
+namespace GeoBasic.Core;
+
+public static partial class Interpreter
+{
+    internal sealed partial class Execution : IUiBindingContext
+    {
+        private object CreateUiInstance(string typeName, object?[] arguments, SourceSpan span)
+        {
+            string first = (string)arguments[0]!;
+            string? second = arguments.Length > 1 ? (string)arguments[1]! : null;
+            return UiBindings.CanonicalType(typeName) switch
+            {
+                UiBindings.WindowType => nativeLifetime.Track(new BasicUiWindow(first, second ?? "Native", span)),
+                UiBindings.ElementType => new BasicUiElement(first, second ?? string.Empty, span),
+                _ => throw new BasicException(span, $"Cannot create a '{typeName}' directly.")
+            };
+        }
+
+        private object? CallUiWindowMethod(BasicUiWindow window, string name, object?[] arguments, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            switch (name.ToUpperInvariant())
+            {
+                case "ADD": window.Root.Add((BasicUiElement?)arguments[0], span); return null;
+                case "FIND": return window.Root.Find((string)arguments[0]!);
+                case "LOADXML": window.LoadXml((string)arguments[0]!, span); return null;
+                case "LOADFILE": window.LoadFile((string)arguments[0]!, span); return null;
+                case "SHOW": window.Show(this, span); return null;
+                case "CLOSE": window.Close(span); return null;
+                case "REFRESH": window.Refresh(this, span); return null;
+                case "NEXTEVENT":
+                    return window.NextEvent(UiEventTimeout(arguments, span), ActiveCancellation, this, span, () =>
+                    {
+                        CheckDebugWait();
+                        bool ready = !dispatchingAsync && pendingAsync.Any(work => work.Sender.IsCompleted);
+                        AsyncStatementBoundary();
+                        if (ready) window.Refresh(this, span);
+                    });
+                default: throw new BasicException(span, $"UIWindow has no method '{name}'.");
+            }
+        }
+
+        private object? CallUiElementMethod(BasicUiElement element, string name, object?[] arguments, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            switch (name.ToUpperInvariant())
+            {
+                case "ADD": element.Add((BasicUiElement?)arguments[0], span); return null;
+                case "REMOVE": return element.Remove((BasicUiElement?)arguments[0], span);
+                case "FIND": return element.Find((string)arguments[0]!);
+                case "BIND": BindUiElement(element, arguments, span); return null;
+                case "UNBIND": return element.Unbind((string)arguments[0]!);
+                default: throw new BasicException(span, $"UIElement has no method '{name}'.");
+            }
+        }
+
+        private static TimeSpan UiEventTimeout(object?[] arguments, SourceSpan span)
+        {
+            double seconds = arguments.Length == 0 ? DefaultWaitSeconds : arguments[0] switch
+            {
+                TimeSpan duration => duration.TotalSeconds,
+                long number => number,
+                double number => number,
+                _ => double.NaN
+            };
+            if (!double.IsFinite(seconds) || seconds < 0 || seconds > int.MaxValue / 1000d)
+                throw new BasicException(span, "UI event timeout must be a non-negative finite Duration or number of seconds within the supported range.");
+            return TimeSpan.FromSeconds(seconds);
+        }
+
+        private void BindUiElement(BasicUiElement element, object?[] arguments, SourceSpan span)
+        {
+            if (arguments[0] is not ObjectInstance target)
+                throw new BasicException(span, "UI binding requires an existing class instance.");
+            string member = (string)arguments[1]!;
+            string property = arguments.Length > 2 && arguments[2] is string namedProperty ? namedProperty : "Text";
+            bool twoWay = arguments.Length > 2 && arguments[^1] is bool flag && flag;
+            var publicMember = PublicBindingMember(target, member, span);
+            string memberType = CanonicalTypeName(publicMember.Declaration switch
+            {
+                FieldDecl field => field.TypeName,
+                PropertyDecl declaration => declaration.TypeName,
+                _ => throw new InvalidOperationException("Unresolved binding member.")
+            });
+            string? propertyType = BasicUiElement.PropertyType(property);
+            if (propertyType is null) throw new BasicException(span, $"UI property '{property}' cannot be bound.");
+            if (memberType != propertyType)
+                throw new BasicException(span, $"UI property '{property}' requires a public member of type '{propertyType}', but '{member}' is '{memberType}'.");
+            if (twoWay && publicMember.Declaration is PropertyDecl { IsReadOnly: true })
+                throw new BasicException(span, $"Two-way binding requires a writable member; '{member}' is read-only.");
+            element.Bind(property, target, publicMember.Declaration.Name, twoWay, this, span);
+        }
+
+        private static BoundMember PublicBindingMember(ObjectInstance instance, string name, SourceSpan span)
+        {
+            BoundMember bound;
+            try { bound = instance.FindMember(name, null); }
+            catch (InvalidOperationException)
+            {
+                throw new BasicException(span, $"'{instance.TypeName}' has no UI binding member '{name}'.");
+            }
+            if (bound.Declaration.Access != Access.Public || bound.Declaration is not (FieldDecl or PropertyDecl) ||
+                bound.Declaration.VirtualKind == VirtualKind.Abstract)
+                throw new BasicException(span, $"UI bindings require a public readable field or property; '{name}' is not one.");
+            return bound;
+        }
+
+        object? IUiBindingContext.ReadBinding(object target, string member, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            var instance = (ObjectInstance)target;
+            PublicBindingMember(instance, member, span);
+            return ReadMember(instance, member, false, new Scope(), span, span);
+        }
+
+        void IUiBindingContext.WriteBinding(object target, string member, object? value, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            var instance = (ObjectInstance)target;
+            var bound = PublicBindingMember(instance, member, span);
+            if (bound.Declaration is PropertyDecl { IsReadOnly: true })
+                throw new BasicException(span, $"UI binding member '{member}' is read-only.");
+            Store(MemberAddress(instance, member, false, new Scope(), span, span), value);
+        }
+    }
+}

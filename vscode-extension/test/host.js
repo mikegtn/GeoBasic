@@ -559,6 +559,50 @@ async function typedJsonSmoke(extension) {
     }
 }
 
+async function uiSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-ui-'));
+    const program = path.join(directory, 'form.bas');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    const lines = [
+        'Class Model',
+        '    Public Property Name As String',
+        'End Class',
+        'Dim data = New Model()',
+        'data.Name = "Bath"',
+        'Dim window = New UIWindow("Test", "Headless")',
+        'window.LoadXml("<StackPanel><TextBox Name=""station""/></StackPanel>")',
+        'Dim field = window.Find("station")',
+        'field.Bind(data, "Name", "Text", True)',
+        'window.Show()',
+        'Print field.Text',
+        'Print window.IsOpen',
+        'Dim event = window.NextEvent(0)',
+        'Print event = Nothing',
+        'window.Close()',
+        'Print window.IsOpen'
+    ];
+    try {
+        await fs.writeFile(program, lines.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const completion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(10, 'Print field.'.length));
+        assert.ok(completion.items.some(item => item.label === 'Text' && item.kind === vscode.CompletionItemKind.Property));
+        const binding = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            new vscode.Position(8, lines[8].indexOf('True')));
+        assert.ok(binding.signatures[binding.activeSignature].label.includes('twoWay As Boolean'));
+        const windowCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(12, 'Dim event = window.'.length));
+        assert.ok(windowCompletion.items.some(item => item.label === 'NextEvent' && item.kind === vscode.CompletionItemKind.Function));
+        const result = execFileSync('dotnet', [runtime, 'run', program], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+        assert.deepEqual(result.trim().split(/\r?\n/), ['Bath', 'True', 'True', 'False']);
+        console.log('GeoBasic VS Code UI model, binding and editor integration passed');
+    } finally {
+        await fs.unlink(program).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function run() {
     const extension = vscode.extensions.getExtension('mikegtn.geobasic');
     assert.ok(extension, 'GeoBasic extension is registered');
@@ -668,6 +712,7 @@ async function run() {
     console.log('GeoBasic VS Code generic compiled-module and collection integration passed');
     await typedJsonSmoke(extension);
     console.log('GeoBasic VS Code typed JSON and compiled-module integration passed');
+    await uiSmoke(extension);
     await constrainedDispatchSmoke(extension);
     console.log('GeoBasic VS Code constrained generic interface and dispatch integration passed');
     await asyncSmoke(extension);

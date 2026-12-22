@@ -1,0 +1,8 @@
+<Window Title="GeoBasic station form" Width="480" Height="300">
+  <StackPanel Orientation="Vertical" Name="form">
+    <Label Text="Station" />
+    <TextBox Name="station" />
+    <CheckBox Name="express" Text="Express service" />
+    <Label Name="status" Text="Ready" />
+  </StackPanel>
+</Window>

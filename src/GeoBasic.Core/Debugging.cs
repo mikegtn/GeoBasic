@@ -281,6 +281,16 @@ public static partial class Interpreter
                     return DescribeNativeMcpFields(name, type, resource.Name,
                         DescribeValue("Name", "String", resource.Name), DescribeValue("Description", "String", resource.Description),
                         DescribeValue("Uri", "String", resource.Uri), DescribeValue("MimeType", "String", resource.MimeType));
+                case BasicUiWindow window:
+                    return DescribeUiFields(name, type, (string)window.ReadMember("Title", default), UiBindings.WindowType,
+                        property => window.ReadMember(property, default), ["Title", "Width", "Height", "Root", "Backend", "IsOpen"]);
+                case BasicUiElement element:
+                    return DescribeUiFields(name, type, element.Name.Length == 0 ? element.Kind : element.Name,
+                        UiBindings.ElementType, property => element.ReadMember(property, default),
+                        ["Kind", "Name", "Text", "Enabled", "Visible", "Checked", "Width", "Height", "Orientation", "Children"]);
+                case BasicUiEvent uiEvent:
+                    return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
+                        property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked"]);
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:
@@ -298,6 +308,13 @@ public static partial class Interpreter
         private static DebugVariable DescribeNativeMcpFields(string name, string type, string value, params DebugVariable[] fields) =>
             new(name, type, value, fields.Length,
                 ReadChildren: (start, count) => ReadPage(fields.Length, start, count, index => fields[index]));
+
+        // These are model properties, so debugger inspection does not call a toolkit
+        // or execute a user-defined binding getter.
+        private static DebugVariable DescribeUiFields(string name, string type, string value, string modelType,
+            Func<string, object?> read, string[] properties) =>
+            new(name, type, value, properties.Length, ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
+                index => DescribeValue(properties[index], UiBindings.PropertyType(modelType, properties[index])!, read(properties[index]))));
 
         // Another running execution may change a shared collection. Use one stable
         // snapshot for each page instead of reading a live size and then indexing it.

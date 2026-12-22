@@ -30,7 +30,7 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames, .. UiBindings.TypeNames];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -637,7 +637,7 @@ public static class TypeChecker
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
                     expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or NullableIntegerType ||
-                    McpBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
+                    McpBindings.IsType(expected) || UiBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -1050,6 +1050,13 @@ public static class TypeChecker
                 McpMemberType(member, receiverType);
                 throw new BasicException(member.Span, $"{receiverType} property '{member.Name}' is read-only.");
             }
+            if (UiBindings.IsType(receiverType))
+            {
+                string propertyType = UiMemberType(member, receiverType);
+                if (!UiBindings.IsWritable(receiverType, member.Name))
+                    throw new BasicException(member.Span, $"{receiverType} property '{member.Name}' is read-only.");
+                return propertyType;
+            }
             if (TryPairType(receiverType, out var pairArguments))
             {
                 PairPropertyType(member, pairArguments);
@@ -1191,6 +1198,8 @@ public static class TypeChecker
                 return HttpResponseMemberType(member);
             if (McpBindings.IsType(receiverType))
                 return McpMemberType(member, receiverType);
+            if (UiBindings.IsType(receiverType))
+                return UiMemberType(member, receiverType);
             if (TryPairType(receiverType, out var pairArguments))
                 return PairPropertyType(member, pairArguments);
             member.IsNullableArrayLength = false;
@@ -1397,6 +1406,10 @@ public static class TypeChecker
                             return result;
                     }
                     RejectGenericArguments(call);
+                    if (UiBindings.IsType(receiverType))
+                        return UiBindings.CheckCall(receiverType, member.Name,
+                            call.Arguments.Select(argument => CheckValue(argument, context)).ToArray(),
+                            type => classes.ContainsKey(type) || interfaces.ContainsKey(type), call.Span);
                     if (TryCollectionType(receiverType, out _, out _))
                     {
                         if (IsCollectionCount(member.Name))
@@ -1447,6 +1460,10 @@ public static class TypeChecker
 
         private static string McpMemberType(MemberExpr member, string receiverType) =>
             McpBindings.PropertyType(receiverType, member.Name) ??
+            throw new BasicException(member.Span, $"{receiverType} has no property named '{member.Name}'.");
+
+        private static string UiMemberType(MemberExpr member, string receiverType) =>
+            UiBindings.PropertyType(receiverType, member.Name) ??
             throw new BasicException(member.Span, $"{receiverType} has no property named '{member.Name}'.");
 
         private string CheckMcpCall(CallExpr call, MemberExpr member, Context context)
@@ -1557,6 +1574,8 @@ public static class TypeChecker
                 return HttpResponsePropertyType(name) is not null || NameIs(name, "HeaderValues");
             if (McpBindings.IsType(receiverType))
                 return McpBindings.PropertyType(receiverType, name) is not null;
+            if (UiBindings.IsType(receiverType))
+                return UiBindings.PropertyType(receiverType, name) is not null || UiBindings.HasMethod(receiverType, name);
             if (TryPairType(receiverType, out _))
                 return NameIs(name, "Key") || NameIs(name, "Value");
             if (TryCollectionType(receiverType, out _, out _))
@@ -1615,6 +1634,9 @@ public static class TypeChecker
             }
             if (McpBindings.IsType(creation.TypeName))
                 throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; it is produced by MCP server discovery.");
+            if (UiBindings.CanonicalType(creation.TypeName) is { } uiType)
+                return UiBindings.CheckCreation(uiType,
+                    creation.Arguments.Select(argument => CheckValue(argument, context)).ToArray(), creation.Span);
             if (TryPairType(creation.TypeName, out _) || NameIs(creation.TypeName, "KeyValuePair"))
                 throw new BasicException(creation.Span, "KeyValuePair cannot be constructed directly; it is produced by dictionary iteration.");
             if (NameIs(creation.TypeName, ExceptionType))

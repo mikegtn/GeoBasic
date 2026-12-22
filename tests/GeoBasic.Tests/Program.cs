@@ -1,5 +1,11 @@
 using GeoBasic.Core;
 
+if (args is ["--tk-bridge-fixture", var mode])
+{
+    TkUiBackendTests.RunFixture(mode);
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1621,6 +1627,9 @@ var integrationTests = new (string Name, Action Run)[]
     ("MCP discovery, named tool calls and resources", McpTests.DiscoveryAndCalls),
     ("MCP asynchronous waiting and connection lifetime", McpTests.WaitingAndLifetime),
     ("MCP native type and argument validation", McpTests.Validation),
+    ("UI model, events and data binding", UiTests.ModelAndBinding),
+    ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
+    ("Tk backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>
     {
         using var output = new StringWriter();

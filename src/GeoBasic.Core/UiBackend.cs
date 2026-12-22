@@ -1,0 +1,86 @@
+using System.Collections.Concurrent;
+
+namespace GeoBasic.Core;
+
+/// <summary>A backend-neutral, immutable description of an element in a UI tree.</summary>
+public sealed record UiControlSnapshot(long Id, string Kind, string Name, string Text, bool Enabled,
+    bool Visible, bool Checked, string Orientation, int Width, int Height, IReadOnlyList<UiControlSnapshot> Children);
+
+/// <summary>The complete state supplied to a UI toolkit adapter.</summary>
+public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);
+
+/// <summary>An event from a toolkit. Close events have no element id.</summary>
+public sealed record UiBackendEvent(string Kind, long? ElementId = null, string? Text = null, bool? Checked = null);
+
+/// <summary>
+/// A toolkit adapter. Adapters own their toolkit's event loop and never execute
+/// GeoBasic code on that thread. NextEvent returns events to the program thread.
+/// Open and Update receive complete snapshots; Close and Dispose must be idempotent.
+/// </summary>
+public interface IUiBackend : IDisposable
+{
+    void Open(UiWindowSnapshot window);
+    void Update(UiWindowSnapshot window);
+    UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken);
+    void Close();
+}
+
+/// <summary>
+/// Register backend factories before executing a GeoBasic program. The same
+/// model and XML descriptions can then use the toolkit by its registered name.
+/// </summary>
+public static class UiBackends
+{
+    private static readonly ConcurrentDictionary<string, Func<IUiBackend>> Factories =
+        new(StringComparer.OrdinalIgnoreCase);
+
+    static UiBackends()
+    {
+        Factories["Headless"] = () => new HeadlessUiBackend();
+        Factories["Tk"] = () => new TkUiBackend();
+        if (OperatingSystem.IsWindows())
+            Factories["Windows"] = () => new Win32UiBackend();
+    }
+
+    public static IReadOnlyList<string> Names => Factories.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray();
+
+    public static void Register(string name, Func<IUiBackend> factory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        ArgumentNullException.ThrowIfNull(factory);
+        if (name.Equals("Native", StringComparison.OrdinalIgnoreCase) || !Factories.TryAdd(name, factory))
+            throw new ArgumentException($"A UI backend named '{name}' is already registered.", nameof(name));
+    }
+
+    internal static string Resolve(string name)
+    {
+        if (name.Equals("Native", StringComparison.OrdinalIgnoreCase))
+        {
+            if (OperatingSystem.IsWindows()) return "Windows";
+            if (Factories.ContainsKey("Tk")) return "Tk";
+            throw new InvalidOperationException("No native UI backend is registered on this platform. Select a registered backend explicitly.");
+        }
+        return Factories.Keys.FirstOrDefault(candidate => candidate.Equals(name, StringComparison.OrdinalIgnoreCase)) ??
+            throw new InvalidOperationException($"UI backend '{name}' is not registered on this platform.");
+    }
+
+    internal static IUiBackend Create(string name) => Factories[Resolve(name)]();
+
+    private sealed class HeadlessUiBackend : IUiBackend
+    {
+        private readonly TaskCompletionSource closed = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public void Open(UiWindowSnapshot window) { }
+        public void Update(UiWindowSnapshot window) { }
+
+        public UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            try { closed.Task.WaitAsync(timeout, cancellationToken).GetAwaiter().GetResult(); }
+            catch (TimeoutException) { }
+            return null;
+        }
+
+        public void Close() => closed.TrySetResult();
+        public void Dispose() => Close();
+    }
+}

@@ -96,6 +96,9 @@ const types = {
     MCPTool: 'Read-only description of an advertised MCP tool, including its name, description and input schema.',
     MCPPrompt: 'Read-only description of a server-advertised reusable MCP prompt.',
     MCPResource: 'Read-only description of an MCP resource offered by a server.',
+    UIWindow: 'Backend-independent UI window, with a native toolkit, XML markup, an element tree and events.',
+    UIElement: 'A backend-independent UI control or container. Supports properties, child elements and data binding.',
+    UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target control, text and checked state.',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',
     List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
     Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().',
@@ -669,7 +672,7 @@ function knownArgumentKind(actual, current) {
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
     if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
-        'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource'].includes(name)) return 'reference';
+        'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'uiwindow', 'uielement', 'uievent'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
     if (name === 'integer?') return 'nullable';
 }
@@ -885,6 +888,56 @@ function mcpMembers(type) {
     }
 }
 
+function uiMembers(type) {
+    const property = (name, valueType, description) => ({ name, kind: 'property', type: valueType, description });
+    const routine = (name, parameters, valueType, description, overloads) =>
+        ({ name, kind: 'routine', parameters, type: valueType, description, overloads });
+    const find = routine('Find', ['name As String'], 'UIElement', 'Finds a named element in the UI tree.');
+    const add = routine('Add', ['element As UIElement'], '', 'Attaches an element to the container.');
+    switch (key(type)) {
+        case 'uiwindow': return [
+            property('Title', 'String', 'Window title.'),
+            property('Width', 'Integer', 'Window width.'),
+            property('Height', 'Integer', 'Window height.'),
+            property('Backend', 'String', 'Selected toolkit backend name.'),
+            property('IsOpen', 'Boolean', 'Whether the window is open.'),
+            property('Root', 'UIElement', 'Root container for the window.'), add, find,
+            routine('LoadXml', ['xml As String'], '', 'Loads markup describing an abstract UI tree.'),
+            routine('LoadFile', ['path As String'], '', 'Loads a UI description from a file.'),
+            routine('Show', [], '', 'Opens the window using the selected UI backend.'),
+            routine('Close', [], '', 'Closes the window.'),
+            routine('Refresh', [], '', 'Refreshes the window and its bound data.'),
+            routine('NextEvent', [], 'UIEvent', 'Waits for a UI event, returning Nothing on timeout. The default is 60 seconds.',
+                [['timeout As Duration or Number']])
+        ];
+        case 'uielement': return [
+            property('Kind', 'String', 'Abstract control kind.'),
+            property('Name', 'String', 'Element name.'),
+            property('Text', 'String', 'Displayed text or editable text value.'),
+            property('Enabled', 'Boolean', 'Whether the control can be used.'),
+            property('Visible', 'Boolean', 'Whether the element is visible.'),
+            property('Checked', 'Boolean', 'Checked state of a CheckBox.'),
+            property('Orientation', 'String', 'Layout direction of a panel.'),
+            property('Width', 'Integer', 'Requested element width.'),
+            property('Height', 'Integer', 'Requested element height.'),
+            property('Children', 'UIElement[]', 'Child elements of the container.'), add, find,
+            routine('Remove', ['element As UIElement'], 'Boolean', 'Removes a child element.'),
+            routine('Bind', ['target As Class', 'member As String'], '', 'Binds a public member to a UI property. Text is the default. Two-way bindings support TextBox.Text and CheckBox.Checked.',
+                [['target As Class', 'member As String', 'property As String'],
+                    ['target As Class', 'member As String', 'twoWay As Boolean'],
+                    ['target As Class', 'member As String', 'property As String', 'twoWay As Boolean']]),
+            routine('Unbind', ['property As String'], 'Boolean', 'Removes a property binding.')
+        ];
+        case 'uievent': return [
+            property('Kind', 'String', 'Click, Change or Close.'),
+            property('Name', 'String', 'Target element name.'),
+            property('Target', 'UIElement', 'Target control, or Nothing for a window close.'),
+            property('Text', 'String', 'Text value associated with the event.'),
+            property('Checked', 'Boolean', 'Checked value associated with the event.')
+        ];
+    }
+}
+
 function memberList(receiver, current) {
     if (!receiver) return [];
     if (receiver.module) return receiver.module.declarations.map(symbol => ({ ...symbol, declarationDocument: receiver.module }));
@@ -892,7 +945,8 @@ function memberList(receiver, current) {
     const members = receiver.array ? [
         { name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' },
         { name: 'Len', kind: 'property', type: 'Integer?', description: 'Number of elements, including zero for an allocated empty array or Nothing for an absent array.' }
-    ] : collectionMembers(receiver.valueType?.name || '') || mcpMembers(receiver.valueType?.name || '') || (
+    ] : collectionMembers(receiver.valueType?.name || '') || mcpMembers(receiver.valueType?.name || '') ||
+        uiMembers(receiver.valueType?.name || '') || (
         sameName(receiver.valueType?.name || '', 'Exception') ? [
             { name: 'Message', kind: 'property', type: 'String', description: 'Read-only exception message.' },
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
@@ -1172,6 +1226,12 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'MCPServer')) {
         symbol = { name: 'New MCPServer', kind: 'routine', type: 'MCPServer', parameters: ['url As String'],
             overloads: [['url As String', 'headers As Dictionary(Of String,String)']], description: types.MCPServer };
+    } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIWindow')) {
+        symbol = { name: 'New UIWindow', kind: 'routine', type: 'UIWindow', parameters: ['title As String'],
+            overloads: [['title As String', 'backend As String']], description: types.UIWindow };
+    } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIElement')) {
+        symbol = { name: 'New UIElement', kind: 'routine', type: 'UIElement', parameters: ['kind As String'],
+            overloads: [['kind As String', 'name As String']], description: types.UIElement };
     } else if (call.constructor && symbol?.kind === 'type' && symbol.constraints?.some(constraint => sameName(constraint, 'New'))) {
         symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name, parameters: [], description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'class') {

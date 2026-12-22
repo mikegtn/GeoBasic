@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.20**
+**Language version 0.21**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -46,6 +46,9 @@ Every expression has a type determined before execution. The compiler resolves t
 | MCPTool | Reference to an immutable advertised tool descriptor | Nothing |
 | MCPPrompt | Reference to an immutable advertised prompt descriptor | Nothing |
 | MCPResource | Reference to an immutable advertised resource descriptor | Nothing |
+| UIWindow | Reference to a backend-independent window and its control tree | Nothing |
+| UIElement | Reference to an abstract control or container | Nothing |
+| UIEvent | Reference to an event delivered by a UI backend | Nothing |
 | Any declared class | Reference to an instance of that class or a derived class | Nothing |
 | Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
@@ -59,7 +62,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt and MCPResource references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement and UIEvent references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -262,7 +265,7 @@ Arithmetic requires numeric operands. Addition, subtraction and multiplication y
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt and MCPResource values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement and UIEvent values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
 
 DateTime and Duration values have additional arithmetic operators.
 
@@ -728,7 +731,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.20. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.21. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1157,6 +1160,85 @@ MCP operations are synchronous on the calling execution and can participate in A
 
 The transport and discovery model follow the [MCP C# SDK transport documentation](https://github.com/modelcontextprotocol/csharp-sdk/blob/main/docs/concepts/transports/transports.md) and the [MCP specification](https://modelcontextprotocol.io/specification/).
 
+### Abstract user interfaces
+
+The UI library describes windows and controls independently from a native toolkit. `New UIWindow(title)` constructs a window using the default Native backend. `New UIWindow(title, backend)` selects a named registered backend. `New UIElement(kind)` and `New UIElement(kind, name)` create abstract controls. UIEvent values are returned by windows and cannot be constructed directly.
+
+The supported element kinds are Panel, StackPanel, Label, TextBox, Button and CheckBox. Their properties use the same names in program code and in UI markup. Controls have reference identity and are attached to one parent container at a time. A window owns a root container. Find searches its element tree by name.
+
+| UIWindow member | Type or signature |
+|---|---|
+| Title | String (read/write) |
+| Width, Height | Integer (read/write) |
+| Backend | String (read-only) |
+| IsOpen | Boolean (read-only) |
+| Root | UIElement (read-only) |
+| Add | (UIElement) → Sub |
+| Find | (String) → UIElement |
+| LoadXml, LoadFile | (String) → Sub |
+| Show, Close, Refresh | () → Sub |
+| NextEvent | ([Duration or Number]) → UIEvent |
+
+| UIElement member | Type or signature |
+|---|---|
+| Kind, Name | String (read-only) |
+| Children | UIElement[] (read-only snapshot) |
+| Text, Orientation | String (read/write) |
+| Enabled, Visible, Checked | Boolean (read/write) |
+| Width, Height | Integer (read/write) |
+| Add | (UIElement) → Sub |
+| Remove | (UIElement) → Boolean |
+| Find | (String) → UIElement |
+| Bind | (class or interface reference, String [, String] [, Boolean]) → Sub |
+| Unbind | (String) → Boolean |
+
+| UIEvent member | Type |
+|---|---|
+| Kind, Name, Text | String (read-only) |
+| Target | UIElement (read-only) |
+| Checked | Boolean (read-only) |
+
+The event kinds are Click, Change and Close. A Click event identifies a button. A Change event identifies an edited text box or check box and carries the updated text or Boolean value. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
+
+#### Markup and data binding
+
+The XML format is a restricted XAML-like vocabulary, with element names identifying abstract control kinds and attributes identifying UI properties. It supports nested containers and control names. For example, the following markup defines a form independent of any toolkit.
+
+```xml
+<Window Title="Station" Width="480" Height="300">
+  <StackPanel Name="form" Orientation="Vertical">
+    <Label Text="Station name" />
+    <TextBox Name="station" />
+    <CheckBox Name="express" Text="Express service" />
+    <Button Name="save" Text="Save" />
+  </StackPanel>
+</Window>
+```
+
+LoadXml accepts markup text and LoadFile accepts a path to a file containing the same markup. Unsupported elements or attributes and invalid descriptions raise language exceptions. XML document types and external entities are disallowed. Elements can also be constructed directly and added to the tree after loading markup.
+
+Bind associates a control property with a public readable field or property on a class instance. The source member's declared type must be compatible with the control property. The UI property name defaults to Text, and the two-way flag defaults to False. Passing a Boolean as the third argument selects one-way or two-way binding for Text. A two-way binding must reference a public writable member and is supported for TextBox.Text and CheckBox.Checked. Bindings are refreshed when the window is shown, on explicit Refresh calls and while processing UI events. An edited value in a two-way binding is assigned using the ordinary language setter or field assignment semantics.
+
+```basic
+Class FormModel
+    Public Property Station As String
+End Class
+
+Dim model = New FormModel()
+model.Station = "Bath Spa"
+Dim window = New UIWindow("Station", "Native")
+Dim field = New UIElement("TextBox", "station")
+window.Add(field)
+field.Bind(model, "Station", "Text", True)
+window.Show()
+```
+
+#### Backends and portability
+
+The Windows backend uses native Win32 controls. The Tk backend creates Tk controls using Python's tkinter library. The Headless backend provides a model and event-wait interface for nonvisual tests. Native selects Windows on Windows and Tk on other supported platforms. Tk requires Python with tkinter available. The `GEOBASIC_PYTHON` environment variable can identify an alternate Python executable.
+
+The public C# `IUiBackend` interface receives immutable window and control snapshots and returns toolkit events. An embedding host registers a backend factory with `UiBackends.Register(name, factory)` before running GeoBasic code. This permits implementations for GTK, Qt and other toolkits without changing a program's abstract XML or element model. The currently bundled graphical adapters are Windows and Tk.
+
 ## 11. Diagnostics and execution
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
@@ -1302,5 +1384,7 @@ Version 0.18 introduces typed JSON serialisation and deserialisation. Existing J
 Version 0.19 adds Wait with an optional completion timeout and reserves Wait as a keyword. Previously compiled Async calls remain executable.
 
 Version 0.20 adds MCPServer, MCPTool, MCPPrompt and MCPResource native type names and remote MCP discovery and invocation. Earlier compiled artifacts remain supported.
+
+Version 0.21 adds UIWindow, UIElement and UIEvent native type names, markup loading, UI events and object binding. Earlier compiled artifacts remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.20 is implemented in C# on .NET 10 and adds a native Model Context Protocol client for tool, prompt and resource discovery and invocation.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.21 is implemented in C# on .NET 10 and introduces a backend-independent UI model with Windows and Tk adapters, XML markup, control events and object binding.
 
 ## Run locally
 
@@ -260,6 +260,44 @@ Use the endpoint of the service you intend to call. Positional tool arguments ar
 
 Methods execute synchronously and can be scheduled with either Async or Wait. For a waiting tool call, use `Wait(server.CallText(name, arguments) As String, Completed, Seconds(30))`. An optional request-header dictionary supports HTTP authentication.
 
+## User interfaces
+
+GeoBasic describes windows, containers and controls using toolkit-independent native types. `UIWindow` selects the `Native`, `Windows`, `Tk` or `Headless` backend. Windows uses real Win32 controls and Tk uses real Tk controls through Python's tkinter library. Native chooses Windows on Windows and Tk on other supported hosts. The headless adapter supports testing without displaying a window.
+
+```basic
+Class FormModel
+    Public Property Station As String
+End Class
+
+Dim model = New FormModel()
+model.Station = "Bath Spa"
+Dim window = New UIWindow("Station", "Native")
+window.LoadXml("<StackPanel><Label Text=""Station""/><TextBox Name=""station""/></StackPanel>")
+
+Dim submit = New UIElement("Button", "submit")
+submit.Text = "Save"
+window.Root.Add(submit)
+window.Find("station").Bind(model, "Station", "Text", True)
+
+Try
+    window.Show()
+    While window.IsOpen
+        Dim event = window.NextEvent()
+        If event <> Nothing Then
+            If event.Kind = "Click" And event.Name = "submit" Then
+                Print model.Station
+            End If
+        End If
+    End While
+Finally
+    window.Close()
+End Try
+```
+
+`LoadFile(path)` loads the same XML vocabulary from disk. `Bind` connects a public class member to a control property. TextBox.Text and CheckBox.Checked support two-way binding. `Refresh` updates one-way bindings from the data model, while `NextEvent` receives control events and processes queued Async completions.
+
+The abstraction includes panels, labels, text boxes, buttons and check boxes. Additional toolkits such as GTK or Qt can be integrated through the public C# `IUiBackend` adapter interface and `UiBackends.Register` factory registry. They do not require changes to the GeoBasic markup or UI API. The Tk adapter requires Python with tkinter installed. Set `GEOBASIC_PYTHON` if the Python executable is located outside the usual PATH.
+
 ## Visual Studio Code
 
 The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members and Async sender/handler references participate in completion, signature hints and hover help.
@@ -272,7 +310,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.12.0.vsix
+code --install-extension vscode-extension/geobasic-0.13.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -305,6 +343,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
+- Backend-neutral UI windows, controls, XML descriptions, event handling and one-way or two-way object binding with Windows and Tk adapters.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

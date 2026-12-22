@@ -1,0 +1,99 @@
+namespace GeoBasic.Core;
+
+internal static class UiBindings
+{
+    public const string WindowType = "UIWindow";
+    public const string ElementType = "UIElement";
+    public const string EventType = "UIEvent";
+    public static readonly string[] TypeNames = [WindowType, ElementType, EventType];
+
+    internal static string? CanonicalType(string name) =>
+        TypeNames.FirstOrDefault(type => type.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    internal static bool IsType(string name) => CanonicalType(name) is not null;
+
+    internal static string? PropertyType(string type, string property) => type switch
+    {
+        WindowType => property.ToUpperInvariant() switch
+        {
+            "TITLE" or "BACKEND" => "String",
+            "WIDTH" or "HEIGHT" => "Integer",
+            "ISOPEN" => "Boolean",
+            "ROOT" => ElementType,
+            _ => null
+        },
+        ElementType => property.ToUpperInvariant() switch
+        {
+            "KIND" or "NAME" => "String",
+            "CHILDREN" => ElementType + "[]",
+            _ => BasicUiElement.PropertyType(property)
+        },
+        EventType => property.ToUpperInvariant() switch
+        {
+            "KIND" or "NAME" or "TEXT" => "String",
+            "TARGET" => ElementType,
+            "CHECKED" => "Boolean",
+            _ => null
+        },
+        _ => null
+    };
+
+    internal static bool IsWritable(string type, string property) =>
+        type == WindowType && property.ToUpperInvariant() is "TITLE" or "WIDTH" or "HEIGHT" ||
+        type == ElementType && BasicUiElement.PropertyType(property) is not null;
+
+    internal static bool HasMethod(string type, string name) => type switch
+    {
+        WindowType => name.ToUpperInvariant() is "ADD" or "FIND" or "LOADXML" or "LOADFILE" or "SHOW" or
+            "CLOSE" or "REFRESH" or "NEXTEVENT",
+        ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "UNBIND",
+        _ => false
+    };
+
+    internal static string CheckCreation(string type, string[] arguments, SourceSpan span)
+    {
+        if (type == EventType) throw new BasicException(span, "UIEvent cannot be constructed directly; it is returned by a UI window.");
+        if (arguments.Length is < 1 or > 2 || arguments.Any(argument => argument != "String"))
+            throw new BasicException(span, $"{type} expects one or two String arguments.");
+        return type;
+    }
+
+    internal static string CheckCall(string type, string member, string[] arguments,
+        Func<string, bool> isClassReference, SourceSpan span)
+    {
+        if (PropertyType(type, member) is not null)
+            throw new BasicException(span, $"'{member}' is a UI property, not a method.");
+        if (!HasMethod(type, member))
+            throw new BasicException(span, $"{type} has no method '{member}'.");
+
+        switch (member.ToUpperInvariant())
+        {
+            case "ADD": RequireArguments(member, arguments, span, ElementType); return "Void";
+            case "REMOVE": RequireArguments(member, arguments, span, ElementType); return "Boolean";
+            case "FIND": RequireArguments(member, arguments, span, "String"); return ElementType;
+            case "LOADXML":
+            case "LOADFILE": RequireArguments(member, arguments, span, "String"); return "Void";
+            case "NEXTEVENT":
+                if (arguments.Length > 1 || arguments.Length == 1 && arguments[0] is not ("Integer" or "Double" or "Duration"))
+                    throw new BasicException(span, "NextEvent expects an optional Duration or numeric timeout in seconds.");
+                return EventType;
+            case "BIND":
+                if (arguments.Length is < 2 or > 4 || !isClassReference(arguments[0]) || arguments[1] != "String" ||
+                    arguments.Length == 3 && arguments[2] is not ("String" or "Boolean") ||
+                    arguments.Length == 4 && (arguments[2] != "String" || arguments[3] != "Boolean"))
+                    throw new BasicException(span, "Bind expects a class or interface object, a member name, an optional UI property name and an optional Boolean two-way flag.");
+                return "Void";
+            case "UNBIND": RequireArguments(member, arguments, span, "String"); return "Boolean";
+            default: RequireArguments(member, arguments, span); return "Void";
+        }
+    }
+
+    private static void RequireArguments(string member, string[] arguments, SourceSpan span, params string[] expected)
+    {
+        if (arguments.Length != expected.Length)
+            throw new BasicException(span, $"'{member}' expects {expected.Length} arguments, but received {arguments.Length}.");
+        for (int i = 0; i < arguments.Length; i++)
+            if (arguments[i] != expected[i] && !(expected[i] == ElementType && arguments[i] == "Nothing"))
+                throw new BasicException(span, $"Argument {i + 1} of '{member}' expects {expected[i]}, but received {arguments[i]}.");
+    }
+}
