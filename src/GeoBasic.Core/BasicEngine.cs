@@ -2,6 +2,9 @@ namespace GeoBasic.Core;
 
 public static class BasicEngine
 {
+    /// <summary>Maximum encoded size of a compiled program, including its checksum.</summary>
+    public const int MaxCompiledProgramLength = BytecodeFile.MaxFileLength;
+
     public static void Check(string source) => LoadProgram(Parser.Parse(source), null);
 
     public static void CheckFile(string path) => LoadFile(path);
@@ -17,6 +20,14 @@ public static class BasicEngine
     {
         Execute(LoadFile(path), output, input);
     }
+
+    /// <summary>Validates a fully linked compiled program held in memory.</summary>
+    public static void CheckCompiledProgram(byte[] bytecode, string sourceName) =>
+        LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName);
+
+    /// <summary>Executes a fully linked compiled program directly from memory.</summary>
+    public static void RunCompiledProgram(byte[] bytecode, string sourceName, TextWriter output, TextReader? input = null) =>
+        Execute(LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName), output, input);
 
     public static BasicDebugProgram PrepareDebugFile(string path)
     {
@@ -148,25 +159,42 @@ public static class BasicEngine
                 return LoadProgram(artifact.Syntax, fullPath, artifact.Code);
             }
 
-            if (artifact.Syntax.ModuleName is not null || artifact.Syntax.Imports.Count != 0)
-                throw new BasicException(new SourceSpan(1, 1) { SourceName = fullPath },
-                    "Compiled program metadata must be fully linked.");
-
-            if (artifact.Syntax.Classes.Any(item => item.TypeParameters is not null ||
-                    item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
-                artifact.Syntax.Interfaces.Any(item => item.TypeParameters is not null || item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
-                artifact.Syntax.Routines.Any(item => item.TypeParameters is not null))
-                throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved generic templates.");
-            var linked = ApiType.Include(artifact.Syntax);
-            TypeChecker.Check(linked);
-            return new LoadedProgram(linked, BytecodeCompiler.Verify(linked, artifact.Code));
+            return LoadCompiledProgram(artifact, fullPath);
         }
         return LoadProgram(Parser.Parse(File.ReadAllText(fullPath), fullPath), fullPath);
     }
 
-    private static LoadedProgram LoadProgram(ProgramSyntax program, string? filePath, BytecodeProgram? code = null)
+    private static LoadedProgram LoadCompiledProgram(BytecodeArtifact artifact, string sourceName)
     {
-        var loader = new ModuleLoader();
+        if (artifact.Kind != BytecodeArtifactKind.Program)
+            throw new BasicException(new SourceSpan(1, 1) { SourceName = sourceName },
+                "A standalone executable requires a compiled program, not a module.");
+        if (artifact.Syntax.ModuleName is not null || artifact.Syntax.Imports.Count != 0)
+            throw new BasicException(new SourceSpan(1, 1) { SourceName = sourceName },
+                "Compiled program metadata must be fully linked.");
+
+        if (artifact.Syntax.Classes.Any(item => item.TypeParameters is not null ||
+                item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
+            artifact.Syntax.Interfaces.Any(item => item.TypeParameters is not null || item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
+            artifact.Syntax.Routines.Any(item => item.TypeParameters is not null))
+            throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved generic templates.");
+        var linked = ApiType.Include(artifact.Syntax);
+        TypeChecker.Check(linked);
+        return new LoadedProgram(linked, BytecodeCompiler.Verify(linked, artifact.Code));
+    }
+
+    internal static void ValidateModule(BytecodeArtifact artifact, string path, ModuleLoader loader)
+    {
+        if (artifact.Kind != BytecodeArtifactKind.Module || artifact.Syntax.ModuleName is null)
+            throw new BasicException(new SourceSpan(1, 1) { SourceName = path },
+                "Module installation requires a compiled named module.");
+        LoadProgram(artifact.Syntax, path, artifact.Code, loader);
+    }
+
+    private static LoadedProgram LoadProgram(ProgramSyntax program, string? filePath, BytecodeProgram? code = null,
+        ModuleLoader? loader = null)
+    {
+        loader ??= new ModuleLoader();
         var result = loader.Load(program, filePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase), code);
         var linked = GenericSpecializer.Expand(ModuleLinker.Link(result, loader.ModuleNames, []));
         TypeChecker.Check(linked);

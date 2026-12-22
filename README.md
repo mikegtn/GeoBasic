@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.39 adds an optional geographic Map module with native canvas rendering and interactive Leaflet export.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.40 adds standalone executable linking, a central compiled-module store and a Windows MSIX installer.
 
 ## Run locally
 
@@ -47,7 +47,7 @@ dotnet run --project src/GeoBasic.Cli -- run fleet.blc
 dotnet run --project src/GeoBasic.Cli -- disassemble fleet.blc
 ```
 
-A named module can also be compiled to a .blc file. An import by name will prefer a .blc module before its .bas counterpart. Quoted import paths select the specified file directly. A compiled module retains its relative dependencies, while an ordinary compiled program contains the full linked dependency graph. Use `geobasic symbols <module.blc>` to inspect the declarations and imports in a compiled module as JSON.
+A named module can also be compiled to a .blc file. Named imports prefer a local .blc module, then a local .bas module, followed by the central compiled-module store. Quoted import paths select the specified file directly. A compiled module retains its relative dependencies, while an ordinary compiled program contains the full linked dependency graph. Use `geobasic symbols <module.blc>` to inspect the declarations and imports in a compiled module as JSON.
 
 ### Optimised bytecode execution
 
@@ -107,6 +107,53 @@ python tests/benchmark_runtime.py --runtime path/to/geobasic.exe --baseline-runt
 The baseline and `--previous-runtime` comparisons are optional and run the same portable bytecode. Use `--compiler-runtime` to generate these bytecode files with an earlier GeoBasic version and verify their compatibility with the current runtime. Use `--case` and `--mode` to select workloads and runtimes, and `--runs` and `--target-ms` to adjust the number and duration of timing batches.
 
 Use `--disable-tiered-jit --steady-calibration` to compare CLR runtimes with tiered compilation disabled and calibrate longer batches after initial execution preparation. The JSON report records the JIT setting, calibration timings and executable paths alongside the samples.
+
+## Distribute standalone programs
+
+Use the self-contained GeoBasic executable supplied with the Windows installer, or publish one for the target platform. The linker validates an ordinary compiled program, embeds its complete bytecode and creates a native executable containing the .NET runtime and GeoBasic. The resulting program can run without GeoBasic, a separately installed .NET runtime or its original source and module files.
+
+```powershell
+geobasic compile examples/counter.bas counter.blc
+geobasic link counter.blc counter.exe
+.\counter.exe
+```
+
+The linker accepts an explicit runtime identifier and launcher template:
+
+```powershell
+geobasic link counter.blc counter --rid linux-x64 --template /path/to/linux-x64/geobasic
+```
+
+A matching self-contained GeoBasic launcher must exist for the selected target. Windows PE and Linux ELF executables are supported. A self-contained CLI can link for its own platform without a separate template. For additional targets, publish GeoBasic with the .NET SDK and specify the launcher using `--template` or place it in `linker-templates/<rid>/` alongside the CLI. The optional `GEOBASIC_LINKER_TEMPLATES` environment variable selects a template directory. The output defaults to the program's filename stem with the target's executable extension. A Linux executable created on Windows may need executable permission after transfer (chmod +x).
+
+```powershell
+dotnet publish src/GeoBasic.Cli -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o native/win-x64
+```
+
+The repository's `scripts/Publish-Standalone.ps1` also collects the dependency licence notices alongside each template. Include these notices when distributing linked applications.
+
+Self-contained programs retain their console input and output and may be copied into other installer packages. Application data files, external services and optional native UI toolkits remain the application's responsibility. Link the program before applying an Authenticode signature.
+
+## Install and manage compiled modules
+
+```powershell
+geobasic compile examples/modules/Contracts.bas Contracts.blc
+geobasic install-module Contracts.blc
+geobasic query-modules
+geobasic query-modules --json
+geobasic update-module Contracts.blc
+geobasic remove-module Contracts
+```
+
+After installation, `Import Contracts` resolves the module from the shared store whenever no local module matches. The original source file is unnecessary. Existing named dependencies must be available before installation. Install validates the compiled module and Update validates the replacement before publishing it. Updates and removals that would invalidate an existing working installed module are rejected. Native Math, Inference and Map are maintained with the runtime and are shown as bundled modules by the query.
+
+The per-user store is `%LOCALAPPDATA%\GeoBasic\modules` on Windows and `$XDG_DATA_HOME/geobasic/modules` (or `~/.local/share/geobasic/modules`) on Unix systems. Query or installation creates the store when necessary. A read-only `modules` directory alongside the runtime can also supply compiled modules. The absolute `GEOBASIC_MODULE_STORE` environment variable overrides the writable location. The compiler, interpreter, REPL and VS Code extension use the same search rules.
+
+## Windows MSIX installer
+
+The M40 Windows x64 package targets Windows 11, installs the self-contained executable, and registers the `geobasic.exe` command alias. Native optional libraries are available immediately through named imports. A scoped AppData exemption keeps the module store available to the installed CLI and VS Code, including across package upgrades.
+
+The locally signed sideload package requires trust in its public signing certificate. See the [installer documentation](installer/README.md) for package creation, certificate trust and installation.
 
 ## Interactive BASIC
 
@@ -868,7 +915,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.31.0.vsix
+code --install-extension vscode-extension/geobasic-0.32.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

@@ -12,7 +12,7 @@ internal static class BytecodeFile
     private static readonly byte[] Magic = "BLBC"u8.ToArray();
     private const int FormatVersion = 1;
     private const int DigestLength = 32;
-    private const int MaxFileLength = 256 * 1024 * 1024;
+    internal const int MaxFileLength = 256 * 1024 * 1024;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly JsonSerializerOptions MetadataOptions = CreateMetadataOptions();
 
@@ -84,11 +84,39 @@ internal static class BytecodeFile
         var span = new SourceSpan(1, 1) { SourceName = fullPath };
         try
         {
-            var length = new FileInfo(fullPath).Length;
-            if (length < Magic.Length + sizeof(int) + DigestLength || length > MaxFileLength)
-                throw new InvalidDataException("Unsupported bytecode file size.");
+            // Read one file handle so atomic module replacements cannot mix file metadata and
+            // contents, and permit a store update to rename the file while this reader finishes.
+            byte[] bytes;
+            using (var stream = new FileStream(fullPath, FileMode.Open, FileAccess.Read,
+                FileShare.Read | FileShare.Delete))
+            {
+                long length = stream.Length;
+                if (length < Magic.Length + sizeof(int) + DigestLength || length > MaxFileLength)
+                    throw new InvalidDataException("Unsupported bytecode file size.");
 
-            byte[] bytes = File.ReadAllBytes(fullPath);
+                bytes = new byte[(int)length];
+                stream.ReadExactly(bytes);
+                if (stream.ReadByte() != -1)
+                    throw new InvalidDataException("Bytecode file changed while reading.");
+            }
+            return Read(bytes, fullPath);
+        }
+        catch (BasicException)
+        {
+            throw;
+        }
+        catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
+            ArgumentException or NotSupportedException)
+        {
+            throw new BasicException(span, $"Invalid GeoBasic bytecode: {error.Message}");
+        }
+    }
+
+    internal static BytecodeArtifact Read(byte[] bytes, string sourceName)
+    {
+        var span = new SourceSpan(1, 1) { SourceName = sourceName };
+        try
+        {
             if (bytes.Length < Magic.Length + sizeof(int) + DigestLength || bytes.Length > MaxFileLength)
                 throw new InvalidDataException("Unsupported bytecode file size.");
             int payloadLength = bytes.Length - DigestLength;

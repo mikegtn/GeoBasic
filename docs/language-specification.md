@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.39**
+**Language version 0.40**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -29,6 +29,8 @@ Version 0.37 extends Inference with native live streams, portable persistent con
 Version 0.38 introduces the toolkit-neutral UICanvas drawing and image surface, logical canvas click coordinates, and masked secret, password and verification-code dialogs.
 
 Version 0.39 introduces the optional Map module with geographic layers, coordinate transformations, native rendering and interactive Leaflet export.
+
+Version 0.40 adds standalone native executables and a shared compiled-module store.
 
 ## 1. Source text
 
@@ -778,7 +780,9 @@ Only explicitly imported modules are visible as qualifiers in each source unit. 
 
 ### Qualified references
 
-If no matching local file exists, named imports of Math, Inference or Map load the corresponding bundled native module. Each source unit must explicitly import the module whose qualified routines it calls. A local module of the same name takes precedence according to the ordinary file resolution rules. An ordinary entry program with the same filename stem as a bundled module can import that bundled module by name. Quoted imports always resolve a file.
+If no matching local file exists, a named import searches the per-user central compiled-module store and then any packaged compiled modules alongside the runtime. Both locations use case-insensitive matches of the module name with a .blc extension. Ambiguous matches raise a diagnostic. The bundled native names Math, Inference and Map resolve to the native runtime when no local module matches. Each source unit must explicitly import the module whose qualified routines it calls. An ordinary entry program with the same filename stem as a bundled module can import that bundled module by name. Quoted imports always resolve the specified file.
+
+The per-user store is %LOCALAPPDATA%\GeoBasic\modules on Windows or $XDG_DATA_HOME/geobasic/modules on Unix systems, with ~/.local/share/geobasic/modules as the Unix fallback. GEOBASIC_MODULE_STORE provides an absolute-path override. The CLI manages valid compiled named modules with install-module, update-module, remove-module and query-modules. Install preserves existing names, Update requires an existing installed name, and Remove accepts the declared module name. Changes that would invalidate existing working installed or packaged modules are rejected. Compiled named dependencies must resolve from the installed module’s destination. Native module names are reserved in the managed store.
 
 Module and declaration names are case-insensitive. A module creates a separate namespace for its type and routine names, so different modules can declare similarly named classes or functions.
 
@@ -806,7 +810,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.39. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.40. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -2150,6 +2154,12 @@ An entry program can then use Import Vehicles or the explicit quoted path Import
 
 Compiled modules and source modules can coexist in a dependency graph and call each other's routines and members. Within a source program that imports a compiled module, the source's ordinary statements use the interpreter and the compiled module bodies use the virtual machine. A standalone compiled program executes its compiled top-level body and compiled routines throughout the linked program.
 
+### Standalone executables
+
+`geobasic link <program.blc> [output] [--rid RID] [--template PATH]` validates a compiled program and embeds the versioned bytecode payload in a matching self-contained GeoBasic native launcher. The launcher retains the embedded program and its complete linked dependency graph within one file, and executes it directly on process startup. Standard input, output and error streams have their ordinary meaning. A program ending normally returns exit status zero, and an unhandled language error returns a nonzero status. Compiled module artifacts are rejected.
+
+The current linker supports Windows PE and Linux ELF launcher templates. The selected native binary determines the target platform and architecture. The linker validates the payload format and integrity before publishing the executable, and the embedded program is verified again during execution. External data files and platform toolkit installations remain external resources. The linked program may be deployed through platform installers without requiring a separate GeoBasic installation.
+
 ### Compiled module symbols
 
 The `geobasic symbols <module.blc>` command reads the module's validated compiled metadata and emits machine-readable JSON describing its declarations and import requirements. Its original source file is unnecessary. Editor completion, hover help and parameter hints can use these declarations following the same import-resolution rules as execution. Imported modules retain their separate namespaces and type identities.
@@ -2259,3 +2269,5 @@ Version 0.38 introduces UICanvas, Canvas controls, optional canvas coordinates o
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
 
 Version 0.39 provides MapView and MapLayer through existing native object/member bytecode and adds Map to bundled module linking. Compiled modules may return these types without requiring their original source files.
+
+Version 0.40 retains bytecode format 1 and adds installed module resolution at source linking time. An ordinary compiled program remains fully linked; the standalone linker embeds that same verified bytecode in a version-compatible native launcher.

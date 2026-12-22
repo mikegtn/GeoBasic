@@ -66,6 +66,7 @@ function activate(context) {
     const output = vscode.window.createOutputChannel('GeoBasic');
     const parsed = new Map();
     const compiledMetadata = new Map();
+    const modulePaths = new Map();
     const checks = new Map();
     const generations = new Map();
     let sequence = 0;
@@ -103,6 +104,68 @@ function activate(context) {
         }
     }
 
+    async function moduleSearchDirectories(document) {
+        const { command, args } = runtime(context, document.uri);
+        const key = JSON.stringify([command, args, process.env.GEOBASIC_MODULE_STORE, process.env.XDG_DATA_HOME]);
+        let paths = modulePaths.get(key);
+        if (!paths) {
+            paths = new Promise(resolve => execFile(command, [...args, 'query-modules', '--paths'], {
+                windowsHide: true, encoding: 'utf8', maxBuffer: 1024 * 1024, timeout: 10000
+            }, (error, stdout) => {
+                if (error) return resolve([]);
+                try {
+                    const result = JSON.parse(stdout).searchDirectories;
+                    return resolve(Array.isArray(result) ? result.filter(directory => typeof directory === 'string') : []);
+                } catch {
+                    return resolve([]);
+                }
+            }));
+            modulePaths.set(key, paths);
+        }
+        const result = await paths;
+        if (!result.length && modulePaths.get(key) === paths) modulePaths.delete(key);
+        return result;
+    }
+
+    async function directoryFiles(directory) {
+        try {
+            const entries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(directory));
+            return entries.filter(([, kind]) => kind & vscode.FileType.File).map(([name]) => name);
+        } catch (error) {
+            if (error.code === 'FileNotFound') return [];
+            throw error;
+        }
+    }
+
+    async function installedModuleNames(document) {
+        const names = new Map();
+        for (const directory of await moduleSearchDirectories(document)) {
+            try {
+                for (const file of await directoryFiles(directory)) {
+                    if (!/^[\p{L}_][\p{L}\p{N}_]*\.blc$/iu.test(file)) continue;
+                    const name = file.slice(0, -4);
+                    if (!names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+                }
+            } catch { /* Runtime reports store access failures through diagnostics. */ }
+        }
+        return [...names.values()];
+    }
+
+    async function resolveNamedModule(name, directory, document) {
+        const entries = await directoryFiles(directory);
+        const selected = ls.namedImportFile(name, entries);
+        if (selected) return path.join(directory, selected);
+        const matching = extension => entries.some(file => file.toLowerCase() === (name + extension).toLowerCase());
+        if (matching('.blc') || matching('.bas')) throw new Error('Ambiguous local module');
+        if (ls.bundledModule(name)) return undefined;
+        for (const store of await moduleSearchDirectories(document)) {
+            const candidates = (await directoryFiles(store)).filter(file => file.toLowerCase() === (name + '.blc').toLowerCase());
+            if (candidates.length > 1) throw new Error('Ambiguous installed module');
+            if (candidates.length === 1) return path.join(store, candidates[0]);
+        }
+        return undefined;
+    }
+
     async function project(document) {
         // Resolved import locations belong to this traversal, not the cached index.
         const copyIndex = index => ({ ...index, imports: index.imports.map(item => ({ ...item })) });
@@ -120,16 +183,11 @@ function activate(context) {
                     else {
                         if (!sources[i].name && ls.bundledModule(item.name) &&
                             path.parse(sources[i].fileName).name.toLowerCase() === item.name.toLowerCase()) continue;
-                        const entries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(directory));
-                        const selected = ls.namedImportFile(item.name,
-                            entries.filter(([, kind]) => kind & vscode.FileType.File).map(([name]) => name));
-                        if (!selected) {
-                            const matches = entries.some(([name, kind]) => (kind & vscode.FileType.File) &&
-                                ['.blc', '.bas'].some(ext => name.toLowerCase() === (item.name + ext).toLowerCase()));
-                            item.unresolved = matches || !ls.bundledModule(item.name);
+                        sourcePath = await resolveNamedModule(item.name, directory, document);
+                        if (!sourcePath) {
+                            item.unresolved = !ls.bundledModule(item.name);
                             continue;
                         }
-                        sourcePath = path.join(directory, selected);
                     }
                     const uri = vscode.Uri.file(sourcePath);
                     item.resolvedPath = uri.fsPath;
@@ -172,7 +230,9 @@ function activate(context) {
                 const before = document.lineAt(position.line).text.slice(0, position.character);
                 if (inNonCode(before, before.length)) return [];
                 const { current, all } = await project(document);
-                return ls.completionSymbols(current, all, position.line, before).map(symbol => {
+                const installed = /^\s*Import\s+[\p{L}\p{N}_]*$/iu.test(before)
+                    ? await installedModuleNames(document) : [];
+                return ls.completionSymbols(current, all, position.line, before, installed).map(symbol => {
                     const item = new vscode.CompletionItem(symbol.name, completionKind(symbol));
                     item.detail = ls.labelFor(symbol);
                     if (symbol.overloads?.length) item.documentation = documentation(symbol);

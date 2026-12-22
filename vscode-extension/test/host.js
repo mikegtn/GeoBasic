@@ -242,6 +242,61 @@ async function optionalLibrariesSmoke(extension) {
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
 }
 
+async function installedModulesSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-installed-'));
+    const previous = process.env.GEOBASIC_MODULE_STORE;
+    const store = path.join(directory, 'modules');
+    const source = path.join(directory, 'Central.bas');
+    const artifact = path.join(directory, 'Central.blc');
+    const program = path.join(directory, 'app', 'main.bas');
+    const runtime = (...args) => execFileSync('dotnet',
+        [path.join(extension.extensionPath, 'runtime', 'geobasic.dll'), ...args],
+        { cwd: directory, windowsHide: true, encoding: 'utf8' });
+    process.env.GEOBASIC_MODULE_STORE = store;
+    try {
+        await fs.mkdir(path.dirname(program));
+        const compile = async (extra = '') => {
+            await fs.writeFile(source, [
+                'Module Central',
+                'Function DoubleIt(value As Integer) As Integer',
+                'Return value * 2',
+                'End Function',
+                extra,
+                'End Module'
+            ].join('\n'));
+            runtime('compile', source, artifact);
+        };
+        await compile();
+        runtime('install-module', artifact);
+        await fs.unlink(source);
+        await fs.unlink(artifact);
+        const inventory = JSON.parse(runtime('query-modules', '--json'));
+        assert.ok(inventory.modules.some(module => module.name === 'Central' && module.kind === 'installed'));
+        await fs.writeFile(program, 'Import Central\nPrint Central.DoubleIt(21)\n');
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, text) => new vscode.Position(line, text.length);
+        const completion = async (line, text) => (await vscode.commands.executeCommand(
+            'vscode.executeCompletionItemProvider', doc.uri, at(line, text))).items;
+        assert.ok((await completion(0, 'Import ')).some(item => item.label === 'Central'));
+        assert.ok((await completion(1, 'Print Central.')).some(item => item.label === 'DoubleIt'));
+        const signature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at(1, 'Print Central.DoubleIt('));
+        assert.match(signature.signatures[0].label, /value As Integer.*As Integer/);
+        assert.equal(runtime('run', program).trim(), '42');
+        await compile('Function NewRoutine() As String\nReturn "updated"\nEnd Function');
+        runtime('update-module', artifact);
+        assert.ok((await completion(1, 'Print Central.')).some(item => item.label === 'NewRoutine'));
+        runtime('remove-module', 'Central');
+        assert.ok(!(await completion(0, 'Import ')).some(item => item.label === 'Central'));
+        console.log('GeoBasic VS Code installed module discovery, metadata, update and removal passed');
+    } finally {
+        if (previous === undefined) delete process.env.GEOBASIC_MODULE_STORE;
+        else process.env.GEOBASIC_MODULE_STORE = previous;
+        await fs.rm(directory, { recursive: true, force: true });
+    }
+}
+
 async function compiledModulesSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-symbols-'));
     const here = name => path.join(directory, name);
@@ -1183,6 +1238,7 @@ async function run() {
     assert.ok(mcpHover.some(item => item.contents.some(content => String(content.value || content).includes('Dynamic MCP tool call'))));
     console.log('GeoBasic VS Code MCP descriptor and named tool integration passed');
     await optionalLibrariesSmoke(extension);
+    await installedModulesSmoke(extension);
     await compiledModulesSmoke(extension);
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
     await genericModuleSmoke(extension);

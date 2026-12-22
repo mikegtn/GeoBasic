@@ -1543,9 +1543,11 @@ function asyncRoutineCandidate(symbol, async, current) {
         current, false, symbol.declarationDocument || current.doc);
 }
 
-function completionSymbols(doc, all, line, before) {
+function completionSymbols(doc, all, line, before, installedModules = []) {
     if (/^\s*Import\s+[\p{L}\p{N}_]*$/iu.test(before))
-        return bundledModuleNames.map(name => ({ name, kind: 'module', description: `Bundled optional GeoBasic module ${name}.` }));
+        return [...bundledModuleNames.map(name => ({ name, kind: 'module', description: `Bundled optional GeoBasic module ${name}.` })),
+            ...installedModules.filter(name => !bundledModuleNames.some(bundled => sameName(bundled, name)))
+                .map(name => ({ name, kind: 'module', description: `Installed GeoBasic module ${name}.` }))];
     const current = context(doc, all, line);
     const call = callAt(before);
     const async = asyncCallContext(call);

@@ -463,6 +463,8 @@ test('optional native modules require an import and expose typed signatures', ()
     const bare = ls.parseDocument('Print Math.Mean(', entryPath);
     assert.ok(!ls.completionSymbols(bare, [bare], 0, '').some(item => item.name === 'Math'));
     assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ')), ['Math', 'Inference', 'Map']);
+    assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ', ['CentralTools', 'math'])),
+        ['Math', 'Inference', 'Map', 'CentralTools']);
     const doc = ls.parseDocument('Import Math\nImport Inference\nDim result = Math.LinearRegression(x, y)\nDim text = Inference.Query("OpenAI", "model", "token", "hi")', entryPath);
     const symbols = ls.completionSymbols(doc, [doc], 3, 'Math.');
     assert.ok(symbols.some(item => item.name === 'NormalQuantile'));

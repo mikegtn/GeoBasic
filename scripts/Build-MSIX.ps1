@@ -1,0 +1,245 @@
+#requires -Version 7.0
+[CmdletBinding()]
+param(
+    [string]$OutputDirectory,
+    [string]$TemplateDirectory,
+    [string]$SigningThumbprint,
+    [string]$SdkBin
+)
+
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $false
+if (!$IsWindows) { throw 'MSIX packaging requires Windows and the Windows SDK.' }
+$root = Split-Path $PSScriptRoot -Parent
+[xml]$project = Get-Content -LiteralPath (Join-Path $root 'src/GeoBasic.Cli/GeoBasic.Cli.csproj') -Raw
+$version = [version]$project.Project.PropertyGroup.Version
+$packageVersion = '{0}.{1}.{2}.0' -f $version.Major, $version.Minor, $version.Build
+$release = Join-Path $root "artifacts/geobasic-$version"
+if (!$OutputDirectory) { $OutputDirectory = Join-Path $release 'installer' }
+$OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
+
+if (!$SdkBin) {
+    $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
+    $sdk = Get-ChildItem -LiteralPath $sdkRoot -Directory |
+        Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
+        Sort-Object { [version]$_.Name } -Descending |
+        Where-Object {
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'x64/makeappx.exe')) -and
+            (Test-Path -LiteralPath (Join-Path $_.FullName 'x64/signtool.exe'))
+        } | Select-Object -First 1
+    if (!$sdk) { throw 'Install the Windows SDK or supply -SdkBin.' }
+    $SdkBin = Join-Path $sdk.FullName 'x64'
+}
+$makeAppx = Join-Path $SdkBin 'makeappx.exe'
+$signTool = Join-Path $SdkBin 'signtool.exe'
+foreach ($tool in @($makeAppx, $signTool)) {
+    if (!(Test-Path -LiteralPath $tool -PathType Leaf)) { throw "Windows SDK tool missing: $tool." }
+}
+
+if (!$TemplateDirectory) {
+    $TemplateDirectory = Join-Path $release 'linker-templates/win-x64'
+    & (Join-Path $PSScriptRoot 'Publish-Standalone.ps1') -Runtime 'win-x64' -OutputDirectory $TemplateDirectory
+}
+$template = Join-Path $TemplateDirectory 'geobasic.exe'
+$notices = Join-Path $TemplateDirectory 'Notices'
+if (!(Test-Path -LiteralPath $template -PathType Leaf) -or !(Test-Path -LiteralPath $notices -PathType Container)) {
+    throw 'The template directory must contain the self-contained geobasic.exe and its Notices folder from Publish-Standalone.ps1.'
+}
+
+# Only reuse a project-specific development signing identity. The private key
+# stays in CurrentUser/My and is not exportable. This does not add the
+# certificate to any trust store.
+$friendlyName = 'GeoBasic MSIX signing (local testing)'
+if ($SigningThumbprint) {
+    if ($SigningThumbprint -notmatch '^[0-9a-fA-F]{40}$') { throw 'Invalid signing certificate thumbprint.' }
+    $certificate = Get-Item -LiteralPath "Cert:/CurrentUser/My/$SigningThumbprint"
+} else {
+    $certificate = Get-ChildItem Cert:/CurrentUser/My |
+        Where-Object {
+            $_.Subject -eq 'CN=GeoBasic' -and $_.FriendlyName -eq $friendlyName -and
+            $_.HasPrivateKey -and $_.NotBefore -le (Get-Date) -and $_.NotAfter -gt (Get-Date)
+        } | Sort-Object NotAfter -Descending | Select-Object -First 1
+    if (!$certificate) {
+        $certificateParams = @{
+            Type = 'Custom'
+            Subject = 'CN=GeoBasic'
+            FriendlyName = $friendlyName
+            CertStoreLocation = 'Cert:/CurrentUser/My'
+            KeyAlgorithm = 'RSA'
+            KeyLength = 3072
+            KeyUsage = 'DigitalSignature'
+            KeyExportPolicy = 'NonExportable'
+            HashAlgorithm = 'SHA256'
+            TextExtension = @('2.5.29.37={text}1.3.6.1.5.5.7.3.3', '2.5.29.19={text}')
+            NotAfter = (Get-Date).AddYears(3)
+        }
+        $certificate = New-SelfSignedCertificate @certificateParams
+    }
+}
+if (!$certificate.HasPrivateKey -or $certificate.NotBefore -gt (Get-Date) -or $certificate.NotAfter -le (Get-Date)) {
+    throw 'The signing certificate must have a usable private key and be valid at the time of signing.'
+}
+
+$stage = Join-Path $OutputDirectory ('staging-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $stage | Out-Null
+Copy-Item -LiteralPath $template -Destination (Join-Path $stage 'geobasic.exe')
+Copy-Item -LiteralPath $notices -Destination (Join-Path $stage 'Notices') -Recurse
+Copy-Item -LiteralPath (Join-Path $root 'installer/msix/Assets') -Destination $stage -Recurse
+Copy-Item -LiteralPath (Join-Path $root 'installer/README.md') -Destination (Join-Path $stage 'README.md')
+
+$stagedExe = Join-Path $stage 'geobasic.exe'
+$help = & $stagedExe --help | Out-String
+if ($LASTEXITCODE -ne 0 -or $help -notmatch "(?m)^GeoBasic $([regex]::Escape([string]$version))\s*$" -or
+    $help -notmatch '\binstall-module\b' -or $help -notmatch '\blink\b') {
+    throw "The self-contained launcher does not identify itself as GeoBasic $version with M40 commands."
+}
+
+$manifest = Get-Content -LiteralPath (Join-Path $root 'installer/msix/AppxManifest.xml') -Raw
+$manifest = $manifest.Replace('@PUBLISHER@', [Security.SecurityElement]::Escape($certificate.Subject))
+$manifest = $manifest.Replace('@VERSION@', $packageVersion)
+[IO.File]::WriteAllText((Join-Path $stage 'AppxManifest.xml'), $manifest, [Text.UTF8Encoding]::new($false))
+
+$package = Join-Path $OutputDirectory "GeoBasic-$version-win-x64.msix"
+$publicCertificate = Join-Path $OutputDirectory "GeoBasic-$version-signing.cer"
+$packLog = Join-Path $OutputDirectory 'makeappx-pack.log'
+& $makeAppx pack /d $stage /p $package /o /h SHA256 2>&1 | Out-File -LiteralPath $packLog
+if ($LASTEXITCODE -ne 0) { throw "MSIX packing failed. See $packLog." }
+$signLog = Join-Path $OutputDirectory 'signtool-sign.log'
+& $signTool sign /fd SHA256 /sha1 $certificate.Thumbprint /s My $package 2>&1 | Out-File -LiteralPath $signLog
+if ($LASTEXITCODE -ne 0) { throw "MSIX signing failed. See $signLog." }
+Export-Certificate -Cert $certificate -FilePath $publicCertificate -Force | Out-Null
+
+# Check the CMS signature directly as well as the package trust policy. A local
+# test certificate can be cryptographically correct before its public key has
+# been explicitly trusted on the machine. No trust setting is altered here.
+Add-Type -AssemblyName System.Security.Cryptography.Pkcs
+$zip = [IO.Compression.ZipFile]::OpenRead($package)
+try {
+    $signatureEntry = $zip.GetEntry('AppxSignature.p7x')
+    if (!$signatureEntry) { throw 'The MSIX has no signature entry.' }
+    $signatureStream = $signatureEntry.Open()
+    try {
+        $buffer = [IO.MemoryStream]::new()
+        try {
+            $signatureStream.CopyTo($buffer)
+            $signature = $buffer.ToArray()
+        } finally { $buffer.Dispose() }
+    } finally { $signatureStream.Dispose() }
+    if ($signature.Length -le 4 -or [Text.Encoding]::ASCII.GetString($signature, 0, 4) -ne 'PKCX') {
+        throw 'Invalid app package signature header.'
+    }
+    $cms = [Security.Cryptography.Pkcs.SignedCms]::new()
+    $cms.Decode([byte[]]$signature[4..($signature.Length - 1)])
+    $cms.CheckSignature($true)
+    if ($cms.SignerInfos.Count -ne 1 -or $cms.SignerInfos[0].Certificate.Thumbprint -ne $certificate.Thumbprint) {
+        throw 'The MSIX signer does not match the designated certificate.'
+    }
+} finally { $zip.Dispose() }
+
+$verifyLog = Join-Path $OutputDirectory 'signtool-verify.log'
+$verification = & $signTool verify /pa /v /sha1 $certificate.Thumbprint $package 2>&1 | Out-String
+$verifyExitCode = $LASTEXITCODE
+$verification | Set-Content -LiteralPath $verifyLog -Encoding utf8
+$signatureTrusted = $verifyExitCode -eq 0
+if (!$signatureTrusted -and $verification -notmatch 'not trusted by the trust provider|0x800B0109') {
+    throw "MSIX signature verification failed. See $verifyLog."
+}
+
+# Unpack and compare the executable to the original self-contained launcher.
+# MakeAppx's pack and unpack operations validate the package and block map.
+$unpacked = Join-Path $OutputDirectory ('verified-' + [Guid]::NewGuid().ToString('N'))
+$unpackLog = Join-Path $OutputDirectory 'makeappx-unpack.log'
+& $makeAppx unpack /p $package /d $unpacked /o 2>&1 | Out-File -LiteralPath $unpackLog
+if ($LASTEXITCODE -ne 0) { throw "MSIX unpack validation failed. See $unpackLog." }
+$stagedHash = (Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash
+$unpackedExe = Join-Path $unpacked 'geobasic.exe'
+$unpackedHash = (Get-FileHash -LiteralPath $unpackedExe -Algorithm SHA256).Hash
+if ($stagedHash -ne $unpackedHash) { throw 'The packaged launcher differs from the published executable.' }
+& $unpackedExe --help
+if ($LASTEXITCODE -ne 0) { throw 'The unpacked launcher did not run.' }
+
+# Exercise M40 entry points without writing to the developer's live module
+# store or registering the MSIX on their machine.
+$smoke = Join-Path $OutputDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
+$moduleSource = Join-Path $smoke 'source'
+$program = Join-Path $smoke 'program'
+New-Item -ItemType Directory -Path $moduleSource, $program -Force | Out-Null
+$originalStore = [Environment]::GetEnvironmentVariable('GEOBASIC_MODULE_STORE')
+try {
+    $env:GEOBASIC_MODULE_STORE = Join-Path $smoke 'modules'
+    $fixtureSource = Join-Path $moduleSource 'PackageProof.bas'
+    $fixtureBytecode = Join-Path $moduleSource 'PackageProof.blc'
+    @'
+Module PackageProof
+    Function Value() As Integer
+        Return 40
+    End Function
+End Module
+'@ | Set-Content -LiteralPath $fixtureSource -Encoding utf8
+    & $unpackedExe compile $fixtureSource $fixtureBytecode
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged module compilation failed.' }
+    & $unpackedExe install-module $fixtureBytecode
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged module installation failed.' }
+    $modules = & $unpackedExe query-modules | Out-String
+    if ($LASTEXITCODE -ne 0 -or $modules -notmatch 'PackageProof' -or $modules -notmatch 'Math') {
+        throw 'Packaged module query failed.'
+    }
+    $programSource = Join-Path $program 'main.bas'
+    $programBytecode = Join-Path $program 'main.blc'
+    $programExe = Join-Path $program 'main.exe'
+    @'
+Import PackageProof
+Import Math
+Print PackageProof.Value() + Math.Max(2, 3)
+'@ | Set-Content -LiteralPath $programSource -Encoding utf8
+    $result = & $unpackedExe run $programSource | Out-String
+    if ($LASTEXITCODE -ne 0 -or $result.Trim() -ne '43') { throw 'Packaged module import failed.' }
+    (Get-Content -LiteralPath $fixtureSource -Raw).Replace('Return 40', 'Return 42') |
+        Set-Content -LiteralPath $fixtureSource -Encoding utf8
+    & $unpackedExe compile $fixtureSource $fixtureBytecode
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged module recompilation failed.' }
+    & $unpackedExe update-module $fixtureBytecode
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged module update failed.' }
+    & $unpackedExe compile $programSource $programBytecode
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged program compilation failed.' }
+    & $unpackedExe link $programBytecode $programExe
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged standalone linker failed.' }
+    & $unpackedExe remove-module PackageProof
+    if ($LASTEXITCODE -ne 0) { throw 'Packaged module removal failed.' }
+    $result = & $programExe | Out-String
+    if ($LASTEXITCODE -ne 0 -or $result.Trim() -ne '45') {
+        throw 'Linked executable failed after the installed module was removed.'
+    }
+} finally {
+    [Environment]::SetEnvironmentVariable('GEOBASIC_MODULE_STORE', $originalStore)
+}
+
+Copy-Item -LiteralPath (Join-Path $root 'installer/README.md') -Destination (Join-Path $OutputDirectory 'INSTALL.md') -Force
+$receipt = [ordered]@{
+    package = $package
+    version = $packageVersion
+    runtime = 'win-x64'
+    packageSha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
+    bytes = (Get-Item -LiteralPath $package).Length
+    executableSha256 = $unpackedHash
+    publisher = $certificate.Subject
+    signerThumbprint = $certificate.Thumbprint
+    certificate = $publicCertificate
+    certificateExpires = $certificate.NotAfter.ToString('o')
+    makeAppxPackValidated = $true
+    makeAppxUnpackValidated = $true
+    cmsSignatureVerified = $true
+    windowsSignatureTrusted = $signatureTrusted
+    extractedExecutableRan = $true
+    moduleLifecycleVerified = $true
+    standaloneLinkerVerified = $true
+    msixInstalled = $false
+}
+$receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'build-receipt.json') -Encoding utf8
+
+Write-Host "Built $package"
+Write-Host "Public certificate: $publicCertificate"
+if (!$signatureTrusted) {
+    Write-Host 'Local development signature verified. The public certificate requires an explicit trust step before sideloading.'
+}

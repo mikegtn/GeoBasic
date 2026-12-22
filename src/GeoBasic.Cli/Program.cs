@@ -2,21 +2,30 @@ using GeoBasic.Core;
 using GeoBasic.Cli;
 using System.Text;
 
-if (args.Length == 1 && args[0] == "debug-adapter")
-    return DebugAdapter.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
-
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = Encoding.UTF8;
+
+if (StandaloneLinker.TryRunEmbedded(Console.Out, Console.In, out int embeddedExitCode))
+    return embeddedExitCode;
+
+if (args.Length == 1 && args[0] == "debug-adapter")
+    return DebugAdapter.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
 
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine("""
-        GeoBasic 0.39.0
+        GeoBasic 0.40.0
 
         Usage:
           geobasic run <file.bas|file.blc>    Check and execute a BASIC program
           geobasic check <file.bas|file.blc>  Check syntax and types without running it
           geobasic compile <file.bas> [file.blc]  Compile a program or module to bytecode
+          geobasic link <program.blc> [output] [--rid RID] [--template PATH]
+                                             Create a standalone native executable
+          geobasic install-module <file.blc> Install a compiled module in the central store
+          geobasic update-module <file.blc>  Replace an installed compiled module
+          geobasic remove-module <name>      Remove an installed module by name
+          geobasic query-modules [--json]    List available modules and locations
           geobasic disassemble <file.blc>     Display compiled instructions
           geobasic symbols <file.blc>         Display compiled module declarations as JSON
           geobasic run -                     Read a program from standard input
@@ -31,15 +40,21 @@ if (args.Length == 1 && args[0] == "repl")
 
 bool fileCommand = args.Length == 2 && (args[0] is "run" or "check" or "disassemble" or "symbols");
 bool compileCommand = args.Length is 2 or 3 && args[0] == "compile";
-if (!fileCommand && !compileCommand)
+bool linkCommand = args[0] == "link";
+bool moduleCommand = ModuleCommands.IsCommand(args[0]);
+if (!fileCommand && !compileCommand && !linkCommand && !moduleCommand)
 {
-    Console.Error.WriteLine("Usage: geobasic (run|check) <file.bas|file.blc>, geobasic compile <file.bas> [file.blc], geobasic disassemble <file.blc>, geobasic symbols <file.blc>, geobasic repl, or geobasic debug-adapter");
+    Console.Error.WriteLine("Invalid GeoBasic command or arguments. Run geobasic --help for usage.");
     return 2;
 }
 
-var filename = args[1] == "-" ? "<stdin>" : args[1];
+var filename = args.Length < 2 ? args[0] : args[1] == "-" ? "<stdin>" : args[1];
 try
 {
+    if (linkCommand)
+        return StandaloneLinker.Link(args, Console.Out);
+    if (moduleCommand)
+        return ModuleCommands.Execute(args, Console.Out);
     if (args[0] == "compile")
     {
         var outputPath = args.Length == 3 ? args[2] : Path.ChangeExtension(args[1], ".blc");

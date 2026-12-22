@@ -6,13 +6,17 @@ on:
     paths:
       - '.github/workflows/database-conformance.yml'
       - 'src/GeoBasic.Core/**'
+      - 'src/GeoBasic.Cli/**'
       - 'tests/GeoBasic.Tests/**'
+      - 'tests/linker_conformance.py'
       - 'GeoBasic.sln'
   pull_request:
     paths:
       - '.github/workflows/database-conformance.yml'
       - 'src/GeoBasic.Core/**'
+      - 'src/GeoBasic.Cli/**'
       - 'tests/GeoBasic.Tests/**'
+      - 'tests/linker_conformance.py'
       - 'GeoBasic.sln'
 
 permissions:
@@ -89,3 +93,9 @@ jobs:
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --ui-canvas-conformance
       - name: Verify optional Map module, geospatial rendering and browser export
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --map-conformance
+      - name: Verify central compiled module installation and dependency validation
+        run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --distribution-conformance
+      - name: Publish self-contained Linux launcher
+        run: dotnet publish src/GeoBasic.Cli -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o "$RUNNER_TEMP/geobasic-native"
+      - name: Verify standalone Linux executable linking
+        run: python3 tests/linker_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic"

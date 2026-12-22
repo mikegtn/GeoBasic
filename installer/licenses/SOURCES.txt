@@ -1,0 +1,7 @@
+MathNet.Numerics.txt: https://raw.githubusercontent.com/mathnet/mathnet-numerics/v5.0.0/LICENSE.md
+MySqlConnector.txt: https://raw.githubusercontent.com/mysql-net/MySqlConnector/95875a195369f0dd804f63ded2f95da3fed59ec2/LICENSE
+Npgsql.txt: https://raw.githubusercontent.com/npgsql/npgsql/4d174200ed48e3e3ab16419dbf84dd655da59de6/LICENSE
+ModelContextProtocol.Core.txt: https://raw.githubusercontent.com/modelcontextprotocol/csharp-sdk/4e4544d127659e0966aeaa404c12932cc0e1572f/LICENSE
+Apache-2.0.txt: https://www.apache.org/licenses/LICENSE-2.0.txt
+Microsoft.Data.SqlClient.txt: https://raw.githubusercontent.com/dotnet/sqlclient/4523605a9eaebd1f21ba222df5fd2a172e86ee89/LICENSE
+Microsoft.Extensions.AI.Abstractions.txt: https://raw.githubusercontent.com/dotnet/extensions/ec513f282588f3913b27da41b51bca01c333b3a7/LICENSE

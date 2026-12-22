@@ -51,6 +51,13 @@ if (args is ["--map-conformance"])
     return 0;
 }
 
+if (args is ["--distribution-conformance"])
+{
+    ModuleStoreTests.Run();
+    Console.WriteLine("PASS installed module lifecycle, dependency validation and named imports");
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1739,6 +1746,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),
     ("Map portable Leaflet export", MapLeafletTests.Run),
+    ("central compiled module installation, updates and named imports", ModuleStoreTests.Run),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>

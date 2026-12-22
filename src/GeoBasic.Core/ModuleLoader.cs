@@ -1,6 +1,6 @@
 namespace GeoBasic.Core;
 
-internal sealed class ModuleLoader
+internal sealed class ModuleLoader(ModuleStoreChange? storeChange = null)
 {
     private static readonly StringComparer PathComparer = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
@@ -15,7 +15,7 @@ internal sealed class ModuleLoader
 
     public ModuleLoader Clone()
     {
-        var clone = new ModuleLoader();
+        var clone = new ModuleLoader(storeChange);
         foreach (var pair in byName)
             clone.byName.Add(pair.Key, pair.Value);
         foreach (var pair in byPath)
@@ -148,7 +148,7 @@ internal sealed class ModuleLoader
         return new ModuleLoadResult(new SourceUnit(entry, path, imports), modules) { BundledModules = BundledModules };
     }
 
-    private static string? ResolveImportPath(ImportDecl import, string? importerPath, bool isEntry)
+    private string? ResolveImportPath(ImportDecl import, string? importerPath, bool isEntry)
     {
         var directory = importerPath is null
             ? Directory.GetCurrentDirectory() : Path.GetDirectoryName(importerPath)!;
@@ -166,10 +166,7 @@ internal sealed class ModuleLoader
             foreach (var extension in new[] { ".blc", ".bas" })
             {
                 var filename = import.Target + extension;
-                var matches = Directory.EnumerateFiles(directory)
-                    .Where(path => Path.GetFileName(path).Equals(filename, StringComparison.OrdinalIgnoreCase))
-                    .Take(2)
-                    .ToArray();
+                var matches = ModuleStore.FindMatches(directory, filename, storeChange);
                 if (matches.Length > 1)
                     throw new BasicException(import.Span,
                         $"Cannot import module '{import.Target}': more than one file matches '{filename}' in '{directory}'.");
@@ -177,10 +174,12 @@ internal sealed class ModuleLoader
                     return Path.GetFullPath(matches[0]);
             }
 
+            if (ModuleStore.Resolve(import.Target, import.Span, storeChange) is { } installed)
+                return installed;
             if (OptionalLibraryModules.IsModule(import.Target))
                 return null;
             throw new BasicException(import.Span,
-                $"Cannot import module '{import.Target}': no matching '{import.Target}.blc' or '{import.Target}.bas' in '{directory}'.");
+                $"Cannot import module '{import.Target}': no matching '{import.Target}.blc' or '{import.Target}.bas' in '{directory}' or in the central module store.");
         }
         catch (Exception exception) when (IsPathError(exception))
         {
@@ -201,14 +200,17 @@ internal sealed class ModuleLoader
         }
     }
 
-    private static (ProgramSyntax Syntax, BytecodeProgram? Code) ReadImportedModule(ImportDecl import, string path)
+    private (ProgramSyntax Syntax, BytecodeProgram? Code) ReadImportedModule(ImportDecl import, string path)
     {
         if (Path.GetExtension(path).Equals(".blc", StringComparison.OrdinalIgnoreCase))
         {
             BytecodeArtifact artifact;
             try
             {
-                artifact = BytecodeFile.Read(path);
+                if (storeChange is not null && storeChange.Matches(path))
+                    artifact = BytecodeFile.Read(storeChange.StagingPath ?? throw new FileNotFoundException("The module would be removed.", path));
+                else
+                    artifact = BytecodeFile.Read(path);
             }
             catch (Exception exception) when (IsPathError(exception))
             {
