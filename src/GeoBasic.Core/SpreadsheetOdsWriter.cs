@@ -6,30 +6,43 @@ internal static partial class SpreadsheetWorkbookWriter
 {
     private sealed record Segment(long Start, long Count, XElement Element);
 
-    private static void UpdateOds(SpreadsheetWorkbookReader reader, Dictionary<string, Change[]> changes,
-        Dictionary<string, XDocument> replacements)
+    private static void UpdateOds(SpreadsheetWorkbookReader reader, Dictionary<string, SheetEdit> changes,
+        Dictionary<string, XDocument> replacements, bool hasCommonStyles)
     {
         var document = reader.ReadPart("content.xml");
-        var spreadsheet = document.Root?.Element(Office + "body")?.Element(Office + "spreadsheet")
+        var root = document.Root ?? throw new InvalidOperationException("The OpenDocument content is empty.");
+        var spreadsheet = root.Element(Office + "body")?.Element(Office + "spreadsheet")
             ?? throw new InvalidOperationException("The OpenDocument package does not contain a spreadsheet.");
-        foreach (var sheet in spreadsheet.Elements(Table + "table"))
+        OdfStyles? styles = changes.Values.Any(edit => edit.Changes.Any(change => change.Style is not null))
+            ? new OdfStyles(root, hasCommonStyles ? reader.ReadPart("styles.xml") : null) : null;
+        if (root.GetNamespaceOfPrefix("of") is null)
+            root.SetAttributeValue(XNamespace.Xmlns + "of", "urn:oasis:names:tc:opendocument:xmlns:of:1.2");
+        foreach (var sheet in spreadsheet.Elements(Table + "table").ToArray())
         {
             string name = (string?)sheet.Attribute(Table + "name") ?? "";
-            if (!changes.Remove(name, out var edits)) continue;
+            if (!changes.Remove(name, out var edit)) continue;
             if ((string?)sheet.Attribute(Table + "protected") is "true" or "1")
                 throw new InvalidOperationException("A protected OpenDocument worksheet cannot be edited.");
-            if (sheet.Descendants(Table + "table-cell").Any(cell =>
-                cell.Attribute(Table + "number-matrix-columns-spanned") is not null ||
-                cell.Attribute(Table + "number-matrix-rows-spanned") is not null))
-                throw new InvalidOperationException("Editing OpenDocument worksheets containing matrix formulas is unsupported.");
-            UpdateOdfSheet(sheet, edits);
+            UpdateOdfSheet(sheet, edit.Changes, styles);
         }
-        if (changes.Count > 0) throw new InvalidOperationException("A changed sheet was not found in the OpenDocument workbook.");
+        foreach (var (name, edit) in changes)
+        {
+            if (edit.Before is not null)
+                throw new InvalidOperationException("A changed sheet was not found in the OpenDocument workbook.");
+            var sheet = EmptyOdfSheet(name);
+            if (spreadsheet.Elements(Table + "table").LastOrDefault() is { } last)
+                last.AddAfterSelf(sheet);
+            else spreadsheet.Add(sheet);
+            UpdateOdfSheet(sheet, edit.Changes, styles);
+        }
         replacements.Add("content.xml", document);
     }
 
-    private static void UpdateOdfSheet(XElement sheet, Change[] edits)
+    private static void UpdateOdfSheet(XElement sheet, Change[] edits, OdfStyles? styles)
     {
+        var columns = Segments(OdfColumns(sheet), "number-columns-repeated");
+        string ColumnStyle(int column) => (string?)columns.FirstOrDefault(segment =>
+            segment.Start <= column && column < segment.Start + segment.Count)?.Element.Attribute(Table + "default-cell-style-name") ?? "";
         var groups = edits.GroupBy(edit => edit.Row).ToArray();
         var segments = Segments(SpreadsheetWorkbookReader.OdfRows(sheet), "number-rows-repeated");
         int groupIndex = 0;
@@ -42,33 +55,39 @@ internal static partial class SpreadsheetWorkbookWriter
             if (first == groupIndex) continue;
             if (segment.Count == 1)
             {
-                UpdateOdfRow(segment.Element, groups[first].ToArray());
+                UpdateOdfRow(segment.Element, groups[first].ToArray(), styles, ColumnStyle);
                 continue;
             }
-            if (segment.Element.DescendantsAndSelf().Any(element => element.Attribute(Table + "formula") is not null ||
-                IsOdfMerged(element)))
-                throw new InvalidOperationException("Editing a repeated OpenDocument row containing formulas or merged cells is unsupported.");
+            if (segment.Element.DescendantsAndSelf().Any(IsOdfMerged))
+                throw new InvalidOperationException("Editing a repeated OpenDocument row containing merged cells is unsupported.");
             long next = segment.Start;
             for (int i = first; i < groupIndex; i++)
             {
                 var group = groups[i];
-                if (next < group.Key) segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-rows-repeated", group.Key - next));
-                var row = CloneRun(segment.Element, "number-rows-repeated", 1);
-                UpdateOdfRow(row, group.ToArray());
+                if (next < group.Key) segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-rows-repeated", group.Key - next, checked((int)(next - segment.Start))));
+                var row = CloneRun(segment.Element, "number-rows-repeated", 1, checked((int)(group.Key - segment.Start)));
+                UpdateOdfRow(row, group.ToArray(), styles, ColumnStyle);
                 segment.Element.AddBeforeSelf(row);
                 next = group.Key + 1L;
             }
-            if (next < end) segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-rows-repeated", end - next));
+            if (next < end) segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-rows-repeated", end - next, checked((int)(next - segment.Start))));
             segment.Element.Remove();
+        }
+        XElement? appendedRow = null;
+        void AppendRow(XElement row)
+        {
+            if (appendedRow is null) AppendOdfRow(sheet, row);
+            else appendedRow.AddAfterSelf(row);
+            appendedRow = row;
         }
         while (groupIndex < groups.Length)
         {
             var group = groups[groupIndex++];
             if (group.Key > end)
-                AppendOdfRow(sheet, CloneRun(new XElement(Table + "table-row"), "number-rows-repeated", group.Key - end));
+                AppendRow(CloneRun(new XElement(Table + "table-row"), "number-rows-repeated", group.Key - end));
             var row = new XElement(Table + "table-row");
-            UpdateOdfRow(row, group.ToArray());
-            AppendOdfRow(sheet, row);
+            UpdateOdfRow(row, group.ToArray(), styles, ColumnStyle);
+            AppendRow(row);
             end = group.Key + 1L;
         }
     }
@@ -86,11 +105,26 @@ internal static partial class SpreadsheetWorkbookWriter
         return result.ToArray();
     }
 
-    private static XElement CloneRun(XElement template, string attribute, long count)
+    private static XElement CloneRun(XElement template, string attribute, long count, int rowDelta = 0, int columnDelta = 0)
     {
         var clone = new XElement(template);
         clone.SetAttributeValue(Table + attribute, count == 1 ? null : count);
+        if (rowDelta != 0 || columnDelta != 0)
+            foreach (var element in clone.DescendantsAndSelf())
+                if (element.Attribute(Table + "formula") is { } formula)
+                    formula.Value = SpreadsheetFormulaCopy.Translate(formula.Value, rowDelta, columnDelta);
         return clone;
+    }
+
+    private static IEnumerable<XElement> OdfColumns(XElement container)
+    {
+        foreach (var element in container.Elements())
+        {
+            if (element.Name == Table + "table-column") yield return element;
+            else if (element.Name == Table + "table-columns" || element.Name == Table + "table-column-group" ||
+                element.Name == Table + "table-header-columns")
+                foreach (var column in OdfColumns(element)) yield return column;
+        }
     }
 
     private static void AppendOdfRow(XElement sheet, XElement row)
@@ -111,7 +145,7 @@ internal static partial class SpreadsheetWorkbookWriter
         element.Name == Table + "table-row-group" || element.Name == Table + "table-header-rows" ||
         element.Name == Table + "table-rows";
 
-    private static void UpdateOdfRow(XElement row, Change[] edits)
+    private static void UpdateOdfRow(XElement row, Change[] edits, OdfStyles? styles, Func<int, string> columnStyle)
     {
         var segments = Segments(row.Elements().Where(element => element.Name == Table + "table-cell" ||
             element.Name == Table + "covered-table-cell"), "number-columns-repeated");
@@ -123,37 +157,44 @@ internal static partial class SpreadsheetWorkbookWriter
             int first = editIndex;
             while (editIndex < edits.Length && edits[editIndex].Column < end) editIndex++;
             if (first == editIndex) continue;
-            if (IsOdfMerged(segment.Element))
-                throw new InvalidOperationException("A merged or matrix OpenDocument cell cannot be edited.");
+            if (IsOdfMerged(segment.Element) && (segment.Element.Attribute(Table + "number-columns-spanned") is not null ||
+                segment.Element.Attribute(Table + "number-rows-spanned") is not null ||
+                edits.Skip(first).Take(editIndex - first).Any(edit => edit.BeforeArray is null)))
+                throw new InvalidOperationException("A merged OpenDocument cell cannot be edited.");
             if (segment.Count == 1)
             {
-                SetOdfCell(segment.Element, edits[first]);
+                ApplyOdfCell(segment.Element, edits[first], styles, row, columnStyle);
                 continue;
             }
-            if (segment.Element.Attribute(Table + "formula") is not null)
-                throw new InvalidOperationException("Editing a repeated OpenDocument formula cell is unsupported.");
             long next = segment.Start;
             for (int i = first; i < editIndex; i++)
             {
                 var edit = edits[i];
                 if (next < edit.Column)
-                    segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-columns-repeated", edit.Column - next));
-                var cell = CloneRun(segment.Element, "number-columns-repeated", 1);
-                SetOdfCell(cell, edit);
+                    segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-columns-repeated", edit.Column - next, columnDelta: checked((int)(next - segment.Start))));
+                var cell = CloneRun(segment.Element, "number-columns-repeated", 1, columnDelta: checked((int)(edit.Column - segment.Start)));
+                ApplyOdfCell(cell, edit, styles, row, columnStyle);
                 segment.Element.AddBeforeSelf(cell);
                 next = edit.Column + 1L;
             }
-            if (next < end) segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-columns-repeated", end - next));
+            if (next < end) segment.Element.AddBeforeSelf(CloneRun(segment.Element, "number-columns-repeated", end - next, columnDelta: checked((int)(next - segment.Start))));
             segment.Element.Remove();
+        }
+        XElement? appendedCell = null;
+        void AppendCell(XElement cell)
+        {
+            if (appendedCell is null) AppendOdfCell(row, cell);
+            else appendedCell.AddAfterSelf(cell);
+            appendedCell = cell;
         }
         while (editIndex < edits.Length)
         {
             var edit = edits[editIndex++];
             if (edit.Column > end)
-                AppendOdfCell(row, CloneRun(new XElement(Table + "table-cell"), "number-columns-repeated", edit.Column - end));
+                AppendCell(CloneRun(new XElement(Table + "table-cell"), "number-columns-repeated", edit.Column - end));
             var cell = new XElement(Table + "table-cell");
-            SetOdfCell(cell, edit);
-            AppendOdfCell(row, cell);
+            ApplyOdfCell(cell, edit, styles, row, columnStyle);
+            AppendCell(cell);
             end = edit.Column + 1L;
         }
     }
@@ -172,10 +213,32 @@ internal static partial class SpreadsheetWorkbookWriter
         else row.Add(cell);
     }
 
+    private static void ApplyOdfCell(XElement cell, Change edit, OdfStyles? styles, XElement row, Func<int, string> columnStyle)
+    {
+        if (edit.ContentChanged) SetOdfCell(cell, edit);
+        if (edit.Style is not null)
+            styles!.Apply(cell, edit.Style, (string?)row.Attribute(Table + "default-cell-style-name") ?? columnStyle(edit.Column));
+    }
+
     private static void SetOdfCell(XElement cell, Change edit)
     {
         if (cell.Elements(Table + "table").Any())
             throw new InvalidOperationException("A nested OpenDocument table cell cannot be edited.");
+        if (edit.BeforeArray is not null || edit.AfterArray is not null)
+        {
+            cell.Name = Table + "table-cell";
+            cell.Attribute(Table + "number-matrix-rows-spanned")?.Remove();
+            cell.Attribute(Table + "number-matrix-columns-spanned")?.Remove();
+            if (edit.AfterArray is { } array)
+            {
+                if (edit.Row == array.Range.FirstRow && edit.Column == array.Range.FirstColumn)
+                {
+                    cell.SetAttributeValue(Table + "number-matrix-rows-spanned", array.Range.LastRow - array.Range.FirstRow + 1);
+                    cell.SetAttributeValue(Table + "number-matrix-columns-spanned", array.Range.LastColumn - array.Range.FirstColumn + 1);
+                }
+                else cell.Name = Table + "covered-table-cell";
+            }
+        }
         string? oldType = (string?)cell.Attribute(Office + "value-type");
         string? currency = (string?)cell.Attribute(Office + "currency");
         string? originalFormula = (string?)cell.Attribute(Table + "formula");
@@ -187,10 +250,12 @@ internal static partial class SpreadsheetWorkbookWriter
         cell.Attribute(Table + "formula")?.Remove();
         // Keep annotations, validation, style attributes and unrelated structures.
         cell.Elements(Text + "p").Remove();
-        if (value is null) return;
-        if (value.Formula is string expression)
+        if (edit.AfterArray is { } group && edit.Row == group.Range.FirstRow && edit.Column == group.Range.FirstColumn)
+            cell.SetAttributeValue(Table + "formula", NormalizeFormula(group.Formula, true));
+        else if (edit.AfterArray is null && value?.Formula is string expression)
             cell.SetAttributeValue(Table + "formula", edit.Before?.Formula == expression && originalFormula is not null
                 ? originalFormula : NormalizeFormula(expression, true));
+        if (value is null) return;
 
         string display = FormatScalar(value);
         switch (value.Kind)

@@ -417,6 +417,20 @@ test('spreadsheet formula recalculation exposes capability, completion and signa
     assert.match(signature.description, /Transaction/);
 });
 
+test('spreadsheet creation, formatting and array formulas expose member help', () => {
+    const source = ls.parseDocument('Dim book = New Database("Spreadsheet", "created.xlsx")\nbook.Open()\nbook.FormatRange(', entryPath);
+    const all = [source];
+    const complete = names(ls.completionSymbols(source, all, 2, 'book.'));
+    for (const method of ['CreateWorksheet', 'FormatRange', 'SetSharedFormula', 'SetArrayFormula', 'ClearArrayFormula']) {
+        assert.ok(complete.includes(method), method);
+        assert.ok(ls.hoverSymbol(source, all, 2, 'book.' + method).description);
+    }
+    const format = ls.signatureAt(source, all, 2, 'book.FormatRange(').symbol;
+    assert.deepEqual(format.parameters, ['sheet As String', 'range As String', 'formatting As Dictionary(Of String,String)']);
+    const array = ls.signatureAt(source, all, 2, 'book.SetArrayFormula(').symbol;
+    assert.deepEqual(array.parameters, ['sheet As String', 'range As String', 'formula As String']);
+});
+
 test('portable schema, migration and joined-query contexts resolve native types', () => {
     const source = ls.parseDocument([
         'Type StationInfo',

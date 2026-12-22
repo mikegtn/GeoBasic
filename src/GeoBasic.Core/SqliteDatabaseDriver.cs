@@ -47,7 +47,7 @@ internal sealed class SqliteDatabaseDriver : IDatabaseDriver
 }
 
 internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
-    IDatabaseConnection, IDatabaseSchemaConnection, IDatabaseUiEditConnection
+    IDatabaseConnection, IDatabaseSchemaConnection, IDatabaseUiEditConnection, IDatabaseBatchInsertConnection
 {
     private SqliteTransaction? transaction;
     private bool disposed;
@@ -185,6 +185,37 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
         var parameters = new List<DatabaseValue>();
         using var command = CreateCommand(InsertSql(table, values, parameters), parameters);
         return command.ExecuteNonQuery();
+    }
+
+    public long InsertMany(string table, IReadOnlyList<IReadOnlyDictionary<string, DatabaseValue>> rows,
+        CancellationToken cancellationToken)
+    {
+        SqliteCommand? command = null;
+        string[] kinds = [];
+        long affected = 0;
+        try
+        {
+            foreach (var row in rows)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                var parameters = new List<DatabaseValue>();
+                string sql = InsertSql(table, row, parameters);
+                if (command is null || command.CommandText != sql || !kinds.SequenceEqual(parameters.Select(value => value.Kind)))
+                {
+                    command?.Dispose();
+                    command = CreateCommand(sql, parameters);
+                    kinds = parameters.Select(value => value.Kind).ToArray();
+                }
+                else
+                {
+                    for (int i = 0; i < parameters.Count; i++)
+                        command.Parameters[i].Value = ParameterValue(parameters[i]);
+                }
+                affected = checked(affected + command.ExecuteNonQuery());
+            }
+            return affected;
+        }
+        finally { command?.Dispose(); }
     }
 
     public IReadOnlyList<DatabaseRow> InsertReturning(string table, IReadOnlyDictionary<string, DatabaseValue> values,

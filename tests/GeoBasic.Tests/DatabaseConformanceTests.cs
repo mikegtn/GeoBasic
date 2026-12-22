@@ -40,11 +40,13 @@ internal static class DatabaseConformanceTests
         SpreadsheetWorkbookWriterTests.Run();
         SpreadsheetConnectionEdgeTests.Run();
         SpreadsheetWritableTests.Run();
+        SpreadsheetAdvancedLanguageTests.Run();
+        SpreadsheetM33ConnectionTests.Run();
         DatabaseUiEditModelTests.RunSqlite();
         DatabaseSchemaTests.RunSqlite();
         DatabaseSchemaDialectTests.Run();
         Console.WriteLine("PASS SQLite (source and bytecode, CRUD, analytical queries, database forms and record editing, schema and migrations)");
-        Console.WriteLine("PASS Spreadsheet (XLSX and ODS, source and bytecode, queries, writes, formulas, transactions and UI binding)");
+        Console.WriteLine("PASS Spreadsheet (XLSX and ODS, source and bytecode, queries, writes, creation, styles, shared and array formulas, transactions and UI binding)");
         var directory = Directory.CreateTempSubdirectory("geobasic-db-conformance-");
         try
         {
@@ -219,7 +221,9 @@ internal static class DatabaseConformanceTests
             End Try
             Check(caught And db.Count(query) = 2, "caught bulk rollback")
             second["id"] = New DBValue(4)
+            second.Add("name", New DBValue("Batch station"))
             Check(db.InsertMany(table, batch) = 2, "successful bulk")
+            Check(db.SelectOne(Of String)(query.Where("id", "=", New DBValue(4)).Project(Split("name", ","))) = "Batch station", "bulk row shape")
         End Transaction
         Dim idColumn = New String[1]
         idColumn[0] = "id"

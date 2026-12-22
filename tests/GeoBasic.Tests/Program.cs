@@ -1635,6 +1635,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("XLSX and ODS workbook package persistence", SpreadsheetWorkbookWriterTests.Run),
     ("spreadsheet write validation and statement rollback", SpreadsheetConnectionEdgeTests.Run),
     ("XLSX and ODS transactional workbook editing and UI binding", SpreadsheetWritableTests.Run),
+    ("spreadsheet creation, range styles and array formulas in source and bytecode", SpreadsheetAdvancedLanguageTests.Run),
+    ("spreadsheet workbook structure, array protection and bulk insertion", SpreadsheetM33ConnectionTests.Run),
     ("editable database model and provider type mapping", DatabaseUiEditModelTests.RunSqlite),
     ("database expression model and validation", DatabaseExpressionModelTests.Run),
     ("database expression language and compiled modules", DatabaseExpressionLanguageTests.Run),

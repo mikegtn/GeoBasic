@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.24.0.vsix
+code --install-extension .\geobasic-0.25.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -67,9 +67,11 @@ The editor supports immutable `DBColumn`, `DBTable` and `DBMigration` definition
 
 Analytic query builders have completion, contextual help and signature hints for common table expressions (`DBQuery.With`), set operations (`Union`, `UnionAll`, `Intersect`, `Except`), and window functions (`DBQuery.Window`, `DBExpr.Over` and `DBExpr.Window`). The native `DBWindow` type has fluent members for partitioning, ordering and row frames. Typed projections retain member completion, and the debugger exposes stored query and window definitions. Use `db.SupportsAnalyticQueries` to check the driver's support.
 
-The Spreadsheet driver accepts existing `.xlsx` and `.ods` files. Query worksheet tables using sanitised headers, `_Row` and `_RowTitle`, or the associated `_Cells` tables using `Address`, `Row`, `Column`, `Value`, `Formula`, `RowTitle` and `ColumnTitle`. The `_Sheets` table maps original sheet names to their query table names. Query results use the existing DBValue and typed object mapping APIs. Structured writes use `_Row` or `Address` to retain workbook coordinates and participate in `Transaction` and savepoints.
+The Spreadsheet driver opens or creates `.xlsx` and `.ods` files. Query worksheet tables using sanitised headers, `_Row` and `_RowTitle`, or the associated `_Cells` tables using `Address`, `Row`, `Column`, `Value`, `Formula`, `RowTitle` and `ColumnTitle`. The `_Sheets` table maps original sheet names to their query table names. Query results use the existing DBValue and typed object mapping APIs. Structured writes use `_Row` or `Address` to retain workbook coordinates and participate in `Transaction` and savepoints.
 
 `Database.SupportsFormulaEvaluation` and `Recalculate()` have completion, contextual help and signature hints. Formula evaluation runs when a workbook opens and when cells change. Set `Formula` in the cell table through a DBValue string such as `=SUM(B2:B5)`, or set `Value` for a literal cell. The driver saves recalculated caches alongside committed edits. Unsupported formulas and invalid references produce spreadsheet error values.
+
+Completion and signature help also cover `CreateWorksheet(name [, headers])`, `FormatRange(sheet, range, formatting)`, `SetSharedFormula(sheet, range, formula)`, `SetArrayFormula(sheet, range, formula)` and `ClearArrayFormula(sheet, range)`. Use original worksheet names and A1-style ranges. Formatting accepts a `Dictionary(Of String,String)` with portable options such as `Bold`, `FontColor`, `FillColor`, `HorizontalAlignment` and `NumberFormat`. Shared formulas adjust relative references across the specified range. Array formulas calculate a fixed rectangular output; the group must be cleared before individual output cells can be edited. These operations participate in `Transaction` and savepoints.
 
 ## Asynchronous routines
 

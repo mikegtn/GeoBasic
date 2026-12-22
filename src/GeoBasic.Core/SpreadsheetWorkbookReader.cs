@@ -89,7 +89,10 @@ internal static class SpreadsheetCoordinates
 
 internal sealed record SpreadsheetValue(DatabaseValue Value, string Kind, string? Formula = null);
 internal sealed record SpreadsheetCell(int Row, int Column, SpreadsheetValue Value);
-internal sealed record SpreadsheetSheet(string Name, IReadOnlyList<SpreadsheetCell> Cells);
+internal sealed record SpreadsheetSheet(string Name, IReadOnlyList<SpreadsheetCell> Cells)
+{
+    internal IReadOnlyList<SpreadsheetArrayFormula> ArrayFormulas { get; init; } = [];
+}
 
 internal sealed class SpreadsheetWorkbookReader
 {
@@ -111,6 +114,7 @@ internal sealed class SpreadsheetWorkbookReader
     private long xmlBytes;
     private long cellCount;
     private long textCharacters;
+    private long arrayCells;
 
     internal SpreadsheetWorkbookReader(ZipArchive archive) => this.archive = archive;
 
@@ -197,6 +201,10 @@ internal sealed class SpreadsheetWorkbookReader
             if (!relationship.Type.EndsWith("/worksheet", StringComparison.Ordinal)) continue;
             var root = ReadPart(PartPath(workbookPath, relationship)).Root;
             var cells = new List<SpreadsheetCell>();
+            var arrays = new List<SpreadsheetArrayFormula>();
+            var arrayMembers = new HashSet<(int Row, int Column)>();
+            var sharedAnchors = new Dictionary<string, (int Row, int Column, SpreadsheetRange Range, string Formula)>();
+            var sharedFollowers = new List<(int Index, string Id)>();
             int lastRow = 0;
             foreach (var row in root?.Element(spreadsheet + "sheetData")?.Elements(spreadsheet + "row") ?? [])
             {
@@ -221,11 +229,37 @@ internal sealed class SpreadsheetWorkbookReader
                     if (value is null) continue;
                     Reserve(value, 1);
                     CheckCoordinate(rowIndex, column);
+                    if (entry.Element(spreadsheet + "f") is XElement formula)
+                    {
+                        string? type = (string?)formula.Attribute("t");
+                        if (type == "shared")
+                        {
+                            string group = Required(formula, "si");
+                            if (formula.Value.Length != 0)
+                            {
+                                var range = SpreadsheetRange.Parse(Required(formula, "ref"));
+                                if (!range.Contains(rowIndex, column) || !sharedAnchors.TryAdd(group, (rowIndex, column, range, formula.Value)))
+                                    throw new InvalidOperationException("Invalid XLSX shared formula anchor.");
+                            }
+                            else sharedFollowers.Add((cells.Count, group));
+                        }
+                        else if (type == "array")
+                            AddArray(SpreadsheetRange.Parse(Required(formula, "ref")), formula.Value, rowIndex, column, arrays, arrayMembers);
+                    }
                     cells.Add(new(rowIndex, column, value));
                 }
                 lastRow = rowIndex;
             }
-            result.Add(new(Required(sheet, "name"), cells));
+            foreach (var (index, group) in sharedFollowers)
+            {
+                var cell = cells[index];
+                if (!sharedAnchors.TryGetValue(group, out var anchor) || !anchor.Range.Contains(cell.Row, cell.Column))
+                    throw new InvalidOperationException("An XLSX shared formula follower has no matching anchor.");
+                string formula = SpreadsheetFormulaCopy.Translate(anchor.Formula, cell.Row - anchor.Row, cell.Column - anchor.Column);
+                ReserveFormula(formula);
+                cells[index] = cell with { Value = cell.Value with { Formula = formula } };
+            }
+            result.Add(new SpreadsheetSheet(Required(sheet, "name"), cells) { ArrayFormulas = arrays });
         }
         return result;
     }
@@ -272,6 +306,8 @@ internal sealed class SpreadsheetWorkbookReader
         foreach (var sheet in spreadsheet.Elements(OdfTable + "table"))
         {
             var cells = new List<SpreadsheetCell>();
+            var arrays = new List<SpreadsheetArrayFormula>();
+            var arrayMembers = new HashSet<(int Row, int Column)>();
             long rowIndex = 1;
             foreach (var row in OdfRows(sheet))
             {
@@ -282,11 +318,50 @@ internal sealed class SpreadsheetWorkbookReader
                     child.Name == OdfTable + "covered-table-cell"))
                 {
                     long count = Repetition(cell, "number-columns-repeated");
-                    var value = cell.Name == OdfTable + "covered-table-cell" ? null : OdfValue(cell);
+                    bool covered = cell.Name == OdfTable + "covered-table-cell";
+                    if (covered)
+                    {
+                        // Matrix results may be stored as covered cells. Merged-cell
+                        // coverage is not part of the database's logical cell model.
+                        if (arrayMembers.Count > 0)
+                        {
+                            long lastRow = Math.Min(checked(rowIndex + rowCount - 1), SpreadsheetCoordinates.MaxRows);
+                            long lastColumn = Math.Min(checked(columnIndex + count - 1), SpreadsheetCoordinates.MaxColumns);
+                            var coverage = CoveredArrayMembers(arrayMembers, rowIndex, columnIndex, lastRow, lastColumn);
+                            SpreadsheetValue? cached = null;
+                            bool read = false;
+                            foreach (var member in coverage)
+                            {
+                                if (!read)
+                                {
+                                    cached = OdfValue(cell);
+                                    read = true;
+                                }
+                                if (cached is null) break;
+                                Reserve(cached, 1);
+                                cells.Add(new(member.Row, member.Column, cached with { Formula = null }));
+                            }
+                        }
+                        columnIndex = checked(columnIndex + count);
+                        continue;
+                    }
+                    var value = OdfValue(cell);
                     if (value is not null)
                     {
                         CheckCoordinate(checked(rowIndex + rowCount - 1), checked(columnIndex + count - 1));
-                        Reserve(value, checked(rowCount * count));
+                        if (cell.Attribute(OdfTable + "number-matrix-rows-spanned") is not null ||
+                            cell.Attribute(OdfTable + "number-matrix-columns-spanned") is not null)
+                        {
+                            if (rowCount != 1 || count != 1 || value.Formula is null)
+                                throw new InvalidOperationException("Invalid OpenDocument array formula anchor.");
+                            long lastRow = checked(rowIndex + Repetition(cell, "number-matrix-rows-spanned") - 1);
+                            long lastColumn = checked(columnIndex + Repetition(cell, "number-matrix-columns-spanned") - 1);
+                            CheckCoordinate(lastRow, lastColumn);
+                            AddArray(new((int)rowIndex, (int)columnIndex, (int)lastRow, (int)lastColumn),
+                                value.Formula, (int)rowIndex, (int)columnIndex, arrays, arrayMembers);
+                        }
+                        // Count the repeated base values and expand only populated cells.
+                        Reserve(value with { Formula = null }, checked(rowCount * count));
                         populated.Add((columnIndex, count, value));
                     }
                     columnIndex = checked(columnIndex + count);
@@ -297,12 +372,42 @@ internal sealed class SpreadsheetWorkbookReader
                     for (long r = rowIndex; r < rowIndex + rowCount; r++)
                         foreach (var item in populated)
                             for (long c = item.Column; c < item.Column + item.Count; c++)
-                                cells.Add(new((int)r, (int)c, item.Value));
+                            {
+                                var value = item.Value;
+                                if (value.Formula is string formula)
+                                {
+                                    string translated = SpreadsheetFormulaCopy.Translate(formula, (int)(r - rowIndex), (int)(c - item.Column));
+                                    ReserveFormula(translated);
+                                    value = value with { Formula = translated };
+                                }
+                                cells.Add(new((int)r, (int)c, value));
+                            }
                 rowIndex = checked(rowIndex + rowCount);
             }
-            result.Add(new(Required(sheet, OdfTable + "name"), cells));
+            result.Add(new SpreadsheetSheet(Required(sheet, OdfTable + "name"), cells) { ArrayFormulas = arrays });
         }
         return result;
+    }
+
+    private static IEnumerable<(int Row, int Column)> CoveredArrayMembers(HashSet<(int Row, int Column)> arrayMembers,
+        long firstRow, long firstColumn, long lastRow, long lastColumn)
+    {
+        if (lastRow < firstRow || lastColumn < firstColumn) yield break;
+        // Probe the smaller set so individual covered cells and large empty
+        // repetitions are both inexpensive to inspect.
+        long area = (lastRow - firstRow + 1) * (lastColumn - firstColumn + 1);
+        if (area <= arrayMembers.Count)
+        {
+            for (int row = (int)firstRow; row <= lastRow; row++)
+            for (int column = (int)firstColumn; column <= lastColumn; column++)
+                if (arrayMembers.Contains((row, column))) yield return (row, column);
+        }
+        else
+        {
+            foreach (var member in arrayMembers)
+                if (member.Row >= firstRow && member.Row <= lastRow && member.Column >= firstColumn && member.Column <= lastColumn)
+                    yield return member;
+        }
     }
 
     internal static IEnumerable<XElement> OdfRows(XElement container, int depth = 0)
@@ -422,6 +527,28 @@ internal sealed class SpreadsheetWorkbookReader
             throw new InvalidOperationException("Workbook values exceed the spreadsheet driver's text size limit.");
         cellCount += count;
         textCharacters += characters;
+    }
+
+    private void ReserveFormula(string formula)
+    {
+        if (formula.Length > MaxCellText || formula.Length > MaxWorkbookTextCharacters - textCharacters)
+            throw new InvalidOperationException("Workbook formulas exceed the spreadsheet driver's text size limit.");
+        textCharacters += formula.Length;
+    }
+
+    private void AddArray(SpreadsheetRange range, string formula, int row, int column,
+        List<SpreadsheetArrayFormula> arrays, HashSet<(int Row, int Column)> members)
+    {
+        range.Validate();
+        if (range.FirstRow != row || range.FirstColumn != column || string.IsNullOrWhiteSpace(formula))
+            throw new InvalidOperationException("An array formula must be defined at the first cell of its range.");
+        if (range.Area > SpreadsheetRange.MaxArrayCells || range.Area > MaxCells - arrayCells)
+            throw new InvalidOperationException("Workbook array formulas exceed the spreadsheet driver's cell limit.");
+        for (int r = range.FirstRow; r <= range.LastRow; r++)
+        for (int c = range.FirstColumn; c <= range.LastColumn; c++)
+            if (!members.Add((r, c))) throw new InvalidOperationException("Workbook array formula ranges overlap.");
+        arrayCells += range.Area;
+        arrays.Add(new(range, formula));
     }
 
     private static int PositiveCoordinate(string text, int maximum) =>

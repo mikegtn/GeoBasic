@@ -9,10 +9,10 @@ internal static partial class SpreadsheetWorkbookWriter
     private static readonly Regex ExcelFormulaTokens = new(
         @"""(?:[^""]|"""")*""|\[[^\]]+\]|" +
         @"(?<![\p{L}\p{N}_.])(?<sheet>" + SheetPattern + @")?(?<first>" + AddressPattern +
-        @")(?::(?<lastSheet>" + SheetPattern + @")?(?<last>" + AddressPattern + @"))?(?![\p{L}\p{N}_.]|\s*\()|,",
+        @")(?::(?<lastSheet>" + SheetPattern + @")?(?<last>" + AddressPattern + @"))?(?![\p{L}\p{N}_.]|\s*\()",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
-    private static readonly Regex OdfFormulaTokens = new(@"""(?:[^""]|"""")*""|\[(?<address>[^\]]+)\]|;",
+    private static readonly Regex OdfFormulaTokens = new(@"""(?:[^""]|"""")*""|\[(?<address>[^\]]+)\]",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
     private static readonly Regex ExcelSeparators = new(@"""(?:[^""]|"""")*""|\{[^}]*\}|;",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
@@ -33,7 +33,7 @@ internal static partial class SpreadsheetWorkbookWriter
         if (ods)
         {
             if (isOdf) return trimmed;
-            return "of:=" + ExcelFormulaTokens.Replace(body, match =>
+            return "of:=" + ExcelFormulaTokens.Replace(ConvertSeparators(body, true), match =>
             {
                 if (match.Value.StartsWith('"')) return match.Value;
                 if (match.Value.StartsWith('['))
@@ -43,7 +43,6 @@ internal static partial class SpreadsheetWorkbookWriter
                     ExcelReference(match.Value[1..^1]);
                     return match.Value;
                 }
-                if (match.Value == ",") return ";";
                 string first = OdfReference(match.Groups["sheet"].Value, match.Groups["first"].Value);
                 return !match.Groups["last"].Success ? "[" + first + "]" :
                     "[" + first + ":" + OdfReference(match.Groups["lastSheet"].Value, match.Groups["last"].Value) + "]";
@@ -52,12 +51,44 @@ internal static partial class SpreadsheetWorkbookWriter
         if (!isOdf && !body.Contains("[.", StringComparison.Ordinal) && !body.Contains("[$", StringComparison.Ordinal) &&
             !body.Contains("['", StringComparison.Ordinal))
             return ExcelSeparators.Replace(body, match => match.Value == ";" ? "," : match.Value);
-        return OdfFormulaTokens.Replace(body, match =>
+        return OdfFormulaTokens.Replace(ConvertSeparators(body, false), match =>
         {
             if (match.Value.StartsWith('"')) return match.Value;
-            if (match.Value == ";") return ",";
             return ExcelReference(match.Groups["address"].Value);
         });
+    }
+
+    private static string ConvertSeparators(string formula, bool toOdf)
+    {
+        // Excel uses comma/semicolon for matrix columns/rows. OpenFormula uses
+        // semicolon/pipe. Both formats may also have function separators.
+        var result = new System.Text.StringBuilder(formula.Length);
+        char quote = '\0';
+        int brackets = 0, braces = 0;
+        foreach (char character in formula)
+        {
+            if (quote != '\0')
+            {
+                result.Append(character);
+                if (character == quote) quote = '\0';
+            }
+            else if (character is '"' or '\'')
+            {
+                quote = character;
+                result.Append(character);
+            }
+            else if (character == '[') { brackets++; result.Append(character); }
+            else if (character == ']') { brackets--; result.Append(character); }
+            else if (brackets > 0) result.Append(character);
+            else if (character == '{') { braces++; result.Append(character); }
+            else if (character == '}') { braces--; result.Append(character); }
+            else if (toOdf && character == ',') result.Append(';');
+            else if (toOdf && braces > 0 && character == ';') result.Append('|');
+            else if (!toOdf && character == ';') result.Append(',');
+            else if (!toOdf && braces > 0 && character == '|') result.Append(';');
+            else result.Append(character);
+        }
+        return result.ToString();
     }
 
     private static string OdfReference(string sheet, string address)

@@ -263,9 +263,26 @@ public static partial class Interpreter
                 case "TABLEEXISTS":
                     return DatabaseTableExists(connection, (string)args[0]!);
                 case "RECALCULATE":
+                case "CREATEWORKSHEET":
+                case "FORMATRANGE":
+                case "SETSHAREDFORMULA":
+                case "SETARRAYFORMULA":
+                case "CLEARARRAYFORMULA":
                     if (connection is not ISpreadsheetDatabaseConnection spreadsheet)
-                        throw new BasicException(span, "The connected database does not support spreadsheet formula evaluation.");
-                    spreadsheet.Recalculate();
+                        throw new BasicException(span, "The connected database does not support spreadsheet operations.");
+                    switch (method)
+                    {
+                        case "RECALCULATE": spreadsheet.Recalculate(); break;
+                        case "CREATEWORKSHEET":
+                            spreadsheet.CreateWorksheet((string)args[0]!, args.Length == 2 ? DatabaseColumns(args[1], span) : Array.Empty<string>());
+                            break;
+                        case "FORMATRANGE":
+                            spreadsheet.FormatRange((string)args[0]!, (string)args[1]!, ReadSpreadsheetFormatting(args[2], span));
+                            break;
+                        case "SETSHAREDFORMULA": spreadsheet.SetSharedFormula((string)args[0]!, (string)args[1]!, (string)args[2]!); break;
+                        case "SETARRAYFORMULA": spreadsheet.SetArrayFormula((string)args[0]!, (string)args[1]!, (string)args[2]!); break;
+                        case "CLEARARRAYFORMULA": spreadsheet.ClearArrayFormula((string)args[0]!, (string)args[1]!); break;
+                    }
                     return null;
                 default:
                     throw new BasicException(span, $"Unknown database method '{method}'.");
@@ -322,6 +339,20 @@ public static partial class Interpreter
                     throw new BasicException(span, "A database mapping contains duplicate column or member names.");
             }
             return map;
+        }
+
+        private static Dictionary<string, string> ReadSpreadsheetFormatting(object? value, SourceSpan span)
+        {
+            if (value is not BasicDictionary dictionary)
+                throw new BasicException(span, "Spreadsheet formatting is Nothing.");
+            var options = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in dictionary.Entries)
+            {
+                if (entry.Key is not string name || entry.Value.Value is not string setting ||
+                    !options.TryAdd(name, setting))
+                    throw new BasicException(span, "Spreadsheet formatting requires unique named string options.");
+            }
+            return options;
         }
 
         private static IReadOnlyDictionary<string, DatabaseValue> ReadSqlParameters(object?[] args, SourceSpan span) =>
@@ -404,10 +435,18 @@ public static partial class Interpreter
                 if (ReadDatabaseState(connection) != DatabaseTransactionState.Active)
                     throw new InvalidOperationException("The database did not establish an active transaction.");
                 long affected = 0;
-                foreach (var row in rows)
+                if (connection is IDatabaseBatchInsertConnection batch)
                 {
                     CheckAsyncCancellation();
-                    affected = checked(affected + connection.Insert(table, row));
+                    affected = batch.InsertMany(table, rows, ActiveCancellation);
+                }
+                else
+                {
+                    foreach (var row in rows)
+                    {
+                        CheckAsyncCancellation();
+                        affected = checked(affected + connection.Insert(table, row));
+                    }
                 }
                 CheckAsyncCancellation();
                 committing = true;

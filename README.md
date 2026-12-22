@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.32 extends the spreadsheet driver with transactional XLSX and ODS writes, formula evaluation, recalculation and two-way UI bindings.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.33 adds XLSX and ODS workbook and worksheet creation, cell formatting, shared and array formulas, and bulk database insertion improvements.
 
 ## Run locally
 
@@ -289,7 +289,7 @@ Choose Native, Windows, Tk, GTK or Qt to open the interactive dashboard. Use a d
 
 ### Spreadsheet queries, edits and formulas
 
-Open an existing Excel `.xlsx` or OpenDocument `.ods` workbook using `New Database("Spreadsheet", "stations.xlsx")`. The driver materialises a private, editable snapshot of the workbook. `XLSX` and `ODS` are alternative driver names. The optional connection string `Data Source=stations.xlsx;Header Row=2;Title Column=B` uses row 2 for column headers and column B for row titles throughout the workbook. Row 1 and column A are the defaults.
+Open an Excel `.xlsx` or OpenDocument `.ods` workbook using `New Database("Spreadsheet", "stations.xlsx")`. The driver materialises a private, editable snapshot of the workbook. If the path does not exist, Open creates a workbook with one blank worksheet named Sheet1. `XLSX` and `ODS` are alternative driver names. The optional connection string `Data Source=stations.xlsx;Header Row=2;Title Column=B` uses row 2 for column headers and column B for row titles throughout the workbook. Row 1 and column A are the defaults.
 
 `db.Tables()` lists the generated table names. The `_Sheets` table maps original sheet names to their data and cell-address table names. The data table follows the header line and presents rows below it, using generated identifiers from the headers. `_Row` contains the physical row number and `_RowTitle` contains the row title. The corresponding `_Cells` table exposes individual populated cells by address, row, column letter and title, together with their values, types and formula text.
 
@@ -324,7 +324,27 @@ workbook.Close()
 
 GeoBasic recalculates formulas in memory when opening a workbook and after each edit. `workbook.Recalculate()` explicitly recalculates and saves caches. An outer Transaction stages all workbook changes and saves them by atomic replacement at commit. A rollback restores the previous in-memory data and calculations without changing the file. Nested savepoints restore the corresponding provisional data. Each write checks the file against its opening or last committed fingerprint and rejects a detected external change. Close and reopen the connection before editing when another application has modified the workbook.
 
-Formula evaluation supports a defined subset of Excel and OpenFormula syntax including cell references, ranges, cross-sheet references, arithmetic, comparisons, concatenation and functions such as `SUM`, `AVERAGE`, `IF`, `COUNT`, `MIN`, `MAX` and `ROUND`. Unsupported expressions and calculation failures have spreadsheet error values. Formulas entered in a portable Excel-style syntax such as `=SUM(B2:B4)` are written using the workbook's native formula representation. The [language specification](docs/language-specification.md#spreadsheet-driver) gives the supported function list and limits. Raw SQL, worksheet creation, migration and schema operations are unavailable for Spreadsheet connections.
+Formula evaluation supports a defined subset of Excel and OpenFormula syntax including cell references, ranges, cross-sheet references, arithmetic, comparisons, concatenation and functions such as `SUM`, `AVERAGE`, `IF`, `COUNT`, `MIN`, `MAX` and `ROUND`. Array formulas add matrix constants, elementwise calculation, `TRANSPOSE`, `SEQUENCE`, `MMULT` and `SUMPRODUCT`. Unsupported expressions and calculation failures have spreadsheet error values. Formulas entered in a portable Excel-style syntax such as `=SUM(B2:B4)` are written using the workbook's native formula representation. The [language specification](docs/language-specification.md#spreadsheet-driver) gives the supported function list and limits. Raw SQL, relational migrations and schema operations are unavailable for Spreadsheet connections.
+
+The worksheet methods take original sheet names and A1 addresses or rectangular ranges. They participate in transactions and savepoints.
+
+```basic
+workbook.CreateWorksheet("Calculations", Split("Input,Double,Triple", ","))
+Dim style = New Dictionary(Of String,String)()
+style.Add("Bold", "true")
+style.Add("FillColor", "#DAE8F2")
+workbook.FormatRange("Calculations", "A1:C1", style)
+workbook.SetSharedFormula("Calculations", "B2:B4", "=A2*2")
+workbook.SetArrayFormula("Calculations", "C2:C4", "=A2:A4*3")
+```
+
+`CreateWorksheet` accepts an optional array of headers. `FormatRange` supports fonts, colours, alignment, wrapping and number formats. `SetSharedFormula` copies a formula across a rectangle, adjusting relative references and retaining absolute references. `SetArrayFormula` calculates a fixed rectangle using one formula and preserves its native array metadata. `ClearArrayFormula` takes the exact rectangle and converts its calculated cells to literals so they can be edited individually.
+
+Run the [workbook creation example](examples/spreadsheet-create.bas) with a new XLSX or ODS path to create a workbook, format a worksheet, insert several rows in one operation and calculate shared and array formulas.
+
+```powershell
+'calculations.xlsx' | dotnet run --project src/GeoBasic.Cli -- run examples/spreadsheet-create.bas
+```
 
 An editable worksheet grid uses a DBTable mapping with `_Row` as its primary key; an editable address grid uses `Address`. `BindEditableQuery`, form bindings and committed-value refreshes work with spreadsheet tables. Include formula-derived columns in the query for display and keep those columns out of the editable column list unless the intention is to replace their formulas with literals. The [spreadsheet editor example](examples/spreadsheet-editor.bas) demonstrates rollback and formula-dependent refresh in the grid and form.
 
@@ -683,7 +703,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.24.0.vsix
+code --install-extension vscode-extension/geobasic-0.25.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

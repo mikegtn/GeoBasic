@@ -67,9 +67,78 @@ internal static class SpreadsheetWorkbookWriterTests
                 }
                 Check(SpreadsheetWorkbookReader.Read(original)[0].Cells.Count == source.Cells.Count,
                     "Original workbook was unexpectedly modified.");
+                CreateAndFormat(directory, extension);
             }
         }
         finally { Directory.Delete(directory, recursive: true); }
+    }
+
+    private static void CreateAndFormat(string directory, string extension)
+    {
+        string path = Path.Combine(directory, "created" + extension);
+        string candidate = Path.Combine(directory, "styled" + extension);
+        string next = Path.Combine(directory, "updated" + extension);
+        SpreadsheetWorkbookWriter.Create(path, "First");
+        var empty = SpreadsheetWorkbookReader.Read(path);
+        Check(empty.Count == 1 && empty[0].Name == "First" && empty[0].Cells.Count == 0, "New empty workbook.");
+        var array = new SpreadsheetArrayFormula(SpreadsheetRange.Parse("B1:B2"), "=A1:A2*2");
+        var sheet = new SpreadsheetSheet("Second", [
+            Cell(1, 1, 3L, "Integer"), Cell(2, 1, 4L, "Integer"),
+            Cell(1, 2, 6L, "Integer", array.Formula), Cell(2, 2, 8L, "Integer"),
+            Cell(1, 3, 4L, "Integer", "=A1+1"), Cell(2, 3, 5L, "Integer", "=A2+1")
+        ]) { ArrayFormulas = [array] };
+        var formatting = SpreadsheetFormat.Create("Second", SpreadsheetRange.Parse("A1:D2"),
+            new Dictionary<string, string> { ["Bold"] = "True", ["FontColor"] = "#123456", ["NumberFormat"] = "Integer" });
+        SpreadsheetWorkbookWriter.Write(path, candidate, empty, [empty[0], sheet], [formatting]);
+        var read = SpreadsheetWorkbookReader.Read(candidate);
+        Check(read.Count == 2 && read[1].Name == "Second" && read[1].Cells.Count == 6, "Styles must leave unused coordinates blank.");
+        Check(read[1].ArrayFormulas.Single().Range.Address == "B1:B2", "Native array group round trip.");
+        Check(Equals(read[1].Cells.Single(cell => cell.Row == 2 && cell.Column == 2).Value.Value.Value, 8L), "Native array follower cache.");
+        string stylePart = extension == ".xlsx" ? "xl/styles.xml" : "content.xml";
+        var styled = ReadPart(candidate, stylePart);
+        Check(styled.Contains("123456", StringComparison.Ordinal), "Native font colour.");
+        if (extension == ".xlsx")
+        {
+            // Simulate a workbook written by Excel with shared native formulas.
+            const string worksheet = "xl/worksheets/sheet2.xml";
+            using var zip = ZipFile.Open(candidate, ZipArchiveMode.Update);
+            var entry = zip.GetEntry(worksheet)!;
+            XDocument xml;
+            using (var stream = entry.Open()) xml = XDocument.Load(stream);
+            XNamespace ns = xml.Root!.Name.Namespace;
+            var anchor = xml.Descendants(ns + "c").Single(cell => (string?)cell.Attribute("r") == "C1").Element(ns + "f")!;
+            anchor.SetAttributeValue("t", "shared");
+            anchor.SetAttributeValue("si", "0");
+            anchor.SetAttributeValue("ref", "C1:C2");
+            var follower = xml.Descendants(ns + "c").Single(cell => (string?)cell.Attribute("r") == "C2").Element(ns + "f")!;
+            follower.SetAttributeValue("t", "shared");
+            follower.SetAttributeValue("si", "0");
+            follower.Value = "";
+            entry.Delete();
+            using var newEntry = zip.CreateEntry(worksheet).Open();
+            xml.Save(newEntry);
+        }
+        read = SpreadsheetWorkbookReader.Read(candidate);
+        var cells = read[1].Cells.Select(cell => cell.Row == 1 && cell.Column == 1 ? Cell(1, 1, 10L, "Integer") : cell).ToArray();
+        var updated = SpreadsheetFormulaEvaluator.Recalculate([read[0], read[1] with { Cells = cells }]);
+        var style2 = SpreadsheetFormat.Create("Second", SpreadsheetRange.Parse("A1"),
+            new Dictionary<string, string> { ["Italic"] = "True" });
+        SpreadsheetWorkbookWriter.Write(candidate, next, read, updated, [style2]);
+        var result = SpreadsheetWorkbookReader.Read(next)[1];
+        Check(result.ArrayFormulas.Single().Range.Address == "B1:B2", "Array group survives subsequent write.");
+        Check(Equals(result.Cells.Single(cell => cell.Row == 1 && cell.Column == 2).Value.Value.Value, 20L),
+            "Array anchor cache recalculated.");
+        Check(Equals(result.Cells.Single(cell => cell.Row == 2 && cell.Column == 3).Value.Value.Value, 5L),
+            "Shared formula follower remains independent.");
+        if (extension == ".xlsx")
+        {
+            var xml = XDocument.Parse(ReadPart(next, "xl/worksheets/sheet2.xml"));
+            XNamespace ns = xml.Root!.Name.Namespace;
+            Check(!xml.Descendants(ns + "f").Any(formula => (string?)formula.Attribute("t") == "shared"),
+                "Shared native formula markers expanded safely.");
+            Check(xml.Descendants(ns + "f").Any(formula => (string?)formula.Attribute("t") == "array" &&
+                (string?)formula.Attribute("ref") == "B1:B2"), "Array native formula marker preserved.");
+        }
     }
 
     private static SpreadsheetCell Cell(int row, int column, object? value, string kind, string? formula = null) =>

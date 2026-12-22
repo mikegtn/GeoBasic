@@ -46,7 +46,8 @@ internal static class DatabaseBindings
     {
         (DatabaseType, "OPEN" or "CLOSE" or "SELECT" or "SELECTONE" or "COUNT" or "EXISTS" or
             "INSERT" or "INSERTMANY" or "INSERTRETURNING" or "UPDATE" or "DELETE" or
-            "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS" or "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS" or "RECALCULATE") => true,
+            "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS" or "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS" or "RECALCULATE" or
+            "CREATEWORKSHEET" or "FORMATRANGE" or "SETSHAREDFORMULA" or "SETARRAYFORMULA" or "CLEARARRAYFORMULA") => true,
         (DatabaseType or MigrationType, _) when IsSchemaOperation(name) => true,
         (QueryType, "WHERE" or "WHERENULL" or "ORDERBY" or "PROJECT" or "LIMIT" or "ALLROWS" or
             "ALIAS" or "INNERJOIN" or "LEFTJOIN" or "PROJECTAS" or "GROUPBY" or "HAVING" or "AGGREGATE" or
@@ -253,6 +254,20 @@ internal static class DatabaseBindings
             case "CLOSE":
             case "RECALCULATE":
                 Require(name, arguments, span);
+                return "Void";
+            case "CREATEWORKSHEET":
+                if (arguments.Count == 1) Require(name, arguments, span, "String");
+                else Require(name, arguments, span, "String", "String[]");
+                return "Void";
+            case "FORMATRANGE":
+                Require(name, arguments, span, "String", "String", MapType);
+                return "Void";
+            case "SETSHAREDFORMULA":
+            case "SETARRAYFORMULA":
+                Require(name, arguments, span, "String", "String", "String");
+                return "Void";
+            case "CLEARARRAYFORMULA":
+                Require(name, arguments, span, "String", "String");
                 return "Void";
             case "SELECT":
                 CheckReadArguments(name, arguments, span, target is not null);

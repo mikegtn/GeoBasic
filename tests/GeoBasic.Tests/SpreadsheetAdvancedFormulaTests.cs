@@ -1,0 +1,158 @@
+using System.IO.Compression;
+using GeoBasic.Core;
+
+internal static class SpreadsheetAdvancedFormulaTests
+{
+    internal static void Run()
+    {
+        Translation();
+        Matrices();
+        NativeWorkbooks();
+    }
+
+    private static void Translation()
+    {
+        Check(SpreadsheetFormulaCopy.Translate("SUM(A1:B2)+$A1+A$1+$A$1+'A1 sheet'!C3&\"A1\"", 2, 1) ==
+            "SUM(B3:C4)+$A3+B$1+$A$1+'A1 sheet'!D5&\"A1\"", "Excel relative, absolute, sheet and literal references.");
+        Check(SpreadsheetFormulaCopy.Translate("LOG10(A1)+'O''Brien'!B2+1E10", 1, 1) ==
+            "LOG10(B2)+'O''Brien'!C3+1E10", "Excel function names, quoted sheet names and scientific notation.");
+        Check(SpreadsheetFormulaCopy.Translate("of:=SUM([.A1:.B2];[$'Other.sheet'.$A1];[.A$1];\"A1\")", 2, 1) ==
+            "of:=SUM([.B3:.C4];[$'Other.sheet'.$A3];[.B$1];\"A1\")", "OpenFormula relative and absolute references.");
+        Check(SpreadsheetFormulaCopy.Translate("SUM(A1:B2)+XFD1", -1, 1) == "SUM(#REF!)+#REF!", "Out-of-range copied references.");
+        Check(SpreadsheetWorkbookWriter.NormalizeFormula("MMULT({1,2;3,4},{5;6})", true) ==
+            "of:=MMULT({1;2|3;4};{5|6})", "Excel to OpenFormula matrix separators.");
+        Check(SpreadsheetWorkbookWriter.NormalizeFormula("of:=MMULT({1;2|3;4};{5|6})", false) ==
+            "MMULT({1,2;3,4},{5;6})", "OpenFormula to Excel matrix separators.");
+    }
+
+    private static void Matrices()
+    {
+        var sheet = new SpreadsheetSheet("Main", [
+            Number(1, 1, 2), Number(2, 1, 4), Number(3, 1, 0),
+            Formula(1, 7, "SUM(B1:B3)"), Formula(2, 7, "SUMPRODUCT(A1:A2,B1:B2)"),
+            Formula(3, 7, "INDEX(B1:B3,2)"), Formula(4, 7, "MATCH(4,A1:A3,0)"),
+            Formula(5, 7, "F2+1"), Formula(6, 7, "SUM(D1:E2)"),
+        ])
+        {
+            ArrayFormulas = [
+                Array("B1:B3", "A1:A3*2"),
+                Array("C1:C3", "IFERROR(8/A1:A3,99)"),
+                Array("D1:E2", "MMULT({1,2;3,4},{2,0;0,3})"),
+                Array("F1:F2", "SEQUENCE(2,1,10,3)"),
+                Array("H1:I1", "TRANSPOSE(A1:A2)"),
+                Array("J1:J2", "J2+1"),
+                Array("K1:K3", "of:={1|2}"),
+                Array("L1:L3", "1/A1:A3"),
+                Array("M1:M3", "IF(A1:A3=0,0,1/A1:A3)")
+            ]
+        };
+        var output = SpreadsheetFormulaEvaluator.Recalculate([sheet])[0];
+        Expect(output, "B1", 4L, "A1:A3*2");
+        Expect(output, "B2", 8L);
+        Expect(output, "B3", 0L);
+        Expect(output, "C3", 99L);
+        Expect(output, "D1", 2L, "MMULT({1,2;3,4},{2,0;0,3})");
+        Expect(output, "E1", 6L);
+        Expect(output, "D2", 6L);
+        Expect(output, "E2", 12L);
+        Expect(output, "F2", 13L);
+        Expect(output, "H1", 2L, "TRANSPOSE(A1:A2)");
+        Expect(output, "I1", 4L);
+        Expect(output, "G1", 12L, "SUM(B1:B3)");
+        Expect(output, "G2", 40L, "SUMPRODUCT(A1:A2,B1:B2)");
+        Expect(output, "G3", 8L, "INDEX(B1:B3,2)");
+        Expect(output, "G4", 2L, "MATCH(4,A1:A3,0)");
+        Expect(output, "G5", 14L, "F2+1");
+        Expect(output, "G6", 26L, "SUM(D1:E2)");
+        Expect(output, "J1", "#REF!", "J2+1", "Error");
+        Expect(output, "J2", "#REF!", kind: "Error");
+        Expect(output, "K2", 2L);
+        Expect(output, "K3", "#N/A", kind: "Error");
+        Expect(output, "L1", 0.5, "1/A1:A3");
+        Expect(output, "L3", "#DIV/0!", kind: "Error");
+        Expect(output, "M1", 0.5, "IF(A1:A3=0,0,1/A1:A3)");
+        Expect(output, "M3", 0L);
+    }
+
+    private static void NativeWorkbooks()
+    {
+        var directory = Directory.CreateTempSubdirectory("geobasic-native-formulas-");
+        try
+        {
+            string xlsx = Path.Combine(directory.FullName, "shared.xlsx");
+            SpreadsheetDatabaseTests.WriteXlsx(xlsx);
+            ReplacePart(xlsx, "xl/worksheets/sheet1.xml", """
+                <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+                  <sheetData>
+                    <row r="1"><c r="A1"><v>2</v></c><c r="B1"><f t="shared" si="0" ref="B1:C2">$A1+A$1</f><v>0</v></c>
+                      <c r="C1"><f t="shared" si="0"/><v>0</v></c><c r="D1"><f t="array" ref="D1:E1">TRANSPOSE(A1:A2)</f><v>0</v></c></row>
+                    <row r="2"><c r="A2"><v>5</v></c><c r="B2"><f t="shared" si="0"/><v>0</v></c>
+                      <c r="C2"><f t="shared" si="0"/><v>0</v></c><c r="D2"><f>E1+1</f><v>0</v></c></row>
+                  </sheetData>
+                </worksheet>
+                """);
+            var workbook = SpreadsheetFormulaEvaluator.Recalculate(SpreadsheetWorkbookReader.Read(xlsx))[0];
+            Check(workbook.ArrayFormulas.Single().Range.Address == "D1:E1", "XLSX native array reference.");
+            Expect(workbook, "B1", 4L, "$A1+A$1");
+            Expect(workbook, "C1", 6L, "$A1+B$1");
+            Expect(workbook, "B2", 7L, "$A2+A$1");
+            Expect(workbook, "C2", 9L, "$A2+B$1");
+            Expect(workbook, "D1", 2L, "TRANSPOSE(A1:A2)");
+            Expect(workbook, "E1", 5L);
+            Expect(workbook, "D2", 6L, "E1+1");
+
+            string ods = Path.Combine(directory.FullName, "matrix.ods");
+            SpreadsheetDatabaseTests.WriteOds(ods);
+            ReplacePart(ods, "content.xml", """
+                <office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0"
+                  xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0">
+                  <office:body><office:spreadsheet><table:table table:name="Main">
+                    <table:table-row table:number-rows-repeated="2">
+                      <table:table-cell office:value-type="float" office:value="3"/>
+                      <table:table-cell table:number-columns-repeated="2" table:formula="of:=[.A1]+1" office:value-type="float" office:value="0"/>
+                    </table:table-row>
+                    <table:table-row><table:table-cell table:formula="of:=TRANSPOSE([.A1:.B1])" table:number-matrix-rows-spanned="2"
+                         table:number-matrix-columns-spanned="1" office:value-type="float" office:value="0"/>
+                      <table:table-cell table:formula="of:=[.A4]+1" office:value-type="float" office:value="0"/></table:table-row>
+                    <table:table-row><table:covered-table-cell office:value-type="float" office:value="999"/></table:table-row>
+                  </table:table></office:spreadsheet></office:body>
+                </office:document-content>
+                """);
+            var imported = SpreadsheetWorkbookReader.Read(ods);
+            Check(imported[0].ArrayFormulas.Single().Range.Address == "A3:A4", "ODS native matrix span.");
+            Expect(imported[0], "A4", 999L);
+            var openFormula = SpreadsheetFormulaEvaluator.Recalculate(imported)[0];
+            Expect(openFormula, "B1", 4L, "of:=[.A1]+1");
+            Expect(openFormula, "C1", 5L, "of:=[.B1]+1");
+            Expect(openFormula, "B2", 4L, "of:=[.A2]+1");
+            Expect(openFormula, "C2", 5L, "of:=[.B2]+1");
+            Expect(openFormula, "A3", 3L, "of:=TRANSPOSE([.A1:.B1])");
+            Expect(openFormula, "A4", 4L);
+            Expect(openFormula, "B3", 5L, "of:=[.A4]+1");
+        }
+        finally { directory.Delete(recursive: true); }
+    }
+
+    private static void ReplacePart(string path, string part, string xml)
+    {
+        using var zip = ZipFile.Open(path, ZipArchiveMode.Update);
+        zip.GetEntry(part)!.Delete();
+        using var writer = new StreamWriter(zip.CreateEntry(part).Open());
+        writer.Write(xml);
+    }
+
+    private static SpreadsheetCell Number(int row, int column, long number) => new(row, column, new(new DatabaseValue(number), "Integer"));
+    private static SpreadsheetCell Formula(int row, int column, string formula) => new(row, column, new(new DatabaseValue(null), "Null", formula));
+    private static SpreadsheetArrayFormula Array(string address, string formula) => new(SpreadsheetRange.Parse(address), formula);
+    private static void Expect(SpreadsheetSheet sheet, string address, object expected, string? formula = null, string? kind = null)
+    {
+        var coordinate = SpreadsheetCoordinates.ParseAddress(address);
+        var actual = sheet.Cells.Single(cell => cell.Row == coordinate.Row && cell.Column == coordinate.Column).Value;
+        Check(Equals(actual.Value.Value, expected) && actual.Formula == formula && (kind is null || actual.Kind == kind),
+            $"{address}: expected {expected} ({formula}), got {actual.Value.Value} ({actual.Formula}).");
+    }
+    private static void Check(bool condition, string message)
+    {
+        if (!condition) throw new InvalidOperationException(message);
+    }
+}

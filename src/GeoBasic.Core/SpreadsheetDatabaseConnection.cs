@@ -5,14 +5,20 @@ using WorkbookSnapshot = GeoBasic.Core.SpreadsheetDatabaseDriver.WorkbookSnapsho
 
 namespace GeoBasic.Core;
 
-/// <summary>Workbook-specific calculation capability exposed to the language.</summary>
+/// <summary>Workbook-specific structure, formatting and calculation capabilities exposed to the language.</summary>
 public interface ISpreadsheetDatabaseConnection
 {
     void Recalculate();
+    void CreateWorksheet(string name, IReadOnlyList<string> headers);
+    void FormatRange(string sheet, string range, IReadOnlyDictionary<string, string> options);
+    void SetSharedFormula(string sheet, string range, string formula);
+    void SetArrayFormula(string sheet, string range, string formula);
+    void ClearArrayFormula(string sheet, string range);
 }
 
 /// <summary>Edits a private workbook model and replaces the source package only when committing.</summary>
-internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IDatabaseUiEditConnection, ISpreadsheetDatabaseConnection
+internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IDatabaseUiEditConnection,
+    ISpreadsheetDatabaseConnection, IDatabaseBatchInsertConnection
 {
     private const int MaxCells = 500_000;
     private const int MaxCellText = 1_048_576;
@@ -21,6 +27,7 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
     private readonly SpreadsheetSource options;
     private IReadOnlyList<SpreadsheetSheet> sheets;
     private IReadOnlyList<SpreadsheetSheet> persisted;
+    private IReadOnlyList<SpreadsheetFormat> formats = [];
     private WorkbookSnapshot snapshot;
     private byte[] fingerprint;
     private Checkpoint? transaction;
@@ -29,7 +36,8 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
     private bool disposed;
     private readonly List<(string Name, Checkpoint State)> savepoints = [];
 
-    private sealed record Checkpoint(IReadOnlyList<SpreadsheetSheet> Sheets, bool Dirty);
+    private sealed record Checkpoint(IReadOnlyList<SpreadsheetSheet> Sheets,
+        IReadOnlyList<SpreadsheetFormat> Formats, bool Dirty);
 
     private SpreadsheetDatabaseConnection(SpreadsheetSource options, IReadOnlyList<SpreadsheetSheet> persisted,
         IReadOnlyList<SpreadsheetSheet> sheets, WorkbookSnapshot snapshot, byte[] fingerprint)
@@ -44,13 +52,14 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
     internal static SpreadsheetDatabaseConnection Open(SpreadsheetSource options)
     {
         string absolutePath = Path.GetFullPath(options.Path);
-        absolutePath = new FileInfo(absolutePath).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? absolutePath;
-        options = options with { Path = absolutePath };
         IReadOnlyList<SpreadsheetSheet> original;
         byte[] initial;
         // Keep the package stable while both hashing and reading its content.
         lock (CommitGate)
         {
+            if (!File.Exists(absolutePath)) CreateWorkbook(absolutePath);
+            absolutePath = new FileInfo(absolutePath).ResolveLinkTarget(returnFinalTarget: true)?.FullName ?? absolutePath;
+            options = options with { Path = absolutePath };
             using var file = File.Open(absolutePath, FileMode.Open, FileAccess.Read, FileShare.Read);
             initial = SHA256.HashData(file);
             original = SpreadsheetWorkbookReader.Read(absolutePath);
@@ -62,6 +71,29 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         ValidateWorkbook(calculated);
         var snapshot = SpreadsheetDatabaseDriver.BuildSnapshot(calculated, options);
         return new SpreadsheetDatabaseConnection(options, original, calculated, snapshot, initial);
+    }
+
+    private static void CreateWorkbook(string path)
+    {
+        string extension = Path.GetExtension(path);
+        if (!extension.Equals(".xlsx", StringComparison.OrdinalIgnoreCase) &&
+            !extension.Equals(".ods", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The spreadsheet driver supports .xlsx and .ods files.");
+        string temporary = Path.Combine(Path.GetDirectoryName(path)!, $".geobasic-{Guid.NewGuid():N}{extension}");
+        try
+        {
+            SpreadsheetWorkbookWriter.Create(temporary, "Sheet1");
+            _ = SpreadsheetWorkbookReader.Read(temporary);
+            // Opening a new database creates it, but must never replace any
+            // file another process may have created in the meantime.
+            File.Move(temporary, path, overwrite: false);
+        }
+        finally
+        {
+            try { File.Delete(temporary); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
     }
 
     public bool SupportsTransactions => true;
@@ -85,8 +117,18 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
     public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query) => QuerySnapshot.Select(ResolveQuery(query));
     public long Count(DatabaseQuery query) => QuerySnapshot.Count(ResolveQuery(query, projectionRequired: false));
     public bool Exists(DatabaseQuery query) => QuerySnapshot.Exists(ResolveQuery(query, projectionRequired: false));
-    public IReadOnlyList<string> Tables() => QuerySnapshot.Tables();
-    public IReadOnlyList<string> Columns(string table) => QuerySnapshot.Columns(table);
+    public IReadOnlyList<string> Tables()
+    {
+        EnsureUsable();
+        return snapshot.Tables;
+    }
+
+    public IReadOnlyList<string> Columns(string table)
+    {
+        EnsureUsable();
+        DatabaseQuery.ValidateIdentifier(table);
+        return snapshot.Columns.TryGetValue(table, out var columns) ? columns : QuerySnapshot.Columns(table);
+    }
 
     private DatabaseQuery ResolveQuery(DatabaseQuery query, bool projectionRequired = true)
     {
@@ -94,9 +136,8 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         // SQL. SQLite otherwise accepts some unknown quoted columns as string
         // literals, which would make a misspelled write predicate dangerous.
         query.ValidateRead(projectionRequired);
-        var connection = QuerySnapshot;
-        var tables = connection.Tables();
-        var resolved = query.Resolve(name => DatabaseQuery.ResolveIdentifier(name, tables), _ => { }, connection.Columns);
+        EnsureUsable();
+        var resolved = query.Resolve(name => DatabaseQuery.ResolveIdentifier(name, snapshot.Tables), _ => { }, Columns);
         resolved.ValidateRead(projectionRequired);
         return resolved;
     }
@@ -113,9 +154,10 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         EnsureActive();
         // Formula calculation on Open is in-memory only. Write the package if
         // this transaction explicitly edited data or requested recalculation.
-        if (dirty && !SameWorkbook(persisted, sheets)) PersistWorkbook();
+        if (dirty && (formats.Count > 0 || !SameWorkbook(persisted, sheets))) PersistWorkbook();
         transaction = null;
         savepoints.Clear();
+        formats = [];
         dirty = false;
     }
 
@@ -132,7 +174,7 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
                 using var guard = File.Open(options.Path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
                 if (!CryptographicOperations.FixedTimeEquals(fingerprint, SHA256.HashData(guard)))
                     throw WorkbookChanged();
-                SpreadsheetWorkbookWriter.Write(options.Path, temporary, persisted, sheets);
+                SpreadsheetWorkbookWriter.Write(options.Path, temporary, persisted, sheets, formats);
                 byte[] candidate = HashFile(temporary);
                 // Check the named path again in case an unrelated process
                 // replaced the original directory entry during serialization.
@@ -242,11 +284,12 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         if (name.Contains('.')) throw new InvalidOperationException("Invalid spreadsheet savepoint name.");
     }
 
-    private Checkpoint Capture() => new(sheets, dirty);
+    private Checkpoint Capture() => new(sheets, formats, dirty);
 
     private void Restore(Checkpoint original)
     {
         if (!ReferenceEquals(original.Sheets, sheets)) InstallSnapshot(original.Sheets);
+        formats = original.Formats;
         dirty = original.Dirty;
     }
 
@@ -282,18 +325,137 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         return true;
     });
 
-    private void InstallCalculation(IReadOnlyList<SpreadsheetSheet> next)
+    public void CreateWorksheet(string name, IReadOnlyList<string> headers) => Write(() =>
     {
+        SpreadsheetWorkbookWriter.ValidateSheetName(name);
+        ArgumentNullException.ThrowIfNull(headers);
+        if (sheets.Any(sheet => string.Equals(sheet.Name, name, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Worksheet '{name}' already exists.");
+        if (headers.Count > SpreadsheetDatabaseDriver.MaxViewColumns)
+            throw new InvalidOperationException("A spreadsheet row table cannot exceed 1998 populated columns.");
+        var cells = new List<SpreadsheetCell>(headers.Count);
+        for (int column = 0; column < headers.Count; column++)
+        {
+            ArgumentNullException.ThrowIfNull(headers[column]);
+            cells.Add(new SpreadsheetCell(options.HeaderRow, column + 1, Literal(new DatabaseValue(headers[column]))));
+        }
+        InstallCalculation(sheets.Append(new SpreadsheetSheet(name, cells)).ToArray());
+        return true;
+    });
+
+    public void FormatRange(string sheet, string range, IReadOnlyDictionary<string, string> options) => Write(() =>
+    {
+        var target = FindSheet(sheet);
+        ArgumentException.ThrowIfNullOrWhiteSpace(range);
+        ArgumentNullException.ThrowIfNull(options);
+        var format = SpreadsheetFormat.Create(target.Name, SpreadsheetRange.Parse(range), options);
+        if (format.Options.Count == 0) return true;
+        formats = formats.Append(format).ToArray();
+        dirty = true;
+        return true;
+    });
+
+    public void SetSharedFormula(string sheet, string range, string formula) => Write(() =>
+    {
+        var target = FindSheet(sheet);
+        var area = FormulaRange(range);
+        ValidateFormula(formula);
+        RejectArrayOverlap(target, area);
+        var cells = CellDictionary(target);
+        long formulaCharacters = 0;
+        for (int row = area.FirstRow; row <= area.LastRow; row++)
+            for (int column = area.FirstColumn; column <= area.LastColumn; column++)
+            {
+                string translated = SpreadsheetFormulaCopy.Translate(formula, row - area.FirstRow, column - area.FirstColumn);
+                ValidateFormula(translated);
+                formulaCharacters += translated.Length;
+                if (formulaCharacters > MaxWorkbookText)
+                    throw new InvalidOperationException("Shared formulas exceed the spreadsheet driver's text size limit.");
+                var value = cells.GetValueOrDefault((row, column)) ?? new SpreadsheetValue(new DatabaseValue(null), "Null");
+                cells[(row, column)] = value with { Formula = translated };
+            }
+        ReplaceSheet(target, cells);
+        return true;
+    });
+
+    public void SetArrayFormula(string sheet, string range, string formula) => Write(() =>
+    {
+        var target = FindSheet(sheet);
+        var area = FormulaRange(range);
+        ValidateFormula(formula);
+        RejectArrayOverlap(target, area, allowExact: true);
+        var existing = target.ArrayFormulas.FirstOrDefault(group => group.Range == area);
+        if (existing?.Formula == formula) return true;
+        var cells = CellDictionary(target);
+        var blank = new SpreadsheetValue(new DatabaseValue(null), "Null");
+        for (int row = area.FirstRow; row <= area.LastRow; row++)
+            for (int column = area.FirstColumn; column <= area.LastColumn; column++)
+                cells[(row, column)] = row == area.FirstRow && column == area.FirstColumn ?
+                    blank with { Formula = formula } : blank;
+        var replacement = new SpreadsheetArrayFormula(area, formula);
+        var groups = existing is null ? target.ArrayFormulas.Append(replacement).ToArray() :
+            target.ArrayFormulas.Select(group => group.Range == area ? replacement : group).ToArray();
+        ReplaceSheet(target, cells, groups);
+        return true;
+    });
+
+    public void ClearArrayFormula(string sheet, string range) => Write(() =>
+    {
+        var target = FindSheet(sheet);
+        var area = FormulaRange(range);
+        if (!target.ArrayFormulas.Any(group => group.Range == area))
+            throw new InvalidOperationException("ClearArrayFormula requires the exact range of an array formula.");
+        var cells = CellDictionary(target);
+        foreach (var address in cells.Keys.Where(key => area.Contains(key.Row, key.Column)).ToArray())
+            cells[address] = cells[address] with { Formula = null };
+        ReplaceSheet(target, cells, target.ArrayFormulas.Where(group => group.Range != area).ToArray());
+        return true;
+    });
+
+    private SpreadsheetSheet FindSheet(string name)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(name);
+        var matches = sheets.Where(sheet => sheet.Name.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        if (matches.Length != 1)
+            throw new InvalidOperationException($"Worksheet '{name}' was not found or is ambiguous.");
+        return matches[0];
+    }
+
+    private static SpreadsheetRange FormulaRange(string range)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(range);
+        var area = SpreadsheetRange.Parse(range);
+        if (area.Area > SpreadsheetRange.MaxArrayCells)
+            throw new InvalidOperationException("A shared or array formula range cannot exceed 100,000 cells.");
+        return area;
+    }
+
+    private static void RejectArrayOverlap(SpreadsheetSheet sheet, SpreadsheetRange range, bool allowExact = false)
+    {
+        if (sheet.ArrayFormulas.Any(group => (!allowExact || group.Range != range) && group.Range.Overlaps(range)))
+            throw new InvalidOperationException("Cannot change part of a spreadsheet array formula. Replace or clear its exact range first.");
+    }
+
+    private static void RejectArrayCell(SheetView view, (int Row, int Column) position)
+    {
+        if (view.IsArrayMember(position))
+            throw new InvalidOperationException("Cannot edit an array formula cell. Replace or clear its exact range first.");
+    }
+
+    private void InstallCalculation(IReadOnlyList<SpreadsheetSheet> next, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateWorkbook(next);
         var calculated = SpreadsheetFormulaEvaluator.Recalculate(next);
+        cancellationToken.ThrowIfCancellationRequested();
         ValidateWorkbook(calculated);
-        InstallSnapshot(calculated);
+        if (!SameWorkbook(sheets, calculated)) InstallSnapshot(calculated, cancellationToken);
         dirty = true;
     }
 
-    private void InstallSnapshot(IReadOnlyList<SpreadsheetSheet> next)
+    private void InstallSnapshot(IReadOnlyList<SpreadsheetSheet> next, CancellationToken cancellationToken = default)
     {
-        WorkbookSnapshot replacement = SpreadsheetDatabaseDriver.BuildSnapshot(next, options);
+        WorkbookSnapshot replacement = SpreadsheetDatabaseDriver.BuildSnapshot(next, options, cancellationToken);
         WorkbookSnapshot previous = snapshot;
         snapshot = replacement;
         sheets = next;
@@ -304,6 +466,27 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
     {
         InsertCore(table, values);
         return 1L;
+    });
+
+    public long InsertMany(string table, IReadOnlyList<IReadOnlyDictionary<string, DatabaseValue>> rows,
+        CancellationToken cancellationToken) => Write(() =>
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(rows);
+        if (rows.Count == 0) return 0L;
+        SheetView view = ResolveView(table, out bool cellsTable);
+        var cells = CellDictionary(view.Sheet);
+        var occupiedRows = cellsTable ? null : cells.Keys.Select(key => key.Row).ToHashSet();
+        foreach (var row in rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            InsertIntoCells(view, cells, occupiedRows, row);
+            if (cells.Count > MaxCells)
+                throw new InvalidOperationException("The workbook contains too many populated cells.");
+        }
+        ReplaceSheet(view.Sheet, cells, cancellationToken: cancellationToken);
+        cancellationToken.ThrowIfCancellationRequested();
+        return (long)rows.Count;
     });
 
     public IReadOnlyList<DatabaseRow> InsertReturning(string table, IReadOnlyDictionary<string, DatabaseValue> values,
@@ -319,23 +502,35 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
     private DatabaseQuery InsertCore(string table, IReadOnlyDictionary<string, DatabaseValue> values)
     {
         SheetView view = ResolveView(table, out bool cellsTable);
-        var fields = NormaliseFields(values);
         var cells = CellDictionary(view.Sheet);
-        if (cellsTable)
+        var occupiedRows = cellsTable ? null : cells.Keys.Select(key => key.Row).ToHashSet();
+        var key = InsertIntoCells(view, cells, occupiedRows, values);
+        ReplaceSheet(view.Sheet, cells);
+        return new DatabaseQuery(cellsTable ? view.CellsTable : view.Table).Where(cellsTable ? "Address" : "_Row", "=", key);
+    }
+
+    private DatabaseValue InsertIntoCells(SheetView view, Dictionary<(int Row, int Column), SpreadsheetValue> cells,
+        HashSet<int>? occupiedRows, IReadOnlyDictionary<string, DatabaseValue> values)
+    {
+        var fields = NormaliseFields(values);
+        if (occupiedRows is null)
         {
             var key = RequireAddress(fields, out DatabaseValue address);
+            RejectArrayCell(view, key);
             if (cells.ContainsKey(key)) throw new InvalidOperationException($"Spreadsheet cell '{address.Value}' already exists.");
             ValidateCellFields(fields);
             cells.Add(key, CellValue(fields, previous: null));
-            ReplaceSheet(view, cells);
-            return new DatabaseQuery(view.CellsTable).Where("Address", "=", address);
+            return address;
         }
         int row = RequireRow(fields, out DatabaseValue rowKey);
-        if (cells.Keys.Any(cell => cell.Row == row)) throw new InvalidOperationException($"Spreadsheet row {row} already exists.");
+        if (!occupiedRows.Add(row)) throw new InvalidOperationException($"Spreadsheet row {row} already exists.");
         var assignments = RowFields(view, fields);
-        foreach (var (column, value) in assignments) cells.Add((row, column), value);
-        ReplaceSheet(view, cells);
-        return new DatabaseQuery(view.Table).Where("_Row", "=", rowKey);
+        foreach (var (column, value) in assignments)
+        {
+            RejectArrayCell(view, (row, column));
+            cells.Add((row, column), value);
+        }
+        return rowKey;
     }
 
     public long Update(DatabaseQuery query, IReadOnlyDictionary<string, DatabaseValue> values) => Write(() =>
@@ -350,7 +545,11 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
             ValidateCellFields(fields);
             var addresses = SelectedAddresses(query);
             count = addresses.Count;
-            foreach (var key in addresses) cells[key] = CellValue(fields, cells[key]);
+            foreach (var key in addresses)
+            {
+                RejectArrayCell(view, key);
+                cells[key] = CellValue(fields, cells[key]);
+            }
         }
         else
         {
@@ -358,9 +557,13 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
             var rows = SelectedRows(query);
             count = rows.Count;
             foreach (int row in rows)
-                foreach (var (column, value) in assignments) cells[(row, column)] = value;
+                foreach (var (column, value) in assignments)
+                {
+                    RejectArrayCell(view, (row, column));
+                    cells[(row, column)] = value;
+                }
         }
-        if (count > 0) ReplaceSheet(view, cells);
+        if (count > 0) ReplaceSheet(view.Sheet, cells);
         return count;
     });
 
@@ -374,23 +577,38 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         {
             var addresses = SelectedAddresses(query);
             count = addresses.Count;
-            foreach (var address in addresses) cells.Remove(address);
+            foreach (var address in addresses)
+            {
+                RejectArrayCell(view, address);
+                cells.Remove(address);
+            }
         }
         else
         {
             var rows = SelectedRows(query).ToHashSet();
             count = rows.Count;
-            foreach (var address in cells.Keys.Where(address => rows.Contains(address.Row)).ToArray()) cells.Remove(address);
+            if (rows.Any(view.IsArrayRow))
+                throw new InvalidOperationException("Cannot delete a row containing an array formula. Replace or clear its exact range first.");
+            foreach (var address in cells.Keys.Where(address => rows.Contains(address.Row)).ToArray())
+            {
+                cells.Remove(address);
+            }
         }
-        if (count > 0) ReplaceSheet(view, cells);
+        if (count > 0) ReplaceSheet(view.Sheet, cells);
         return count;
     });
 
-    private void ReplaceSheet(SheetView view, Dictionary<(int Row, int Column), SpreadsheetValue> cells)
+    private void ReplaceSheet(SpreadsheetSheet sheet, Dictionary<(int Row, int Column), SpreadsheetValue> cells,
+        IReadOnlyList<SpreadsheetArrayFormula>? groups = null, CancellationToken cancellationToken = default)
     {
-        var next = new SpreadsheetSheet(view.Sheet.Name, cells.OrderBy(cell => cell.Key.Row).ThenBy(cell => cell.Key.Column)
-            .Select(cell => new SpreadsheetCell(cell.Key.Row, cell.Key.Column, cell.Value)).ToArray());
-        InstallCalculation(sheets.Select(sheet => ReferenceEquals(sheet, view.Sheet) ? next : sheet).ToArray());
+        var next = sheet with
+        {
+            Cells = cells.OrderBy(cell => cell.Key.Row).ThenBy(cell => cell.Key.Column)
+                .Select(cell => new SpreadsheetCell(cell.Key.Row, cell.Key.Column, cell.Value)).ToArray(),
+            ArrayFormulas = groups ?? sheet.ArrayFormulas
+        };
+        if (SameSheet(sheet, next)) return;
+        InstallCalculation(sheets.Select(existing => ReferenceEquals(existing, sheet) ? next : existing).ToArray(), cancellationToken);
     }
 
     private static Dictionary<(int Row, int Column), SpreadsheetValue> CellDictionary(SpreadsheetSheet sheet) =>
@@ -461,15 +679,9 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         var mapped = new Dictionary<int, SpreadsheetValue>();
         foreach (var (name, value) in fields)
         {
-            bool found = false;
-            foreach (var column in view.Columns)
-            {
-                if (!column.Value.Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
-                mapped.Add(column.Key, Literal(value));
-                found = true;
-                break;
-            }
-            if (!found) throw new InvalidOperationException($"Spreadsheet column '{name}' is unknown or read-only.");
+            if (!view.ColumnNumbers.TryGetValue(name, out int column))
+                throw new InvalidOperationException($"Spreadsheet column '{name}' is unknown or read-only.");
+            mapped.Add(column, Literal(value));
         }
         return mapped;
     }
@@ -487,10 +699,19 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         var literal = hasValue ? Literal(value!) : previous is null ? Literal(new DatabaseValue(null)) :
             previous with { Formula = null };
         if (!fields.TryGetValue("Formula", out DatabaseValue? formula) || formula.Value is null) return literal;
-        if (formula.Value is not string text || string.IsNullOrWhiteSpace(text))
+        if (formula.Value is not string text)
             throw new InvalidOperationException("A spreadsheet formula must be a nonempty string or NULL.");
-        ValidateText(text);
+        ValidateFormula(text);
         return literal with { Formula = text };
+    }
+
+    private void ValidateFormula(string formula)
+    {
+        if (string.IsNullOrWhiteSpace(formula))
+            throw new InvalidOperationException("A spreadsheet formula must be a nonempty string.");
+        ValidateText(formula);
+        if (Path.GetExtension(options.Path).Equals(".xlsx", StringComparison.OrdinalIgnoreCase) && formula.Length > 8_192)
+            throw new InvalidOperationException("The formula exceeds the XLSX format's supported length.");
     }
 
     private SpreadsheetValue Literal(DatabaseValue value)
@@ -559,19 +780,42 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
     private static bool SameWorkbook(IReadOnlyList<SpreadsheetSheet> left, IReadOnlyList<SpreadsheetSheet> right)
     {
         if (left.Count != right.Count) return false;
-        for (int i = 0; i < left.Count; i++)
+        for (int i = 0; i < left.Count; i++) if (!SameSheet(left[i], right[i])) return false;
+        return true;
+    }
+
+    private static bool SameSheet(SpreadsheetSheet left, SpreadsheetSheet right)
+    {
+        if (ReferenceEquals(left, right)) return true;
+        if (left.Name != right.Name || left.Cells.Count != right.Cells.Count ||
+            !left.ArrayFormulas.SequenceEqual(right.ArrayFormulas)) return false;
+        // Snapshots are normally sorted by cell position. Retain support for
+        // non-canonical source ordering without allocating a lookup on every
+        // ordinary comparison.
+        for (int i = 0; i < left.Cells.Count; i++)
         {
-            if (left[i].Name != right[i].Name || left[i].Cells.Count != right[i].Cells.Count) return false;
-            var cells = CellDictionary(left[i]);
-            foreach (var cell in right[i].Cells)
-            {
-                if (!cells.TryGetValue((cell.Row, cell.Column), out var other) ||
-                    other.Kind != cell.Value.Kind || other.Formula != cell.Value.Formula ||
-                    !Equals(other.Value.Value, cell.Value.Value.Value)) return false;
-            }
+            var previous = left.Cells[i];
+            var current = right.Cells[i];
+            if (previous.Row != current.Row || previous.Column != current.Column)
+                return SameUnorderedCells(left, right);
+            if (!SameValue(previous.Value, current.Value)) return false;
         }
         return true;
     }
+
+    private static bool SameUnorderedCells(SpreadsheetSheet left, SpreadsheetSheet right)
+    {
+        var cells = CellDictionary(left);
+        foreach (var cell in right.Cells)
+        {
+            if (!cells.TryGetValue((cell.Row, cell.Column), out var other) ||
+                !SameValue(other, cell.Value)) return false;
+        }
+        return true;
+    }
+
+    private static bool SameValue(SpreadsheetValue left, SpreadsheetValue right) =>
+        left.Kind == right.Kind && left.Formula == right.Formula && Equals(left.Value.Value, right.Value.Value);
 
     public IReadOnlyList<string> EditablePrimaryKey(string table)
     {

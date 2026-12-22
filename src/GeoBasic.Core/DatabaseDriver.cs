@@ -457,6 +457,16 @@ public interface IDatabaseConnection : IDisposable
     IReadOnlyList<string> Columns(string table);
 }
 
+/// <summary>
+/// Optional provider-level bulk insertion. The caller supplies the enclosing
+/// transaction or savepoint that makes the batch atomic.
+/// </summary>
+public interface IDatabaseBatchInsertConnection
+{
+    long InsertMany(string table, IReadOnlyList<IReadOnlyDictionary<string, DatabaseValue>> rows,
+        CancellationToken cancellationToken);
+}
+
 /// <summary>Register additional database drivers by case-insensitive name.</summary>
 public static class DatabaseDrivers
 {

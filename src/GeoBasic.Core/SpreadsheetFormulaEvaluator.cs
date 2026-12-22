@@ -10,7 +10,7 @@ internal static class SpreadsheetFormulaEvaluator
     private const int MaxTokens = 8_192;
     private const int MaxDepth = 128;
     private const int MaxDependencyDepth = 256;
-    private const int MaxRangeCells = 100_000;
+    private const int MaxRangeCells = SpreadsheetRange.MaxArrayCells;
     private const int MaxReferencedCells = 5_000_000;
     private const int MaxTextLength = 1_048_576;
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
@@ -36,6 +36,36 @@ internal static class SpreadsheetFormulaEvaluator
     private sealed record Unary(string Op, Expr Operand) : Expr;
     private sealed record Binary(string Op, Expr Left, Expr Right) : Expr;
     private sealed record Call(string Name, IReadOnlyList<Expr> Arguments) : Expr;
+    private sealed record ArrayConstant(int Rows, int Columns, IReadOnlyList<Expr> Values) : Expr;
+
+    private sealed class Matrix
+    {
+        internal int Rows { get; }
+        internal int Columns { get; }
+        internal object?[] Values { get; }
+
+        internal Matrix(int rows, int columns)
+        {
+            if (rows < 1 || columns < 1 || (long)rows * columns > MaxRangeCells) throw InvalidValue();
+            Rows = rows;
+            Columns = columns;
+            Values = new object?[rows * columns];
+        }
+
+        internal object? this[int row, int column]
+        {
+            get => Values[row * Columns + column];
+            set => Values[row * Columns + column] = value;
+        }
+
+        internal static Matrix From(object? value)
+        {
+            if (value is Matrix matrix) return matrix;
+            var result = new Matrix(1, 1);
+            result[0, 0] = value;
+            return result;
+        }
+    }
 
     private enum TokenKind { End, Number, Text, Word, SheetName, Bracket, Error, Symbol }
     private readonly record struct Token(TokenKind Kind, string Text);
@@ -43,6 +73,7 @@ internal static class SpreadsheetFormulaEvaluator
     private sealed class Parser
     {
         private readonly string formula;
+        private readonly bool openFormula;
         private int position;
         private int tokenCount;
         private Token current;
@@ -52,7 +83,11 @@ internal static class SpreadsheetFormulaEvaluator
             if (original.Length > MaxFormulaLength) throw InvalidValue();
             string source = original.Trim();
             int prefix = source.IndexOf(":=", StringComparison.Ordinal);
-            if (prefix >= 0 && source[..prefix].ToLowerInvariant() is "of" or "oooc" or "msoxl") source = source[(prefix + 2)..];
+            if (prefix >= 0 && source[..prefix].ToLowerInvariant() is "of" or "oooc" or "msoxl")
+            {
+                openFormula = true;
+                source = source[(prefix + 2)..];
+            }
             else if (source.StartsWith('=')) source = source[1..];
             formula = source;
             current = NextToken();
@@ -134,6 +169,25 @@ internal static class SpreadsheetFormulaEvaluator
                 Expr expression = Comparison(depth + 1);
                 Require(")");
                 return expression;
+            }
+            if (Take("{"))
+            {
+                var values = new List<Expr>();
+                int rows = 0, columns = 0;
+                do
+                {
+                    int count = 0;
+                    do
+                    {
+                        values.Add(Comparison(depth + 1));
+                        count++;
+                    } while (Take(openFormula ? ";" : ","));
+                    if (columns != 0 && columns != count) throw InvalidValue();
+                    columns = count;
+                    rows++;
+                } while (Take(openFormula ? "|" : ";"));
+                Require("}");
+                return new ArrayConstant(rows, columns, values);
             }
             if (current.Kind == TokenKind.Number)
             {
@@ -320,7 +374,7 @@ internal static class SpreadsheetFormulaEvaluator
             }
             if (ch == '<' && position < formula.Length && formula[position] is '=' or '>' ||
                 ch == '>' && position < formula.Length && formula[position] == '=') position++;
-            if ("+-*/^%&=<>!:(),;".Contains(ch)) return new(TokenKind.Symbol, formula[start..position]);
+            if ("+-*/^%&=<>!:(),;{}|".Contains(ch)) return new(TokenKind.Symbol, formula[start..position]);
             throw InvalidValue();
         }
 
@@ -354,6 +408,8 @@ internal static class SpreadsheetFormulaEvaluator
         private readonly IReadOnlyList<SpreadsheetSheet> sheets;
         private readonly Dictionary<string, int> sheetIndices = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetValue> source = [];
+        private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetArrayFormula> arrayMembers = [];
+        private readonly List<SpreadsheetCell>[] additionalCells;
         private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetValue> evaluated = [];
         private readonly HashSet<(int Sheet, int Row, int Column)> evaluating = [];
         private readonly Stack<(int Sheet, int Row, int Column)> evaluationStack = [];
@@ -363,12 +419,33 @@ internal static class SpreadsheetFormulaEvaluator
         internal Workbook(IReadOnlyList<SpreadsheetSheet> sheets)
         {
             this.sheets = sheets;
+            additionalCells = new List<SpreadsheetCell>[sheets.Count];
             for (int i = 0; i < sheets.Count; i++)
             {
                 if (!sheetIndices.TryAdd(sheets[i].Name, i))
                     throw new InvalidOperationException("Workbook sheet names must be unique regardless of case.");
                 foreach (var cell in sheets[i].Cells)
                     source[(i, cell.Row, cell.Column)] = cell.Value;
+                additionalCells[i] = [];
+                foreach (var array in sheets[i].ArrayFormulas)
+                {
+                    var range = array.Range;
+                    range.Validate();
+                    if (range.Area > MaxRangeCells || range.Area > 500_000 - arrayMembers.Count)
+                        throw new InvalidOperationException("Workbook array formulas exceed the spreadsheet driver's cell limit.");
+                    for (int row = range.FirstRow; row <= range.LastRow; row++)
+                    for (int column = range.FirstColumn; column <= range.LastColumn; column++)
+                    {
+                        var key = (i, row, column);
+                        if (!arrayMembers.TryAdd(key, array)) throw new InvalidOperationException("Workbook array formula ranges overlap.");
+                        if (!source.ContainsKey(key))
+                        {
+                            var value = Result(null);
+                            additionalCells[i].Add(new(row, column, value));
+                            source.Add(key, value);
+                        }
+                    }
+                }
             }
         }
 
@@ -378,10 +455,15 @@ internal static class SpreadsheetFormulaEvaluator
             for (int index = 0; index < sheets.Count; index++)
             {
                 var sheet = sheets[index];
+                IEnumerable<SpreadsheetCell> cells = sheet.Cells;
+                if (sheet.ArrayFormulas.Count > 0)
+                    cells = cells.Concat(additionalCells[index]).OrderBy(cell => cell.Row).ThenBy(cell => cell.Column);
                 result[index] = sheet with
                 {
-                    Cells = sheet.Cells.Select(cell => cell.Value.Formula is null ? cell :
-                        cell with { Value = EvaluateCell(index, cell.Row, cell.Column, 0) }).ToArray()
+                    Cells = cells.Select(cell =>
+                        cell.Value.Formula is not null || arrayMembers.ContainsKey((index, cell.Row, cell.Column))
+                            ? cell with { Value = EvaluateCell(index, cell.Row, cell.Column, 0) }
+                            : cell).ToArray()
                 };
             }
             return result;
@@ -389,6 +471,7 @@ internal static class SpreadsheetFormulaEvaluator
 
         private static SpreadsheetValue Result(object? result, string? formula = null)
         {
+            if (result is FormulaError error) return new(new DatabaseValue(error.Code), "Error", formula);
             if (result is double number) result = Normalize(number);
             if (result is string text && text.Length > MaxTextLength) throw InvalidValue();
             var value = new DatabaseValue(result);
@@ -399,9 +482,34 @@ internal static class SpreadsheetFormulaEvaluator
         {
             if (depth > MaxDependencyDepth) throw InvalidValue();
             var key = (sheet, row, column);
+            if (evaluated.TryGetValue(key, out var result)) return result;
+            if (arrayMembers.TryGetValue(key, out var array))
+            {
+                EvaluateArray(sheet, array, depth);
+                return evaluated[key];
+            }
             if (!source.TryGetValue(key, out var cell)) return Result(null);
             if (cell.Formula is null) return cell;
-            if (evaluated.TryGetValue(key, out var result)) return result;
+            BeginEvaluation(key);
+            try
+            {
+                var expression = new Parser(cell.Formula).Parse();
+                object? value = Evaluate(expression, sheet, depth + 1);
+                if (circular.Contains(key)) throw InvalidReference();
+                if (value is Matrix matrix) value = matrix[0, 0];
+                result = Result(value ?? 0L, cell.Formula);
+            }
+            catch (FormulaError error)
+            {
+                result = Result(error, cell.Formula);
+            }
+            finally { EndEvaluation(key); }
+            evaluated.Add(key, result);
+            return result;
+        }
+
+        private void BeginEvaluation((int Sheet, int Row, int Column) key)
+        {
             if (!evaluating.Add(key))
             {
                 // Record every cell in the dependency cycle, so an IFERROR in
@@ -414,24 +522,42 @@ internal static class SpreadsheetFormulaEvaluator
                 throw InvalidReference();
             }
             evaluationStack.Push(key);
+        }
+
+        private void EndEvaluation((int Sheet, int Row, int Column) key)
+        {
+            evaluationStack.Pop();
+            evaluating.Remove(key);
+        }
+
+        private void EvaluateArray(int sheet, SpreadsheetArrayFormula array, int depth)
+        {
+            var range = array.Range;
+            var anchor = (sheet, range.FirstRow, range.FirstColumn);
+            BeginEvaluation(anchor);
+            object? result;
             try
             {
-                var expression = new Parser(cell.Formula).Parse();
-                object? value = Evaluate(expression, sheet, depth + 1);
-                if (circular.Contains(key)) throw InvalidReference();
-                result = Result(value ?? 0L, cell.Formula);
+                result = Evaluate(new Parser(array.Formula).Parse(), sheet, depth + 1, true);
+                if (circular.Contains(anchor)) throw InvalidReference();
             }
-            catch (FormulaError error)
+            catch (FormulaError error) { result = error; }
+            finally { EndEvaluation(anchor); }
+            for (int row = range.FirstRow; row <= range.LastRow; row++)
+            for (int column = range.FirstColumn; column <= range.LastColumn; column++)
             {
-                result = new SpreadsheetValue(new DatabaseValue(error.Code), "Error", cell.Formula);
+                object? value = result;
+                if (result is Matrix matrix)
+                {
+                    int r = row - range.FirstRow, c = column - range.FirstColumn;
+                    value = r < matrix.Rows && c < matrix.Columns ? matrix[r, c] : new FormulaError("#N/A");
+                }
+                string? formula = (sheet, row, column) == anchor ? array.Formula : null;
+                SpreadsheetValue cell;
+                try { cell = Result(value ?? 0L, formula); }
+                catch (FormulaError error) { cell = Result(error, formula); }
+                evaluated.Add((sheet, row, column), cell);
             }
-            finally
-            {
-                evaluationStack.Pop();
-                evaluating.Remove(key);
-            }
-            evaluated.Add(key, result);
-            return result;
         }
 
         private int SheetIndex(string? name, int current) => name is null ? current :
@@ -443,7 +569,7 @@ internal static class SpreadsheetFormulaEvaluator
             return EvaluateCell(sheet, row, column, depth + 1);
         }
 
-        private object? Evaluate(Expr expression, int sheet, int depth)
+        private object? Evaluate(Expr expression, int sheet, int depth, bool matrix = false)
         {
             if (depth > MaxDependencyDepth) throw InvalidValue();
             switch (expression)
@@ -452,15 +578,87 @@ internal static class SpreadsheetFormulaEvaluator
                 case Error error: throw new FormulaError(error.Code);
                 case Reference reference:
                     return RequireValue(ReadCell(SheetIndex(reference.Sheet, sheet), reference.Row, reference.Column, depth));
-                case Range: throw InvalidValue();
+                case Range range: return matrix ? ReadRange(range, sheet, depth) : throw InvalidValue();
+                case ArrayConstant array:
+                    var elements = new Matrix(array.Rows, array.Columns);
+                    for (int i = 0; i < elements.Values.Length; i++)
+                        elements.Values[i] = Safe(() => RequireScalar(Evaluate(array.Values[i], sheet, depth + 1)));
+                    return elements;
                 case Unary unary:
-                    double operand = Number(Evaluate(unary.Operand, sheet, depth + 1));
-                    return Normalize(unary.Op switch { "+" => operand, "-" => -operand, "%" => operand / 100, _ => throw InvalidValue() });
+                    return Map(Evaluate(unary.Operand, sheet, depth + 1, matrix), item =>
+                    {
+                        double operand = Number(item);
+                        return Normalize(unary.Op switch { "+" => operand, "-" => -operand, "%" => operand / 100, _ => throw InvalidValue() });
+                    });
                 case Binary binary:
-                    return BinaryOperation(binary.Op, Evaluate(binary.Left, sheet, depth + 1), Evaluate(binary.Right, sheet, depth + 1));
-                case Call call: return Function(call, sheet, depth + 1);
+                    return Map(Evaluate(binary.Left, sheet, depth + 1, matrix), Evaluate(binary.Right, sheet, depth + 1, matrix),
+                        (left, right) => BinaryOperation(binary.Op, left, right));
+                case Call call: return Function(call, sheet, depth + 1, matrix);
                 default: throw InvalidValue();
             }
+        }
+
+        private Matrix ReadRange(Range range, int sheet, int depth)
+        {
+            int firstSheet = SheetIndex(range.Start.Sheet, sheet);
+            if (SheetIndex(range.End.Sheet ?? range.Start.Sheet, sheet) != firstSheet) throw InvalidReference();
+            int firstRow = Math.Min(range.Start.Row, range.End.Row), firstColumn = Math.Min(range.Start.Column, range.End.Column);
+            var result = new Matrix(Math.Abs(range.End.Row - range.Start.Row) + 1, Math.Abs(range.End.Column - range.Start.Column) + 1);
+            for (int row = 0; row < result.Rows; row++)
+            for (int column = 0; column < result.Columns; column++)
+            {
+                var cell = ReadCell(firstSheet, firstRow + row, firstColumn + column, depth);
+                result[row, column] = cell.Kind == "Error" ? new FormulaError(cell.Value.Value as string ?? "#VALUE!") : cell.Value.Value;
+            }
+            return result;
+        }
+
+        private static object? Safe(Func<object?> operation)
+        {
+            try { return operation(); }
+            catch (FormulaError error) { return error; }
+        }
+
+        private static object? RequireScalar(object? value) => value switch
+        {
+            FormulaError error => throw error,
+            Matrix => throw InvalidValue(),
+            _ => value
+        };
+
+        private object? Map(object? value, Func<object?, object?> operation)
+        {
+            if (value is not Matrix matrix) return operation(RequireScalar(value));
+            var result = new Matrix(matrix.Rows, matrix.Columns);
+            Spend(result.Values.Length);
+            for (int i = 0; i < result.Values.Length; i++)
+                result.Values[i] = Safe(() => operation(RequireScalar(matrix.Values[i])));
+            return result;
+        }
+
+        private object? Map(object? first, object? second, Func<object?, object?, object?> operation)
+        {
+            if (first is not Matrix && second is not Matrix) return operation(RequireScalar(first), RequireScalar(second));
+            var left = Matrix.From(first);
+            var right = Matrix.From(second);
+            int rows = Math.Max(left.Rows, right.Rows), columns = Math.Max(left.Columns, right.Columns);
+            if (left.Rows != rows && left.Rows != 1 || right.Rows != rows && right.Rows != 1 ||
+                left.Columns != columns && left.Columns != 1 || right.Columns != columns && right.Columns != 1)
+                throw InvalidValue();
+            var result = new Matrix(rows, columns);
+            Spend(result.Values.Length);
+            for (int row = 0; row < rows; row++)
+            for (int column = 0; column < columns; column++)
+                result[row, column] = Safe(() => operation(
+                    RequireScalar(left[left.Rows == 1 ? 0 : row, left.Columns == 1 ? 0 : column]),
+                    RequireScalar(right[right.Rows == 1 ? 0 : row, right.Columns == 1 ? 0 : column])));
+            return result;
+        }
+
+        private void Spend(long count)
+        {
+            if (count > MaxReferencedCells - referencedCells) throw InvalidValue();
+            referencedCells += (int)count;
         }
 
         private static object BinaryOperation(string operation, object? left, object? right)
@@ -497,12 +695,14 @@ internal static class SpreadsheetFormulaEvaluator
             });
         }
 
-        private object? Function(Call call, int sheet, int depth)
+        private object? Function(Call call, int sheet, int depth, bool matrix)
         {
             if (depth > MaxDependencyDepth) throw InvalidValue();
             var args = call.Arguments;
             string name = call.Name.StartsWith("_XLFN.", StringComparison.Ordinal) ? call.Name[6..] : call.Name;
-            object? Arg(int index) => Evaluate(args[index], sheet, depth + 1);
+            if (name.StartsWith("COM.MICROSOFT.", StringComparison.Ordinal)) name = name[14..];
+            object? Arg(int index) => Evaluate(args[index], sheet, depth + 1, matrix);
+            Matrix RangeArg(int index) => Matrix.From(Evaluate(args[index], sheet, depth + 1, true));
             void Count(int min, int max)
             {
                 if (args.Count < min || args.Count > max) throw InvalidValue();
@@ -514,10 +714,24 @@ internal static class SpreadsheetFormulaEvaluator
                 case "FALSE": Count(0, 0); return false;
                 case "IF":
                     Count(2, 3);
-                    return Boolean(Arg(0)) ? Arg(1) : args.Count == 3 ? Arg(2) : false;
+                    object? condition = Arg(0);
+                    if (condition is not Matrix conditions)
+                        return Boolean(RequireScalar(condition)) ? Arg(1) : args.Count == 3 ? Arg(2) : false;
+                    return Select(conditions, Matrix.From(Safe(() => Arg(1))), Matrix.From(args.Count == 3 ? Safe(() => Arg(2)) : false));
                 case "IFERROR":
                     Count(2, 2);
-                    try { return Arg(0); }
+                    try
+                    {
+                        object? value = Arg(0);
+                        if (value is Matrix values)
+                        {
+                            if (!values.Values.Any(item => item is FormulaError)) return values;
+                            var errors = new Matrix(values.Rows, values.Columns);
+                            for (int i = 0; i < errors.Values.Length; i++) errors.Values[i] = values.Values[i] is FormulaError;
+                            return Select(errors, Matrix.From(Safe(() => Arg(1))), values);
+                        }
+                        return RequireScalar(value);
+                    }
                     catch (FormulaError) { return Arg(1); }
                 case "AND":
                 case "OR":
@@ -533,7 +747,7 @@ internal static class SpreadsheetFormulaEvaluator
                         result = name == "AND" ? result && boolean : result || boolean;
                     }
                     return seen ? result : throw InvalidValue();
-                case "NOT": Count(1, 1); return !Boolean(Arg(0));
+                case "NOT": Count(1, 1); return Map(Arg(0), value => !Boolean(value));
                 case "SUM":
                 case "PRODUCT":
                 case "AVERAGE":
@@ -543,19 +757,66 @@ internal static class SpreadsheetFormulaEvaluator
                 case "COUNTA":
                     Count(1, MaxTokens);
                     return Aggregate(name, Arguments(args, sheet, depth));
-                case "ABS": Count(1, 1); return Normalize(Math.Abs(Number(Arg(0))));
-                case "INT": Count(1, 1); return Normalize(Math.Floor(Number(Arg(0))));
-                case "ROUND": Count(2, 2); return Round(Number(Arg(0)), Number(Arg(1)));
+                case "ABS": Count(1, 1); return Map(Arg(0), value => Normalize(Math.Abs(Number(value))));
+                case "INT": Count(1, 1); return Map(Arg(0), value => Normalize(Math.Floor(Number(value))));
+                case "ROUND": Count(2, 2); return Map(Arg(0), Arg(1), (value, digits) => Round(Number(value), Number(digits)));
                 case "MOD":
                     Count(2, 2);
-                    double dividend = Number(Arg(0)), divisor = Number(Arg(1));
-                    if (divisor == 0) throw new FormulaError("#DIV/0!");
-                    return Normalize(dividend - divisor * Math.Floor(dividend / divisor));
-                case "SQRT": Count(1, 1); return Normalize(Math.Sqrt(Number(Arg(0))));
-                case "POWER": Count(2, 2); return Normalize(Math.Pow(Number(Arg(0)), Number(Arg(1))));
-                case "LEN": Count(1, 1); return (long)Text(Arg(0)).Length;
-                case "LOWER": Count(1, 1); return Text(Arg(0)).ToLowerInvariant();
-                case "UPPER": Count(1, 1); return Text(Arg(0)).ToUpperInvariant();
+                    return Map(Arg(0), Arg(1), (a, b) =>
+                    {
+                        double dividend = Number(a), divisor = Number(b);
+                        if (divisor == 0) throw new FormulaError("#DIV/0!");
+                        return Normalize(dividend - divisor * Math.Floor(dividend / divisor));
+                    });
+                case "SQRT": Count(1, 1); return Map(Arg(0), value => Normalize(Math.Sqrt(Number(value))));
+                case "POWER": Count(2, 2); return Map(Arg(0), Arg(1), (a, b) => Normalize(Math.Pow(Number(a), Number(b))));
+                case "LEN": Count(1, 1); return Map(Arg(0), value => (long)Text(value).Length);
+                case "LOWER": Count(1, 1); return Map(Arg(0), value => Text(value).ToLowerInvariant());
+                case "UPPER": Count(1, 1); return Map(Arg(0), value => Text(value).ToUpperInvariant());
+                case "TRANSPOSE":
+                    Count(1, 1);
+                    var original = RangeArg(0);
+                    var transposed = new Matrix(original.Columns, original.Rows);
+                    Spend(transposed.Values.Length);
+                    for (int row = 0; row < original.Rows; row++)
+                    for (int column = 0; column < original.Columns; column++)
+                        transposed[column, row] = original[row, column];
+                    return transposed;
+                case "SEQUENCE":
+                    Count(1, 4);
+                    int rows = Dimension(Arg(0)), columns = args.Count > 1 ? Dimension(Arg(1)) : 1;
+                    double start = args.Count > 2 ? Number(Arg(2)) : 1, step = args.Count > 3 ? Number(Arg(3)) : 1;
+                    var sequence = new Matrix(rows, columns);
+                    Spend(sequence.Values.Length);
+                    for (int i = 0; i < sequence.Values.Length; i++) sequence.Values[i] = Safe(() => Normalize(start + i * step));
+                    return sequence;
+                case "MMULT":
+                    Count(2, 2);
+                    return Multiply(RangeArg(0), RangeArg(1));
+                case "SUMPRODUCT":
+                    Count(1, MaxTokens);
+                    var factors = new Matrix[args.Count];
+                    for (int i = 0; i < factors.Length; i++) factors[i] = RangeArg(i);
+                    return SumProduct(factors);
+                case "ROWS":
+                    Count(1, 1); return (long)RangeArg(0).Rows;
+                case "COLUMNS":
+                    Count(1, 1); return (long)RangeArg(0).Columns;
+                case "INDEX":
+                    Count(2, 3);
+                    var indexed = RangeArg(0);
+                    int indexRow = Dimension(Arg(1)), indexColumn = args.Count == 3 ? Dimension(Arg(2)) : 1;
+                    if (indexRow > indexed.Rows || indexColumn > indexed.Columns) throw InvalidReference();
+                    return RequireScalar(indexed[indexRow - 1, indexColumn - 1]);
+                case "MATCH":
+                    Count(2, 3);
+                    if (args.Count == 3 && Number(Arg(2)) != 0) throw InvalidValue();
+                    var lookup = RangeArg(1);
+                    if (lookup.Rows != 1 && lookup.Columns != 1) throw InvalidValue();
+                    object? search = Arg(0);
+                    for (int i = 0; i < lookup.Values.Length; i++)
+                        if (Compare(search, RequireScalar(lookup.Values[i])) == 0) return (long)i + 1;
+                    throw new FormulaError("#N/A");
                 case "CONCAT":
                 case "CONCATENATE":
                     Count(1, MaxTokens);
@@ -569,6 +830,70 @@ internal static class SpreadsheetFormulaEvaluator
                     return text.ToString();
                 default: throw UnknownName();
             }
+        }
+
+        private Matrix Select(Matrix condition, Matrix whenTrue, Matrix whenFalse)
+        {
+            int rows = Math.Max(condition.Rows, Math.Max(whenTrue.Rows, whenFalse.Rows));
+            int columns = Math.Max(condition.Columns, Math.Max(whenTrue.Columns, whenFalse.Columns));
+            foreach (var matrix in new[] { condition, whenTrue, whenFalse })
+                if (matrix.Rows != 1 && matrix.Rows != rows || matrix.Columns != 1 && matrix.Columns != columns) throw InvalidValue();
+            var result = new Matrix(rows, columns);
+            Spend(result.Values.Length);
+            for (int row = 0; row < rows; row++)
+            for (int column = 0; column < columns; column++)
+            {
+                object? At(Matrix matrix) => matrix[matrix.Rows == 1 ? 0 : row, matrix.Columns == 1 ? 0 : column];
+                result[row, column] = Safe(() => RequireScalar(At(Boolean(RequireScalar(At(condition))) ? whenTrue : whenFalse)));
+            }
+            return result;
+        }
+
+        private static int Dimension(object? value)
+        {
+            double number = Number(value);
+            if (number < 1 || number > MaxRangeCells || Math.Truncate(number) != number) throw InvalidValue();
+            return (int)number;
+        }
+
+        private Matrix Multiply(Matrix left, Matrix right)
+        {
+            if (left.Columns != right.Rows) throw InvalidValue();
+            var result = new Matrix(left.Rows, right.Columns);
+            Spend((long)result.Values.Length * left.Columns);
+            for (int row = 0; row < left.Rows; row++)
+            for (int column = 0; column < right.Columns; column++)
+                result[row, column] = Safe(() =>
+                {
+                    double sum = 0;
+                    for (int k = 0; k < left.Columns; k++)
+                    {
+                        object? a = RequireScalar(left[row, k]), b = RequireScalar(right[k, column]);
+                        if (a is not (long or double) || b is not (long or double)) throw InvalidValue();
+                        sum += Number(a) * Number(b);
+                    }
+                    return Normalize(sum);
+                });
+            return result;
+        }
+
+        private object SumProduct(Matrix[] factors)
+        {
+            var first = factors[0];
+            if (factors.Any(factor => factor.Rows != first.Rows || factor.Columns != first.Columns)) throw InvalidValue();
+            Spend((long)first.Values.Length * factors.Length);
+            double sum = 0;
+            for (int i = 0; i < first.Values.Length; i++)
+            {
+                double product = 1;
+                foreach (var factor in factors)
+                {
+                    object? value = RequireScalar(factor.Values[i]);
+                    product *= value is long or double ? Number(value) : 0;
+                }
+                sum += product;
+            }
+            return Normalize(sum);
         }
 
         private IEnumerable<(SpreadsheetValue Value, bool Direct)> Arguments(IReadOnlyList<Expr> expressions, int sheet, int depth)
@@ -591,10 +916,12 @@ internal static class SpreadsheetFormulaEvaluator
                     yield return (ReadCell(SheetIndex(reference.Sheet, sheet), reference.Row, reference.Column, depth), false);
                 else
                 {
-                    SpreadsheetValue value;
-                    try { value = Result(Evaluate(expression, sheet, depth + 1)); }
-                    catch (FormulaError error) { value = new(new DatabaseValue(error.Code), "Error"); }
-                    yield return (value, true);
+                    object? value = Safe(() => Evaluate(expression, sheet, depth + 1, true));
+                    if (value is Matrix matrix)
+                    {
+                        foreach (var item in matrix.Values) yield return (Result(item), false);
+                    }
+                    else yield return (Result(value), true);
                 }
             }
         }

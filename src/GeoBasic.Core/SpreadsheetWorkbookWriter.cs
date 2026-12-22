@@ -18,23 +18,40 @@ internal static partial class SpreadsheetWorkbookWriter
     private const int MaxCells = 500_000;
     private const int MaxText = 1_048_576;
 
-    private sealed record Change(int Row, int Column, SpreadsheetValue? Before, SpreadsheetValue? After);
+    private sealed record Change(int Row, int Column, SpreadsheetValue? Before, SpreadsheetValue? After)
+    {
+        internal bool ContentChanged { get; init; } = true;
+        internal SpreadsheetArrayFormula? BeforeArray { get; init; }
+        internal SpreadsheetArrayFormula? AfterArray { get; init; }
+        internal IReadOnlyDictionary<string, string>? Style { get; init; }
+    }
+
+    private sealed record SheetEdit(SpreadsheetSheet? Before, SpreadsheetSheet After, Change[] Changes);
 
     internal static void Write(string originalPath, string destinationPath, IReadOnlyList<SpreadsheetSheet> previous,
-        IReadOnlyList<SpreadsheetSheet> current)
+        IReadOnlyList<SpreadsheetSheet> current, IReadOnlyList<SpreadsheetFormat>? formats = null)
     {
         string extension = Path.GetExtension(originalPath).ToLowerInvariant();
         if (extension is not (".xlsx" or ".ods"))
             throw new InvalidOperationException("The spreadsheet writer requires XLSX or ODS.");
-        if (previous.Count != current.Count || !previous.Select(sheet => sheet.Name).SequenceEqual(current.Select(sheet => sheet.Name)))
-            throw new InvalidOperationException("Spreadsheet writes cannot add, remove or rename worksheets.");
+        if (previous.Count > current.Count || !previous.Select(sheet => sheet.Name).SequenceEqual(current.Take(previous.Count).Select(sheet => sheet.Name)))
+            throw new InvalidOperationException("Spreadsheet writes cannot remove or rename worksheets.");
+        foreach (var sheet in current.Skip(previous.Count)) ValidateSheetName(sheet.Name);
+        if (current.Select(sheet => sheet.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count() != current.Count)
+            throw new InvalidOperationException("Worksheet names must be unique.");
 
         long textCharacters = 0;
         int cellCount = 0;
-        var changes = new Dictionary<string, Change[]>(StringComparer.Ordinal);
-        foreach (var (before, after) in previous.Zip(current))
+        var changes = new Dictionary<string, SheetEdit>(StringComparer.Ordinal);
+        var formatsBySheet = (formats ?? []).ToLookup(format => format.Sheet, StringComparer.OrdinalIgnoreCase);
+        if (formatsBySheet.Any(group => !current.Any(sheet => sheet.Name.Equals(group.Key, StringComparison.OrdinalIgnoreCase))))
+            throw new InvalidOperationException("A formatted worksheet does not exist.");
+        int formattedCells = 0;
+        for (int index = 0; index < current.Count; index++)
         {
-            var originals = before.Cells.ToDictionary(cell => (cell.Row, cell.Column), cell => cell.Value);
+            var before = index < previous.Count ? previous[index] : null;
+            var after = current[index];
+            var originals = (before?.Cells ?? []).ToDictionary(cell => (cell.Row, cell.Column), cell => cell.Value);
             var updated = after.Cells.ToDictionary(cell => (cell.Row, cell.Column), cell => cell.Value);
             foreach (var cell in after.Cells)
             {
@@ -44,17 +61,49 @@ internal static partial class SpreadsheetWorkbookWriter
             }
             if (cellCount > MaxCells || textCharacters > 32L * 1024 * 1024)
                 throw new InvalidOperationException("Spreadsheet writes exceed the workbook cell or text limit.");
-            var edits = originals.Keys.Union(updated.Keys)
-                .Select(key => new Change(key.Row, key.Column, originals.GetValueOrDefault(key), updated.GetValueOrDefault(key)))
-                .Where(change => !Same(change.Before, change.After))
-                .OrderBy(change => change.Row).ThenBy(change => change.Column).ToArray();
-            // An existing native value can use representations our writer
-            // cannot recreate. Leave untouched cells intact instead of
-            // unnecessarily rejecting an edit elsewhere in the workbook.
-            foreach (var edit in edits)
-                if (edit.After is not null)
+            var beforeArrays = ArrayMembers(before?.ArrayFormulas ?? []);
+            var afterArrays = ArrayMembers(after.ArrayFormulas);
+            var keys = originals.Keys.Union(updated.Keys).Union(beforeArrays.Keys).Union(afterArrays.Keys);
+            var edits = new Dictionary<(int Row, int Column), Change>();
+            foreach (var key in keys)
+            {
+                var original = originals.GetValueOrDefault(key);
+                var value = updated.GetValueOrDefault(key);
+                var beforeArray = beforeArrays.GetValueOrDefault(key);
+                var afterArray = afterArrays.GetValueOrDefault(key);
+                if (!Same(original, value) || beforeArray != afterArray)
+                    edits.Add(key, new Change(key.Row, key.Column, original, value) { BeforeArray = beforeArray, AfterArray = afterArray });
+            }
+            foreach (var format in formatsBySheet[after.Name])
+            {
+                if (format.Options.Count == 0) continue;
+                for (int row = format.Range.FirstRow; row <= format.Range.LastRow; row++)
+                for (int column = format.Range.FirstColumn; column <= format.Range.LastColumn; column++)
+                {
+                    var key = (row, column);
+                    if (!edits.TryGetValue(key, out var edit))
+                        edit = new Change(row, column, originals.GetValueOrDefault(key), updated.GetValueOrDefault(key))
+                        {
+                            BeforeArray = beforeArrays.GetValueOrDefault(key), AfterArray = afterArrays.GetValueOrDefault(key),
+                            ContentChanged = false
+                        };
+                    if (edit.Style is null && ++formattedCells > MaxCells)
+                        throw new InvalidOperationException("Spreadsheet formatting exceeds the workbook cell limit.");
+                    if (edit.Style is null) edits[key] = edit with { Style = format.Options };
+                    else
+                    {
+                        var style = new Dictionary<string, string>(edit.Style, StringComparer.Ordinal);
+                        foreach (var option in format.Options) style[option.Key] = option.Value;
+                        edits[key] = edit with { Style = style };
+                    }
+                }
+            }
+            // Preserve untouched native values that cannot be reconstructed.
+            foreach (var edit in edits.Values)
+                if (edit.ContentChanged && edit.After is not null)
                     ValidateCell(new SpreadsheetCell(edit.Row, edit.Column, edit.After), extension);
-            if (edits.Length > 0) changes.Add(after.Name, edits);
+            if (edits.Count > 0 || before is null)
+                changes.Add(after.Name, new SheetEdit(before, after, Ordered(edits.Values)));
         }
 
         using var source = new FileStream(originalPath, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
@@ -72,8 +121,8 @@ internal static partial class SpreadsheetWorkbookWriter
         var removed = new HashSet<string>(StringComparer.Ordinal);
         if (changes.Count > 0)
         {
-            if (extension == ".xlsx") UpdateXlsx(reader, changes, replacements, removed);
-            else UpdateOds(reader, changes, replacements);
+            if (extension == ".xlsx") UpdateXlsx(reader, changes, replacements, removed, archive.Entries.Select(entry => entry.FullName).ToHashSet(StringComparer.OrdinalIgnoreCase));
+            else UpdateOds(reader, changes, replacements, archive.GetEntry("styles.xml") is not null);
         }
 
         using var output = new FileStream(destinationPath, FileMode.CreateNew, FileAccess.Write, FileShare.None);
@@ -90,14 +139,7 @@ internal static partial class SpreadsheetWorkbookWriter
             using var stream = destination.Open();
             if (replacements.TryGetValue(entry.FullName, out var xml))
             {
-                using var writer = XmlWriter.Create(stream, new XmlWriterSettings
-                {
-                    Encoding = new System.Text.UTF8Encoding(false),
-                    Indent = false,
-                    NewLineHandling = NewLineHandling.Entitize,
-                    CloseOutput = false
-                });
-                xml.Save(writer);
+                SaveDocument(stream, xml);
             }
             else
             {
@@ -105,6 +147,36 @@ internal static partial class SpreadsheetWorkbookWriter
                 original.CopyTo(stream);
             }
         }
+        foreach (var (path, document) in replacements)
+            if (archive.GetEntry(path) is null) AddPart(candidate, path, document);
+    }
+
+    private static void SaveDocument(Stream stream, XDocument document)
+    {
+        using var writer = XmlWriter.Create(stream, new XmlWriterSettings
+        {
+            Encoding = new System.Text.UTF8Encoding(false), Indent = false,
+            NewLineHandling = NewLineHandling.Entitize, CloseOutput = false
+        });
+        document.Save(writer);
+    }
+
+    private static Change[] Ordered(IEnumerable<Change> edits) =>
+        edits.OrderBy(edit => edit.Row).ThenBy(edit => edit.Column).ToArray();
+
+    private static Dictionary<(int Row, int Column), SpreadsheetArrayFormula> ArrayMembers(IReadOnlyList<SpreadsheetArrayFormula> formulas)
+    {
+        var members = new Dictionary<(int Row, int Column), SpreadsheetArrayFormula>();
+        foreach (var formula in formulas)
+        {
+            if (formula.Range.Area > MaxCells || members.Count + formula.Range.Area > MaxCells)
+                throw new InvalidOperationException("Spreadsheet array formulas exceed the workbook cell limit.");
+            for (int row = formula.Range.FirstRow; row <= formula.Range.LastRow; row++)
+            for (int column = formula.Range.FirstColumn; column <= formula.Range.LastColumn; column++)
+                if (!members.TryAdd((row, column), formula))
+                    throw new InvalidOperationException("Spreadsheet array formula ranges overlap.");
+        }
+        return members;
     }
 
     private static bool Same(SpreadsheetValue? left, SpreadsheetValue? right) =>

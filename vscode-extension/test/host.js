@@ -751,6 +751,8 @@ async function editableDatabaseSmoke(extension) {
         'Print db.SupportsFormulaEvaluation',
         'If db.SupportsFormulaEvaluation Then',
         '    db.Recalculate()',
+        '    db.CreateWorksheet("Stations", Split("Name,Platforms", ","))',
+        '    db.SetArrayFormula("Stations", "C2:C4", "=B2:B4*2")',
         'End If',
         'db.Close()'
     ];
@@ -795,6 +797,12 @@ async function editableDatabaseSmoke(extension) {
         const capabilities = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
             at('Print db.SupportsFormulaEvaluation', 'db.'));
         assert.ok(capabilities.items.some(item => item.label === 'SupportsFormulaEvaluation' && item.kind === vscode.CompletionItemKind.Property));
+        for (const method of ['CreateWorksheet', 'FormatRange', 'SetSharedFormula', 'SetArrayFormula', 'ClearArrayFormula']) {
+            assert.ok(capabilities.items.some(item => item.label === method), method);
+        }
+        const arrayFormula = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at('    db.SetArrayFormula', 'db.SetArrayFormula('));
+        assert.ok(arrayFormula.signatures.some(signature => signature.label.includes('range As String, formula As String')));
         execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
         for (const entry of [program, compiled]) {
             const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });

@@ -8,7 +8,7 @@ namespace GeoBasic.Core;
 // Shared server-provider CRUD, parameters and materialisation. Dialect and
 // native transaction-state handling remain the responsibility of each adapter.
 internal abstract class AdoDatabaseConnection(DbConnection connection, int commandTimeout = 30) :
-    IDatabaseConnection, IDatabaseSchemaConnection, IDatabaseUiEditConnection
+    IDatabaseConnection, IDatabaseSchemaConnection, IDatabaseUiEditConnection, IDatabaseBatchInsertConnection
 {
     protected DbConnection Connection { get; } = connection;
     protected DbTransaction? Transaction { get; set; }
@@ -317,7 +317,28 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         table = ResolveTable(table);
         VerifyPortableTable(table);
-        values = ResolveWriteValues(table, values);
+        return InsertResolved(table, ResolveWriteValues(table, values));
+    }
+
+    public long InsertMany(string table, IReadOnlyList<IReadOnlyDictionary<string, DatabaseValue>> rows,
+        CancellationToken cancellationToken)
+    {
+        if (rows.Count == 0) return 0;
+        cancellationToken.ThrowIfCancellationRequested();
+        table = ResolveTable(table);
+        VerifyPortableTable(table);
+        var columns = ResolveColumnNames && rows.Any(row => row.Count > 0) ? Columns(table) : null;
+        long affected = 0;
+        foreach (var row in rows)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            affected = checked(affected + InsertResolved(table, ResolveWriteValues(table, row, columns)));
+        }
+        return affected;
+    }
+
+    private long InsertResolved(string table, IReadOnlyDictionary<string, DatabaseValue> values)
+    {
         var parameters = new List<DatabaseValue>();
         using var command = CreateCommand(InsertSql(table, values, parameters), parameters);
         return ExecuteCommand(command, ExecuteNonQuery);
@@ -416,17 +437,36 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     private DatabaseQuery ResolveQuery(DatabaseQuery query, bool projectionRequired = true)
     {
         query.ValidateRead(projectionRequired);
-        var resolved = query.Resolve(ResolveTable, VerifyPortableTable, ResolveColumnNames ? Columns : null);
+        var tables = new Dictionary<string, string>(StringComparer.Ordinal);
+        var verified = new HashSet<string>(StringComparer.Ordinal);
+        var columns = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        string ResolveCached(string name)
+        {
+            if (!tables.TryGetValue(name, out var physical)) tables.Add(name, physical = ResolveTable(name));
+            return physical;
+        }
+        void VerifyCached(string name)
+        {
+            if (verified.Add(name)) VerifyPortableTable(name);
+        }
+        IReadOnlyList<string> ColumnsCached(string name)
+        {
+            if (!columns.TryGetValue(name, out var names)) columns.Add(name, names = Columns(name));
+            return names;
+        }
+        var resolved = query.Resolve(ResolveCached, VerifyCached, ResolveColumnNames ? ColumnsCached : null);
         resolved.ValidateRead(projectionRequired);
         return resolved;
     }
 
-    private IReadOnlyDictionary<string, DatabaseValue> ResolveWriteValues(string table, IReadOnlyDictionary<string, DatabaseValue> values)
+    private IReadOnlyDictionary<string, DatabaseValue> ResolveWriteValues(string table, IReadOnlyDictionary<string, DatabaseValue> values,
+        IReadOnlyList<string>? columns = null)
     {
         ValidateColumns(values);
         if (!ResolveColumnNames || values.Count == 0)
             return values;
-        var names = ResolveNames(table, values.Keys.ToArray());
+        columns ??= Columns(table);
+        var names = values.Keys.Select(name => ResolveName(name, columns));
         return names.Zip(values.Values).ToDictionary(pair => pair.First, pair => pair.Second, StringComparer.OrdinalIgnoreCase);
     }
 

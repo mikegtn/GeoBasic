@@ -78,6 +78,8 @@ internal static class SpreadsheetFormulaTests
         Check(updated, 2, 13L, "Integer");
         Check(updated, 10, 48L, "Integer");
         Check(updated, 11, 45L, "Integer");
+
+        SpreadsheetAdvancedFormulaTests.Run();
     }
 
     private static SpreadsheetCell Number(int row, int column, long number) => new(row, column, new(new DatabaseValue(number), "Integer"));

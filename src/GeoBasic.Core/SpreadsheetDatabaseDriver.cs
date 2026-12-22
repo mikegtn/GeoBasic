@@ -6,7 +6,7 @@ namespace GeoBasic.Core;
 /// <summary>Opens a workbook and builds an isolated query snapshot.</summary>
 internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
 {
-    private const int MaxViewColumns = 1_998;
+    internal const int MaxViewColumns = 1_998;
     private const long MaxTitleCharacters = 64L * 1024 * 1024;
     internal const string SheetTable = "_Sheets";
     private static readonly IReadOnlyDictionary<string, DatabaseValue> NoParameters = new Dictionary<string, DatabaseValue>();
@@ -17,8 +17,10 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
         return SpreadsheetDatabaseConnection.Open(options);
     }
 
-    internal static WorkbookSnapshot BuildSnapshot(IReadOnlyList<SpreadsheetSheet> sheets, SpreadsheetSource options)
+    internal static WorkbookSnapshot BuildSnapshot(IReadOnlyList<SpreadsheetSheet> sheets, SpreadsheetSource options,
+        CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
         var snapshot = new SqliteDatabaseDriver().Open(":memory:");
         try
         {
@@ -27,6 +29,7 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
             snapshot.ExecuteSql($"CREATE TABLE {Quote(SheetTable)} (\"Name\" TEXT, \"TableName\" TEXT, \"CellsTableName\" TEXT)", NoParameters);
             foreach (var view in views)
             {
+                cancellationToken.ThrowIfCancellationRequested();
                 var columns = new[] { "\"_Row\" INTEGER PRIMARY KEY", "\"_RowTitle\" TEXT" }.Concat(view.Columns.Values.Select(Quote));
                 snapshot.ExecuteSql($"CREATE TABLE {Quote(view.Table)} ({string.Join(", ", columns)})", NoParameters);
                 snapshot.ExecuteSql($"""
@@ -40,9 +43,22 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
             // Application code never receives the materialisation connection.
             snapshot.BeginTransaction();
             long titleCharacters = 0;
-            foreach (var view in views) Populate(snapshot, view, options, ref titleCharacters);
+            foreach (var view in views) Populate(snapshot, view, options, ref titleCharacters, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             snapshot.CommitTransaction();
-            return new WorkbookSnapshot(snapshot, views);
+            var tables = snapshot.Tables();
+            var columnsByTable = new Dictionary<string, IReadOnlyList<string>>(StringComparer.OrdinalIgnoreCase)
+            {
+                [SheetTable] = Array.AsReadOnly(new[] { "Name", "TableName", "CellsTableName" })
+            };
+            var cellColumns = Array.AsReadOnly(new[] { "Address", "Row", "Column", "Value", "Kind", "Formula", "RowTitle", "ColumnTitle" });
+            foreach (var view in views)
+            {
+                columnsByTable.Add(view.Table, Array.AsReadOnly(new[] { "_Row", "_RowTitle" }.Concat(view.Columns.Values).ToArray()));
+                columnsByTable.Add(view.CellsTable, cellColumns);
+            }
+            cancellationToken.ThrowIfCancellationRequested();
+            return new WorkbookSnapshot(snapshot, views, Array.AsReadOnly(tables.ToArray()), columnsByTable);
         }
         catch
         {
@@ -51,13 +67,48 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
         }
     }
 
-    internal sealed record WorkbookSnapshot(IDatabaseConnection Connection, IReadOnlyList<SheetView> Views) : IDisposable
+    internal sealed record WorkbookSnapshot(IDatabaseConnection Connection, IReadOnlyList<SheetView> Views,
+        IReadOnlyList<string> Tables, IReadOnlyDictionary<string, IReadOnlyList<string>> Columns) : IDisposable
     {
         public void Dispose() => Connection.Dispose();
     }
 
     internal sealed record SheetView(SpreadsheetSheet Sheet, string Table, string CellsTable,
-        IReadOnlyDictionary<int, string> Columns, IReadOnlyDictionary<int, string?> Titles);
+        IReadOnlyDictionary<int, string> Columns, IReadOnlyDictionary<int, string?> Titles)
+    {
+        internal IReadOnlyDictionary<string, int> ColumnNumbers { get; } =
+            Columns.ToDictionary(pair => pair.Value, pair => pair.Key, StringComparer.OrdinalIgnoreCase);
+
+        private HashSet<(int Row, int Column)>? arrayMembers;
+        private HashSet<int>? arrayRows;
+
+        internal bool IsArrayMember((int Row, int Column) position)
+        {
+            if (Sheet.ArrayFormulas.Count == 0) return false;
+            if (arrayMembers is null)
+            {
+                arrayMembers = [];
+                foreach (var group in Sheet.ArrayFormulas)
+                    for (int row = group.Range.FirstRow; row <= group.Range.LastRow; row++)
+                        for (int column = group.Range.FirstColumn; column <= group.Range.LastColumn; column++)
+                            arrayMembers.Add((row, column));
+            }
+            return arrayMembers.Contains(position);
+        }
+
+        internal bool IsArrayRow(int row)
+        {
+            if (Sheet.ArrayFormulas.Count == 0) return false;
+            if (arrayRows is null)
+            {
+                arrayRows = [];
+                foreach (var group in Sheet.ArrayFormulas)
+                    for (int member = group.Range.FirstRow; member <= group.Range.LastRow; member++)
+                        arrayRows.Add(member);
+            }
+            return arrayRows.Contains(row);
+        }
+    }
 
     private static SheetView CreateView(SpreadsheetSheet sheet, SpreadsheetSource options, HashSet<string> used)
     {
@@ -90,7 +141,8 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
         return new(sheet, name, cellTable, columns, headers);
     }
 
-    private static void Populate(IDatabaseConnection snapshot, SheetView view, SpreadsheetSource options, ref long titleCharacters)
+    private static void Populate(IDatabaseConnection snapshot, SheetView view, SpreadsheetSource options,
+        ref long titleCharacters, CancellationToken cancellationToken)
     {
         snapshot.Insert(SheetTable, new Dictionary<string, DatabaseValue>
         {
@@ -98,8 +150,12 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
             ["TableName"] = new(view.Table),
             ["CellsTableName"] = new(view.CellsTable)
         });
+        var cellBatch = new List<IReadOnlyDictionary<string, DatabaseValue>>(512);
+        var rowBatch = new List<IReadOnlyDictionary<string, DatabaseValue>>(512);
+        int rowFields = 0;
         foreach (var row in view.Sheet.Cells.GroupBy(cell => cell.Row).OrderBy(group => group.Key))
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var fields = row.ToDictionary(cell => cell.Column, cell => cell.Value);
             string? title = fields.TryGetValue(options.TitleColumn, out SpreadsheetValue? heading) ? Title(heading.Value) : null;
             // Titles are repeated across the cell view. Bound that derived data
@@ -117,13 +173,19 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
                 };
                 foreach (var field in fields)
                     values.Add(view.Columns[field.Key], field.Value.Value);
-                snapshot.Insert(view.Table, values);
+                rowBatch.Add(values);
+                rowFields += values.Count;
+                if (rowBatch.Count >= 512 || rowFields >= 4096)
+                {
+                    FlushBatch(snapshot, view.Table, rowBatch, cancellationToken);
+                    rowFields = 0;
+                }
             }
             foreach (var field in fields)
             {
                 int column = field.Key;
                 var cell = field.Value;
-                snapshot.Insert(view.CellsTable, new Dictionary<string, DatabaseValue>
+                cellBatch.Add(new Dictionary<string, DatabaseValue>
                 {
                     ["Address"] = new(SpreadsheetCoordinates.Address(row.Key, column)),
                     ["Row"] = new((long)row.Key),
@@ -134,8 +196,26 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
                     ["RowTitle"] = new(title),
                     ["ColumnTitle"] = new(view.Titles.GetValueOrDefault(column))
                 });
+                if (cellBatch.Count >= 512) FlushBatch(snapshot, view.CellsTable, cellBatch, cancellationToken);
             }
         }
+        FlushBatch(snapshot, view.Table, rowBatch, cancellationToken);
+        FlushBatch(snapshot, view.CellsTable, cellBatch, cancellationToken);
+    }
+
+    private static void FlushBatch(IDatabaseConnection connection, string table,
+        List<IReadOnlyDictionary<string, DatabaseValue>> rows, CancellationToken cancellationToken)
+    {
+        if (rows.Count == 0) return;
+        if (connection is IDatabaseBatchInsertConnection batch)
+            batch.InsertMany(table, rows, cancellationToken);
+        else
+            foreach (var row in rows)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                connection.Insert(table, row);
+            }
+        rows.Clear();
     }
 
     private static string? Title(DatabaseValue value) => value.Value switch
