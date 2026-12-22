@@ -264,6 +264,7 @@ internal static class ClrCollectionCompilationTests
     {
         Verify(Workloads, "115\n5\n33\n6.5\n18\n111330401\n7");
         Verify(ClassCollections, "330\n56\n80\n1");
+        Verify(DictionaryInsertRanges, "500\n2\n4\n7\n13\n10\n3");
         if (!RuntimeFeature.IsDynamicCodeSupported || !RuntimeFeature.IsDynamicCodeCompiled)
             return;
 
@@ -276,6 +277,21 @@ internal static class ClrCollectionCompilationTests
         ExpectInteger(workloads, "DictionaryWork", 18);
         ExpectInteger(workloads, "OrderedWork", 111330401);
         ExpectInteger(workloads, "EmptyLoop", 7);
+
+        var ranges = Check(DictionaryInsertRanges);
+        ExpectInteger(ranges, "FreshRange", 500, VmValue.FromInteger(-2), VmValue.FromInteger(2));
+        ExpectInteger(ranges, "ExtremeEnd", 2);
+        ExpectInteger(ranges, "ExtremeStart", 4);
+        ExpectInteger(ranges, "EmptyRange", 7);
+        ExpectInteger(ranges, "AppendRange", 13);
+        ExpectInteger(ranges, "ChangedCounter", 10);
+        ExpectInteger(ranges, "PreviousKey", 3);
+        var rangeFaults = Check(DictionaryInsertRangeFaults);
+        ExpectFault(rangeFaults, "DuplicateAfterExisting", "Dictionary already contains this key.", 5, 15);
+        ExpectFault(rangeFaults, "SameKey", "Dictionary already contains this key.", 13, 15);
+        ExpectFault(rangeFaults, "NullReceiver", "Cannot access a member of Nothing.", 21, 9);
+        ExpectFault(rangeFaults, "ValueOverflow", "Integer overflow.", 28, 24);
+        ExpectFault(rangeFaults, "ReadBeforeInsert", "Dictionary key was not found.", 36, 27);
 
         var classes = Check(ClassCollections);
         var ordered = Compile(classes, "OrderAfterWrite") ?? throw new InvalidOperationException("Expected ordered direct class collection compilation.");
@@ -319,6 +335,116 @@ internal static class ClrCollectionCompilationTests
             Require(target.GetType().GetField("directClass", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target) is ClrClassRoutine);
         }
     }
+
+    private const string DictionaryInsertRanges = """
+        Function FreshRange(first As Integer, last As Integer) As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            Dim alias = table
+            For i As Integer = first To last
+                alias.Add(i, i \ 2)
+            Next i
+            Return table.Count * 100 + table[first] + table[last]
+        End Function
+        Function ExtremeEnd() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            For i As Integer = 9223372036854775806 To 9223372036854775807
+                table.Add(i, 1)
+            Next i
+            Return table.Count
+        End Function
+        Function ExtremeStart() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            Dim first = -9223372036854775807 - 1
+            For i As Integer = first To first + 3
+                table.Add(i, 1)
+            Next i
+            Return table.Count
+        End Function
+        Function EmptyRange() As Integer
+            Dim table As Dictionary(Of Integer, Integer)
+            Dim unused = New Dictionary(Of Integer, Integer)()
+            For i As Integer = 0 To -1
+                table.Add(i, 1 \ 0)
+            Next i
+            Return 7
+        End Function
+        Function AppendRange() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            table.Add(0, 10)
+            For i As Integer = 1 To 2
+                table.Add(i, i)
+            Next i
+            Return table[0] + table[1] + table[2]
+        End Function
+        Function ChangedCounter() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            For i As Integer = 0 To 3
+                i = i + 1
+                table.Add(i, 5)
+            Next i
+            Return table[1] + table[3]
+        End Function
+        Function PreviousKey() As Integer
+            Dim table = New Dictionary(Of Integer, Boolean)()
+            Dim alias = table
+            For i As Integer = 0 To 2
+                alias.Add(i, i = 0 Or table[i - 1])
+            Next i
+            If table[2] Then
+                Return table.Count
+            End If
+            Return 0
+        End Function
+        Print FreshRange(-2, 2)
+        Print ExtremeEnd()
+        Print ExtremeStart()
+        Print EmptyRange()
+        Print AppendRange()
+        Print ChangedCounter()
+        Print PreviousKey()
+        """;
+
+    private const string DictionaryInsertRangeFaults = """
+        Function DuplicateAfterExisting() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            table.Add(1, 4)
+            For i As Integer = 0 To 2
+                table.Add(i, i)
+            Next i
+            Return 0
+        End Function
+        Function SameKey() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            Dim key As Integer = 1
+            For i As Integer = 0 To 2
+                table.Add(key, i)
+            Next i
+            Return 0
+        End Function
+        Function NullReceiver() As Integer
+            Dim table As Dictionary(Of Integer, Integer)
+            Dim unused = New Dictionary(Of Integer, Integer)()
+            For i As Integer = 0 To 1
+                table.Add(i, 1 \ 0)
+            Next i
+            Return 0
+        End Function
+        Function ValueOverflow() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            For i As Integer = 9223372036854775806 To 9223372036854775806
+                table.Add(i, i + 2)
+            Next i
+            Return 0
+        End Function
+        Function ReadBeforeInsert() As Integer
+            Dim table = New Dictionary(Of Integer, Integer)()
+            Dim alias = table
+            For i As Integer = 0 To 1
+                alias.Add(i, table[i])
+            Next i
+            Return 0
+        End Function
+        """;
 
     private static ProgramSyntax Check(string source)
     {

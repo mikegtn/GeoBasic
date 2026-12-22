@@ -221,14 +221,18 @@ internal static class CollectionLibrary
     internal static string Join(string name, BasicArray? array, string separator, SourceSpan span) =>
         string.Join(separator, RequireArray(name, array, span).StringValues());
 
-    internal static BasicArray Split(string text, string separator, SourceSpan span)
+    internal static BasicArray Split(string text, string separator, SourceSpan span) =>
+        BasicArray.FromOwnedStrings(SplitToStrings(text, separator, span), span);
+
+    // A confined CLR routine can retain the owned array directly.
+    internal static string[] SplitToStrings(string text, string separator, SourceSpan span)
     {
         if (separator.Length == 0)
             throw new BasicException(span, "Split requires a nonempty separator.");
 
         string[] pieces = text.Split(separator, BasicArray.MaxLength + 1, StringSplitOptions.None);
         RequireLength(pieces.LongLength, span);
-        return BasicArray.FromOwnedStrings(pieces, span);
+        return pieces;
     }
 
     private static object Sum(BasicArray array)

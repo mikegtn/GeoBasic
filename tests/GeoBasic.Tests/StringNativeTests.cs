@@ -1,4 +1,6 @@
 using GeoBasic.Core;
+using System.Collections;
+using System.Reflection;
 
 internal static class StringNativeTests
 {
@@ -103,6 +105,144 @@ internal static class StringNativeTests
             Print Join(copied, ":")
             Print Join(words, ":")
             """, ":b:c\n:z:c\n:b:c");
+        DirectExecutionParity();
+        DirectShadowingAndFaults();
+    }
+
+    // Assert actual engagement of the direct CLR backend as well as output parity.
+    private static void DirectExecutionParity()
+    {
+        const string source = """
+            Function Work(value As String, separator As String) As String
+                Dim parts = value.Trim().Split(separator)
+                Dim alias = parts
+                alias[1] = UCase(parts[1])
+                Dim joined = alias.Join("|")
+                Return joined & ":" & ToStr(Len(parts)) & ":" & ToStr(InStr(joined, "|"))
+            End Function
+            Print Work(" a::b::::", "::")
+            Print Work(" x||y|", "|")
+            """;
+        Verify(source, "a|B||:4:2\nx||y|:4:2");
+
+        if (System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported &&
+            System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled)
+        {
+            var syntax = Parser.Parse(source);
+            TypeChecker.Check(syntax);
+            using var output = new StringWriter();
+            var execution = new Interpreter.Execution(syntax, output, TextReader.Null);
+            execution.AddBytecode(BytecodeCompiler.Compile(syntax));
+            execution.Run();
+            var targets = (IDictionary)typeof(Interpreter.Execution).GetField("routineCallTargets",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(execution)!;
+            var target = targets[syntax.Routines.Single()]!;
+            if (target.GetType().GetField("directClass", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target)
+                is not ClrClassRoutine)
+                throw new InvalidOperationException("Expected direct CLR compilation of the confined Split/Join routine.");
+        }
+    }
+
+    private static void DirectShadowingAndFaults()
+    {
+        // A user routine with a builtin's name remains a user call, even
+        // when another operation in the same function allocates CLR storage.
+        Verify("""
+            Function Split(value As String, separator As String) As String[]
+                Dim result = New String[1]
+                result[0] = "custom split"
+                Return result
+            End Function
+            Function Work(value As String) As String
+                Dim owned = New String[1]
+                Dim parts = Split(value, "|")
+                Return Join(parts, ",")
+            End Function
+            Print Work("a|b")
+            """, "custom split");
+        Verify("""
+            Function Join(parts As String[], separator As String) As String
+                Return "custom join"
+            End Function
+            Function Work(value As String) As String
+                Dim parts = Split(value, "|")
+                Return Join(parts, ",")
+            End Function
+            Print Work("a|b")
+            """, "custom join");
+        Verify("""
+            Function Trim(value As String) As String
+                Return value & "custom"
+            End Function
+            Function Work(value As String) As String
+                Dim parts = Split(value, "|")
+                Return Join(parts, ",") & Trim(" ")
+            End Function
+            Print Work("a|b")
+            """, "a,b custom");
+        Verify("""
+            Function Work() As Integer
+                Dim parts = Split("abc", "")
+                Return Len(parts)
+            End Function
+            Try
+                Print Work()
+            Catch problem
+                Print problem.Message
+                Print problem.Line
+            End Try
+            """, "Split requires a nonempty separator.\n2");
+        Verify("""
+            Function Work() As String
+                Dim owned = Split("a|b", "|")
+                Dim parts As String[]
+                Return jOiN(parts, "|")
+            End Function
+            Try
+                Print Work()
+            Catch problem
+                Print problem.Message
+                Print problem.Line
+            End Try
+            """, "'jOiN' cannot operate on an array that is Nothing.\n4");
+        Verify("""
+            Function Work() As Integer
+                Dim owned = Split("a|b", "|")
+                Dim parts As String[]
+                Return Len(parts)
+            End Function
+            Try
+                Print Work()
+            Catch problem
+                Print problem.Message
+                Print problem.Line
+            End Try
+            """, "Len cannot read the length of Nothing.\n4");
+        Verify("""
+            Function Work() As String
+                Dim parts = Split("a|b", "|")
+                Return Replace(Join(parts, ","), "", "x")
+            End Function
+            Try
+                Print Work()
+            Catch problem
+                Print problem.Line
+            End Try
+            """, "3");
+
+        var span = new SourceSpan(4, 7) { SourceName = "direct-split-limit.bas" };
+        var context = new ClrClassFaultContext([span]);
+        try
+        {
+            // A separator at every position yields one more part than the text's length.
+            ClrStringRuntime.Split(new string('|', BasicArray.MaxLength), "|", context, 0);
+            throw new InvalidOperationException("Direct Split accepted a result beyond the array capacity.");
+        }
+        catch (BasicException error)
+        {
+            if (error.Span != span || error.Message != $"Array length cannot exceed {BasicArray.MaxLength}.")
+                throw new InvalidOperationException("Direct Split did not preserve the array-limit diagnostic.", error);
+        }
     }
 
     private static void Verify(string source, string expected)

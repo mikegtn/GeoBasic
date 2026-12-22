@@ -12,6 +12,8 @@ internal sealed partial class ClrClassEmitter
     // bounds only for stable named locals over a monotonic, step-one iteration.
     private void EmitGuardedFor(ForStmt loop, LocalBuilder counter, LocalBuilder end, Label slow, Label done)
     {
+        if (TryEmitReservedDictionaryFor(loop, counter, end, slow, done))
+            return;
         if (FindGuardedReceivers(loop) is not { Count: > 0 } receivers)
             return;
 
@@ -56,6 +58,59 @@ internal sealed partial class ClrClassEmitter
         il.Emit(OpCodes.Add);
         il.Emit(OpCodes.Stloc, counter);
         il.Emit(OpCodes.Br, test);
+    }
+
+    // One Add of the unchanged induction variable per iteration produces
+    // distinct Integer keys. A bounded reservation on an empty dictionary
+    // proves both uniqueness and count limits for the complete fast path.
+    private bool TryEmitReservedDictionaryFor(ForStmt loop, LocalBuilder counter, LocalBuilder end,
+        Label slow, Label done)
+    {
+        if (loop.Body is not [ExprStmt { Expression: CallExpr
+            { Callee: MemberExpr { Receiver: NameExpr receiver, Name: var member },
+              Arguments: [NameExpr key, var value] } }] ||
+            !member.Equals("Add", StringComparison.OrdinalIgnoreCase) ||
+            receiver.Name.Equals("Me", StringComparison.OrdinalIgnoreCase) ||
+            !key.Name.Equals(loop.Variable, StringComparison.OrdinalIgnoreCase) ||
+            !ReferenceEquals(Find(key.Name), counter) ||
+            !ClrClassPlan.IsNonMutatingExpression(value))
+            return false;
+
+        var dictionary = Find(receiver.Name);
+        Type type = dictionary.LocalType;
+        if (!type.IsGenericType || type.GetGenericTypeDefinition() != typeof(Dictionary<,>))
+            return false;
+        Type[] arguments = type.GetGenericArguments();
+        if (arguments[0] != typeof(long))
+            return false;
+
+        // The loop's endpoints have already been evaluated and its counter
+        // initialized. The guard neither evaluates the value nor faults on an
+        // empty iteration, null receiver, prior contents or excessive range.
+        il.Emit(OpCodes.Ldloc, dictionary);
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Call, CollectionMethod(nameof(ClrCollectionRuntime.TryPrepareDictionaryRange), arguments[1]));
+        il.Emit(OpCodes.Brfalse, slow);
+
+        var test = il.DefineLabel();
+        il.MarkLabel(test);
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Ldloc, end);
+        il.Emit(OpCodes.Bgt, done);
+        il.Emit(OpCodes.Ldloc, dictionary);
+        il.Emit(OpCodes.Ldloc, counter);
+        ConvertValue(EmitExpression(value), arguments[1]);
+        il.Emit(OpCodes.Callvirt, type.GetMethod("Add", arguments)!);
+
+        // The guard excludes an end of Int64.MaxValue. The body cannot change
+        // the counter, receiver or dictionary, apart from its one insertion.
+        il.Emit(OpCodes.Ldloc, counter);
+        il.Emit(OpCodes.Ldc_I8, 1L);
+        il.Emit(OpCodes.Add);
+        il.Emit(OpCodes.Stloc, counter);
+        il.Emit(OpCodes.Br, test);
+        return true;
     }
 
     private bool TryEmitGuardedIndex(IndexExpr expression, out Type container, out Type element)

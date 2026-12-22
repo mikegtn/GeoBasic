@@ -24,6 +24,7 @@ internal static class ClrCollectionRuntimeTests
 
         CheckDictionaryLimits(context, span, maximum);
         CheckDictionaryAddress(context, span);
+        CheckDictionaryRangeReservation();
         CheckDoubleEquality(context, span);
         CheckOrdering(context, span);
 
@@ -100,6 +101,29 @@ internal static class ClrCollectionRuntimeTests
         ref long address = ref ClrCollectionRuntime.DictionaryExistingValueAddress(dictionary, 3L, context, 0);
         address += 2;
         Require(dictionary.Count == 1 && dictionary[3] == 7);
+    }
+
+    private static void CheckDictionaryRangeReservation()
+    {
+        var dictionary = new Dictionary<long, long>();
+        Require(!ClrCollectionRuntime.TryPrepareDictionaryRange<long>(null, 0, 7));
+        Require(!ClrCollectionRuntime.TryPrepareDictionaryRange(dictionary, 1, 0));
+        Require(!ClrCollectionRuntime.TryPrepareDictionaryRange(dictionary, long.MinValue, long.MaxValue));
+        Require(!ClrCollectionRuntime.TryPrepareDictionaryRange(dictionary, long.MaxValue - 1, long.MaxValue));
+        Require(!ClrCollectionRuntime.TryPrepareDictionaryRange(dictionary, 0, BasicArray.MaxLength));
+        Require(dictionary.Count == 0 && dictionary.EnsureCapacity(0) == 0);
+
+        Require(ClrCollectionRuntime.TryPrepareDictionaryRange(dictionary, -100, 3995));
+        Require(dictionary.Count == 0 && dictionary.EnsureCapacity(0) >= 4096);
+
+        dictionary.Add(8, 9);
+        int capacity = dictionary.EnsureCapacity(0);
+        Require(!ClrCollectionRuntime.TryPrepareDictionaryRange(dictionary, 0, 8191));
+        Require(dictionary.Count == 1 && dictionary[8] == 9 && dictionary.EnsureCapacity(0) == capacity);
+
+        var extreme = new Dictionary<long, long>();
+        Require(ClrCollectionRuntime.TryPrepareDictionaryRange(extreme, long.MinValue, long.MinValue + 3));
+        Require(extreme.Count == 0 && extreme.EnsureCapacity(0) >= 4);
     }
 
     private static void CheckOrdering(ClrClassFaultContext context, SourceSpan span)

@@ -8,13 +8,13 @@ namespace GeoBasic.Core;
 internal static class ClrClassCompiler
 {
     internal static ClrClassRoutine? TryCompile(RoutineDecl routine, IReadOnlyDictionary<string, ClassDecl> classes,
-        Func<ClassDecl, RoutineDecl, bool>? classMethodVerified = null)
+        Func<ClassDecl, RoutineDecl, bool>? classMethodVerified = null, Func<string, bool>? isUnshadowedBuiltin = null)
     {
         if (!RuntimeFeature.IsDynamicCodeSupported || !RuntimeFeature.IsDynamicCodeCompiled)
             return null;
         try
         {
-            var plan = ClrClassPlan.Create(routine, classes, classMethodVerified);
+            var plan = ClrClassPlan.Create(routine, classes, classMethodVerified, isUnshadowedBuiltin);
             var assembly = AssemblyBuilder.DefineDynamicAssembly(
                 new AssemblyName("GeoBasic.NativeClasses." + Guid.NewGuid().ToString("N")), AssemblyBuilderAccess.RunAndCollect);
             var module = assembly.DefineDynamicModule("GeoBasic.NativeClasses");

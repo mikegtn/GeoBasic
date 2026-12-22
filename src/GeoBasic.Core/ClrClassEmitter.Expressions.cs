@@ -194,6 +194,8 @@ internal sealed partial class ClrClassEmitter
 
     private Type EmitCall(CallExpr call)
     {
+        if (plan.TryGetStringBuiltin(call, out var name, out var arguments))
+            return EmitStringBuiltin(call, name, arguments);
         if (call.Callee is not MemberExpr member || call.ReceiverRoutine is not null ||
             call.BoundBuiltinName is not null || call.TypeArguments is { Count: > 0 })
             throw new ClrClassUnsupportedException();

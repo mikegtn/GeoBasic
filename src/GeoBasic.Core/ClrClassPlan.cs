@@ -42,6 +42,7 @@ internal sealed class ClrClassPlan
 
     private readonly Dictionary<string, ClassDecl> available;
     private readonly Func<ClassDecl, RoutineDecl, bool>? verified;
+    private readonly Func<string, bool>? isUnshadowedBuiltin;
     private readonly Dictionary<string, ClassInfo> classes = new(StringComparer.OrdinalIgnoreCase);
     private readonly Queue<ClassInfo> pending = new();
     private readonly List<RoutineNode> nodes = [];
@@ -53,10 +54,11 @@ internal sealed class ClrClassPlan
     private bool observesDictionaryOrder;
 
     private ClrClassPlan(RoutineDecl routine, IReadOnlyDictionary<string, ClassDecl> classes,
-        Func<ClassDecl, RoutineDecl, bool>? verified)
+        Func<ClassDecl, RoutineDecl, bool>? verified, Func<string, bool>? isUnshadowedBuiltin)
     {
         available = new Dictionary<string, ClassDecl>(classes, StringComparer.OrdinalIgnoreCase);
         this.verified = verified;
+        this.isUnshadowedBuiltin = isUnshadowedBuiltin;
         entry = AddNode(null, routine);
     }
 
@@ -64,9 +66,9 @@ internal sealed class ClrClassPlan
     internal SourceSpan[] Locations => locations.ToArray();
 
     internal static ClrClassPlan Create(RoutineDecl routine, IReadOnlyDictionary<string, ClassDecl> classes,
-        Func<ClassDecl, RoutineDecl, bool>? verified)
+        Func<ClassDecl, RoutineDecl, bool>? verified, Func<string, bool>? isUnshadowedBuiltin)
     {
-        var plan = new ClrClassPlan(routine, classes, verified);
+        var plan = new ClrClassPlan(routine, classes, verified, isUnshadowedBuiltin);
         if (routine.VirtualKind != VirtualKind.None || routine.TypeParameters is { Count: > 0 } ||
             routine.Parameters.Any(parameter => !IsScalar(parameter.TypeName)) ||
             routine.ReturnType is not null && !IsScalar(routine.ReturnType))
@@ -364,6 +366,11 @@ internal sealed class ClrClassPlan
                     throw new ClrClassUnsupportedException();
                 Visit(member.Receiver);
                 break;
+            case CallExpr call when TryGetStringBuiltin(call, out var name, out var arguments):
+                foreach (var argument in arguments)
+                    Visit(argument);
+                allocatesConfinedStorage |= name.Equals("Split", StringComparison.OrdinalIgnoreCase);
+                break;
             case CallExpr { Callee: MemberExpr member, ReceiverRoutine: null, BoundBuiltinName: null } call
                 when call.TypeArguments is not { Count: > 0 }:
                 if (member.Receiver.CheckedType is not { } receiverType ||
@@ -412,6 +419,33 @@ internal sealed class ClrClassPlan
         }
 
         void Visit(Expr child) => VisitExpr(node, child, depth + 1);
+    }
+
+    // Only builtins with trusted binding metadata (including the execution's
+    // unshadowed name resolution) are eligible. User routines remain ordinary calls.
+    internal bool TryGetStringBuiltin(CallExpr call, out string name, out IReadOnlyList<Expr> arguments)
+    {
+        arguments = call.Arguments;
+        name = string.Empty;
+        if (call.TypeArguments is { Count: > 0 })
+            return false;
+
+        if (call.Callee is MemberExpr member && call.ReceiverRoutine is { IsBuiltin: true } binding)
+        {
+            name = binding.Name;
+            arguments = [member.Receiver, .. call.Arguments];
+        }
+        else if (call.ReceiverRoutine is not null)
+            return false;
+        else if (call.BoundBuiltinName is { } bound)
+            name = bound;
+        else if (call.Callee is BuiltinNameExpr builtin)
+            name = builtin.Name;
+        else if (call.Callee is NameExpr plain && isUnshadowedBuiltin?.Invoke(plain.Name) == true)
+            name = plain.Name;
+
+        return name.ToUpperInvariant() is "LEN" or "TOSTR" or "LEFT" or "RIGHT" or "MID" or
+            "TRIM" or "UCASE" or "LCASE" or "INSTR" or "REPLACE" or "SPLIT" or "JOIN";
     }
 
     private void ValidateCollectionCall(string definition, string name)

@@ -82,6 +82,31 @@ public static class ClrCollectionRuntime
         return ref value;
     }
 
+    // A step-one loop that inserts its Integer induction variable exactly once
+    // per iteration can reserve the required capacity on an empty dictionary.
+    // Keep speculative allocation bounded, even when a value expression faults
+    // before insertion. A false result leaves the original collection intact.
+    public static bool TryPrepareDictionaryRange<TValue>(Dictionary<long, TValue>? dictionary, long start, long end)
+    {
+        const int maximumReservation = 16_384;
+        if (dictionary is null || dictionary.Count != 0 || start > end || end == long.MaxValue)
+            return false;
+        ulong distance = unchecked((ulong)end - (ulong)start);
+        if (distance >= (ulong)Math.Min(maximumReservation, BasicArray.MaxLength))
+            return false;
+        try
+        {
+            dictionary.EnsureCapacity((int)distance + 1);
+            return true;
+        }
+        catch (OutOfMemoryException)
+        {
+            // Reservation is optional. Let the ordinary loop evaluate each
+            // value and request only the storage it actually needs.
+            return false;
+        }
+    }
+
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static void DictionarySet<TKey, TValue>(Dictionary<TKey, TValue> dictionary, TKey key, TValue value,
         ClrClassFaultContext context, int span) where TKey : notnull

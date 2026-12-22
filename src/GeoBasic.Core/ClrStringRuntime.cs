@@ -1,0 +1,41 @@
+using System.ComponentModel;
+
+namespace GeoBasic.Core;
+
+// Called only by verified, confined CLR routines. Shared or escaping arrays
+// still use the BasicArray representation and its volatile element accesses.
+[EditorBrowsable(EditorBrowsableState.Never)]
+public static class ClrStringRuntime
+{
+    public static string[] Split(string text, string separator, ClrClassFaultContext context, int span) =>
+        CollectionLibrary.SplitToStrings(text, separator, context.SpanAt(span));
+
+    public static string Join(string name, string[]? array, string separator, ClrClassFaultContext context, int span) =>
+        array is null
+            ? throw new BasicException(context.SpanAt(span), $"'{name}' cannot operate on an array that is Nothing.")
+            : string.Join(separator, array);
+
+    public static long ArrayLength(Array? array, ClrClassFaultContext context, int span) =>
+        array?.LongLength ?? throw new BasicException(context.SpanAt(span), "Len cannot read the length of Nothing.");
+
+    public static string FormatInteger(long value) => StandardLibrary.FormatInteger(value);
+
+    public static string FormatDouble(double value) => StandardLibrary.FormatDouble(value);
+
+    public static string FormatBoolean(bool value) => StandardLibrary.FormatBoolean(value);
+
+    public static long InStr(string text, string search) => StandardLibrary.InStr(text, search);
+
+    public static string Left(string text, long count, ClrClassFaultContext context, int span) =>
+        StandardLibrary.Left(text, count, context.SpanAt(span));
+
+    public static string Right(string text, long count, ClrClassFaultContext context, int span) =>
+        StandardLibrary.Right(text, count, context.SpanAt(span));
+
+    public static string Mid(string text, long start, long count, ClrClassFaultContext context, int span) =>
+        StandardLibrary.Mid(text, start, count, context.SpanAt(span));
+
+    public static string Replace(string name, string text, string oldValue, string newValue,
+        ClrClassFaultContext context, int span) =>
+        StandardLibrary.Replace(name, text, oldValue, newValue, context.SpanAt(span));
+}

@@ -123,7 +123,8 @@ public static partial class Interpreter
                     attemptedDirectClass = true;
                     if (Body is not null)
                         directClass = ClrClassCompiler.TryCompile(Routine, execution.classes,
-                            (owner, method) => execution.compiledBodies.ContainsKey(BytecodeKeys.Routine(owner, method)));
+                            (owner, method) => execution.compiledBodies.ContainsKey(BytecodeKeys.Routine(owner, method)),
+                            execution.IsUnshadowedBuiltin);
                 }
                 return directClass;
             }
