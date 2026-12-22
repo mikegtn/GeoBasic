@@ -83,6 +83,15 @@ The hotspot benchmark measures allocation of a 500-element primitive array, allo
 python tests/benchmark_native_hotspots.py --previous-runtime path/to/previous/geobasic.exe
 ```
 
+The cross-language runtime suite measures eight workloads covering integer arithmetic, primitive arrays, string operations, splitting and joining strings, lists, dictionaries, object allocation and virtual method calls. The runner checks each workload against an independent reference checksum, warms each runtime and reports the median time per complete workload, excluding process startup and compilation. The C# implementation uses checked 64-bit integer arithmetic.
+
+```powershell
+dotnet build tests/runtime_benchmarks/csharp/RuntimeBenchmarks.csproj -c Release
+python tests/benchmark_runtime.py --runtime path/to/geobasic.exe --baseline-runtime path/to/baseline/geobasic.exe --json artifacts/runtime-benchmark-results.json
+```
+
+The baseline and `--previous-runtime` comparisons are optional and run the same portable bytecode. Use `--case` and `--mode` to select workloads and runtimes, and `--runs` and `--target-ms` to adjust the number and duration of timing batches.
+
 ## Interactive BASIC
 
 Start `geobasic repl` (or the equivalent dotnet run command above). Variables and declarations remain available between entries.

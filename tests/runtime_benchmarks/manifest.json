@@ -1,0 +1,10 @@
+{
+  "integer_arithmetic": {"description": "10,000 iterations of checked integer recurrence, modulo and summation", "checksum": 330225425},
+  "array_fill_sum": {"description": "4,096 integer elements allocated, filled, updated by index and summed", "checksum": 25171968},
+  "string_operations": {"description": "1,500 iterations of numeric conversion, concatenation, substring, length, comparisons and search", "checksum": 60163},
+  "string_split_join": {"description": "1,500 iterations of trim, split, join, replace, case conversion and search", "checksum": 142519},
+  "list_append_lookup": {"description": "4,096 list appends, indexed updates and summation", "checksum": 25171968},
+  "dictionary_insert_lookup": {"description": "4,096 integer-key dictionary inserts, updates and lookups", "checksum": 25171968},
+  "object_allocate": {"description": "800 retained objects, construction, property updates and 1,600 method calls", "checksum": 2563190},
+  "virtual_dispatch": {"description": "96 alternating derived objects and 3,840 virtual method calls plus property updates", "checksum": 382866}
+}
