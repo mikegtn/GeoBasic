@@ -83,3 +83,5 @@ jobs:
           GEOBASIC_MYSQL_CONNECTION: 'Server=127.0.0.1;Port=3306;Database=geobasic_tests;User ID=geobasic;Password=GeoBasicCi26!Pass;SSL Mode=None;Allow Public Key Retrieval=True'
           GEOBASIC_SQLSERVER_CONNECTION: 'Server=127.0.0.1,1433;Database=geobasic_tests;User ID=sa;Password=GeoBasicCi26!Pass;Encrypt=True;TrustServerCertificate=True'
         run: dotnet run --project tests/GeoBasic.Tests -c Release -- --database-conformance
+      - name: Verify optional numerical and inference libraries, API and MCP tool calls
+        run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --api-conformance
