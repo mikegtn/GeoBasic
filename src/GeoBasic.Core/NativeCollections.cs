@@ -38,6 +38,22 @@ internal sealed class BasicList(string elementType)
         return snapshot;
     }
 
+    // Materialize an owned typed snapshot while the list's shape is locked.
+    // Numeric readers can convert inline scalar values without boxing them.
+    internal T[] CaptureValues<T>(Func<VmValue, T> convert, CancellationToken cancellation)
+    {
+        lock (gate)
+        {
+            var snapshot = new T[elements.Count];
+            for (int i = 0; i < snapshot.Length; i++)
+            {
+                if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                snapshot[i] = convert(elements[i].Read(copy: false));
+            }
+            return snapshot;
+        }
+    }
+
     public Cell ElementAt(long index, SourceSpan span)
     {
         lock (gate)

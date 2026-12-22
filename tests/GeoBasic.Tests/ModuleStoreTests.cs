@@ -13,6 +13,7 @@ internal static class ModuleStoreTests
             string sources = Directory.CreateDirectory(Path.Combine(root.FullName, "sources")).FullName;
             string workspace = Directory.CreateDirectory(Path.Combine(root.FullName, "program")).FullName;
             Check(ModuleStore.DirectoryPath == store, "The store override is respected.");
+            MatchFileNames(root.FullName);
             Check(ModuleStore.Query().Count(item => item.Kind == "bundled") == 3 && Directory.Exists(store),
                 "Query creates the store and lists bundled modules.");
 
@@ -179,6 +180,30 @@ internal static class ModuleStoreTests
         {
             Environment.SetEnvironmentVariable("GEOBASIC_MODULE_STORE", previous);
             root.Delete(recursive: true);
+        }
+    }
+
+    private static void MatchFileNames(string root)
+    {
+        string directory = Directory.CreateDirectory(Path.Combine(root, "lookup")).FullName;
+        string matching = Path.Combine(directory, "mixedCase.BLC");
+        File.WriteAllText(matching, "fixture");
+        File.WriteAllText(Path.Combine(directory, "mixedCase.bas"), "fixture");
+        File.WriteAllText(Path.Combine(directory, "mixedCase.blc.backup"), "fixture");
+        Directory.CreateDirectory(Path.Combine(directory, "directoryOnly.blc"));
+        Check(ModuleStore.FindMatches(directory, "MIXEDCASE.blc", null).SequenceEqual([matching]),
+            "Module lookup matches the complete file name with ordinal case-insensitive comparison.");
+        Check(ModuleStore.FindMatches(directory, "directoryOnly.blc", null).Length == 0,
+            "Module lookup excludes directories.");
+        Check(ModuleStore.FindMatches(Path.Combine(directory, "missing"), "MIXEDCASE.blc", null).Length == 0,
+            "A missing search directory yields no matches.");
+
+        string second = Path.Combine(directory, "MIXEDCASE.blc");
+        if (!File.Exists(second))
+        {
+            File.WriteAllText(second, "fixture");
+            Check(ModuleStore.FindMatches(directory, "mixedcase.blc", null).Length == 2,
+                "A case-sensitive filesystem still reports ambiguous module names.");
         }
     }
 

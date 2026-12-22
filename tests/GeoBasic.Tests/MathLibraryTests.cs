@@ -8,6 +8,7 @@ internal static class MathLibraryTests
     {
         Accuracy();
         Statistics();
+        NumericListSnapshots();
         ErrorCases();
         ImportsAndBytecode();
     }
@@ -145,6 +146,49 @@ internal static class MathLibraryTests
         Near(Number("Mean", large), 50_000.5);
         Near(Number("Median", large), 50_000.5);
         Equal(100_000L, large.ReadIntegerAt(0));
+    }
+
+    private static void NumericListSnapshots()
+    {
+        var integers = new BasicList("Integer");
+        integers.AddInteger(long.MaxValue, Span);
+        integers.AddInteger(long.MaxValue - 2, Span);
+        Near(Number("Variance", integers), 2);
+        Number("Median", integers);
+        Equal(long.MaxValue, integers.ReadInteger(0, Span));
+        integers.ElementAt(0, Span).AssignVmValue(VmValue.FromInteger(2));
+        Equal(2L, integers.ReadInteger(0, Span));
+        Near(Number("Minimum", integers), 2);
+
+        var doubles = new BasicList("Double");
+        doubles.AddInteger(1, Span);
+        doubles.Invoke("Add", [3.0], Span);
+        Near(Number("Mean", doubles), 2);
+        doubles.ElementAt(0, Span).AssignVmValue(VmValue.FromDouble(double.NaN));
+        Reject(() => Number("Mean", doubles), "finite numeric domain");
+
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        try
+        {
+            MathLibrary.Invoke("Math.Sum", [integers], Span, cancelled.Token);
+            throw new InvalidOperationException("Cancelled statistics call succeeded.");
+        }
+        catch (OperationCanceledException) { }
+
+        // A statistics call owns one typed snapshot, with no object[] or boxed
+        // copy of each numeric observation. Keep the allowance well above the
+        // fixed allocations from the result and builtin invocation.
+        const int count = 4096;
+        var sample = new BasicList("Integer");
+        for (int i = 0; i < count; i++) sample.AddInteger(i, Span);
+        Number("Sum", sample);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        double sum = Number("Sum", sample);
+        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+        Near(sum, (long)count * (count - 1) / 2);
+        if (allocated > 16L * count + 1024)
+            throw new InvalidOperationException($"Numeric list snapshot allocated {allocated} bytes for {count} observations.");
     }
 
     private static void ErrorCases()

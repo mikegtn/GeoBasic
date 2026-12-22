@@ -77,6 +77,66 @@ internal static class DatabaseTests
                     "Bristol Temple Meads", "13", "BRI", "13", "BRI", "Bristol Temple Meads", "0", "True", "1",
                     "guarded", "1", "1", "0", "False"]);
         });
+        CheckProjectionOrder();
+    }
+
+    private static void CheckProjectionOrder()
+    {
+        const string source = """
+            Type Observation
+                Label As String
+                Count As Integer?
+            End Type
+            Class Target
+                Private stored As String
+                Public Number As Integer
+                Public Property Label As String
+                    Get
+                        Return Me.stored
+                    End Get
+                    Set
+                        Print "set:" & Value
+                        Me.stored = Value
+                    End Set
+                End Property
+                Public Sub New()
+                    Print "new"
+                End Sub
+            End Class
+            Dim db = New Database("SQLite", "Data Source=:memory:")
+            db.Open()
+            Try
+                db.ExecuteSql("CREATE TABLE source (caption TEXT, number INTEGER)")
+                db.ExecuteSql("INSERT INTO source VALUES ('a',1),('b',NULL),('c',3)")
+                Dim query = New DBQuery("source").OrderBy("caption")
+                Dim map = New Dictionary(Of String,String)()
+                map.Add("caption", "Label")
+                map.Add("number", "Count")
+                Dim records = db.Select(Of List(Of Observation))(query, map)
+                Print records[0].Label
+                Print records[1].Count = Nothing
+                Print records[2].Count
+                Dim raw = db.QuerySql("SELECT 1 AS a UNION ALL SELECT 2")
+                Print raw[1]["a"].ToInt()
+                Try
+                    Dim duplicate = db.QuerySql("SELECT 1 AS val, 2 AS VAL")
+                Catch err
+                    Print InStr(err.Message, "duplicate column names") > 0
+                End Try
+                Try
+                    Dim converted = db.QuerySql(Of Target[])("SELECT caption AS Label, number AS Number FROM source ORDER BY caption")
+                Catch err
+                    Print InStr(err.Message, "Cannot convert database value") > 0
+                End Try
+            Finally
+                db.Close()
+            End Try
+            """;
+        WithProgram(source, (path, compiled) =>
+        {
+            foreach (var entry in new[] { path, compiled })
+                RequireOutput(Run(entry), ["a", "True", "3", "2", "True", "new", "set:a", "True"]);
+        });
     }
 
     public static void TransactionParity()

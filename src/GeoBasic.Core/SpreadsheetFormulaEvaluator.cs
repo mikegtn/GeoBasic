@@ -14,9 +14,24 @@ internal static class SpreadsheetFormulaEvaluator
     private const int MaxReferencedCells = 5_000_000;
     private const int MaxTextLength = 1_048_576;
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+    private static readonly SpreadsheetValue BlankValue = new(new DatabaseValue(null), "Null");
 
-    internal static IReadOnlyList<SpreadsheetSheet> Recalculate(IReadOnlyList<SpreadsheetSheet> sheets) =>
-        new Workbook(sheets).Recalculate();
+    internal static IReadOnlyList<SpreadsheetSheet> Recalculate(IReadOnlyList<SpreadsheetSheet> sheets)
+    {
+        // A literal workbook needs no dependency index or copies of its cells.
+        // The driver treats the supplied sheet models as immutable snapshots.
+        // Validate names in order until ordinary formula evaluation is required.
+        var names = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (int index = 0; index < sheets.Count; index++)
+        {
+            var sheet = sheets[index];
+            if (!names.TryAdd(sheet.Name, index))
+                throw new InvalidOperationException("Workbook sheet names must be unique regardless of case.");
+            if (sheet.ArrayFormulas.Count > 0 || sheet.Cells.Any(cell => cell.Value.Formula is not null))
+                return new Workbook(sheets).Recalculate();
+        }
+        return sheets;
+    }
 
     private sealed class FormulaError(string code) : Exception(code)
     {
@@ -410,6 +425,7 @@ internal static class SpreadsheetFormulaEvaluator
         private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetValue> source = [];
         private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetArrayFormula> arrayMembers = [];
         private readonly List<SpreadsheetCell>[] additionalCells;
+        private readonly bool[] requiresCalculation;
         private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetValue> evaluated = [];
         private readonly HashSet<(int Sheet, int Row, int Column)> evaluating = [];
         private readonly Stack<(int Sheet, int Row, int Column)> evaluationStack = [];
@@ -420,12 +436,17 @@ internal static class SpreadsheetFormulaEvaluator
         {
             this.sheets = sheets;
             additionalCells = new List<SpreadsheetCell>[sheets.Count];
+            requiresCalculation = new bool[sheets.Count];
             for (int i = 0; i < sheets.Count; i++)
             {
                 if (!sheetIndices.TryAdd(sheets[i].Name, i))
                     throw new InvalidOperationException("Workbook sheet names must be unique regardless of case.");
+                requiresCalculation[i] = sheets[i].ArrayFormulas.Count > 0;
                 foreach (var cell in sheets[i].Cells)
+                {
                     source[(i, cell.Row, cell.Column)] = cell.Value;
+                    requiresCalculation[i] |= cell.Value.Formula is not null;
+                }
                 additionalCells[i] = [];
                 foreach (var array in sheets[i].ArrayFormulas)
                 {
@@ -440,9 +461,8 @@ internal static class SpreadsheetFormulaEvaluator
                         if (!arrayMembers.TryAdd(key, array)) throw new InvalidOperationException("Workbook array formula ranges overlap.");
                         if (!source.ContainsKey(key))
                         {
-                            var value = Result(null);
-                            additionalCells[i].Add(new(row, column, value));
-                            source.Add(key, value);
+                            additionalCells[i].Add(new(row, column, BlankValue));
+                            source.Add(key, BlankValue);
                         }
                     }
                 }
@@ -455,6 +475,11 @@ internal static class SpreadsheetFormulaEvaluator
             for (int index = 0; index < sheets.Count; index++)
             {
                 var sheet = sheets[index];
+                if (!requiresCalculation[index])
+                {
+                    result[index] = sheet;
+                    continue;
+                }
                 IEnumerable<SpreadsheetCell> cells = sheet.Cells;
                 if (sheet.ArrayFormulas.Count > 0)
                     cells = cells.Concat(additionalCells[index]).OrderBy(cell => cell.Row).ThenBy(cell => cell.Column);
@@ -488,7 +513,7 @@ internal static class SpreadsheetFormulaEvaluator
                 EvaluateArray(sheet, array, depth);
                 return evaluated[key];
             }
-            if (!source.TryGetValue(key, out var cell)) return Result(null);
+            if (!source.TryGetValue(key, out var cell)) return BlankValue;
             if (cell.Formula is null) return cell;
             BeginEvaluation(key);
             try
@@ -582,7 +607,10 @@ internal static class SpreadsheetFormulaEvaluator
                 case ArrayConstant array:
                     var elements = new Matrix(array.Rows, array.Columns);
                     for (int i = 0; i < elements.Values.Length; i++)
-                        elements.Values[i] = Safe(() => RequireScalar(Evaluate(array.Values[i], sheet, depth + 1)));
+                    {
+                        try { elements.Values[i] = RequireScalar(Evaluate(array.Values[i], sheet, depth + 1)); }
+                        catch (FormulaError error) { elements.Values[i] = error; }
+                    }
                     return elements;
                 case Unary unary:
                     return Map(Evaluate(unary.Operand, sheet, depth + 1, matrix), item =>
@@ -632,7 +660,10 @@ internal static class SpreadsheetFormulaEvaluator
             var result = new Matrix(matrix.Rows, matrix.Columns);
             Spend(result.Values.Length);
             for (int i = 0; i < result.Values.Length; i++)
-                result.Values[i] = Safe(() => operation(RequireScalar(matrix.Values[i])));
+            {
+                try { result.Values[i] = operation(RequireScalar(matrix.Values[i])); }
+                catch (FormulaError error) { result.Values[i] = error; }
+            }
             return result;
         }
 
@@ -649,9 +680,15 @@ internal static class SpreadsheetFormulaEvaluator
             Spend(result.Values.Length);
             for (int row = 0; row < rows; row++)
             for (int column = 0; column < columns; column++)
-                result[row, column] = Safe(() => operation(
-                    RequireScalar(left[left.Rows == 1 ? 0 : row, left.Columns == 1 ? 0 : column]),
-                    RequireScalar(right[right.Rows == 1 ? 0 : row, right.Columns == 1 ? 0 : column])));
+            {
+                try
+                {
+                    result[row, column] = operation(
+                        RequireScalar(left[left.Rows == 1 ? 0 : row, left.Columns == 1 ? 0 : column]),
+                        RequireScalar(right[right.Rows == 1 ? 0 : row, right.Columns == 1 ? 0 : column]));
+                }
+                catch (FormulaError error) { result[row, column] = error; }
+            }
             return result;
         }
 
@@ -788,7 +825,11 @@ internal static class SpreadsheetFormulaEvaluator
                     double start = args.Count > 2 ? Number(Arg(2)) : 1, step = args.Count > 3 ? Number(Arg(3)) : 1;
                     var sequence = new Matrix(rows, columns);
                     Spend(sequence.Values.Length);
-                    for (int i = 0; i < sequence.Values.Length; i++) sequence.Values[i] = Safe(() => Normalize(start + i * step));
+                    for (int i = 0; i < sequence.Values.Length; i++)
+                    {
+                        try { sequence.Values[i] = Normalize(start + i * step); }
+                        catch (FormulaError error) { sequence.Values[i] = error; }
+                    }
                     return sequence;
                 case "MMULT":
                     Count(2, 2);
@@ -844,7 +885,8 @@ internal static class SpreadsheetFormulaEvaluator
             for (int column = 0; column < columns; column++)
             {
                 object? At(Matrix matrix) => matrix[matrix.Rows == 1 ? 0 : row, matrix.Columns == 1 ? 0 : column];
-                result[row, column] = Safe(() => RequireScalar(At(Boolean(RequireScalar(At(condition))) ? whenTrue : whenFalse)));
+                try { result[row, column] = RequireScalar(At(Boolean(RequireScalar(At(condition))) ? whenTrue : whenFalse)); }
+                catch (FormulaError error) { result[row, column] = error; }
             }
             return result;
         }
@@ -863,7 +905,8 @@ internal static class SpreadsheetFormulaEvaluator
             Spend((long)result.Values.Length * left.Columns);
             for (int row = 0; row < left.Rows; row++)
             for (int column = 0; column < right.Columns; column++)
-                result[row, column] = Safe(() =>
+            {
+                try
                 {
                     double sum = 0;
                     for (int k = 0; k < left.Columns; k++)
@@ -872,8 +915,10 @@ internal static class SpreadsheetFormulaEvaluator
                         if (a is not (long or double) || b is not (long or double)) throw InvalidValue();
                         sum += Number(a) * Number(b);
                     }
-                    return Normalize(sum);
-                });
+                    result[row, column] = Normalize(sum);
+                }
+                catch (FormulaError error) { result[row, column] = error; }
+            }
             return result;
         }
 

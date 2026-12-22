@@ -8,6 +8,9 @@ internal static class SqliteDriverTests
         Check(db.SupportsTransactions && db.SupportsSavepoints && db.SupportsReturning, "SQLite capabilities");
         Check(db.TransactionState == DatabaseTransactionState.Inactive, "Initial transaction state");
 
+        CheckResultStorage(db);
+        CheckBatchShapes(db);
+
         db.ExecuteSql("CREATE TABLE \"order\" (\"id\" INTEGER PRIMARY KEY, \"value\" TEXT, \"payload\" BLOB)",
             new Dictionary<string, DatabaseValue>());
         Check(db.Tables().SequenceEqual(new[] { "order" }), "Table metadata");
@@ -99,6 +102,57 @@ internal static class SqliteDriverTests
         Check(db.TransactionState == DatabaseTransactionState.Inactive, "Successful commit");
 
         CheckFileSource();
+    }
+
+    private static void CheckResultStorage(IDatabaseConnection db)
+    {
+        var rows = db.QuerySql("SELECT 1 AS number, X'0011' AS payload UNION ALL SELECT 2, X'FF'",
+            new Dictionary<string, DatabaseValue>());
+        Check(rows.Count == 2 && ReferenceEquals(rows[0].Columns, rows[1].Columns),
+            "Native result rows share their immutable column names");
+        Check(!ReferenceEquals(rows[0].Values, rows[1].Values) &&
+            (long)rows[0].Values[0].Value! == 1 && (long)rows[1].Values[0].Value! == 2,
+            "Each result row retains its own values");
+        Check(((IList<string>)rows[0].Columns).IsReadOnly && ((IList<DatabaseValue>)rows[0].Values).IsReadOnly,
+            "Shared column names and owned row values are read-only");
+        var bytes = (byte[])rows[0].Values[1].Value!;
+        bytes[0] = 99;
+        Check(((byte[])rows[0].Values[1].Value!)[0] == 0,
+            "Native materialisation still protects binary values");
+
+        string[] columns = ["original"];
+        DatabaseValue[] values = [new(1L)];
+        var externalRow = new DatabaseRow(columns, values);
+        columns[0] = "changed";
+        values[0] = new(2L);
+        Check(externalRow.Columns[0] == "original" && (long)externalRow.Values[0].Value! == 1,
+            "Public row constructor defensively copies external storage");
+    }
+
+    private static void CheckBatchShapes(IDatabaseConnection db)
+    {
+        db.ExecuteSql("CREATE TEMP TABLE batch_shapes (id INTEGER PRIMARY KEY, a, b DEFAULT 'default')",
+            new Dictionary<string, DatabaseValue>());
+        var batch = (IDatabaseBatchInsertConnection)db;
+        IReadOnlyDictionary<string, DatabaseValue>[] rows =
+        [
+            new Dictionary<string, DatabaseValue> { ["a"] = new(7L), ["b"] = new("one") },
+            new Dictionary<string, DatabaseValue> { ["a"] = new(8L), ["b"] = new("two") },
+            new Dictionary<string, DatabaseValue> { ["b"] = new("reordered"), ["a"] = new(9L) },
+            new Dictionary<string, DatabaseValue> { ["b"] = new("different type"), ["a"] = new("text") },
+            new Dictionary<string, DatabaseValue> { ["a"] = new(null) },
+            new Dictionary<string, DatabaseValue>()
+        ];
+        Check(batch.InsertMany("batch_shapes", rows, CancellationToken.None) == rows.Length,
+            "Batch inserts accept repeated and changed column orders, parameter kinds, and default values");
+        var inserted = db.QuerySql("SELECT a,b FROM batch_shapes ORDER BY id", new Dictionary<string, DatabaseValue>());
+        Check(inserted.Count == rows.Length && (long)inserted[0].Values[0].Value! == 7 &&
+            (long)inserted[1].Values[0].Value! == 8 && (long)inserted[2].Values[0].Value! == 9 &&
+            (string)inserted[2].Values[1].Value! == "reordered" && (string)inserted[3].Values[0].Value! == "text" &&
+            inserted[4].Values[0].Value is null && (string)inserted[5].Values[1].Value! == "default",
+            "Batch command reuse binds the correct values and does not retain previous parameters");
+        AssertRejected(() => batch.InsertMany("batch_shapes", [new Dictionary<string, DatabaseValue>
+            { ["a"] = new(1L), ["A"] = new(2L) }], CancellationToken.None), "Duplicate batch columns are rejected");
     }
 
     private static void CheckFileSource()

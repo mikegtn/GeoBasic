@@ -152,6 +152,7 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
         });
         var cellBatch = new List<IReadOnlyDictionary<string, DatabaseValue>>(512);
         var rowBatch = new List<IReadOnlyDictionary<string, DatabaseValue>>(512);
+        var columnNames = new Dictionary<int, string>();
         int rowFields = 0;
         foreach (var row in view.Sheet.Cells.GroupBy(cell => cell.Row).OrderBy(group => group.Key))
         {
@@ -166,7 +167,7 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
                 throw new InvalidOperationException("Spreadsheet row and column titles exceed the snapshot's text size limit.");
             if (row.Key > options.HeaderRow)
             {
-                var values = new Dictionary<string, DatabaseValue>
+                var values = new Dictionary<string, DatabaseValue>(fields.Count + 2)
                 {
                     ["_Row"] = new((long)row.Key),
                     ["_RowTitle"] = new(title)
@@ -181,15 +182,21 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
                     rowFields = 0;
                 }
             }
+            string rowAddress = row.Key.ToString(CultureInfo.InvariantCulture);
             foreach (var field in fields)
             {
                 int column = field.Key;
                 var cell = field.Value;
-                cellBatch.Add(new Dictionary<string, DatabaseValue>
+                if (!columnNames.TryGetValue(column, out string? columnName))
                 {
-                    ["Address"] = new(SpreadsheetCoordinates.Address(row.Key, column)),
+                    columnName = SpreadsheetCoordinates.ColumnName(column);
+                    columnNames.Add(column, columnName);
+                }
+                cellBatch.Add(new Dictionary<string, DatabaseValue>(8)
+                {
+                    ["Address"] = new(columnName + rowAddress),
                     ["Row"] = new((long)row.Key),
-                    ["Column"] = new(SpreadsheetCoordinates.ColumnName(column)),
+                    ["Column"] = new(columnName),
                     ["Value"] = cell.Value,
                     ["Kind"] = new(cell.Kind),
                     ["Formula"] = new(cell.Formula),

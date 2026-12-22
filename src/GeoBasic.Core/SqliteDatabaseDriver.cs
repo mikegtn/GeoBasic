@@ -192,14 +192,31 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
     {
         SqliteCommand? command = null;
         string[] kinds = [];
+        string[]? columns = null;
+        DatabaseValue[] captured = [];
         long affected = 0;
         try
         {
             foreach (var row in rows)
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                // For ordinary dictionaries, Keys, Values and pair enumeration
+                // use the same order. Reuse only the exact validated column and
+                // value-kind sequence of the previous row. Other providers of
+                // IReadOnlyDictionary retain their original enumeration path.
+                bool ordinaryDictionary = row?.GetType() == typeof(Dictionary<string, DatabaseValue>);
+                if (ordinaryDictionary && command is not null && columns is not null &&
+                    TryRebindBatchRow(command, (Dictionary<string, DatabaseValue>)row!, columns, kinds, captured))
+                {
+                    affected = checked(affected + command.ExecuteNonQuery());
+                    continue;
+                }
                 var parameters = new List<DatabaseValue>();
-                string sql = InsertSql(table, row, parameters);
+                // Build the command and its signature from the same local
+                // snapshot. Later mutations of a caller-owned dictionary cannot
+                // leave a partially updated or mismatched parameter shape.
+                var current = ordinaryDictionary ? SnapshotBatchRow((Dictionary<string, DatabaseValue>)row!) : row!;
+                string sql = InsertSql(table, current, parameters);
                 if (command is null || command.CommandText != sql || !kinds.SequenceEqual(parameters.Select(value => value.Kind)))
                 {
                     command?.Dispose();
@@ -211,11 +228,45 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
                     for (int i = 0; i < parameters.Count; i++)
                         command.Parameters[i].Value = ParameterValue(parameters[i]);
                 }
+                columns = ordinaryDictionary ? current.Keys.ToArray() : null;
+                if (columns is not null && captured.Length != columns.Length)
+                    captured = new DatabaseValue[columns.Length];
                 affected = checked(affected + command.ExecuteNonQuery());
             }
             return affected;
         }
         finally { command?.Dispose(); }
+    }
+
+    private static Dictionary<string, DatabaseValue> SnapshotBatchRow(Dictionary<string, DatabaseValue> row)
+    {
+        var snapshot = new Dictionary<string, DatabaseValue>(row.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var (column, value) in row)
+            if (!snapshot.TryAdd(column, value))
+                throw new InvalidOperationException("Database writes cannot contain duplicate column names.");
+        return snapshot;
+    }
+
+    private static bool TryRebindBatchRow(SqliteCommand command, Dictionary<string, DatabaseValue> row,
+        string[] columns, string[] kinds, DatabaseValue[] captured)
+    {
+        if (row.Count != columns.Length)
+            return false;
+        int index = 0;
+        foreach (var (column, value) in row)
+        {
+            if (index >= columns.Length || !string.Equals(columns[index], column, StringComparison.Ordinal) || value is null ||
+                kinds[index] != value.Kind)
+                return false;
+            captured[index++] = value;
+        }
+        if (index != columns.Length)
+            return false;
+        // Only set provider parameters after proving the complete shape, so
+        // every value comes from the validated key/value enumeration.
+        for (int i = 0; i < captured.Length; i++)
+            command.Parameters[i].Value = ParameterValue(captured[i]);
+        return true;
     }
 
     public IReadOnlyList<DatabaseRow> InsertReturning(string table, IReadOnlyDictionary<string, DatabaseValue> values,
@@ -405,14 +456,17 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
     private static IReadOnlyList<DatabaseRow> ReadRows(SqliteCommand command)
     {
         using var reader = command.ExecuteReader();
-        var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
+        var names = new string[reader.FieldCount];
+        for (int i = 0; i < names.Length; i++)
+            names[i] = reader.GetName(i);
+        var columns = Array.AsReadOnly(names);
         var rows = new List<DatabaseRow>();
         while (reader.Read())
         {
-            var values = new DatabaseValue[columns.Length];
+            var values = new DatabaseValue[names.Length];
             for (int i = 0; i < values.Length; i++)
                 values[i] = new DatabaseValue(reader.IsDBNull(i) ? null : reader.GetValue(i));
-            rows.Add(new DatabaseRow(columns, values));
+            rows.Add(DatabaseRow.FromOwnedValues(columns, values));
         }
         return rows.AsReadOnly();
     }

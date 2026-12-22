@@ -10,6 +10,7 @@ internal static class MapGeometryTests
         ProjectionRoundTrips();
         GeometryAndSelection();
         NavigationAndAntimeridian();
+        ViewportCopiesAndMargins();
         ValidationAndNormalization();
     }
 
@@ -116,6 +117,38 @@ internal static class MapGeometryTests
         var dragged = view.CoordinateToScreen(previousCenter[0], previousCenter[1], Span);
         Near(dragged[0], 190, 1e-8);
         Near(dragged[1], 140, 1e-8);
+    }
+
+    private static void ViewportCopiesAndMargins()
+    {
+        var wide = new MapViewport(MapProjection.Geographic, new(0, 0), 0, 512, 256, Span);
+        var centrePoint = new MapPrimitive(MapPrimitiveKind.Point, [[new(0, 0)]]);
+        var copies = wide.VisibleCopies(centrePoint, 0, Span).ToArray();
+        Require(copies.Length == 3, "Visible point world copies were discarded.");
+        for (int i = 0; i < copies.Length; i++)
+        {
+            Near(copies[i][0][0].X, i * 256, 1e-9);
+            Near(copies[i][0][0].Y, 128, 1e-9);
+        }
+
+        var local = new MapViewport(MapProjection.Geographic, new(0, 0), 4, 320, 240, Span);
+        var nearEdge = new MapPrimitive(MapPrimitiveKind.Point,
+            [[new((-160 - 2) * local.Scale, 0)]]);
+        copies = local.VisibleCopies(nearEdge, 3, Span).ToArray();
+        Require(copies.Length == 1, "Culling ignored the feature's margin.");
+        Near(copies[0][0][0].X, -2, 1e-9);
+        Require(!local.VisibleCopies(nearEdge, 1, Span).Any(), "A fully offscreen point was retained.");
+        var north = new MapPrimitive(MapPrimitiveKind.Point, [[new(0, 80)]]);
+        Require(!local.VisibleCopies(north, 3, Span).Any(), "An offscreen latitude was retained.");
+
+        var polygon = new MapPrimitive(MapPrimitiveKind.Polygon,
+            [[new(175, -1), new(-175, -1), new(-175, 1), new(175, 1), new(175, -1)],
+             [new(178, -.5), new(-178, -.5), new(-178, .5), new(178, .5), new(178, -.5)]]);
+        var seam = new MapViewport(MapProjection.Geographic, new(180, 0), 4, 320, 240, Span);
+        copies = seam.VisibleCopies(polygon, 0, Span).ToArray();
+        Require(copies.Length == 1 && copies[0].Length == 2, "Antimeridian polygon lost a ring or world copy.");
+        Near(copies[0][0][0].X, 160 - 5 / seam.Scale, 1e-9);
+        Near(copies[0][1][0].X, 160 - 2 / seam.Scale, 1e-9);
     }
 
     private static void ValidationAndNormalization()

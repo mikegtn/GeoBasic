@@ -46,36 +46,52 @@ internal sealed class MapViewport
 
     internal IEnumerable<MapCoordinate[][]> VisibleCopies(MapPrimitive primitive, double margin, SourceSpan span)
     {
-        var paths = new MapCoordinate[primitive.Parts.Length][];
-        double reference = Center.X;
-        for (int i = 0; i < paths.Length; i++)
+        MapCoordinate[][]? paths = null;
+        MapCoordinate point = default;
+        double minX = double.PositiveInfinity, maxX = double.NegativeInfinity;
+        double minY = double.PositiveInfinity, maxY = double.NegativeInfinity;
+
+        // Ordinary point primitives need no path storage until they have a
+        // visible copy. This is particularly important for dense point layers.
+        if (primitive.Kind == MapPrimitiveKind.Point && primitive.Parts.Length == 1 && primitive.Parts[0].Length == 1)
         {
-            var coordinates = primitive.Parts[i];
-            paths[i] = new MapCoordinate[coordinates.Length];
-            double previousX = reference, previousCanonical = double.NaN;
-            for (int p = 0; p < coordinates.Length; p++)
+            point = ScreenAt(primitive.Parts[0][0], span);
+            minX = maxX = point.X;
+            minY = maxY = point.Y;
+        }
+        else
+        {
+            paths = new MapCoordinate[primitive.Parts.Length][];
+            double reference = Center.X;
+            for (int i = 0; i < paths.Length; i++)
             {
-                var projected = MapProjection.FromGeographic(coordinates[p], Projection, span);
-                double x = Nearest(projected.X, previousX, Period);
-                if (Period != 0 && Math.Abs(Math.Abs(projected.X - previousCanonical) - Period) < Period * 1e-12)
-                    x = previousX + projected.X - previousCanonical;
-                paths[i][p] = Screen(new(x, projected.Y));
-                previousX = x;
-                previousCanonical = projected.X;
-            }
-            if (i == 0)
-            {
-                double middle = (paths[i].Min(p => p.X) + paths[i].Max(p => p.X)) / 2;
-                reference = ProjectedAt(middle, 0).X;
+                var coordinates = primitive.Parts[i];
+                paths[i] = new MapCoordinate[coordinates.Length];
+                double previousX = reference, previousCanonical = double.NaN;
+                for (int p = 0; p < coordinates.Length; p++)
+                {
+                    var projected = MapProjection.FromGeographic(coordinates[p], Projection, span);
+                    double x = Nearest(projected.X, previousX, Period);
+                    if (Period != 0 && Math.Abs(Math.Abs(projected.X - previousCanonical) - Period) < Period * 1e-12)
+                        x = previousX + projected.X - previousCanonical;
+                    var screen = Screen(new(x, projected.Y));
+                    paths[i][p] = screen;
+                    if (screen.X < minX) minX = screen.X;
+                    if (screen.X > maxX) maxX = screen.X;
+                    if (screen.Y < minY) minY = screen.Y;
+                    if (screen.Y > maxY) maxY = screen.Y;
+                    previousX = x;
+                    previousCanonical = projected.X;
+                }
+                if (i == 0)
+                    reference = ProjectedAt((minX + maxX) / 2, 0).X;
             }
         }
-        double minX = paths.Min(p => p.Min(c => c.X)), maxX = paths.Max(p => p.Max(c => c.X));
-        double minY = paths.Min(p => p.Min(c => c.Y)), maxY = paths.Max(p => p.Max(c => c.Y));
         if (minY > Height + margin || maxY < -margin) yield break;
         double periodPixels = Period / Scale;
         if (periodPixels == 0)
         {
-            if (minX <= Width + margin && maxX >= -margin) yield return paths;
+            if (minX <= Width + margin && maxX >= -margin) yield return paths ?? [[point]];
             yield break;
         }
         int first = (int)Math.Ceiling((-margin - maxX) / periodPixels);
@@ -89,7 +105,23 @@ internal sealed class MapViewport
         for (int copy = first; copy <= last; copy++)
         {
             double shift = copy * periodPixels;
-            yield return shift == 0 ? paths : paths.Select(path => path.Select(p => p with { X = p.X + shift }).ToArray()).ToArray();
+            if (paths is null)
+                yield return [[shift == 0 ? point : point with { X = point.X + shift }]];
+            else if (shift == 0)
+                yield return paths;
+            else
+            {
+                var shifted = new MapCoordinate[paths.Length][];
+                for (int i = 0; i < shifted.Length; i++)
+                {
+                    var path = paths[i];
+                    var copyPath = new MapCoordinate[path.Length];
+                    for (int p = 0; p < path.Length; p++)
+                        copyPath[p] = path[p] with { X = path[p].X + shift };
+                    shifted[i] = copyPath;
+                }
+                yield return shifted;
+            }
         }
     }
 

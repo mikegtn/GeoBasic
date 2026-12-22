@@ -79,7 +79,49 @@ internal static class SpreadsheetFormulaTests
         Check(updated, 10, 48L, "Integer");
         Check(updated, 11, 45L, "Integer");
 
+        LiteralSheetsAndCoordinates();
         SpreadsheetAdvancedFormulaTests.Run();
+    }
+
+    private static void LiteralSheetsAndCoordinates()
+    {
+        // Literal sheet models are treated as immutable by the workbook connection;
+        // recalculation need not allocate a second model for an unedited sheet.
+        var data = new SpreadsheetSheet("Data", [Number(2, 1, 42), Text(1, 2, "label")]);
+        var literalOnly = SpreadsheetFormulaEvaluator.Recalculate([data]);
+        if (!ReferenceEquals(literalOnly[0], data))
+            throw new InvalidOperationException("Recalculation copied a literal worksheet.");
+
+        var formulas = new SpreadsheetSheet("Calculated", [Formula(1, 1, "Data!A2*2")]);
+        var mixed = SpreadsheetFormulaEvaluator.Recalculate([data, formulas]);
+        if (!ReferenceEquals(mixed[0], data) || !Equals(mixed[1].Cells[0].Value.Value.Value, 84L))
+            throw new InvalidOperationException("Cross-sheet formulas did not preserve the literal worksheet.");
+
+        ExpectInvalid(() => SpreadsheetFormulaEvaluator.Recalculate([data, data with { Name = "DATA" }]),
+            "Workbook sheet names must be unique regardless of case.");
+        var invalidArray = data with { ArrayFormulas = [new(new SpreadsheetRange(0, 1, 1, 1), "1")] };
+        ExpectInvalid(() => SpreadsheetFormulaEvaluator.Recalculate([invalidArray, data]),
+            "Invalid spreadsheet range.");
+
+        foreach (var (column, label) in new[] { (1, "A"), (26, "Z"), (27, "AA"), (702, "ZZ"), (703, "AAA"), (16_384, "XFD") })
+        {
+            if (SpreadsheetCoordinates.ColumnName(column) != label ||
+                SpreadsheetCoordinates.Address(1_048_576, column) != label + "1048576" ||
+                SpreadsheetCoordinates.ParseAddress(label.ToLowerInvariant() + "1048576") != (1_048_576, column) ||
+                SpreadsheetCoordinates.ColumnNumber(label.ToLowerInvariant()) != column)
+                throw new InvalidOperationException($"Spreadsheet column {label} did not round-trip.");
+        }
+        ExpectInvalid(() => SpreadsheetCoordinates.ParseAddress("xfe1"), "Invalid spreadsheet column 'xfe'.");
+        ExpectInvalid(() => SpreadsheetCoordinates.ParseAddress("A0"), "Invalid spreadsheet cell address 'A0'.");
+        ExpectInvalid(() => SpreadsheetCoordinates.ParseAddress("A1048577"), "Invalid spreadsheet cell address 'A1048577'.");
+        ExpectInvalid(() => SpreadsheetCoordinates.ParseAddress("1"), "Invalid spreadsheet column ''.");
+    }
+
+    private static void ExpectInvalid(Action attempt, string expected)
+    {
+        try { attempt(); }
+        catch (InvalidOperationException error) when (error.Message == expected) { return; }
+        throw new InvalidOperationException($"Expected spreadsheet failure: {expected}");
     }
 
     private static SpreadsheetCell Number(int row, int column, long number) => new(row, column, new(new DatabaseValue(number), "Integer"));

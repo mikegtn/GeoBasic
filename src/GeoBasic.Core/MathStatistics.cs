@@ -100,7 +100,7 @@ internal static class MathStatistics
     }
 
     // Snapshot once. Compact bytecode arrays are read using the unboxed accessors;
-    // List.Values takes its existing lock-protected snapshot. Integer observations
+    // lists materialize an owned typed snapshot under their gate. Integer observations
     // retain all 64 bits until centring, to preserve small differences near 2^63.
     private sealed class Sample(long[]? integers, double[]? doubles)
     {
@@ -142,27 +142,20 @@ internal static class MathStatistics
             }
             else if (value is BasicList list)
             {
-                // BasicList.Values is an already-owned object[] snapshot.
-                var snapshot = list.Values;
-                var values = snapshot as object?[] ?? snapshot.ToArray();
                 if (list.ElementType == "Integer")
                 {
-                    var result = new long[values.Length];
-                    for (int i = 0; i < result.Length; i++)
-                    {
-                        CheckCancellation(i, cancellation);
-                        result[i] = (long)values[i]!;
-                    }
+                    var result = list.CaptureValues(static item => item.Kind == VmValueKind.Integer
+                        ? item.IntegerValue : (long)item.ToObject()!, cancellation);
                     return new Sample(result, null);
                 }
                 if (list.ElementType == "Double")
                 {
-                    var result = new double[values.Length];
-                    for (int i = 0; i < result.Length; i++)
+                    var result = list.CaptureValues(static item => item.Kind switch
                     {
-                        CheckCancellation(i, cancellation);
-                        result[i] = MathLibrary.Numeric(values[i]);
-                    }
+                        VmValueKind.Integer => (double)item.IntegerValue,
+                        VmValueKind.Double => MathLibrary.Finite(item.DoubleValue),
+                        _ => MathLibrary.Numeric(item.ToObject())
+                    }, cancellation);
                     return new Sample(null, result);
                 }
             }

@@ -108,6 +108,20 @@ The baseline and `--previous-runtime` comparisons are optional and run the same 
 
 Use `--disable-tiered-jit --steady-calibration` to compare CLR runtimes with tiered compilation disabled and calibrate longer batches after initial execution preparation. The JSON report records the JIT setting, calibration timings and executable paths alongside the samples.
 
+### Milestone performance benchmarks
+
+Native SQLite and ADO result readers share an immutable column schema and retain their owned row values. Repeated typed projections can reuse a previously validated schema, and SQLite batch insertion can reuse a validated command shape. Spreadsheet recalculation avoids building a dependency index when the workbook contains only literals, and array formulas avoid per-element delegate allocation. Numeric list statistics capture typed values under the collection lock. Map rendering projects bounds in one pass and allocates drawing resources for visible primitives. Module discovery compares directory-entry names before constructing matching paths.
+
+The following local benchmarks compare database, Math and Map workloads using the same bytecode from the preceding runtime. The module and spreadsheet benchmarks measure the underlying CLR operations and their allocations. All use local data.
+
+```powershell
+python tests/benchmark_database_runtime.py --previous-runtime path/to/previous/geobasic.exe --runtime path/to/current/geobasic.exe --disable-tiered-jit
+python tests/benchmark_math_map.py --baseline-runtime path/to/previous/geobasic.exe --runtime path/to/current/geobasic.exe
+$env:DOTNET_TieredCompilation = '0'
+dotnet run -c Release --file tests/benchmark_module_lookup.cs -- path/to/previous/GeoBasic.Core.dll path/to/current/GeoBasic.Core.dll
+dotnet run --project tests/milestone_benchmarks/spreadsheet/SpreadsheetBenchmarks.csproj -c Release -p:GeoBasicCorePath=path/to/GeoBasic.Core.dll
+```
+
 ## Distribute standalone programs
 
 Use the self-contained GeoBasic executable supplied with the Windows installer, or publish one for the target platform. The linker validates an ordinary compiled program, embeds its complete bytecode and creates a native executable containing the .NET runtime and GeoBasic. The resulting program can run without GeoBasic, a separately installed .NET runtime or its original source and module files.

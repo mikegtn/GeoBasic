@@ -1,3 +1,5 @@
+using System.IO.Enumeration;
+
 namespace GeoBasic.Core;
 
 /// <summary>A module's identity, location and validation status.</summary>
@@ -9,6 +11,12 @@ public static class ModuleStore
 {
     private const string OverrideVariable = "GEOBASIC_MODULE_STORE";
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
+    private static readonly EnumerationOptions ModuleFileOptions = new()
+    {
+        AttributesToSkip = 0,
+        IgnoreInaccessible = false,
+        RecurseSubdirectories = false
+    };
     internal static readonly StringComparer Paths = OperatingSystem.IsWindows()
         ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
 
@@ -120,11 +128,8 @@ public static class ModuleStore
 
     internal static string[] FindMatches(string directory, string filename, ModuleStoreChange? change)
     {
-        var matches = Directory.Exists(directory)
-            ? Directory.EnumerateFiles(directory)
-                .Where(path => Names.Equals(Path.GetFileName(path), filename))
-                .Select(Path.GetFullPath)
-            : Enumerable.Empty<string>();
+        var matches = EnumerateFiles(directory, (ref FileSystemEntry entry) =>
+            entry.FileName.Equals(filename.AsSpan(), StringComparison.OrdinalIgnoreCase));
         if (change is not null)
         {
             matches = matches.Where(path => !change.Matches(path));
@@ -280,10 +285,23 @@ public static class ModuleStore
         return artifact;
     }
 
-    private static IEnumerable<string> EnumerateCompiled(string directory) => Directory.Exists(directory)
-        ? Directory.EnumerateFiles(directory).Where(path => Names.Equals(Path.GetExtension(path), ".blc"))
-            .Select(Path.GetFullPath)
-        : Enumerable.Empty<string>();
+    private static IEnumerable<string> EnumerateCompiled(string directory) =>
+        EnumerateFiles(directory, (ref FileSystemEntry entry) =>
+            Path.GetExtension(entry.FileName).Equals(".blc".AsSpan(), StringComparison.OrdinalIgnoreCase));
+
+    // Compare file-name spans before constructing paths. A workspace or module
+    // store may contain many unrelated files, and case-sensitive filesystems
+    // must still report every case-insensitive match.
+    private static IEnumerable<string> EnumerateFiles(string directory, FileSystemEnumerable<string>.FindPredicate matches)
+    {
+        if (!Directory.Exists(directory))
+            return Enumerable.Empty<string>();
+        return new FileSystemEnumerable<string>(directory,
+            static (ref FileSystemEntry entry) => Path.GetFullPath(entry.ToFullPath()), ModuleFileOptions)
+        {
+            ShouldIncludePredicate = (ref FileSystemEntry entry) => !entry.IsDirectory && matches(ref entry)
+        };
+    }
 
     private static string? FindInstalled(string directory, string name)
     {

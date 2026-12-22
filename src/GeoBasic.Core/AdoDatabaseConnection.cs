@@ -548,16 +548,20 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     private IReadOnlyList<DatabaseRow> ReadRows(DbCommand command, DatabaseQuery? query)
     {
         using var reader = command.ExecuteReader();
-        var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
-        var integralSums = query is null ? null : Enumerable.Range(0, columns.Length)
+        var names = new string[reader.FieldCount];
+        for (int i = 0; i < names.Length; i++)
+            names[i] = reader.GetName(i);
+        var columns = Array.AsReadOnly(names);
+        var integralSums = query is null ? null : Enumerable.Range(0, names.Length)
             .Select(index => IsSumProjection(query, index, query.CommonTables, query.CommonTables.Count)).ToArray();
         var rows = new List<DatabaseRow>();
         while (reader.Read())
         {
-            var values = Enumerable.Range(0, columns.Length)
-                .Select(index => reader.IsDBNull(index) ? new DatabaseValue(null) :
-                    ReadProjectedValue(reader.GetValue(index), integralSums?[index] == true)).ToArray();
-            rows.Add(new DatabaseRow(columns, values));
+            var values = new DatabaseValue[names.Length];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = reader.IsDBNull(i) ? new DatabaseValue(null) :
+                    ReadProjectedValue(reader.GetValue(i), integralSums?[i] == true);
+            rows.Add(DatabaseRow.FromOwnedValues(columns, values));
         }
         return rows.AsReadOnly();
     }

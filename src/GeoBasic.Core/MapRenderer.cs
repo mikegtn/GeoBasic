@@ -7,32 +7,44 @@ internal static class MapRenderer
     internal static void Draw(SKCanvas canvas, MapViewport viewport, MapFeature feature,
         MapStyle style, double opacity, bool selected, SourceSpan span)
     {
-        using var fill = Paint(style.FillColor, opacity, false, 0);
-        using var stroke = Paint(style.StrokeColor, opacity, true, style.StrokeWidth);
-        using var highlight = Paint(SKColors.Gold, 1, true, Math.Max(3, style.StrokeWidth + 3));
+        SKPaint? fill = null, stroke = null, highlight = null;
         double margin = style.PointRadius + style.StrokeWidth + 5;
-        foreach (var primitive in feature.Primitives)
-        foreach (var paths in viewport.VisibleCopies(primitive, margin, span))
+        try
         {
-            if (primitive.Kind == MapPrimitiveKind.Point)
+            foreach (var primitive in feature.Primitives)
+            foreach (var paths in viewport.VisibleCopies(primitive, margin, span))
             {
-                var point = paths[0][0];
-                float x = (float)point.X, y = (float)point.Y, radius = (float)style.PointRadius;
-                if (fill.Color.Alpha > 0) canvas.DrawCircle(x, y, radius, fill);
-                if (stroke.Color.Alpha > 0 && style.StrokeWidth > 0) canvas.DrawCircle(x, y, radius, stroke);
-                if (selected) canvas.DrawCircle(x, y, radius + 2, highlight);
-                continue;
+                // Avoid allocating native paint handles for fully offscreen
+                // features. Reuse them for every visible copy of this feature.
+                fill ??= Paint(style.FillColor, opacity, false, 0);
+                stroke ??= Paint(style.StrokeColor, opacity, true, style.StrokeWidth);
+                if (selected) highlight ??= Paint(SKColors.Gold, 1, true, Math.Max(3, style.StrokeWidth + 3));
+                if (primitive.Kind == MapPrimitiveKind.Point)
+                {
+                    var point = paths[0][0];
+                    float x = (float)point.X, y = (float)point.Y, radius = (float)style.PointRadius;
+                    if (fill.Color.Alpha > 0) canvas.DrawCircle(x, y, radius, fill);
+                    if (stroke.Color.Alpha > 0 && style.StrokeWidth > 0) canvas.DrawCircle(x, y, radius, stroke);
+                    if (highlight is not null) canvas.DrawCircle(x, y, radius + 2, highlight);
+                    continue;
+                }
+                using var path = new SKPath { FillType = SKPathFillType.EvenOdd };
+                foreach (var ring in paths)
+                {
+                    path.MoveTo((float)ring[0].X, (float)ring[0].Y);
+                    for (int i = 1; i < ring.Length; i++) path.LineTo((float)ring[i].X, (float)ring[i].Y);
+                    if (primitive.Kind == MapPrimitiveKind.Polygon) path.Close();
+                }
+                if (primitive.Kind == MapPrimitiveKind.Polygon && fill.Color.Alpha > 0) canvas.DrawPath(path, fill);
+                if (stroke.Color.Alpha > 0 && style.StrokeWidth > 0) canvas.DrawPath(path, stroke);
+                if (highlight is not null) canvas.DrawPath(path, highlight);
             }
-            using var path = new SKPath { FillType = SKPathFillType.EvenOdd };
-            foreach (var ring in paths)
-            {
-                path.MoveTo((float)ring[0].X, (float)ring[0].Y);
-                for (int i = 1; i < ring.Length; i++) path.LineTo((float)ring[i].X, (float)ring[i].Y);
-                if (primitive.Kind == MapPrimitiveKind.Polygon) path.Close();
-            }
-            if (primitive.Kind == MapPrimitiveKind.Polygon && fill.Color.Alpha > 0) canvas.DrawPath(path, fill);
-            if (stroke.Color.Alpha > 0 && style.StrokeWidth > 0) canvas.DrawPath(path, stroke);
-            if (selected) canvas.DrawPath(path, highlight);
+        }
+        finally
+        {
+            highlight?.Dispose();
+            stroke?.Dispose();
+            fill?.Dispose();
         }
     }
 

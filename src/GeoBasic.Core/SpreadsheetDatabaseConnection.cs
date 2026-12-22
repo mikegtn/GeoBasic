@@ -448,7 +448,8 @@ internal sealed class SpreadsheetDatabaseConnection : IDatabaseConnection, IData
         ValidateWorkbook(next);
         var calculated = SpreadsheetFormulaEvaluator.Recalculate(next);
         cancellationToken.ThrowIfCancellationRequested();
-        ValidateWorkbook(calculated);
+        // Literal-only recalculation returns the same, already validated snapshot.
+        if (!ReferenceEquals(next, calculated)) ValidateWorkbook(calculated);
         if (!SameWorkbook(sheets, calculated)) InstallSnapshot(calculated, cancellationToken);
         dirty = true;
     }

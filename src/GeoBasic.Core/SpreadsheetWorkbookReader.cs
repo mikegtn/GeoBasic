@@ -47,44 +47,61 @@ internal static class SpreadsheetCoordinates
     internal const int MaxRows = 1_048_576;
     internal const int MaxColumns = 16_384;
 
-    internal static int ColumnNumber(string letters)
+    internal static int ColumnNumber(string letters) => ColumnNumber(letters.ToUpperInvariant().AsSpan(), letters);
+
+    private static int ColumnNumber(ReadOnlySpan<char> letters, string? original = null)
     {
         int column = 0;
-        foreach (char character in letters.ToUpperInvariant())
+        foreach (char letter in letters)
         {
+            char character = letter is >= 'a' and <= 'z' ? (char)(letter - 'a' + 'A') : letter;
             if (character is < 'A' or > 'Z' || column > MaxColumns / 26)
-                throw new InvalidOperationException($"Invalid spreadsheet column '{letters}'.");
+                throw new InvalidOperationException($"Invalid spreadsheet column '{original ?? letters.ToString()}'.");
             column = column * 26 + character - 'A' + 1;
         }
         if (column is < 1 or > MaxColumns)
-            throw new InvalidOperationException($"Invalid spreadsheet column '{letters}'.");
+            throw new InvalidOperationException($"Invalid spreadsheet column '{original ?? letters.ToString()}'.");
         return column;
     }
 
     internal static string ColumnName(int column)
     {
-        var letters = new Stack<char>();
+        // Seven base-26 letters suffice for any positive Int32 column.
+        Span<char> letters = stackalloc char[7];
+        return new string(letters[WriteColumnName(column, letters)..]);
+    }
+
+    private static int WriteColumnName(int column, Span<char> letters)
+    {
+        int start = letters.Length;
         while (column > 0)
         {
             column--;
-            letters.Push((char)('A' + column % 26));
+            letters[--start] = (char)('A' + column % 26);
             column /= 26;
         }
-        return new string(letters.ToArray());
+        return start;
     }
 
     internal static (int Row, int Column) ParseAddress(string address)
     {
         int letters = 0;
         while (letters < address.Length && char.IsAsciiLetter(address[letters])) letters++;
-        int column = ColumnNumber(address[..letters]);
+        int column = ColumnNumber(address.AsSpan(0, letters));
         if (!int.TryParse(address.AsSpan(letters), NumberStyles.None, CultureInfo.InvariantCulture, out int row) ||
             row is < 1 or > MaxRows)
             throw new InvalidOperationException($"Invalid spreadsheet cell address '{address}'.");
         return (row, column);
     }
 
-    internal static string Address(int row, int column) => ColumnName(column) + row.ToString(CultureInfo.InvariantCulture);
+    internal static string Address(int row, int column)
+    {
+        // 7 characters for the column and 11 for an invariant signed Int32 row.
+        Span<char> address = stackalloc char[18];
+        int start = WriteColumnName(column, address[..7]);
+        row.TryFormat(address[7..], out int written, provider: CultureInfo.InvariantCulture);
+        return new string(address[start..(7 + written)]);
+    }
 }
 
 internal sealed record SpreadsheetValue(DatabaseValue Value, string Kind, string? Formula = null);

@@ -490,13 +490,19 @@ public static partial class Interpreter
             }
         }
 
+        private readonly record struct DatabaseRowShape(IReadOnlyList<string>? Columns,
+            (string Name, string Type)[]? Members);
+
         private object ProjectDatabaseRows(IReadOnlyList<DatabaseRow> rows, string target,
             Dictionary<string, string>? map, SourceSpan span)
         {
             string element = DatabaseBindings.SequenceElementType(target)!;
             if (rows.Count > BasicArray.MaxLength)
                 throw new BasicException(span, "Database result exceeds the collection length limit.");
-            var values = rows.Select(row => ProjectDatabaseRow(row, element, map, span)).ToArray();
+            DatabaseRowShape shape = default;
+            var values = new object?[rows.Count];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = ProjectDatabaseRow(rows[i], element, map, span, ref shape);
             if (target.EndsWith("[]", StringComparison.Ordinal))
                 return BasicArray.FromValues(element, values, span);
             var list = new BasicList(element);
@@ -510,12 +516,18 @@ public static partial class Interpreter
         {
             if (rows.Count != 1)
                 throw new BasicException(span, $"Expected exactly one database row, but received {rows.Count}.");
-            return ProjectDatabaseRow(rows[0], target, map, span);
+            DatabaseRowShape shape = default;
+            return ProjectDatabaseRow(rows[0], target, map, span, ref shape);
         }
 
-        private object? ProjectDatabaseRow(DatabaseRow row, string target, Dictionary<string, string>? map, SourceSpan span)
+        private object? ProjectDatabaseRow(DatabaseRow row, string target, Dictionary<string, string>? map, SourceSpan span,
+            ref DatabaseRowShape shape)
         {
-            if (row.Columns.Distinct(StringComparer.OrdinalIgnoreCase).Count() != row.Columns.Count)
+            // A successful row established the shape for this projection only.
+            // Native result rows share an immutable column list. Other adapters
+            // may return distinct lists and must pass the same validation again.
+            bool knownShape = ReferenceEquals(shape.Columns, row.Columns);
+            if (!knownShape && row.Columns.Distinct(StringComparer.OrdinalIgnoreCase).Count() != row.Columns.Count)
                 throw new BasicException(span, "Database result has duplicate column names. Use distinct column aliases.");
             if (target == DatabaseBindings.RowType)
             {
@@ -524,22 +536,26 @@ public static partial class Interpreter
                 var dictionary = new BasicDictionary("String", DatabaseBindings.ValueType);
                 for (int i = 0; i < row.Columns.Count; i++)
                     dictionary.Set(row.Columns[i], row.Values[i], span);
+                if (!knownShape) shape = new DatabaseRowShape(row.Columns, null);
                 return dictionary;
             }
             if (DatabaseBindings.IsScalarType(target, enums.ContainsKey))
             {
                 if (map is not null || row.Columns.Count != 1)
                     throw new BasicException(span, "A scalar database projection requires exactly one column and no mapping.");
-                return ConvertDatabaseValue(row.Values[0], target, span);
+                var scalar = ConvertDatabaseValue(row.Values[0], target, span);
+                if (!knownShape) shape = new DatabaseRowShape(row.Columns, null);
+                return scalar;
             }
 
-            if (map is not null && map.Keys.Any(column => !row.Columns.Contains(column, StringComparer.OrdinalIgnoreCase)))
+            if (!knownShape && map is not null && map.Keys.Any(column => !row.Columns.Contains(column, StringComparer.OrdinalIgnoreCase)))
                 throw new BasicException(span, "Database mapping refers to a column missing from the result.");
-            var assigned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var members = knownShape ? shape.Members! : new (string Name, string Type)[row.Columns.Count];
+            var assigned = knownShape ? null : new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             string MemberName(string column)
             {
                 string member = map?.GetValueOrDefault(column) ?? column;
-                if (!assigned.Add(member))
+                if (!assigned!.Add(member))
                     throw new BasicException(span, $"Multiple database columns refer to member '{member}'.");
                 return member;
             }
@@ -548,31 +564,44 @@ public static partial class Interpreter
                 var record = CreateRecord(declaration);
                 for (int i = 0; i < row.Columns.Count; i++)
                 {
-                    var name = MemberName(row.Columns[i]);
+                    var name = knownShape ? members[i].Name : MemberName(row.Columns[i]);
                     if (!record.Fields.TryGetValue(name, out var field))
                         throw new BasicException(span, $"Database column '{row.Columns[i]}' has no matching member '{name}' in '{target}'.");
-                    field.Assign(ConvertDatabaseValue(row.Values[i], CanonicalTypeName(field.TypeName), span));
+                    if (!knownShape) members[i] = (name, CanonicalTypeName(field.TypeName));
+                    field.Assign(ConvertDatabaseValue(row.Values[i], members[i].Type, span));
                 }
+                if (!knownShape) shape = new DatabaseRowShape(row.Columns, members);
                 return record;
             }
-            var type = classes[target];
-            var constructor = FindConstructor(type);
-            if (type.IsAbstract || constructor is not null && (constructor.Access != Access.Public || constructor.Parameters.Count != 0))
-                throw new BasicException(span, $"Database projection requires a concrete class '{target}' with a public parameterless constructor.");
-            var writable = JsonPublicMembers(type).Where(member => member is not PropertyDecl { IsReadOnly: true })
-                .ToDictionary(member => member.Name, StringComparer.OrdinalIgnoreCase);
-            var pending = new List<(string Name, object? Value)>();
+            Dictionary<string, MemberDecl>? writable = null;
+            if (!knownShape)
+            {
+                var type = classes[target];
+                var constructor = FindConstructor(type);
+                if (type.IsAbstract || constructor is not null && (constructor.Access != Access.Public || constructor.Parameters.Count != 0))
+                    throw new BasicException(span, $"Database projection requires a concrete class '{target}' with a public parameterless constructor.");
+                writable = JsonPublicMembers(type).Where(member => member is not PropertyDecl { IsReadOnly: true })
+                    .ToDictionary(member => member.Name, StringComparer.OrdinalIgnoreCase);
+            }
+            var pending = new object?[row.Columns.Count];
             for (int i = 0; i < row.Columns.Count; i++)
             {
-                string name = MemberName(row.Columns[i]);
-                if (!writable.TryGetValue(name, out var member))
-                    throw new BasicException(span, $"Database column '{row.Columns[i]}' has no matching writable public member '{name}' in '{target}'.");
-                string memberType = member is FieldDecl field ? field.TypeName : ((PropertyDecl)member).TypeName;
-                pending.Add((member.Name, ConvertDatabaseValue(row.Values[i], CanonicalTypeName(memberType), span)));
+                if (!knownShape)
+                {
+                    string name = MemberName(row.Columns[i]);
+                    if (!writable!.TryGetValue(name, out var member))
+                        throw new BasicException(span, $"Database column '{row.Columns[i]}' has no matching writable public member '{name}' in '{target}'.");
+                    string memberType = member is FieldDecl field ? field.TypeName : ((PropertyDecl)member).TypeName;
+                    members[i] = (member.Name, CanonicalTypeName(memberType));
+                }
+                // Resolve and convert each column in order. In particular, a
+                // conversion fault precedes this row's constructor and setters.
+                pending[i] = ConvertDatabaseValue(row.Values[i], members[i].Type, span);
             }
             var instance = (ObjectInstance)CreateInstance(target, [], span);
-            foreach (var (name, value) in pending)
-                Store(MemberAddress(instance, name, false, new Scope(), span, span), value);
+            for (int i = 0; i < pending.Length; i++)
+                Store(MemberAddress(instance, members[i].Name, false, new Scope(), span, span), pending[i]);
+            if (!knownShape) shape = new DatabaseRowShape(row.Columns, members);
             return instance;
         }
 

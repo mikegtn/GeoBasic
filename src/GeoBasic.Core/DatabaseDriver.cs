@@ -397,6 +397,23 @@ public sealed record DatabaseRow
         this.Values = Array.AsReadOnly(Values.ToArray());
     }
 
+    // Native readers own these newly allocated values and may share the same
+    // read-only column names throughout a result. External callers continue to
+    // use the defensive copying constructor above.
+    internal static DatabaseRow FromOwnedValues(System.Collections.ObjectModel.ReadOnlyCollection<string> columns,
+        DatabaseValue[] values)
+    {
+        if (columns.Count != values.Length)
+            throw new InvalidOperationException("Database row columns and values must have equal lengths.");
+        return new((columns, Array.AsReadOnly(values)));
+    }
+
+    private DatabaseRow((IReadOnlyList<string> Columns, IReadOnlyList<DatabaseValue> Values) owned)
+    {
+        Columns = owned.Columns;
+        Values = owned.Values;
+    }
+
     public IReadOnlyList<string> Columns { get; }
     public IReadOnlyList<DatabaseValue> Values { get; }
 }
