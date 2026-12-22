@@ -151,10 +151,10 @@ public static partial class Interpreter
                             {
                                 var index = TakeValue();
                                 var collection = Take()!;
-                                var cell = collection is BasicArray array && index.Kind == VmValueKind.Integer
-                                    ? array.ElementAt(index.IntegerValue, span)
-                                    : ReadIndexCell(collection, index.ToObject(), span);
-                                PushValue(cell.ReadVmValue(copy: !instruction.Flag));
+                                if (collection is BasicArray array && index.Kind == VmValueKind.Integer)
+                                    PushValue(array.ReadVmValueAt(array.CheckIndex(index.IntegerValue, span), copy: !instruction.Flag));
+                                else
+                                    PushValue(ReadIndexCell(collection, index.ToObject(), span).ReadVmValue(copy: !instruction.Flag));
                                 break;
                             }
                             case OpCode.AddressName:
@@ -171,19 +171,24 @@ public static partial class Interpreter
                             {
                                 var index = TakeValue();
                                 var collection = Take()!;
-                                Push(collection is BasicArray array && index.Kind == VmValueKind.Integer
-                                    ? array.ElementAt(index.IntegerValue, span)
-                                    : IndexAddress(collection, index.ToObject(), span));
+                                if (collection is BasicArray array && index.Kind == VmValueKind.Integer)
+                                    PushValue(VmValue.FromArrayAddress(array, array.CheckIndex(index.IntegerValue, span)));
+                                else
+                                    Push(IndexAddress(collection, index.ToObject(), span));
                                 break;
                             }
                             case OpCode.Store:
                             {
                                 var value = TakeValue();
-                                var target = Take()!;
-                                if (target is Cell cell)
-                                    cell.AssignVmValue(value);
-                                else
-                                    Store(target, value.ToObject());
+                                var addressValue = TakeValue();
+                                if (!addressValue.TryStoreArrayAddress(value))
+                                {
+                                    var target = addressValue.ToObject()!;
+                                    if (target is Cell cell)
+                                        cell.AssignVmValue(value);
+                                    else
+                                        Store(target, value.ToObject());
+                                }
                                 break;
                             }
                             case OpCode.CallRoutine:
@@ -223,7 +228,7 @@ public static partial class Interpreter
                                 Push(CreateInstance(instruction.Text!, TakeArguments(instruction.Operand), span));
                                 break;
                             case OpCode.NewArray:
-                                Push(new BasicArray(CanonicalTypeName(instruction.Text!), TakeValue().IntegerValue, DefaultValue, span, useVmStorage: true));
+                                Push(BasicArray.CreateDefaultVmArray(CanonicalTypeName(instruction.Text!), TakeValue().IntegerValue, DefaultValue, span));
                                 break;
                             case OpCode.Cast:
                                 Push(CastValue(Take(), instruction.Text!, instruction.Flag, span));

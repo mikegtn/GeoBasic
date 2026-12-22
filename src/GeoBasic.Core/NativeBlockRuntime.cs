@@ -23,7 +23,7 @@ public static partial class Interpreter
             if (target.Body is null || target.GetPrimitive() is null)
                 return null;
             return new NativeCallSignature(routine.Name, routine.Parameters.Select(parameter => parameter.TypeName).ToArray(),
-                routine.ReturnType);
+                routine.ReturnType) { Leaf = routine };
         }
 
         private PreparedNativeBlock? PrepareNativeBlock(NativeBlock? block)

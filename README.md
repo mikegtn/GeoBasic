@@ -55,7 +55,11 @@ GeoBasic prepares an in-memory execution plan after checking the program metadat
 
 Verified standalone, side-effect-free Integer and Boolean functions can compile to CLR IL. The native block backend also compiles eligible `While` regions in ordinary compiled programs and standalone routines with primitive numeric or Boolean locals, primitive arrays, assignments, comparisons, conditionals, loops and calls to verified primitive functions. Eligible main-loop regions are prepared before the program begins, without changing the persisted bytecode or executing BASIC statements during preparation.
 
-Native blocks preserve array identity, perform element writes against live storage, and commit completed surrounding scalar assignments when a block exits or faults. Arithmetic and bounds failures retain their source locations. Debugging, cancellable execution, pending asynchronous work and unsupported constructs use the VM. A native block can fall back before entry if dynamic code generation is unavailable. Once execution starts, completed effects and faults are preserved. Only side-effect-free primitive functions may be replayed through bytecode to recover an exact diagnostic.
+Native blocks preserve array identity, perform element writes against live storage, and commit completed surrounding scalar assignments when a block exits or faults. Compiled arrays of non-nullable Integer, Boolean and Double elements use compact contiguous storage, with stable element cells created on demand for callers that require addresses. Checked array addresses capture the array and index before evaluation of the assigned value. Atomic primitive reads and writes preserve shared array semantics.
+
+Native blocks can inline small, verified, side-effect-free primitive functions. Arguments are evaluated once in the caller's lexical scope, and the inlined function uses its own locals and original source locations. Inlining has bounded code-size and call-depth requirements. Larger functions use the existing native delegate path.
+
+Arithmetic and bounds failures retain their source locations. Debugging, cancellable execution, pending asynchronous work and unsupported constructs use the VM. A native block can fall back before entry if dynamic code generation is unavailable. Once execution starts, completed effects and faults are preserved. Only side-effect-free primitive functions may be replayed through bytecode to recover an exact diagnostic.
 
 On Windows, build the Release programs and run the graphical benchmark to compare the first 500 primes across GeoBasic, Python and C#. The benchmark validates the complete output for every run and reports median calculation, display and process times.
 
@@ -71,7 +75,13 @@ For a warmed calculation-only test, `examples/primes-benchmark.bas` performs ten
 python tests/benchmark_primes_cpu.py
 ```
 
-Supply `--previous-runtime` to include an earlier GeoBasic runtime in the same warmed comparison. Both benchmark runners accept `--runtime` to select a separately built GeoBasic executable.
+Supply `--previous-runtime` to include an earlier GeoBasic runtime in the same warmed comparison. The benchmark runners accept `--runtime` to select a separately built GeoBasic executable.
+
+The hotspot benchmark measures allocation of a 500-element primitive array, allocation with indexed writes, and arithmetic with and without primitive function calls. It validates the checksum of each run and uses the same portable bytecode for all compared runtimes.
+
+```powershell
+python tests/benchmark_native_hotspots.py --previous-runtime path/to/previous/geobasic.exe
+```
 
 ## Interactive BASIC
 

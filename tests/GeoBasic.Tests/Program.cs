@@ -1590,6 +1590,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("bytecode Async instruction validation", BytecodeTests.AsyncInstructionValidation),
     ("optimized execution and fallback semantic parity", OptimizedExecutionTests.ExecutionParity),
     ("native block execution and fallback semantic parity", NativeBlockExecutionTests.ExecutionParity),
+    ("compact primitive arrays and inline leaf semantic parity", CompactArrayAndInlineTests.ExecutionParity),
     ("compiled module symbols without source", CompiledSymbolTests.ModuleDeclarations),
     ("compiled module symbols reject invalid artifacts", CompiledSymbolTests.InvalidArtifact),
     ("source and bytecode debugger statements, scopes and property frames", DebuggingTests.StatementParity),

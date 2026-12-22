@@ -34,6 +34,23 @@ internal sealed class Cell
         AssignVmValue(value);
     }
 
+    internal Cell(string typeName, VmValueKind storageKind, long[] backing, int index)
+    {
+        this.typeName = typeName;
+        this.storageKind = storageKind;
+        primitiveBits = index;
+        value = backing;
+    }
+
+    // A compact array element is a stable cell whose scalar bits live in the
+    // backing array. Ordinary scalar cells keep their bits in the cell itself.
+    private ref long PrimitiveValueRef()
+    {
+        if (value is long[] backing)
+            return ref backing[(int)primitiveBits];
+        return ref primitiveBits;
+    }
+
     public object? Value => storageKind == VmValueKind.Reference
         ? Volatile.Read(ref value)
         : ReadVmValue(copy: false).ToObject();
@@ -51,7 +68,7 @@ internal sealed class Cell
     internal VmValue ReadVmValue(bool copy = true)
     {
         if (storageKind != VmValueKind.Reference)
-            return VmValue.FromPrimitiveBits(storageKind, Volatile.Read(ref primitiveBits));
+            return VmValue.FromPrimitiveBits(storageKind, Volatile.Read(ref PrimitiveValueRef()));
 
         var snapshot = VmValue.FromObject(Volatile.Read(ref value));
         return copy ? snapshot.Copy() : snapshot;
@@ -82,7 +99,7 @@ internal sealed class Cell
         if (storageKind != value.Kind)
             throw new InvalidOperationException($"Invalid value for {typeName} storage.");
 
-        Volatile.Write(ref primitiveBits, value.PrimitiveBits);
+        Volatile.Write(ref PrimitiveValueRef(), value.PrimitiveBits);
     }
 
     private void AssignReferenceSnapshot(object? value)
@@ -122,26 +139,62 @@ internal sealed class BasicRecord(string typeName)
 internal sealed class BasicArray
 {
     internal const int MaxLength = 1_000_000;
-    private readonly Cell[] elements;
+    private readonly Cell[]? elements;
+    private readonly long[]? primitiveElements;
+    private readonly VmValueKind primitiveKind;
+    private Cell?[]? elementAddresses;
 
     public string ElementType { get; }
-    public long Length => elements.LongLength;
+    public long Length => primitiveElements?.LongLength ?? elements!.LongLength;
 
     public BasicArray(string elementType, long length, Func<string, object?> defaultValue, SourceSpan span,
         bool useVmStorage = false)
     {
-        if (length < 0 || length > MaxLength)
-            throw new BasicException(span, $"Array length must be between 0 and {MaxLength}.");
-
         ElementType = elementType;
-        elements = new Cell[(int)length];
-        for (int i = 0; i < elements.Length; i++)
+        int count = CheckedLength(length, span);
+        var kind = useVmStorage ? PrimitiveKind(elementType) : VmValueKind.Reference;
+        if (kind != VmValueKind.Reference)
+        {
+            var bits = new long[count];
+            for (int i = 0; i < count; i++)
+            {
+                var initial = WidenDouble(kind, VmValue.FromObject(defaultValue(elementType)));
+                if (initial.Kind != kind)
+                {
+                    // Preserve the callback's values and evaluation order even when
+                    // it supplies a value unsuitable for the compact representation.
+                    // Reconstruct the earlier cells with their already-evaluated values.
+                    elements = new Cell[count];
+                    for (int previous = 0; previous < i; previous++)
+                        elements[previous] = new Cell(elementType, VmValue.FromPrimitiveBits(kind, bits[previous]));
+                    elements[i] = new Cell(elementType, initial);
+                    for (int remaining = i + 1; remaining < count; remaining++)
+                        elements[remaining] = new Cell(elementType, VmValue.FromObject(defaultValue(elementType)));
+                    return;
+                }
+                bits[i] = initial.PrimitiveBits;
+            }
+
+            primitiveKind = kind;
+            primitiveElements = bits;
+            return;
+        }
+
+        elements = new Cell[count];
+        for (int i = 0; i < count; i++)
         {
             var initial = defaultValue(elementType);
             elements[i] = useVmStorage
                 ? new Cell(elementType, VmValue.FromObject(initial))
                 : new Cell(elementType, initial);
         }
+    }
+
+    private BasicArray(string elementType, int length, VmValueKind kind)
+    {
+        ElementType = elementType;
+        primitiveKind = kind;
+        primitiveElements = new long[length];
     }
 
     private BasicArray(string elementType, IReadOnlyList<object?> values, SourceSpan span)
@@ -154,17 +207,148 @@ internal sealed class BasicArray
             elements[i] = new Cell(elementType, values[i]);
     }
 
+    // The VM's normal BASIC defaults for these three types are all represented by
+    // zero bits, so no element initialization callback or individual cell is needed.
+    internal static BasicArray CreateDefaultVmArray(string elementType, long length,
+        Func<string, object?> defaultValue, SourceSpan span)
+    {
+        var kind = PrimitiveKind(elementType);
+        return kind != VmValueKind.Reference
+            ? new BasicArray(elementType, CheckedLength(length, span), kind)
+            : new BasicArray(elementType, length, defaultValue, span, useVmStorage: true);
+    }
+
+    internal static BasicArray CreatePrimitiveDefaultArray(string elementType, long length, SourceSpan span)
+    {
+        var kind = PrimitiveKind(elementType);
+        if (kind == VmValueKind.Reference)
+            throw new InvalidOperationException($"Unsupported native array element type '{elementType}'.");
+        return new BasicArray(elementType, CheckedLength(length, span), kind);
+    }
+
     public static BasicArray FromValues(string elementType, IReadOnlyList<object?> values, SourceSpan span) =>
         new(elementType, values, span);
 
-    public IEnumerable<object?> Values => elements.Select(cell => cell.Value);
+    public IEnumerable<object?> Values => primitiveElements is null
+        ? elements!.Select(cell => cell.Value)
+        : PrimitiveValues();
+
+    private IEnumerable<object?> PrimitiveValues()
+    {
+        var bits = primitiveElements!;
+        for (int i = 0; i < bits.Length; i++)
+            yield return VmValue.FromPrimitiveBits(primitiveKind, Volatile.Read(ref bits[i])).ToObject();
+    }
+
+    internal int CheckIndex(long index, SourceSpan span)
+    {
+        long length = Length;
+        if (index < 0 || index >= length)
+            throw new BasicException(span, $"Array index {index} is out of bounds for length {length}.");
+        return (int)index;
+    }
 
     public Cell ElementAt(long index, SourceSpan span)
     {
-        if (index < 0 || index >= Length)
-            throw new BasicException(span, $"Array index {index} is out of bounds for length {Length}.");
-        return elements[(int)index];
+        int position = CheckIndex(index, span);
+        if (primitiveElements is null)
+            return elements![position];
+
+        // Addresses are needed by legacy callers that retain a Cell. Allocate and
+        // publish these wrappers only on demand, with one shared identity per index.
+        var cache = Volatile.Read(ref elementAddresses);
+        if (cache is null)
+        {
+            var created = new Cell?[primitiveElements.Length];
+            cache = Interlocked.CompareExchange(ref elementAddresses, created, null) ?? created;
+        }
+
+        var address = Volatile.Read(ref cache[position]);
+        if (address is not null)
+            return address;
+
+        var wrapper = new Cell(ElementType, primitiveKind, primitiveElements, position);
+        return Interlocked.CompareExchange(ref cache[position], wrapper, null) ?? wrapper;
     }
+
+    // The direct accessors take a previously checked index. In particular, callers
+    // evaluating an assignment should check the address before the right-hand side.
+    internal VmValue ReadVmValueAt(int index, bool copy = true) => primitiveElements is { } bits
+        ? VmValue.FromPrimitiveBits(primitiveKind, Volatile.Read(ref bits[index]))
+        : elements![index].ReadVmValue(copy);
+
+    internal void AssignVmValueAt(int index, VmValue value)
+    {
+        if (primitiveElements is not { } bits)
+        {
+            elements![index].AssignVmValue(value);
+            return;
+        }
+
+        value = WidenDouble(primitiveKind, value);
+        if (value.Kind != primitiveKind)
+            throw new InvalidOperationException($"Invalid value for {ElementType} storage.");
+        Volatile.Write(ref bits[index], value.PrimitiveBits);
+    }
+
+    internal long ReadIntegerAt(int index) => primitiveElements is { } bits
+        ? Volatile.Read(ref bits[index])
+        : elements![index].ReadVmValue(copy: false).IntegerValue;
+
+    internal bool ReadBooleanAt(int index) => primitiveElements is { } bits
+        ? Volatile.Read(ref bits[index]) != 0
+        : elements![index].ReadVmValue(copy: false).BooleanValue;
+
+    internal double ReadDoubleAt(int index) => primitiveElements is { } bits
+        ? BitConverter.Int64BitsToDouble(Volatile.Read(ref bits[index]))
+        : elements![index].ReadVmValue(copy: false).DoubleValue;
+
+    internal void WriteIntegerAt(int index, long value)
+    {
+        if (primitiveKind == VmValueKind.Integer)
+            Volatile.Write(ref primitiveElements![index], value);
+        else
+            AssignVmValueAt(index, VmValue.FromInteger(value));
+    }
+
+    internal void WriteBooleanAt(int index, bool value)
+    {
+        if (primitiveKind == VmValueKind.Boolean)
+            Volatile.Write(ref primitiveElements![index], value ? 1L : 0L);
+        else
+            AssignVmValueAt(index, VmValue.FromBoolean(value));
+    }
+
+    internal void WriteDoubleAt(int index, double value)
+    {
+        if (primitiveKind == VmValueKind.Double)
+            Volatile.Write(ref primitiveElements![index], BitConverter.DoubleToInt64Bits(value));
+        else
+            AssignVmValueAt(index, VmValue.FromDouble(value));
+    }
+
+    private static int CheckedLength(long length, SourceSpan span)
+    {
+        if (length < 0 || length > MaxLength)
+            throw new BasicException(span, $"Array length must be between 0 and {MaxLength}.");
+        return (int)length;
+    }
+
+    private static VmValueKind PrimitiveKind(string elementType)
+    {
+        if (elementType.Equals("Integer", StringComparison.OrdinalIgnoreCase))
+            return VmValueKind.Integer;
+        if (elementType.Equals("Boolean", StringComparison.OrdinalIgnoreCase))
+            return VmValueKind.Boolean;
+        if (elementType.Equals("Double", StringComparison.OrdinalIgnoreCase))
+            return VmValueKind.Double;
+        return VmValueKind.Reference;
+    }
+
+    private static VmValue WidenDouble(VmValueKind target, VmValue value) =>
+        target == VmValueKind.Double && value.Kind == VmValueKind.Integer
+            ? VmValue.FromDouble(value.IntegerValue)
+            : value;
 }
 
 internal sealed record BasicEnum(string TypeName, string MemberName, long NumericValue);

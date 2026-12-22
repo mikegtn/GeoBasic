@@ -3,9 +3,13 @@ namespace GeoBasic.Core;
 /// <summary>A reference to a cell in the native block's surrounding lexical scope.</summary>
 internal sealed record NativeBinding(string Name, string TypeName);
 
+/// <summary>A bounds-checked array address captured before evaluating an assignment's value.</summary>
+internal readonly record struct NativeArrayAddress(BasicArray Array, int Index);
+
 internal sealed record NativeCallSignature(string Name, string[] Parameters, string ReturnType)
 {
     internal SourceSpan CallSpan { get; init; }
+    internal RoutineDecl? Leaf { get; init; }
 }
 
 /// <summary>
@@ -91,17 +95,8 @@ internal sealed class NativeBlockContext(
     public void WriteDouble(int binding, double value) => WriteDoubleElement(bindings[binding], value);
     public void WriteArray(int binding, BasicArray? value) => bindings[binding].Assign(value);
 
-    public BasicArray NewArray(string elementType, long length, int spanIndex)
-    {
-        var (canonicalType, initialValue) = elementType.ToUpperInvariant() switch
-        {
-            "INTEGER" => ("Integer", (object)0L),
-            "BOOLEAN" => ("Boolean", false),
-            "DOUBLE" => ("Double", 0.0),
-            _ => throw new InvalidOperationException($"Unsupported native array element type '{elementType}'.")
-        };
-        return new BasicArray(canonicalType, length, _ => initialValue, locations[spanIndex], useVmStorage: true);
-    }
+    public BasicArray NewArray(string elementType, long length, int spanIndex) =>
+        BasicArray.CreatePrimitiveDefaultArray(elementType, length, locations[spanIndex]);
 
     public BasicArray RequireArray(BasicArray? array, int receiverSpan) =>
         array ?? throw new BasicException(locations[receiverSpan], "Cannot index Nothing.");
@@ -109,8 +104,16 @@ internal sealed class NativeBlockContext(
     public long ArrayLength(BasicArray? array, int receiverSpan) =>
         array?.Length ?? throw new BasicException(locations[receiverSpan], "Cannot access a member of Nothing.");
 
-    public Cell ArrayElement(BasicArray array, long index, int spanIndex) =>
-        array.ElementAt(index, locations[spanIndex]);
+    public NativeArrayAddress ArrayAddress(BasicArray array, long index, int spanIndex) =>
+        new(array, array.CheckIndex(index, locations[spanIndex]));
+
+    public static long ReadIntegerArrayElement(NativeArrayAddress address) => address.Array.ReadIntegerAt(address.Index);
+    public static bool ReadBooleanArrayElement(NativeArrayAddress address) => address.Array.ReadBooleanAt(address.Index);
+    public static double ReadDoubleArrayElement(NativeArrayAddress address) => address.Array.ReadDoubleAt(address.Index);
+
+    public static void WriteIntegerArrayElement(NativeArrayAddress address, long value) => address.Array.WriteIntegerAt(address.Index, value);
+    public static void WriteBooleanArrayElement(NativeArrayAddress address, bool value) => address.Array.WriteBooleanAt(address.Index, value);
+    public static void WriteDoubleArrayElement(NativeArrayAddress address, double value) => address.Array.WriteDoubleAt(address.Index, value);
 
     public static long ReadIntegerElement(Cell cell) => cell.ReadVmValue(copy: false).IntegerValue;
     public static bool ReadBooleanElement(Cell cell) => cell.ReadVmValue(copy: false).BooleanValue;

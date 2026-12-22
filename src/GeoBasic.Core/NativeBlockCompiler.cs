@@ -185,7 +185,15 @@ internal sealed class NativeBlock
         private static MethodInfo BlockMethod(string name) => typeof(NativeBlock).GetMethod(name, Members)!;
         private static MethodInfo ContextSetter(string name) => typeof(NativeBlockContext).GetProperty(name, Members)!.SetMethod!;
 
-        private readonly Stack<Dictionary<string, Local>> scopes = new();
+        private sealed record InlineReturn(ValueType Type, LocalBuilder Storage, Label Exit);
+
+        // Keep block size bounded and leave larger leaf routines on the existing
+        // typed delegate path. Each syntactic inline site has independent locals.
+        private const int MaxInlineNodes = 96;
+        private const int MaxInlineSites = 16;
+        private int inlineSites;
+        private InlineReturn? inlineReturn;
+        private Stack<Dictionary<string, Local>> scopes = new();
         private readonly Dictionary<string, Local> external = new(StringComparer.OrdinalIgnoreCase);
         private readonly List<Local> externalLocals = [];
         private readonly List<NativeBinding> bindings = [];
@@ -309,7 +317,8 @@ internal sealed class NativeBlock
             foreach (var scope in scopes)
                 if (scope.TryGetValue(name, out var local))
                     return local;
-            if (outerType is null)
+            // A standalone inlined routine cannot see the caller's scope.
+            if (inlineReturn is not null || outerType is null)
                 throw new UnsupportedBlockException();
             if (external.TryGetValue(name, out var binding))
                 return binding;
@@ -394,6 +403,11 @@ internal sealed class NativeBlock
                     il.Emit(OpCodes.Call, ContextMethod(ElementMethod(element, write: true)));
                     return false;
                 }
+                case ReturnStmt { Value: not null } returned when inlineReturn is { } target:
+                    Convert(Expression(returned.Value), target.Type);
+                    il.Emit(OpCodes.Stloc, target.Storage);
+                    il.Emit(OpCodes.Br, target.Exit);
+                    return true;
                 case ReturnStmt { Value: not null } returned when returnType is not null:
                     Convert(Expression(returned.Value), returnType.Value);
                     EmitValue(returnType.Value);
@@ -631,12 +645,12 @@ internal sealed class NativeBlock
             il.Emit(OpCodes.Call, ContextMethod("RequireArray"));
             Require(Expression(index.Index), ValueType.Integer);
             il.Emit(OpCodes.Ldc_I4, Location(index.Span));
-            il.Emit(OpCodes.Call, ContextMethod("ArrayElement"));
+            il.Emit(OpCodes.Call, ContextMethod("ArrayAddress"));
             return element;
         }
 
         private static string ElementMethod(ValueType type, bool write) =>
-            (write ? "Write" : "Read") + TypeName(type) + "Element";
+            (write ? "Write" : "Read") + TypeName(type) + "ArrayElement";
 
         private ValueType Call(CallExpr call)
         {
@@ -651,6 +665,13 @@ internal sealed class NativeBlock
             var result = ParseType(signature.ReturnType);
             int callSite = calls.Count;
             calls.Add(signature with { CallSpan = call.Span });
+
+            if (signature.Leaf is { } leaf && inlineSites < MaxInlineSites &&
+                IsSmallPrimitiveLeaf(leaf, signature, parameterTypes, result))
+            {
+                inlineSites++;
+                return InlineCall(call, leaf, parameterTypes, result);
+            }
 
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldc_I4, callSite);
@@ -680,6 +701,104 @@ internal sealed class NativeBlock
                 ReadValue(result);
             }
             return result;
+        }
+
+        private ValueType InlineCall(CallExpr call, RoutineDecl leaf, ValueType[] parameterTypes, ValueType result)
+        {
+            // Each argument is evaluated exactly once in the caller's lexical
+            // environment. Only after all arguments are evaluated can we enter
+            // the standalone leaf's private lexical environment.
+            var arguments = new Local[parameterTypes.Length];
+            for (int i = 0; i < parameterTypes.Length; i++)
+            {
+                var type = parameterTypes[i];
+                Convert(Expression(call.Arguments[i]), type);
+                arguments[i] = new Local(type, il.DeclareLocal(ClrType(type)));
+                il.Emit(OpCodes.Stloc, arguments[i].Storage);
+            }
+
+            var callerScopes = scopes;
+            var callerReturn = inlineReturn;
+            var target = new InlineReturn(result, il.DeclareLocal(ClrType(result)), il.DefineLabel());
+            scopes = new();
+            inlineReturn = target;
+            try
+            {
+                EnterScope();
+                for (int i = 0; i < leaf.Parameters.Count; i++)
+                    if (!scopes.Peek().TryAdd(leaf.Parameters[i].Name, arguments[i]))
+                        throw new UnsupportedBlockException();
+                if (!Statements(leaf.Body))
+                    throw new UnsupportedBlockException();
+                ExitScope();
+            }
+            finally
+            {
+                scopes = callerScopes;
+                inlineReturn = callerReturn;
+            }
+            il.MarkLabel(target.Exit);
+            il.Emit(OpCodes.Ldloc, target.Storage);
+            return result;
+        }
+
+        private static bool IsSmallPrimitiveLeaf(RoutineDecl leaf, NativeCallSignature signature,
+            ValueType[] parameters, ValueType result)
+        {
+            // The resolver supplies a type-checked, verified primitive leaf.
+            // Check its supported shape and budget before emitting anything so
+            // an unsuitable leaf can retain the normal typed delegate path.
+            if (leaf.VirtualKind != VirtualKind.None || leaf.TypeParameters is { Count: > 0 } ||
+                parameters.Length > 4 || leaf.Parameters.Count != parameters.Length ||
+                result is not (ValueType.Integer or ValueType.Boolean) ||
+                !string.Equals(leaf.Name, signature.Name, StringComparison.OrdinalIgnoreCase) ||
+                !string.Equals(leaf.ReturnType, TypeName(result), StringComparison.OrdinalIgnoreCase))
+                return false;
+
+            for (int i = 0; i < parameters.Length; i++)
+                if (parameters[i] is not (ValueType.Integer or ValueType.Boolean) ||
+                    !string.Equals(leaf.Parameters[i].TypeName, TypeName(parameters[i]), StringComparison.OrdinalIgnoreCase))
+                    return false;
+
+            int remaining = MaxInlineNodes;
+            return leaf.Body.All(StatementFits);
+
+            bool StatementFits(Stmt statement)
+            {
+                if (--remaining < 0)
+                    return false;
+                return statement switch
+                {
+                    DimStmt declaration => IsPrimitiveOrInferred(declaration.TypeName) &&
+                        (declaration.Initializer is null || ExpressionFits(declaration.Initializer)),
+                    AssignStmt { Target: NameExpr } assignment => ExpressionFits(assignment.Target) && ExpressionFits(assignment.Value),
+                    ReturnStmt { Value: not null } returned => ExpressionFits(returned.Value),
+                    IfStmt conditional => ExpressionFits(conditional.Condition) &&
+                        conditional.Then.All(StatementFits) && conditional.Else.All(StatementFits),
+                    WhileStmt loop => ExpressionFits(loop.Condition) && loop.Body.All(StatementFits),
+                    ForStmt loop => IsPrimitiveOrInferred(loop.TypeName) && ExpressionFits(loop.Start) &&
+                        ExpressionFits(loop.End) && (loop.Step is null || ExpressionFits(loop.Step)) && loop.Body.All(StatementFits),
+                    _ => false
+                };
+            }
+
+            bool ExpressionFits(Expr expression)
+            {
+                if (--remaining < 0)
+                    return false;
+                return expression switch
+                {
+                    LiteralExpr { Value: long or bool } => true,
+                    NameExpr => true,
+                    UnaryExpr unary => ExpressionFits(unary.Operand),
+                    BinaryExpr binary => ExpressionFits(binary.Left) && ExpressionFits(binary.Right),
+                    _ => false
+                };
+            }
+
+            static bool IsPrimitiveOrInferred(string? type) => type is null ||
+                type.Equals("Integer", StringComparison.OrdinalIgnoreCase) ||
+                type.Equals("Boolean", StringComparison.OrdinalIgnoreCase);
         }
 
         private void ReadValue(ValueType type)

@@ -193,9 +193,12 @@ internal static class NativeBlockExecutionTests
                     Me.Data[1] = result
                 End Sub
             End Class
+            Function Increment(value As Integer) As Integer
+                Return value + 1
+            End Function
             Function Slow(values As Integer[]) As Integer
                 While values[1] = 0
-                    values[0] = values[0] + 1
+                    values[0] = Increment(values[0])
                 End While
                 Return values[0]
             End Function
@@ -209,7 +212,7 @@ internal static class NativeBlockExecutionTests
             Dim spins As Integer = 0
             While data[1] = 0 And spins < 1000000
                 data[0] = 1
-                spins = spins + 1
+                spins = Increment(spins)
             End While
             Print data[1]
             Print spins < 1000000

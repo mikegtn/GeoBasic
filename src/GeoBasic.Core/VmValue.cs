@@ -1,6 +1,6 @@
 namespace GeoBasic.Core;
 
-internal enum VmValueKind { Reference, Integer, Boolean, Double }
+internal enum VmValueKind { Reference, Integer, Boolean, Double, ArrayAddress }
 
 internal enum VmBinaryOperator
 {
@@ -32,6 +32,19 @@ internal readonly struct VmValue
     public static VmValue FromDouble(double value) => new(VmValueKind.Double, BitConverter.DoubleToInt64Bits(value));
     internal static VmValue FromPrimitiveBits(VmValueKind kind, long value) => new(kind, value);
 
+    // An lvalue is checked and captured before its right-hand side runs. Keep
+    // the array identity and element index without allocating a Cell wrapper.
+    internal static VmValue FromArrayAddress(BasicArray array, int index) =>
+        new(VmValueKind.ArrayAddress, index, array);
+
+    internal bool TryStoreArrayAddress(VmValue value)
+    {
+        if (Kind != VmValueKind.ArrayAddress)
+            return false;
+        ((BasicArray)reference!).AssignVmValueAt((int)bits, value);
+        return true;
+    }
+
     public static VmValue FromObject(object? value) => value switch
     {
         long integer => FromInteger(integer),
@@ -45,6 +58,7 @@ internal readonly struct VmValue
         VmValueKind.Integer => IntegerValue,
         VmValueKind.Boolean => BooleanValue,
         VmValueKind.Double => DoubleValue,
+        VmValueKind.ArrayAddress => throw new InvalidOperationException("An array address cannot be used as a value."),
         _ => reference
     };
 
