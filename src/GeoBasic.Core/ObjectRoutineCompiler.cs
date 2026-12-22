@@ -8,21 +8,42 @@ public static partial class Interpreter
 {
     internal sealed partial class Execution
     {
-        private sealed class BoundObjectRoutine(BytecodeBody body, RoutineDecl routine, ClassDecl owner, ObjectLayout layout)
+        internal sealed class BoundObjectRoutine(BytecodeBody body, RoutineDecl routine, ClassDecl owner, ObjectLayout layout)
         {
             internal BytecodeBody Body { get; } = body;
             private NativeObjectRoutine? native;
             private bool attempted;
+            private PreparedNativeBlock? complex;
+            private bool attemptedComplex;
 
-            internal bool TryInvokeNative(ObjectInstance instance, ReadOnlySpan<VmValue> arguments, out VmValue result)
+            internal bool TryInvokeNative(Execution execution, ObjectInstance instance, ReadOnlySpan<VmValue> arguments, out VmValue result)
             {
                 if (!attempted)
                 {
                     attempted = true;
                     native = NativeObjectRoutine.TryCompile(Body, routine, owner, layout);
                 }
-                if (native is not null)
-                    return native.TryInvoke(instance, arguments, out result);
+                if (native is not null && native.TryInvoke(instance, arguments, out result))
+                    return true;
+
+                if (!attemptedComplex)
+                {
+                    attemptedComplex = true;
+                    // Derived constructor bytecode excludes the initial explicit
+                    // base call. Its canonical chain runs before the native tail.
+                    IReadOnlyList<Stmt>? bodyOverride = null;
+                    if (owner.BaseTypeName is not null && routine.Name.Equals("New", StringComparison.OrdinalIgnoreCase) &&
+                        routine.Body.FirstOrDefault() is ExprStmt { Expression: CallExpr
+                        { Callee: MemberExpr { Receiver: BaseExpr, Name: var name } } } &&
+                        name.Equals("New", StringComparison.OrdinalIgnoreCase))
+                        bodyOverride = routine.Body.Skip(1).ToArray();
+                    complex = execution.PrepareNativeBlock(NativeBlock.TryCompileRoutine(routine,
+                        execution.ResolveNativeLeaf, execution.IsUnshadowedBuiltin, execution.IsNativeObjectType,
+                        owner.Name, bodyOverride, resolveLiteralFieldSlot: execution.ResolveLiteralFieldSlot));
+                }
+                if (complex is not null && execution.TryRunNativeObjectRoutine(complex, routine, owner,
+                    instance, arguments, out result))
+                    return true;
                 result = default;
                 return false;
             }
@@ -30,6 +51,24 @@ public static partial class Interpreter
 
         private readonly Dictionary<ObjectLayout, Dictionary<RoutineDecl, BoundObjectRoutine>> objectRoutineTargets =
             new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<ObjectLayout, BoundObjectRoutine?> rootConstructorTargets =
+            new(ReferenceEqualityComparer.Instance);
+
+        private void ClearObjectRoutineTargets()
+        {
+            objectRoutineTargets.Clear();
+            rootConstructorTargets.Clear();
+        }
+
+        private BoundObjectRoutine? BindRootConstructor(ObjectLayout layout, ClassDecl owner, RoutineDecl constructor)
+        {
+            if (!rootConstructorTargets.TryGetValue(layout, out var target))
+            {
+                target = BindObjectRoutine(layout, constructor, owner, BytecodeKeys.Routine(owner, constructor));
+                rootConstructorTargets.Add(layout, target);
+            }
+            return target;
+        }
 
         private BoundObjectRoutine? BindObjectRoutine(ObjectLayout layout, RoutineDecl routine, ClassDecl owner, string key)
         {
@@ -131,10 +170,10 @@ public static partial class Interpreter
             _ => throw new UnsupportedException()
         };
 
-        private static long ReadInteger(ObjectInstance instance, int slot) => instance.AtSlot(slot).ReadVmValue(copy: false).IntegerValue;
-        private static bool ReadBoolean(ObjectInstance instance, int slot) => instance.AtSlot(slot).ReadVmValue(copy: false).BooleanValue;
-        private static void WriteInteger(ObjectInstance instance, int slot, long value) => instance.AtSlot(slot).AssignVmValue(VmValue.FromInteger(value));
-        private static void WriteBoolean(ObjectInstance instance, int slot, bool value) => instance.AtSlot(slot).AssignVmValue(VmValue.FromBoolean(value));
+        private static long ReadInteger(ObjectInstance instance, int slot) => instance.ReadPrimitiveFieldBits(slot);
+        private static bool ReadBoolean(ObjectInstance instance, int slot) => instance.ReadPrimitiveFieldBits(slot) != 0;
+        private static void WriteInteger(ObjectInstance instance, int slot, long value) => instance.WritePrimitiveFieldBits(slot, value);
+        private static void WriteBoolean(ObjectInstance instance, int slot, bool value) => instance.WritePrimitiveFieldBits(slot, value ? 1 : 0);
         private static long Remainder(long value, long divisor) => divisor == -1 ? 0L : value % divisor;
 
         private sealed class Emitter(ILGenerator il, ObjectLayout layout, ClassDecl owner)

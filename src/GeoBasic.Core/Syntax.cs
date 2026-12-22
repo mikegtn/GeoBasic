@@ -101,7 +101,12 @@ public sealed record AsyncStmt(Expr Sender, string ResultType, Expr Handler, Sou
     internal CallExpr? BoundSender { get; set; }
 }
 
-public abstract record Expr(SourceSpan Span) : SyntaxNode(Span);
+public abstract record Expr(SourceSpan Span) : SyntaxNode(Span)
+{
+    // Recomputed by static checking for source and loaded bytecode metadata.
+    // Native execution uses this information only after ordinary verification.
+    internal string? CheckedType { get; set; }
+}
 public sealed record LiteralExpr(object? Value, SourceSpan Span) : Expr(Span);
 public sealed record NameExpr(string Name, SourceSpan Span) : Expr(Span);
 public sealed record MemberExpr(Expr Receiver, string Name, SourceSpan Span) : Expr(Span)

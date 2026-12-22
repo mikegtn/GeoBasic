@@ -4,6 +4,7 @@ internal static class ObjectOptimizationTests
 {
     public static void ExecutionParity()
     {
+        CompactFieldStorageIdentity();
         NativeEngagement();
         Verify("""
             Class Counter
@@ -112,6 +113,92 @@ internal static class ObjectOptimizationTests
             Print Invoke(holder, New Item())
             Print Invoke(holder, New Derived())
             """, "103\n6\n103");
+    }
+
+    private static void CompactFieldStorageIdentity()
+    {
+        var syntax = Parser.Parse("""
+            Type Payload
+                Number As Integer
+            End Type
+            Class Parent
+                Public Overridable Property Number As Integer
+                Public Property Flag As Boolean
+                Public Property Amount As Double
+            End Class
+            Class Child Inherits Parent
+                Public Overrides Property Number As Integer
+                Public Property Maybe As Integer?
+                Public Property Label As String
+                Public Property Data As Payload
+                Public Property Peer As Parent
+            End Class
+            """);
+        TypeChecker.Check(syntax);
+        var parentLayout = new Interpreter.ObjectLayout([syntax.Classes[0]]);
+        var parent = new Interpreter.ObjectInstance(parentLayout, _ => throw new InvalidOperationException("Unexpected scalar default callback."));
+        int parentSlot = parentLayout.FindMember("Number", null).StorageSlot;
+        parent.AssignFieldVm(parentSlot, VmValue.FromInteger(41));
+        var addresses = new Cell[8];
+        Parallel.For(0, addresses.Length, i => addresses[i] = parent.AtSlot(parentSlot));
+        Require(addresses.All(address => ReferenceEquals(address, addresses[0])) && (long)addresses[0].Value! == 41);
+        addresses[0].AssignVmValue(VmValue.FromInteger(long.MinValue));
+        Require(parent.ReadFieldVm(parentSlot).IntegerValue == long.MinValue);
+        parent.AssignFieldVm(parentSlot, VmValue.FromInteger(42));
+        Require((long)addresses[0].Value! == 42);
+
+        var layout = new Interpreter.ObjectLayout(syntax.Classes);
+        object? Default(string type)
+        {
+            if (type != "Payload")
+                return null;
+            var record = new BasicRecord("Payload");
+            record.Fields.Add("Number", new Cell("Integer", 0L));
+            return record;
+        }
+        var instance = new Interpreter.ObjectInstance(layout, Default);
+        int Slot(string name, string? owner = null) => layout.FindMember(name, owner).StorageSlot;
+        int derived = Slot("Number");
+        int inherited = Slot("Number", "Parent");
+        Require(layout.PrimitiveCount == 4 && derived != inherited && instance.ReadFieldVm(derived).IntegerValue == 0);
+        instance.AssignFieldVm(derived, VmValue.FromInteger(1));
+        instance.AtSlot(inherited).Assign(2L);
+        Require(instance.ReadFieldVm(derived).IntegerValue == 1 && instance.ReadFieldVm(inherited).IntegerValue == 2);
+        int flag = Slot("Flag");
+        instance.AssignFieldVm(flag, VmValue.FromBoolean(true));
+        Require((bool)instance.AtSlot(flag).Value!);
+        int amount = Slot("Amount");
+        instance.AssignFieldVm(amount, VmValue.FromInteger(7));
+        Require(instance.ReadFieldVm(amount).Kind == VmValueKind.Double && (double)instance.AtSlot(amount).Value! == 7.0);
+        int maybe = Slot("Maybe");
+        instance.AssignFieldVm(maybe, VmValue.FromInteger(long.MinValue));
+        Require(instance.ReadFieldVm(maybe).IntegerValue == long.MinValue);
+        instance.AtSlot(maybe).Assign(null);
+        Require(instance.ReadFieldVm(maybe).ToObject() is null);
+        Require((string)instance.ReadFieldVm(Slot("Label")).ToObject()! == string.Empty);
+        int peer = Slot("Peer");
+        instance.AssignFieldVm(peer, VmValue.FromObject(parent));
+        Require(ReferenceEquals(instance.ReadFieldVm(peer).ToObject(), parent));
+
+        int data = Slot("Data");
+        var retainedField = ((BasicRecord)instance.AtSlot(data).Value!).Fields["Number"];
+        var replacement = (BasicRecord)Default("Payload")!;
+        replacement.Fields["Number"].Assign(19L);
+        instance.AssignFieldVm(data, VmValue.FromObject(replacement));
+        Require((long)retainedField.Value! == 19 && ReferenceEquals(retainedField, ((BasicRecord)instance.AtSlot(data).Value!).Fields["Number"]));
+        var copy = (BasicRecord)instance.ReadFieldVm(data).ToObject()!;
+        copy.Fields["Number"].Assign(99L);
+        Require((long)retainedField.Value! == 19);
+
+        var debug = instance.DebugStorage().ToDictionary(item => item.Key, item => item.Value);
+        Require(ReferenceEquals(debug["Parent.Number"], instance.AtSlot(inherited)) &&
+            ReferenceEquals(debug["Child.Number"], instance.AtSlot(derived)));
+
+        static void Require(bool condition)
+        {
+            if (!condition)
+                throw new InvalidOperationException("Compact object field storage lost value or address identity.");
+        }
     }
 
     private static void NativeEngagement()

@@ -273,6 +273,7 @@ internal static class BytecodeCompiler
 
         private void For(ForStmt loop)
         {
+            int start = instructions.Count;
             Expression(loop.Start);
             Expression(loop.End);
             if (loop.Step is not null)
@@ -286,10 +287,12 @@ internal static class BytecodeCompiler
             Emit(OpCode.ForNext, loop.Span, operand: test);
             PatchJump(test);
             Emit(OpCode.ForEnd, loop.Span);
+            nativeLoops.Add(new NativeLoopRegion(start, instructions.Count, test, loop));
         }
 
         private void ForEach(ForEachStmt loop)
         {
+            int start = instructions.Count;
             Expression(loop.Collection);
             Emit(OpCode.ForEachStart, loop.Span, loop.Variable, loop.InferredType ?? loop.TypeName);
             int test = Jump(OpCode.ForEachTest, loop.Span);
@@ -297,6 +300,7 @@ internal static class BytecodeCompiler
             Emit(OpCode.ForEachNext, loop.Span, operand: test);
             PatchJump(test);
             Emit(OpCode.ForEachEnd, loop.Span);
+            nativeLoops.Add(new NativeLoopRegion(start, instructions.Count, test, loop));
         }
 
         private void Try(TryStmt attempt)

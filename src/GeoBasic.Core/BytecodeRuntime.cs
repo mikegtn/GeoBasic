@@ -106,7 +106,8 @@ public static partial class Interpreter
                     attemptedComplex = true;
                     if (Body is not null)
                         complex = execution.PrepareNativeBlock(NativeBlock.TryCompileRoutine(Routine,
-                            execution.ResolveNativeLeaf, execution.IsUnshadowedBuiltin));
+                            execution.ResolveNativeLeaf, execution.IsUnshadowedBuiltin, execution.IsNativeObjectType,
+                            resolveLiteralFieldSlot: execution.ResolveLiteralFieldSlot));
                 }
                 return complex;
             }
@@ -164,6 +165,7 @@ public static partial class Interpreter
             bytecodeCallTargets.Clear();
             bytecodeMemberCaches.Clear();
             nativeLoopBlocks.Clear();
+            nativeObjectEligibility.Clear();
         }
 
         private BoundRoutineCall?[] BindBytecodeCalls(BytecodeBody body, BytecodeExecutionPlan plan)

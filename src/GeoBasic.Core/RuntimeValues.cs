@@ -1,10 +1,13 @@
+using ObjectInstance = GeoBasic.Core.Interpreter.ObjectInstance;
+
 namespace GeoBasic.Core;
 
 internal sealed class Cell
 {
     private readonly string typeName;
     private readonly VmValueKind storageKind;
-    private readonly bool stringArrayElement;
+    private enum ReferenceArrayKind { None, String, Object }
+    private readonly ReferenceArrayKind referenceArrayKind;
     private long primitiveBits;
     private object? value;
 
@@ -47,7 +50,16 @@ internal sealed class Cell
     {
         this.typeName = typeName;
         storageKind = VmValueKind.Reference;
-        stringArrayElement = true;
+        referenceArrayKind = ReferenceArrayKind.String;
+        primitiveBits = index;
+        value = backing;
+    }
+
+    internal Cell(string typeName, ObjectInstance?[] backing, int index)
+    {
+        this.typeName = typeName;
+        storageKind = VmValueKind.Reference;
+        referenceArrayKind = ReferenceArrayKind.Object;
         primitiveBits = index;
         value = backing;
     }
@@ -65,9 +77,12 @@ internal sealed class Cell
         ? ReadReference()
         : ReadVmValue(copy: false).ToObject();
 
-    private object? ReadReference() => stringArrayElement
-        ? Volatile.Read(ref ((string[])value!)[(int)primitiveBits])
-        : Volatile.Read(ref value);
+    private object? ReadReference() => referenceArrayKind switch
+    {
+        ReferenceArrayKind.String => Volatile.Read(ref ((string[])value!)[(int)primitiveBits]),
+        ReferenceArrayKind.Object => Volatile.Read(ref ((ObjectInstance?[])value!)[(int)primitiveBits]),
+        _ => Volatile.Read(ref value)
+    };
 
     public string TypeName => typeName;
 
@@ -118,9 +133,14 @@ internal sealed class Cell
 
     private void AssignReferenceSnapshot(object? value)
     {
-        if (stringArrayElement)
+        if (referenceArrayKind == ReferenceArrayKind.String)
         {
             Volatile.Write(ref ((string[])this.value!)[(int)primitiveBits], (string)value!);
+            return;
+        }
+        if (referenceArrayKind == ReferenceArrayKind.Object)
+        {
+            Volatile.Write(ref ((ObjectInstance?[])this.value!)[(int)primitiveBits], (ObjectInstance?)value);
             return;
         }
         // A record occupies the same storage when assigned a new value. Keep its field
@@ -161,11 +181,12 @@ internal sealed class BasicArray
     private readonly Cell[]? elements;
     private readonly long[]? primitiveElements;
     private readonly string[]? stringElements;
+    private readonly ObjectInstance?[]? objectElements;
     private readonly VmValueKind primitiveKind;
     private Cell?[]? elementAddresses;
 
     public string ElementType { get; }
-    public long Length => primitiveElements?.LongLength ?? stringElements?.LongLength ?? elements!.LongLength;
+    public long Length => primitiveElements?.LongLength ?? stringElements?.LongLength ?? objectElements?.LongLength ?? elements!.LongLength;
 
     public BasicArray(string elementType, long length, Func<string, object?> defaultValue, SourceSpan span,
         bool useVmStorage = false)
@@ -223,6 +244,12 @@ internal sealed class BasicArray
         stringElements = ownedElements;
     }
 
+    private BasicArray(string elementType, int length)
+    {
+        ElementType = elementType;
+        objectElements = new ObjectInstance?[length];
+    }
+
     private BasicArray(string elementType, IReadOnlyList<object?> values, SourceSpan span)
     {
         if (values.Count > MaxLength)
@@ -258,6 +285,11 @@ internal sealed class BasicArray
         return new BasicArray(elementType, CheckedLength(length, span), kind);
     }
 
+    // Class and interface elements have reference identity and a Nothing default.
+    // The caller resolves and verifies the element type before selecting storage.
+    internal static BasicArray CreateObjectDefaultArray(string elementType, long length, SourceSpan span) =>
+        new(elementType, CheckedLength(length, span));
+
     public static BasicArray FromValues(string elementType, IReadOnlyList<object?> values, SourceSpan span) =>
         new(elementType, values, span);
 
@@ -269,7 +301,15 @@ internal sealed class BasicArray
     }
 
     public IEnumerable<object?> Values => primitiveElements is not null ? PrimitiveValues()
-        : stringElements is not null ? StringValues() : elements!.Select(cell => cell.Value);
+        : stringElements is not null ? StringValues()
+        : objectElements is not null ? ObjectValues() : elements!.Select(cell => cell.Value);
+
+    private IEnumerable<ObjectInstance?> ObjectValues()
+    {
+        var objects = objectElements!;
+        for (int i = 0; i < objects.Length; i++)
+            yield return Volatile.Read(ref objects[i]);
+    }
 
     internal IEnumerable<string> StringValues()
     {
@@ -301,7 +341,7 @@ internal sealed class BasicArray
     public Cell ElementAt(long index, SourceSpan span)
     {
         int position = CheckIndex(index, span);
-        if (primitiveElements is null && stringElements is null)
+        if (primitiveElements is null && stringElements is null && objectElements is null)
             return elements![position];
 
         // Addresses are needed by legacy callers that retain a Cell. Allocate and
@@ -309,7 +349,7 @@ internal sealed class BasicArray
         var cache = Volatile.Read(ref elementAddresses);
         if (cache is null)
         {
-            var created = new Cell?[primitiveElements?.Length ?? stringElements!.Length];
+            var created = new Cell?[primitiveElements?.Length ?? stringElements?.Length ?? objectElements!.Length];
             cache = Interlocked.CompareExchange(ref elementAddresses, created, null) ?? created;
         }
 
@@ -319,7 +359,8 @@ internal sealed class BasicArray
 
         var wrapper = primitiveElements is { } bits
             ? new Cell(ElementType, primitiveKind, bits, position)
-            : new Cell(ElementType, stringElements!, position);
+            : stringElements is { } strings ? new Cell(ElementType, strings, position)
+            : new Cell(ElementType, objectElements!, position);
         return Interlocked.CompareExchange(ref cache[position], wrapper, null) ?? wrapper;
     }
 
@@ -328,6 +369,7 @@ internal sealed class BasicArray
     internal VmValue ReadVmValueAt(int index, bool copy = true) => primitiveElements is { } bits
         ? VmValue.FromPrimitiveBits(primitiveKind, Volatile.Read(ref bits[index]))
         : stringElements is { } strings ? VmValue.FromObject(Volatile.Read(ref strings[index]))
+        : objectElements is { } objects ? VmValue.FromObject(Volatile.Read(ref objects[index]))
         : elements![index].ReadVmValue(copy);
 
     internal void AssignVmValueAt(int index, VmValue value)
@@ -336,6 +378,8 @@ internal sealed class BasicArray
         {
             if (stringElements is { } strings)
                 Volatile.Write(ref strings[index], (string)value.ToObject()!);
+            else if (objectElements is { } objects)
+                Volatile.Write(ref objects[index], (ObjectInstance?)value.ToObject());
             else
                 elements![index].AssignVmValue(value);
             return;
@@ -358,6 +402,18 @@ internal sealed class BasicArray
     internal double ReadDoubleAt(int index) => primitiveElements is { } bits
         ? BitConverter.Int64BitsToDouble(Volatile.Read(ref bits[index]))
         : elements![index].ReadVmValue(copy: false).DoubleValue;
+
+    internal ObjectInstance? ReadObjectAt(int index) => objectElements is { } objects
+        ? Volatile.Read(ref objects[index])
+        : (ObjectInstance?)elements![index].Value;
+
+    internal void WriteObjectAt(int index, ObjectInstance? value)
+    {
+        if (objectElements is { } objects)
+            Volatile.Write(ref objects[index], value);
+        else
+            elements![index].Assign(value);
+    }
 
     internal void WriteIntegerAt(int index, long value)
     {

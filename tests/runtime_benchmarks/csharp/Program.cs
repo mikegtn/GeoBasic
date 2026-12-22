@@ -18,6 +18,7 @@ internal static class Program
             "dictionary_insert_lookup" => Benchmarks.DictionaryInsertLookup,
             "object_allocate" => Benchmarks.ObjectAllocate,
             "virtual_dispatch" => Benchmarks.VirtualDispatch,
+            "complex_object_routine" => Benchmarks.ComplexObjectRoutine,
             _ => throw new ArgumentException($"Unknown benchmark {args[0]}.")
         };
         int warmups = int.Parse(args[1], CultureInfo.InvariantCulture);

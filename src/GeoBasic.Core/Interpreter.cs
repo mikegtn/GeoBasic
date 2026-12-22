@@ -62,7 +62,8 @@ public static partial class Interpreter
         public string? RoutineKey { get; } = Declaration is RoutineDecl routine ? BytecodeKeys.Routine(Owner, routine) : null;
     }
 
-    internal readonly record struct ObjectStorageSlot(BoundMember Member, string TypeName, VmValue? InitialValue);
+    internal readonly record struct ObjectStorageSlot(BoundMember Member, string TypeName, VmValue? InitialValue,
+        int PrimitiveIndex);
 
     // A class's verified member declarations, dispatch tables and field layout are
     // shared by its instances. Each instance owns only its addressable value cells.
@@ -74,6 +75,8 @@ public static partial class Interpreter
         private readonly BoundMember[] dispatch;
         private readonly Dictionary<ClassDecl, RoutineDecl?> constructors = new(ReferenceEqualityComparer.Instance);
         public readonly ObjectStorageSlot[] Storage;
+        public readonly int PrimitiveCount;
+        public readonly RoutineDecl? DeclaredConstructor;
         public string TypeName => hierarchy[^1].Name;
 
         public ObjectLayout(IReadOnlyList<ClassDecl> hierarchy)
@@ -106,7 +109,9 @@ public static partial class Interpreter
                             "STRING" => VmValue.FromObject(string.Empty),
                             _ => null
                         };
-                        storage.Add(new ObjectStorageSlot(bound, storageType, initial));
+                        int primitiveIndex = initial is { Kind: VmValueKind.Integer or VmValueKind.Boolean or VmValueKind.Double }
+                            ? PrimitiveCount++ : -1;
+                        storage.Add(new ObjectStorageSlot(bound, storageType, initial, primitiveIndex));
                     }
                 }
                 if (!ReferenceEquals(type, hierarchy[^1]))
@@ -114,6 +119,7 @@ public static partial class Interpreter
             }
             Storage = storage.ToArray();
             dispatch = dispatchMembers.ToArray();
+            DeclaredConstructor = constructors[hierarchy[^1]];
         }
 
         public BoundMember GetMemberAt(int slot) => dispatch[slot];
@@ -177,23 +183,76 @@ public static partial class Interpreter
     internal sealed class ObjectInstance
     {
         public ObjectLayout Layout { get; }
-        private readonly Cell[] storage;
+        private readonly long[] primitiveStorage;
+        private Cell?[]? storage;
         public string TypeName => Layout.TypeName;
 
         public ObjectInstance(ObjectLayout layout, Func<string, object?> defaultValue)
         {
             Layout = layout;
-            storage = new Cell[layout.Storage.Length];
-            for (int i = 0; i < storage.Length; i++)
+            primitiveStorage = layout.PrimitiveCount == 0 ? [] : new long[layout.PrimitiveCount];
+            // Primitive fields are zero-filled and need no wrapper unless a
+            // caller captures their address. Other fields retain ordinary cells.
+            if (layout.PrimitiveCount == layout.Storage.Length)
+                return;
+            storage = new Cell?[layout.Storage.Length];
+            for (int i = 0; i < layout.Storage.Length; i++)
             {
-                var slot = layout.Storage[i];
-                storage[i] = new Cell(slot.TypeName, slot.InitialValue ?? VmValue.FromObject(defaultValue(slot.TypeName)));
+                ref readonly var slot = ref layout.Storage[i];
+                if (slot.PrimitiveIndex < 0)
+                    storage[i] = new Cell(slot.TypeName, slot.InitialValue ?? VmValue.FromObject(defaultValue(slot.TypeName)));
             }
         }
 
         public BoundMember FindMember(string name, string? startType) => Layout.FindMember(name, startType);
-        public Cell FindStorage(BoundMember member) => storage[member.StorageSlot];
-        public Cell AtSlot(int slot) => storage[slot];
+        public Cell FindStorage(BoundMember member) => AtSlot(member.StorageSlot);
+
+        public Cell AtSlot(int slot)
+        {
+            var cells = Volatile.Read(ref storage);
+            if (cells is null)
+            {
+                var created = new Cell?[Layout.Storage.Length];
+                cells = Interlocked.CompareExchange(ref storage, created, null) ?? created;
+            }
+            var cell = Volatile.Read(ref cells[slot]);
+            if (cell is not null)
+                return cell;
+            ref readonly var field = ref Layout.Storage[slot];
+            var address = new Cell(field.TypeName, field.InitialValue!.Value.Kind, primitiveStorage, field.PrimitiveIndex);
+            return Interlocked.CompareExchange(ref cells[slot], address, null) ?? address;
+        }
+
+        internal VmValue ReadFieldVm(int slot, bool copy = true)
+        {
+            ref readonly var field = ref Layout.Storage[slot];
+            int primitiveIndex = field.PrimitiveIndex;
+            return primitiveIndex >= 0
+                ? VmValue.FromPrimitiveBits(field.InitialValue!.Value.Kind, Volatile.Read(ref primitiveStorage[primitiveIndex]))
+                : AtSlot(slot).ReadVmValue(copy);
+        }
+
+        internal void AssignFieldVm(int slot, VmValue value)
+        {
+            ref readonly var field = ref Layout.Storage[slot];
+            int primitiveIndex = field.PrimitiveIndex;
+            if (primitiveIndex < 0)
+            {
+                AtSlot(slot).AssignVmValue(value);
+                return;
+            }
+            var kind = field.InitialValue!.Value.Kind;
+            if (kind == VmValueKind.Double && value.Kind == VmValueKind.Integer)
+                value = VmValue.FromDouble(value.IntegerValue);
+            if (kind != value.Kind)
+                throw new InvalidOperationException($"Invalid value for {field.TypeName} storage.");
+            Volatile.Write(ref primitiveStorage[primitiveIndex], value.PrimitiveBits);
+        }
+
+        // Verified scalar object routines know the concrete layout and the
+        // primitive type of every embedded slot; they can use the bits directly.
+        internal long ReadPrimitiveFieldBits(int slot) => Volatile.Read(ref primitiveStorage[Layout.Storage[slot].PrimitiveIndex]);
+        internal void WritePrimitiveFieldBits(int slot, long bits) => Volatile.Write(ref primitiveStorage[Layout.Storage[slot].PrimitiveIndex], bits);
 
         public IReadOnlyList<KeyValuePair<string, Cell>> DebugStorage()
         {
@@ -201,14 +260,14 @@ public static partial class Interpreter
                 .Where(group => group.Count() > 1)
                 .Select(group => group.Key)
                 .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var values = new List<KeyValuePair<string, Cell>>(storage.Length);
+            var values = new List<KeyValuePair<string, Cell>>(Layout.Storage.Length);
             foreach (var slot in Layout.Storage)
             {
                 var member = slot.Member;
                 string name = member.Declaration.Name;
                 if (names.Contains(name))
                     name = $"{member.Owner.Name}.{name}";
-                values.Add(new KeyValuePair<string, Cell>(name, storage[member.StorageSlot]));
+                values.Add(new KeyValuePair<string, Cell>(name, AtSlot(member.StorageSlot)));
             }
             return values;
         }
@@ -290,7 +349,7 @@ public static partial class Interpreter
         internal void AddBytecode(BytecodeProgram code)
         {
             InvalidateBytecodeCallTargets();
-            objectRoutineTargets.Clear();
+            ClearObjectRoutineTargets();
             foreach (var body in code.Bodies)
                 compiledBodies.Add(body.Key, body);
         }
@@ -298,7 +357,7 @@ public static partial class Interpreter
         internal void AddDeclarations(ProgramSyntax submission)
         {
             InvalidateBytecodeCallTargets();
-            objectRoutineTargets.Clear();
+            ClearObjectRoutineTargets();
             asyncStatementLocations = null;
             foreach (var declaration in submission.Classes)
                 classes.Add(declaration.Name, declaration);
@@ -314,8 +373,9 @@ public static partial class Interpreter
 
         internal void AddSpecializedMethods(IReadOnlyList<ClassDecl> declarations)
         {
+            InvalidateBytecodeCallTargets();
             asyncStatementLocations = null;
-            objectRoutineTargets.Clear();
+            ClearObjectRoutineTargets();
             foreach (var declaration in declarations)
             {
                 if (!classes.TryGetValue(declaration.Name, out var existing))
@@ -740,14 +800,13 @@ public static partial class Interpreter
                 return RuntimeValues.ConvertValue(property.TypeName, value);
             }
 
-            var storedValue = instance.FindStorage(bound).Value;
-            return bound.Declaration is PropertyDecl ? RuntimeValues.CopyValue(storedValue) : storedValue;
+            return instance.ReadFieldVm(bound.StorageSlot, bound.Declaration is PropertyDecl).ToObject();
         }
 
         private VmValue ReadBoundMemberVm(ObjectInstance instance, BoundMember bound, SourceSpan span, bool copy)
         {
             if (bound.StorageSlot >= 0)
-                return instance.FindStorage(bound).ReadVmValue(copy || bound.Declaration is PropertyDecl);
+                return instance.ReadFieldVm(bound.StorageSlot, copy || bound.Declaration is PropertyDecl);
             var property = (PropertyDecl)bound.Declaration;
             var value = ExecuteRoutineBody(property.Getter!, InstanceScope(instance, bound.Owner), span,
                 BytecodeKeys.Getter(bound.Owner, property));
@@ -834,15 +893,16 @@ public static partial class Interpreter
         private VmValue InvokePreparedVmMethod(PreparedMethod prepared, ReadOnlySpan<VmValue> arguments, SourceSpan span) =>
             InvokeBoundObjectMethod((ObjectInstance)prepared.Receiver, prepared.Member!, arguments, span);
 
-        private VmValue InvokeBoundObjectMethod(ObjectInstance instance, BoundMember member, ReadOnlySpan<VmValue> arguments, SourceSpan span)
+        private VmValue InvokeBoundObjectMethod(ObjectInstance instance, BoundMember member, ReadOnlySpan<VmValue> arguments,
+            SourceSpan span, BoundObjectRoutine? preparedTarget = null)
         {
             var routine = (RoutineDecl)member.Declaration;
-            var target = BindObjectRoutine(instance.Layout, routine, member.Owner, member.RoutineKey!);
+            var target = preparedTarget ?? BindObjectRoutine(instance.Layout, routine, member.Owner, member.RoutineKey!);
             EnterRoutine(span);
             bool debugFrame = false;
             try
             {
-                if (CanRunNativeBlock && target?.TryInvokeNative(instance, arguments, out var result) == true)
+                if (CanRunNativeBlock && target?.TryInvokeNative(this, instance, arguments, out var result) == true)
                     return result;
 
                 var scope = InstanceScope(instance, member.Owner);
@@ -907,16 +967,22 @@ public static partial class Interpreter
             var instance = AllocateInstance(declaration);
             // Constructors with base chaining retain the original parameter and
             // base-call execution machinery. Leaf constructors can enter directly.
-            if (declaration.BaseTypeName is null)
+            if (declaration.BaseTypeName is null && CanRunNativeBlock)
             {
-                var constructor = instance.Layout.GetConstructor(declaration);
-                if (constructor is not null && CanRunNativeBlock &&
-                    BindObjectRoutine(instance.Layout, constructor, declaration, BytecodeKeys.Routine(declaration, constructor)) is { } target)
+                var constructor = instance.Layout.DeclaredConstructor;
+                if (constructor is null)
+                {
+                    // An implicit root constructor still checks routine nesting.
+                    EnterRoutine(span);
+                    routineDepth--;
+                    return instance;
+                }
+                if (BindRootConstructor(instance.Layout, declaration, constructor) is { } target)
                 {
                     EnterRoutine(span);
                     try
                     {
-                        if (target.TryInvokeNative(instance, arguments, out _))
+                        if (target.TryInvokeNative(this, instance, arguments, out _))
                             return instance;
                     }
                     finally
@@ -940,13 +1006,16 @@ public static partial class Interpreter
         }
 
         private ObjectInstance AllocateInstance(ClassDecl declaration)
+            => new(GetObjectLayout(declaration), DefaultValue);
+
+        private ObjectLayout GetObjectLayout(ClassDecl declaration)
         {
             if (!objectLayouts.TryGetValue(declaration, out var layout))
             {
                 layout = new ObjectLayout(GetHierarchy(declaration));
                 objectLayouts.Add(declaration, layout);
             }
-            return new ObjectInstance(layout, DefaultValue);
+            return layout;
         }
 
         private IReadOnlyList<ClassDecl> GetHierarchy(ClassDecl declaration)
@@ -1012,7 +1081,20 @@ public static partial class Interpreter
 
                 if (constructor is not null &&
                     compiledBodies.TryGetValue(BytecodeKeys.Routine(declaration, constructor), out var code))
+                {
+                    // Base constructor evaluation and execution have already
+                    // completed. Only the verified constructor tail can enter a
+                    // native block here, with its original lexical receiver.
+                    if (CanRunNativeBlock && BindObjectRoutine(instance.Layout, constructor, declaration, code.Key) is { } target)
+                    {
+                        var values = new VmValue[constructor.Parameters.Count];
+                        for (int i = 0; i < values.Length; i++)
+                            values[i] = scope.Find(constructor.Parameters[i].Name).ReadVmValue(copy: false);
+                        if (target.TryInvokeNative(this, instance, values, out _))
+                            return;
+                    }
                     ExecuteBytecode(code, scope);
+                }
                 else
                     ExecuteBody(bodyStart == 0 ? body : body.Skip(bodyStart).ToArray(), scope);
             }

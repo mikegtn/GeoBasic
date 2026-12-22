@@ -81,8 +81,8 @@ public static partial class Interpreter
                         if (plan.NativeLoops is { } nativeLoops && nativeLoops[currentAddress] is { } nativeLoop &&
                             values.Count == 0 && nativeLoop.End <= limit && TryRunNativeLoop(nativeLoop, scope))
                         {
-                            // Normal loop completion evaluates its condition one final time.
-                            // Resume at the same canonical address and statement boundary.
+                            // Resume after the verified loop interval and retain its
+                            // canonical test location for subsequent statement boundaries.
                             address = nativeLoop.End;
                             previousAddress = nativeLoop.ConditionExit;
                             if (debugStatements && plan.StatementLocations[nativeLoop.ConditionExit] >= 0)
@@ -316,8 +316,14 @@ public static partial class Interpreter
                                 break;
                             }
                             case OpCode.NewArray:
-                                Push(BasicArray.CreateDefaultVmArray(CanonicalTypeName(instruction.Text!), TakeValue().IntegerValue, DefaultValue, span));
+                            {
+                                var elementType = CanonicalTypeName(instruction.Text!);
+                                var length = TakeValue().IntegerValue;
+                                Push(classes.ContainsKey(elementType) || interfaces.ContainsKey(elementType)
+                                    ? BasicArray.CreateObjectDefaultArray(elementType, length, span)
+                                    : BasicArray.CreateDefaultVmArray(elementType, length, DefaultValue, span));
                                 break;
+                            }
                             case OpCode.Cast:
                                 Push(CastValue(Take(), instruction.Text!, instruction.Flag, span));
                                 break;

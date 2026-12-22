@@ -11,6 +11,7 @@ MODULES = {
     "dictionary_insert_lookup": "collections_bench",
     "object_allocate": "objects",
     "virtual_dispatch": "objects",
+    "complex_object_routine": "complex_objects",
 }
 
 

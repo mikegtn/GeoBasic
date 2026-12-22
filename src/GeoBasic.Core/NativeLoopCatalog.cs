@@ -3,7 +3,7 @@ using System.Runtime.CompilerServices;
 namespace GeoBasic.Core;
 
 /// <summary>A verified structured loop and its exact canonical bytecode interval.</summary>
-internal sealed record NativeLoopRegion(int Start, int End, int ConditionExit, WhileStmt Syntax);
+internal sealed record NativeLoopRegion(int Start, int End, int ConditionExit, Stmt Syntax);
 
 internal static class NativeLoopCatalog
 {
@@ -12,12 +12,12 @@ internal static class NativeLoopCatalog
     private sealed record Entry(IReadOnlyList<NativeLoopRegion> Regions);
     private static readonly ConditionalWeakTable<BytecodeBody, Entry> entries = new();
     private sealed record VisibleTypes(IReadOnlyDictionary<string, string> Types);
-    private static readonly ConditionalWeakTable<WhileStmt, VisibleTypes> visibleTypes = new();
+    private static readonly ConditionalWeakTable<Stmt, VisibleTypes> visibleTypes = new();
 
-    internal static void RememberTypes(WhileStmt loop, IReadOnlyDictionary<string, string> types) =>
+    internal static void RememberTypes(Stmt loop, IReadOnlyDictionary<string, string> types) =>
         visibleTypes.AddOrUpdate(loop, new VisibleTypes(types));
 
-    internal static IReadOnlyDictionary<string, string>? GetTypes(WhileStmt loop) =>
+    internal static IReadOnlyDictionary<string, string>? GetTypes(Stmt loop) =>
         visibleTypes.TryGetValue(loop, out var entry) ? entry.Types : null;
 
     internal static void Register(BytecodeBody body, IReadOnlyList<NativeLoopRegion> regions)

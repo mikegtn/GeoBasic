@@ -6,5 +6,6 @@
   "list_append_lookup": {"description": "4,096 list appends, indexed updates and summation", "checksum": 25171968},
   "dictionary_insert_lookup": {"description": "4,096 integer-key dictionary inserts, updates and lookups", "checksum": 25171968},
   "object_allocate": {"description": "800 retained objects, construction, property updates and 1,600 method calls", "checksum": 2563190},
-  "virtual_dispatch": {"description": "96 alternating derived objects and 3,840 virtual method calls plus property updates", "checksum": 382866}
+  "virtual_dispatch": {"description": "96 alternating derived objects and 3,840 virtual method calls plus property updates", "checksum": 382866},
+  "complex_object_routine": {"description": "64 alternating derived objects, 512 complex instance calls and 8,192 inner virtual calls with branches and field updates", "checksum": 1417079}
 }

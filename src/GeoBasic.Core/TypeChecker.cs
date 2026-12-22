@@ -981,6 +981,7 @@ public static class TypeChecker
 
         private void CheckFor(ForStmt loop, Context context)
         {
+            NativeLoopCatalog.RememberTypes(loop, context.Scope.VisibleTypes());
             RequireAssignable(IntegerType, CheckValue(loop.Start, context), loop.Start.Span, "For start");
             RequireAssignable(IntegerType, CheckValue(loop.End, context), loop.End.Span, "For end");
             if (loop.Step is not null)
@@ -1005,6 +1006,7 @@ public static class TypeChecker
 
         private void CheckForEach(ForEachStmt loop, Context context)
         {
+            NativeLoopCatalog.RememberTypes(loop, context.Scope.VisibleTypes());
             string collectionType = CheckValue(loop.Collection, context);
             string elementType;
             if (IsArray(collectionType))
@@ -1023,6 +1025,13 @@ public static class TypeChecker
         }
 
         private string CheckAssignmentTarget(Expr target, Context context)
+        {
+            var type = CheckAssignmentTargetCore(target, context);
+            target.CheckedType = type;
+            return type;
+        }
+
+        private string CheckAssignmentTargetCore(Expr target, Context context)
         {
             switch (target)
             {
@@ -1128,8 +1137,9 @@ public static class TypeChecker
             return type;
         }
 
-        private string CheckExpression(Expr expression, Context context) =>
-            expression switch
+        private string CheckExpression(Expr expression, Context context)
+        {
+            var type = expression switch
             {
                 LiteralExpr literal => LiteralType(literal),
                 NameExpr name => context.Scope.Lookup(name.Name, name.Span).Type,
@@ -1144,6 +1154,9 @@ public static class TypeChecker
                 BinaryExpr binary => CheckBinary(binary, context),
                 _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
             };
+            expression.CheckedType = type;
+            return type;
+        }
 
         private static string LiteralType(LiteralExpr literal) =>
             literal.Value switch
@@ -1298,8 +1311,12 @@ public static class TypeChecker
         private string CheckReceiverType(Expr receiver, Context context)
         {
             if (receiver is BaseExpr)
-                return context.Class?.BaseClass?.Declaration.Name ??
+            {
+                var type = context.Class?.BaseClass?.Declaration.Name ??
                     throw new BasicException(receiver.Span, "MyBase requires an instance member of a derived class.");
+                receiver.CheckedType = type;
+                return type;
+            }
 
             return CheckValue(receiver, context);
         }
@@ -1341,6 +1358,13 @@ public static class TypeChecker
             };
 
         private string CheckCall(CallExpr call, Context context)
+        {
+            var type = CheckCallCore(call, context);
+            call.CheckedType = type;
+            return type;
+        }
+
+        private string CheckCallCore(CallExpr call, Context context)
         {
             call.ReceiverRoutine = null;
             call.BoundBuiltinName = null;

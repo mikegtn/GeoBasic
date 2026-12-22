@@ -6,7 +6,30 @@ public static partial class Interpreter
 {
     internal sealed partial class Execution
     {
-        private sealed record PreparedNativeBlock(NativeBlock Block, NativeCallSite[] Calls);
+        private sealed class PreparedNativeBlock(NativeBlock block, NativeCallSite[] calls)
+        {
+            internal NativeBlock Block { get; } = block;
+            internal NativeCallSite[] Calls { get; } = calls;
+            private readonly Stack<NativeBlockContext> available = new();
+
+            internal NativeBlockContext Rent(Execution execution, Cell[] bindings, ClassDecl? owner = null,
+                ObjectInstance? receiver = null)
+            {
+                if (!available.TryPop(out var context))
+                    return new NativeBlockContext(bindings, Calls, Block.Locations, execution, owner, receiver);
+                context.Activate(bindings, owner, receiver);
+                return context;
+            }
+
+            internal void Return(NativeBlockContext context)
+            {
+                context.Release();
+                // Keep ordinary warm call sites cached without retaining every
+                // activation of a deeply recursive routine.
+                if (available.Count < 8)
+                    available.Push(context);
+            }
+        }
 
         private readonly Dictionary<NativeLoopRegion, PreparedNativeBlock?> nativeLoopBlocks =
             new(ReferenceEqualityComparer.Instance);
@@ -86,7 +109,8 @@ public static partial class Interpreter
                 if (loop.Start < coveredUntil || NativeLoopCatalog.GetTypes(loop.Syntax) is not { } types)
                     continue;
                 var prepared = PrepareNativeBlock(NativeBlock.TryCompileLoop(loop.Syntax,
-                    name => types.GetValueOrDefault(name), ResolveNativeLeaf, IsUnshadowedBuiltin));
+                    name => types.GetValueOrDefault(name), ResolveNativeLeaf, IsUnshadowedBuiltin, IsNativeObjectType,
+                    resolveLiteralFieldSlot: ResolveLiteralFieldSlot));
                 nativeLoopBlocks[loop] = prepared;
                 if (prepared is not null)
                     coveredUntil = loop.End;
@@ -100,7 +124,8 @@ public static partial class Interpreter
             if (!nativeLoopBlocks.TryGetValue(loop, out var prepared))
             {
                 prepared = PrepareNativeBlock(NativeBlock.TryCompileLoop(loop.Syntax,
-                    name => scope.TryFind(name)?.TypeName, ResolveNativeLeaf, IsUnshadowedBuiltin));
+                    name => scope.TryFind(name)?.TypeName, ResolveNativeLeaf, IsUnshadowedBuiltin, IsNativeObjectType,
+                    scope.DeclaringClass?.Name, resolveLiteralFieldSlot: ResolveLiteralFieldSlot));
                 nativeLoopBlocks.Add(loop, prepared);
             }
             if (prepared is null || !HasNativeStackRoom(prepared))
@@ -116,11 +141,19 @@ public static partial class Interpreter
                 bindings[i] = cell;
             }
 
-            var context = new NativeBlockContext(bindings, prepared.Calls, prepared.Block.Locations);
-            if (prepared.Block.TryInvoke(context, out _))
-                return true;
-            nativeLoopBlocks[loop] = null;
-            return false;
+            var context = prepared.Rent(this, bindings, scope.DeclaringClass,
+                scope.DeclaringClass is null ? null : scope.TryFind("Me")?.Value as ObjectInstance);
+            try
+            {
+                if (prepared.Block.TryInvoke(context, out _))
+                    return true;
+                nativeLoopBlocks[loop] = null;
+                return false;
+            }
+            finally
+            {
+                prepared.Return(context);
+            }
         }
 
         private bool TryRunNativeRoutine(BoundRoutineCall target, ReadOnlySpan<VmValue> arguments, out VmValue result)
@@ -128,24 +161,57 @@ public static partial class Interpreter
             result = default;
             if (target.GetComplex(this) is not { } prepared || !HasNativeStackRoom(prepared))
                 return false;
-            var bindings = new Cell[prepared.Block.Bindings.Count];
             var parameters = target.Routine.Parameters;
-            if (bindings.Length != arguments.Length || parameters.Count != arguments.Length)
+            if (prepared.Block.Bindings.Count != arguments.Length || parameters.Count != arguments.Length)
                 return false;
-            for (int i = 0; i < bindings.Length; i++)
+            for (int i = 0; i < arguments.Length; i++)
             {
                 var binding = prepared.Block.Bindings[i];
                 var parameter = parameters[i];
                 if (!binding.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase) ||
                     !binding.TypeName.Equals(parameter.TypeName, StringComparison.OrdinalIgnoreCase))
                     return false;
-                bindings[i] = new Cell(parameter.TypeName, arguments[i]);
             }
-            var context = new NativeBlockContext(bindings, prepared.Calls, prepared.Block.Locations);
-            if (prepared.Block.TryInvoke(context, out result))
-                return true;
-            target.DisableComplex();
-            return false;
+            var context = prepared.Rent(this, []);
+            try
+            {
+                context.LoadParameters(parameters, arguments);
+                if (prepared.Block.TryInvoke(context, out result))
+                    return true;
+                target.DisableComplex();
+                return false;
+            }
+            finally
+            {
+                prepared.Return(context);
+            }
+        }
+
+        private bool TryRunNativeObjectRoutine(PreparedNativeBlock prepared, RoutineDecl routine, ClassDecl owner,
+            ObjectInstance instance, ReadOnlySpan<VmValue> arguments, out VmValue result)
+        {
+            result = default;
+            if (!HasNativeStackRoom(prepared) || prepared.Block.Bindings.Count != arguments.Length ||
+                routine.Parameters.Count != arguments.Length)
+                return false;
+            for (int i = 0; i < arguments.Length; i++)
+            {
+                var binding = prepared.Block.Bindings[i];
+                var parameter = routine.Parameters[i];
+                if (!binding.Name.Equals(parameter.Name, StringComparison.OrdinalIgnoreCase) ||
+                    !binding.TypeName.Equals(parameter.TypeName, StringComparison.OrdinalIgnoreCase))
+                    return false;
+            }
+            var context = prepared.Rent(this, [], owner, instance);
+            try
+            {
+                context.LoadParameters(routine.Parameters, arguments);
+                return prepared.Block.TryInvoke(context, out result);
+            }
+            finally
+            {
+                prepared.Return(context);
+            }
         }
     }
 }
