@@ -121,8 +121,8 @@ internal static class StandardLibrary
                 "TRIM" => Text(arguments[0]).Trim(),
                 "UCASE" => Text(arguments[0]).ToUpperInvariant(),
                 "LCASE" => Text(arguments[0]).ToLowerInvariant(),
-                "INSTR" => (long)Text(arguments[0]).IndexOf(Text(arguments[1]), StringComparison.Ordinal) + 1,
-                "REPLACE" => Text(arguments[0]).Replace(Text(arguments[1]), Text(arguments[2]), StringComparison.Ordinal),
+                "INSTR" => InStr(Text(arguments[0]), Text(arguments[1])),
+                "REPLACE" => Replace(name, Text(arguments[0]), Text(arguments[1]), Text(arguments[2]), span),
                 "TOINT" => ToInteger(arguments[0], span),
                 "TODBL" => ToDouble(arguments[0], span),
                 "TOBOOL" => ToBoolean(arguments[0], span),
@@ -156,7 +156,7 @@ internal static class StandardLibrary
     private static string Text(object? value) => (string)value!;
     private static double Number(object? value) => value is long integer ? integer : (double)value!;
 
-    private static long Length(object? value, SourceSpan span) => value switch
+    internal static long Length(object? value, SourceSpan span) => value switch
     {
         string text => text.Length,
         BasicArray array => array.Length,
@@ -171,10 +171,10 @@ internal static class StandardLibrary
         return (int)Math.Min(count, text.Length);
     }
 
-    private static string Left(string text, long count, SourceSpan span) => text[..Count(text, count, span)];
-    private static string Right(string text, long count, SourceSpan span) => text[(text.Length - Count(text, count, span))..];
+    internal static string Left(string text, long count, SourceSpan span) => text[..Count(text, count, span)];
+    internal static string Right(string text, long count, SourceSpan span) => text[(text.Length - Count(text, count, span))..];
 
-    private static string Mid(string text, long start, long count, SourceSpan span)
+    internal static string Mid(string text, long start, long count, SourceSpan span)
     {
         if (start < 1)
             throw new BasicException(span, "Mid start position must be at least 1.");
@@ -185,6 +185,82 @@ internal static class StandardLibrary
 
         int offset = (int)(start - 1);
         return text.Substring(offset, (int)Math.Min(count, text.Length - offset));
+    }
+
+    internal static string Replace(string name, string text, string oldValue, string newValue, SourceSpan span)
+    {
+        try
+        {
+            return text.Replace(oldValue, newValue, StringComparison.Ordinal);
+        }
+        catch (ArgumentException error)
+        {
+            throw new BasicException(span, $"'{name}' failed: {error.Message}");
+        }
+    }
+
+    internal static long InStr(string text, string search) => (long)text.IndexOf(search, StringComparison.Ordinal) + 1;
+    internal static string FormatInteger(long value) => value.ToString(Culture);
+    internal static string FormatDouble(double value) => value.ToString(Culture);
+    internal static string FormatBoolean(bool value) => value.ToString();
+
+    // The caller resolves user-defined routine shadowing before using this path.
+    // String operations use exact typed signatures and share their error handling
+    // with the public built-in path. Unhandled signatures retain the ordinary VM.
+    internal static bool TryInvokeStringBuiltin(string name, ReadOnlySpan<VmValue> arguments,
+        SourceSpan span, out VmValue result)
+    {
+        result = default;
+        if (arguments.Length == 0)
+            return false;
+        string operation = name.ToUpperInvariant();
+        switch (operation)
+        {
+            case "TOSTR" when arguments.Length == 1:
+                if (arguments[0].Kind == VmValueKind.Integer)
+                    result = VmValue.FromObject(FormatInteger(arguments[0].IntegerValue));
+                else if (arguments[0].Kind == VmValueKind.Double)
+                    result = VmValue.FromObject(FormatDouble(arguments[0].DoubleValue));
+                else if (arguments[0].Kind == VmValueKind.Boolean)
+                    result = VmValue.FromObject(FormatBoolean(arguments[0].BooleanValue));
+                else if (arguments[0].ToObject() is string)
+                    result = arguments[0];
+                else
+                    return false;
+                return true;
+            case "LEN" when arguments.Length == 1:
+                result = VmValue.FromInteger(Length(arguments[0].ToObject(), span));
+                return true;
+            case "JOIN" when arguments.Length == 2:
+                result = VmValue.FromObject(CollectionLibrary.Join(name, (BasicArray?)arguments[0].ToObject(),
+                    Text(arguments[1].ToObject()), span));
+                return true;
+        }
+        if (arguments[0].Kind != VmValueKind.Reference || arguments[0].ToObject() is not string text)
+            return false;
+        switch (operation)
+        {
+            case "TRIM" when arguments.Length == 1:
+                result = VmValue.FromObject(text.Trim()); return true;
+            case "UCASE" when arguments.Length == 1:
+                result = VmValue.FromObject(text.ToUpperInvariant()); return true;
+            case "LCASE" when arguments.Length == 1:
+                result = VmValue.FromObject(text.ToLowerInvariant()); return true;
+            case "LEFT" when arguments.Length == 2:
+                result = VmValue.FromObject(Left(text, arguments[1].IntegerValue, span)); return true;
+            case "RIGHT" when arguments.Length == 2:
+                result = VmValue.FromObject(Right(text, arguments[1].IntegerValue, span)); return true;
+            case "MID" when arguments.Length == 3:
+                result = VmValue.FromObject(Mid(text, arguments[1].IntegerValue, arguments[2].IntegerValue, span)); return true;
+            case "INSTR" when arguments.Length == 2:
+                result = VmValue.FromInteger(InStr(text, Text(arguments[1].ToObject()))); return true;
+            case "REPLACE" when arguments.Length == 3:
+                result = VmValue.FromObject(Replace(name, text, Text(arguments[1].ToObject()), Text(arguments[2].ToObject()), span)); return true;
+            case "SPLIT" when arguments.Length == 2:
+                result = VmValue.FromObject(CollectionLibrary.Split(text, Text(arguments[1].ToObject()), span)); return true;
+            default:
+                return false;
+        }
     }
 
     private static long ToInteger(object? value, SourceSpan span)

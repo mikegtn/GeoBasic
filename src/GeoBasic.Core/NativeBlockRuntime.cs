@@ -15,6 +15,9 @@ public static partial class Interpreter
         private bool CanRunNativeBlock => nativeSuppressionDepth == 0 && debugger is null &&
             !HasPendingAsync && !ActiveCancellation.CanBeCanceled;
 
+        private bool IsUnshadowedBuiltin(string name) =>
+            !routines.ContainsKey(name) && StandardLibrary.IsBuiltIn(name);
+
         private NativeCallSignature? ResolveNativeLeaf(string name)
         {
             if (!routines.TryGetValue(name, out var routine) || routine.ReturnType is null)
@@ -83,7 +86,7 @@ public static partial class Interpreter
                 if (loop.Start < coveredUntil || NativeLoopCatalog.GetTypes(loop.Syntax) is not { } types)
                     continue;
                 var prepared = PrepareNativeBlock(NativeBlock.TryCompileLoop(loop.Syntax,
-                    name => types.GetValueOrDefault(name), ResolveNativeLeaf));
+                    name => types.GetValueOrDefault(name), ResolveNativeLeaf, IsUnshadowedBuiltin));
                 nativeLoopBlocks[loop] = prepared;
                 if (prepared is not null)
                     coveredUntil = loop.End;
@@ -97,7 +100,7 @@ public static partial class Interpreter
             if (!nativeLoopBlocks.TryGetValue(loop, out var prepared))
             {
                 prepared = PrepareNativeBlock(NativeBlock.TryCompileLoop(loop.Syntax,
-                    name => scope.TryFind(name)?.TypeName, ResolveNativeLeaf));
+                    name => scope.TryFind(name)?.TypeName, ResolveNativeLeaf, IsUnshadowedBuiltin));
                 nativeLoopBlocks.Add(loop, prepared);
             }
             if (prepared is null || !HasNativeStackRoom(prepared))

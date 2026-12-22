@@ -79,24 +79,31 @@ internal sealed class NativeCallSite(PrimitiveRoutine primitive, Func<VmValue[],
 /// Runtime services and live external storage for an accelerated, verified block.
 /// Cells and arrays retain their ordinary language identity and storage semantics.
 /// </summary>
-internal sealed class NativeBlockContext(
+internal sealed partial class NativeBlockContext(
     Cell[] bindings, NativeCallSite[] calls, IReadOnlyList<SourceSpan> locations)
 {
     public bool Entered { get; set; }
     public int FaultLocation { get; set; } = -1;
 
+    private Cell GetBinding(int index) => bindings[index];
+    private SourceSpan GetLocation(int index) => locations[index];
+
     public long ReadInteger(int binding) => ReadIntegerElement(bindings[binding]);
     public bool ReadBoolean(int binding) => ReadBooleanElement(bindings[binding]);
     public double ReadDouble(int binding) => ReadDoubleElement(bindings[binding]);
+    public string ReadString(int binding) => (string)bindings[binding].Value!;
     public BasicArray? ReadArray(int binding) => (BasicArray?)bindings[binding].Value;
 
     public void WriteInteger(int binding, long value) => WriteIntegerElement(bindings[binding], value);
     public void WriteBoolean(int binding, bool value) => WriteBooleanElement(bindings[binding], value);
     public void WriteDouble(int binding, double value) => WriteDoubleElement(bindings[binding], value);
+    public void WriteString(int binding, string value) => bindings[binding].Assign(value);
     public void WriteArray(int binding, BasicArray? value) => bindings[binding].Assign(value);
 
     public BasicArray NewArray(string elementType, long length, int spanIndex) =>
-        BasicArray.CreatePrimitiveDefaultArray(elementType, length, locations[spanIndex]);
+        elementType == "String"
+            ? BasicArray.CreateDefaultVmArray(elementType, length, _ => string.Empty, locations[spanIndex])
+            : BasicArray.CreatePrimitiveDefaultArray(elementType, length, locations[spanIndex]);
 
     public BasicArray RequireArray(BasicArray? array, int receiverSpan) =>
         array ?? throw new BasicException(locations[receiverSpan], "Cannot index Nothing.");
@@ -110,10 +117,12 @@ internal sealed class NativeBlockContext(
     public static long ReadIntegerArrayElement(NativeArrayAddress address) => address.Array.ReadIntegerAt(address.Index);
     public static bool ReadBooleanArrayElement(NativeArrayAddress address) => address.Array.ReadBooleanAt(address.Index);
     public static double ReadDoubleArrayElement(NativeArrayAddress address) => address.Array.ReadDoubleAt(address.Index);
+    public static string ReadStringArrayElement(NativeArrayAddress address) => (string)address.Array.ReadVmValueAt(address.Index).ToObject()!;
 
     public static void WriteIntegerArrayElement(NativeArrayAddress address, long value) => address.Array.WriteIntegerAt(address.Index, value);
     public static void WriteBooleanArrayElement(NativeArrayAddress address, bool value) => address.Array.WriteBooleanAt(address.Index, value);
     public static void WriteDoubleArrayElement(NativeArrayAddress address, double value) => address.Array.WriteDoubleAt(address.Index, value);
+    public static void WriteStringArrayElement(NativeArrayAddress address, string value) => address.Array.AssignVmValueAt(address.Index, VmValue.FromObject(value));
 
     public static long ReadIntegerElement(Cell cell) => cell.ReadVmValue(copy: false).IntegerValue;
     public static bool ReadBooleanElement(Cell cell) => cell.ReadVmValue(copy: false).BooleanValue;

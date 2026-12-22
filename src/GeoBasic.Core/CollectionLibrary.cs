@@ -138,7 +138,7 @@ internal static class CollectionLibrary
             "ARRAYSORT" => Sort(array, span),
             "ARRAYINDEXOF" => IndexOf(array, arguments[1]),
             "ARRAYCONTAINS" => IndexOf(array, arguments[1]) >= 0,
-            "JOIN" => string.Join((string)arguments[1]!, array.Values.Cast<string>()),
+            "JOIN" => Join(name, array, (string)arguments[1]!, span),
             "SUM" => Sum(array),
             "AVERAGE" => Average(array, span),
             _ => throw new InvalidOperationException($"Unknown collection routine '{name}'.")
@@ -218,14 +218,17 @@ internal static class CollectionLibrary
         return -1;
     }
 
-    private static BasicArray Split(string text, string separator, SourceSpan span)
+    internal static string Join(string name, BasicArray? array, string separator, SourceSpan span) =>
+        string.Join(separator, RequireArray(name, array, span).StringValues());
+
+    internal static BasicArray Split(string text, string separator, SourceSpan span)
     {
         if (separator.Length == 0)
             throw new BasicException(span, "Split requires a nonempty separator.");
 
         string[] pieces = text.Split(separator, BasicArray.MaxLength + 1, StringSplitOptions.None);
         RequireLength(pieces.LongLength, span);
-        return BasicArray.FromValues("String", pieces, span);
+        return BasicArray.FromOwnedStrings(pieces, span);
     }
 
     private static object Sum(BasicArray array)

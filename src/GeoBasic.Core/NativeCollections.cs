@@ -1,65 +1,98 @@
+using System.Runtime.InteropServices;
+
 namespace GeoBasic.Core;
 
-// Native collections retain typed cells so value records have the same copy and
-// nested-field assignment semantics as array elements and ordinary variables.
 internal sealed class BasicList(string elementType)
 {
-    private readonly List<Cell> elements = [];
+    private readonly List<CollectionValue> elements = [];
     private readonly object gate = new();
 
     public string ElementType { get; } = elementType;
     public string TypeName => GenericTypeNames.Format("List", [ElementType]);
     public int Count { get { lock (gate) return elements.Count; } }
-    public IEnumerable<object?> Values { get { lock (gate) return elements.Select(cell => cell.Value).ToArray(); } }
+    public IEnumerable<object?> Values { get { lock (gate) return Snapshot(); } }
+
+    private object?[] Snapshot()
+    {
+        var snapshot = new object?[elements.Count];
+        for (int i = 0; i < snapshot.Length; i++)
+            snapshot[i] = elements[i].Read(copy: false).ToObject();
+        return snapshot;
+    }
 
     public Cell ElementAt(long index, SourceSpan span)
     {
         lock (gate)
         {
             int position = CheckIndex(index, allowEnd: false, span);
-            return elements[position];
+            return CollectionsMarshal.AsSpan(elements)[position].Address(ElementType);
         }
     }
 
-    public object? Invoke(string name, object?[] arguments, SourceSpan span)
+    internal VmValue ReadVmValueAt(long index, SourceSpan span, bool copy = true)
     {
         lock (gate)
-            return InvokeLocked(name, arguments, span);
+            return elements[CheckIndex(index, allowEnd: false, span)].Read(copy);
     }
 
-    private object? InvokeLocked(string name, object?[] arguments, SourceSpan span)
+    internal void AddInteger(long value, SourceSpan span) => Add(VmValue.FromInteger(value), span);
+    internal long ReadInteger(long index, SourceSpan span) => ReadVmValueAt(index, span, copy: false).IntegerValue;
+
+    private void Add(VmValue value, SourceSpan span)
     {
-        switch (name.ToUpperInvariant())
+        lock (gate)
         {
-            case "ADD":
-            case "APPEND":
-                CheckCapacity(span);
-                elements.Add(new Cell(ElementType, arguments[0]));
-                return null;
-            case "INSERT":
-                int position = CheckIndex((long)arguments[0]!, allowEnd: true, span);
-                CheckCapacity(span);
-                elements.Insert(position, new Cell(ElementType, arguments[1]));
-                return null;
-            case "REMOVEAT":
-                elements.RemoveAt(CheckIndex((long)arguments[0]!, allowEnd: false, span));
-                return null;
-            case "REMOVE":
-                int match = IndexOf(arguments[0]);
-                if (match < 0) return false;
-                elements.RemoveAt(match);
-                return true;
-            case "CONTAINS":
-                return IndexOf(arguments[0]) >= 0;
-            case "INDEXOF":
-                return (long)IndexOf(arguments[0]);
-            case "CLEAR":
-                elements.Clear();
-                return null;
-            case "TOARRAY":
-                return BasicArray.FromValues(ElementType, elements.Select(cell => cell.Value).ToArray(), span);
-            default:
-                throw new InvalidOperationException($"Unresolved list method '{name}'.");
+            CheckCapacity(span);
+            elements.Add(new CollectionValue(ElementType, value));
+        }
+    }
+
+    public object? Invoke(string name, object?[] arguments, SourceSpan span) =>
+        InvokeCore(CollectionMethods.Decode(name),
+            arguments.Length > 0 ? VmValue.FromObject(arguments[0]) : default,
+            arguments.Length > 1 ? VmValue.FromObject(arguments[1]) : default, span).ToObject();
+
+    internal VmValue InvokeVm(CollectionMethod method, ReadOnlySpan<VmValue> arguments, SourceSpan span) =>
+        InvokeCore(method, arguments.Length > 0 ? arguments[0] : default,
+            arguments.Length > 1 ? arguments[1] : default, span);
+
+    internal VmValue InvokeCore(CollectionMethod method, VmValue first, VmValue second, SourceSpan span)
+    {
+        if (method is CollectionMethod.Add or CollectionMethod.Append)
+        {
+            Add(first, span);
+            return default;
+        }
+
+        lock (gate)
+        {
+            switch (method)
+            {
+                case CollectionMethod.Insert:
+                    int position = CheckIndex(first.IntegerValue, allowEnd: true, span);
+                    CheckCapacity(span);
+                    elements.Insert(position, new CollectionValue(ElementType, second));
+                    return default;
+                case CollectionMethod.RemoveAt:
+                    elements.RemoveAt(CheckIndex(first.IntegerValue, allowEnd: false, span));
+                    return default;
+                case CollectionMethod.Remove:
+                    int match = IndexOf(first);
+                    if (match < 0) return VmValue.FromBoolean(false);
+                    elements.RemoveAt(match);
+                    return VmValue.FromBoolean(true);
+                case CollectionMethod.Contains:
+                    return VmValue.FromBoolean(IndexOf(first) >= 0);
+                case CollectionMethod.IndexOf:
+                    return VmValue.FromInteger(IndexOf(first));
+                case CollectionMethod.Clear:
+                    elements.Clear();
+                    return default;
+                case CollectionMethod.ToArray:
+                    return VmValue.FromObject(BasicArray.FromValues(ElementType, Snapshot(), span));
+                default:
+                    throw new InvalidOperationException($"Unresolved list method '{method}'.");
+            }
         }
     }
 
@@ -70,15 +103,23 @@ internal sealed class BasicList(string elementType)
         return (int)index;
     }
 
-    private int IndexOf(object? value)
+    private int IndexOf(VmValue value)
     {
-        var converted = RuntimeValues.ConvertValue(ElementType, value);
-        return elements.FindIndex(cell => RuntimeValues.AreEqual(cell.Value, converted));
+        value = CollectionMethods.Convert(ElementType, value);
+        for (int i = 0; i < elements.Count; i++)
+        {
+            var stored = elements[i].Read(copy: false);
+            bool equal = VmValue.TryBinary(VmBinaryOperator.Equal, stored, value, out var result)
+                ? result.BooleanValue
+                : RuntimeValues.AreEqual(stored.ToObject(), value.ToObject());
+            if (equal) return i;
+        }
+        return -1;
     }
 
     private void CheckCapacity(SourceSpan span)
     {
-        if (Count == BasicArray.MaxLength)
+        if (elements.Count == BasicArray.MaxLength)
             throw new BasicException(span, $"List count cannot exceed {BasicArray.MaxLength}.");
     }
 }
@@ -105,89 +146,157 @@ internal sealed class BasicKeyValuePair(string keyType, string valueType, object
 
 internal sealed class BasicDictionary(string keyType, string valueType)
 {
-    // Maintain order across removal and reinsertion. Keys() and Values() use
-    // identical insertion order, and debugger paging displays matching entries.
-    private readonly LinkedList<KeyValuePair<object, Cell>> entries = new();
-    private readonly Dictionary<object, LinkedListNode<KeyValuePair<object, Cell>>> byKey = [];
+    private struct Entry(VmValue key, CollectionValue value)
+    {
+        internal readonly VmValue Key = key;
+        internal CollectionValue Value = value;
+    }
+
+    // Maintain insertion order across removal and reinsertion, while normalized
+    // keys and primitive values live inline without per-access scalar boxing.
+    private readonly LinkedList<Entry> entries = new();
+    private readonly Dictionary<CollectionKey, LinkedListNode<Entry>> byKey = [];
     private readonly object gate = new();
 
     public string KeyType { get; } = keyType;
     public string ValueType { get; } = valueType;
     public string TypeName => GenericTypeNames.Format("Dictionary", [KeyType, ValueType]);
     public int Count { get { lock (gate) return byKey.Count; } }
-    public IEnumerable<KeyValuePair<object, Cell>> Entries { get { lock (gate) return entries.ToArray(); } }
-
-    public object Key(object? value, SourceSpan span)
+    public IEnumerable<KeyValuePair<object, Cell>> Entries
     {
-        var converted = RuntimeValues.ConvertValue(KeyType, value);
-        if (converted is null || converted is double number && double.IsNaN(number))
+        get
+        {
+            lock (gate)
+            {
+                var snapshot = new KeyValuePair<object, Cell>[entries.Count];
+                int i = 0;
+                for (var node = entries.First; node is not null; node = node.Next)
+                {
+                    ref var entry = ref node.ValueRef;
+                    snapshot[i++] = new(entry.Key.ToObject()!, entry.Value.Address(ValueType));
+                }
+                return snapshot;
+            }
+        }
+    }
+
+    internal VmValue NormalizeVmKey(VmValue key, SourceSpan span)
+    {
+        key = CollectionMethods.Convert(KeyType, key);
+        if (key.Kind == VmValueKind.Reference && key.ToObject() is null ||
+            key.Kind == VmValueKind.Double && double.IsNaN(key.DoubleValue))
             throw new BasicException(span, "Invalid dictionary key.");
-        return converted;
+        return key;
+    }
+
+    public object Key(object? value, SourceSpan span) => NormalizeVmKey(VmValue.FromObject(value), span).ToObject()!;
+
+    private LinkedListNode<Entry> Find(VmValue normalizedKey, SourceSpan span)
+    {
+        if (!byKey.TryGetValue(new CollectionKey(normalizedKey), out var node))
+            throw new BasicException(span, "Dictionary key was not found.");
+        return node;
     }
 
     public Cell ElementAt(object? key, SourceSpan span)
     {
-        var converted = Key(key, span);
+        var converted = NormalizeVmKey(VmValue.FromObject(key), span);
         lock (gate)
-        {
-            if (!byKey.TryGetValue(converted, out var node))
-                throw new BasicException(span, "Dictionary key was not found.");
-            return node.Value.Value;
-        }
+            return Find(converted, span).ValueRef.Value.Address(ValueType);
     }
 
-    // Used by an assignment after the right side has been evaluated. A failed
-    // right side must not insert a new key or alter the existing value.
-    public void Set(object key, object? value, SourceSpan span)
+    internal VmValue ReadVmValueAt(VmValue key, SourceSpan span, bool copy = true)
+    {
+        var converted = NormalizeVmKey(key, span);
+        lock (gate)
+            return Find(converted, span).ValueRef.Value.Read(copy);
+    }
+
+    internal void AddInteger(long key, long value, SourceSpan span)
+    {
+        lock (gate)
+            Add(VmValue.FromInteger(key), VmValue.FromInteger(value), span);
+    }
+
+    internal long ReadInteger(long key, SourceSpan span)
+    {
+        lock (gate)
+            return Find(VmValue.FromInteger(key), span).ValueRef.Value.Read(copy: false).IntegerValue;
+    }
+
+    internal void SetInteger(long key, long value, SourceSpan span) =>
+        SetVmValue(VmValue.FromInteger(key), VmValue.FromInteger(value), span);
+
+    // The RHS has completed. An earlier captured key may have been inserted
+    // or removed during RHS evaluation, so resolve it again at the store.
+    public void Set(object key, object? value, SourceSpan span) =>
+        SetVmValue(VmValue.FromObject(key), VmValue.FromObject(value), span);
+
+    internal void SetVmValue(VmValue normalizedKey, VmValue value, SourceSpan span)
     {
         lock (gate)
         {
-            if (byKey.TryGetValue(key, out var node))
-                node.Value.Value.Assign(value);
+            if (byKey.TryGetValue(new CollectionKey(normalizedKey), out var node))
+                node.ValueRef.Value.Assign(ValueType, value);
             else
-                Add(key, value, span);
+                Add(normalizedKey, value, span);
         }
     }
 
-    private void Add(object key, object? value, SourceSpan span)
+    private void Add(VmValue key, VmValue value, SourceSpan span)
     {
-        if (byKey.ContainsKey(key))
-            throw new BasicException(span, "Dictionary already contains this key.");
-        if (Count == BasicArray.MaxLength)
+        var lookup = new CollectionKey(key);
+        if (byKey.Count == BasicArray.MaxLength)
+        {
+            if (byKey.ContainsKey(lookup))
+                throw new BasicException(span, "Dictionary already contains this key.");
             throw new BasicException(span, $"Dictionary count cannot exceed {BasicArray.MaxLength}.");
-        var entry = new KeyValuePair<object, Cell>(key, new Cell(ValueType, value));
-        byKey.Add(key, entries.AddLast(entry));
+        }
+        var entry = new Entry(key, new CollectionValue(ValueType, value));
+        var node = new LinkedListNode<Entry>(entry);
+        if (!byKey.TryAdd(lookup, node))
+            throw new BasicException(span, "Dictionary already contains this key.");
+        entries.AddLast(node);
     }
 
-    public object? Invoke(string name, object?[] arguments, SourceSpan span)
+    public object? Invoke(string name, object?[] arguments, SourceSpan span) =>
+        InvokeCore(CollectionMethods.Decode(name),
+            arguments.Length > 0 ? VmValue.FromObject(arguments[0]) : default,
+            arguments.Length > 1 ? VmValue.FromObject(arguments[1]) : default, span).ToObject();
+
+    internal VmValue InvokeVm(CollectionMethod method, ReadOnlySpan<VmValue> arguments, SourceSpan span) =>
+        InvokeCore(method, arguments.Length > 0 ? arguments[0] : default,
+            arguments.Length > 1 ? arguments[1] : default, span);
+
+    internal VmValue InvokeCore(CollectionMethod method, VmValue first, VmValue second, SourceSpan span)
     {
         lock (gate)
-            return InvokeLocked(name, arguments, span);
-    }
-
-    private object? InvokeLocked(string name, object?[] arguments, SourceSpan span)
-    {
-        switch (name.ToUpperInvariant())
         {
-            case "ADD":
-                Add(Key(arguments[0], span), arguments[1], span);
-                return null;
-            case "CONTAINSKEY":
-                return byKey.ContainsKey(Key(arguments[0], span));
-            case "REMOVE":
-                if (!byKey.Remove(Key(arguments[0], span), out var removed)) return false;
-                entries.Remove(removed);
-                return true;
-            case "CLEAR":
-                byKey.Clear();
-                entries.Clear();
-                return null;
-            case "KEYS":
-                return BasicArray.FromValues(KeyType, entries.Select(entry => entry.Key).ToArray(), span);
-            case "VALUES":
-                return BasicArray.FromValues(ValueType, entries.Select(entry => entry.Value.Value).ToArray(), span);
-            default:
-                throw new InvalidOperationException($"Unresolved dictionary method '{name}'.");
+            switch (method)
+            {
+                case CollectionMethod.Add:
+                    Add(NormalizeVmKey(first, span), second, span);
+                    return default;
+                case CollectionMethod.ContainsKey:
+                    return VmValue.FromBoolean(byKey.ContainsKey(new CollectionKey(NormalizeVmKey(first, span))));
+                case CollectionMethod.Remove:
+                    if (!byKey.Remove(new CollectionKey(NormalizeVmKey(first, span)), out var removed))
+                        return VmValue.FromBoolean(false);
+                    entries.Remove(removed);
+                    return VmValue.FromBoolean(true);
+                case CollectionMethod.Clear:
+                    byKey.Clear();
+                    entries.Clear();
+                    return default;
+                case CollectionMethod.Keys:
+                    return VmValue.FromObject(BasicArray.FromValues(KeyType,
+                        entries.Select(entry => entry.Key.ToObject()).ToArray(), span));
+                case CollectionMethod.Values:
+                    return VmValue.FromObject(BasicArray.FromValues(ValueType,
+                        entries.Select(entry => entry.Value.Read(copy: false).ToObject()).ToArray(), span));
+                default:
+                    throw new InvalidOperationException($"Unresolved dictionary method '{method}'.");
+            }
         }
     }
 }

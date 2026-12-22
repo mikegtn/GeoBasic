@@ -10,6 +10,7 @@ public static partial class Interpreter
 
         private readonly record struct ForFrame(Cell Variable, long End, long Step);
         private readonly record struct BytecodeResult(bool HasReturned, VmValue Value);
+        private sealed record DictionaryVmAddress(BasicDictionary Dictionary, VmValue Key, SourceSpan Span);
 
         private object? ExecuteBytecode(BytecodeBody body, Scope scope, bool debugStatements = true) =>
             ExecuteBytecodeValue(body, scope, debugStatements).ToObject();
@@ -40,6 +41,7 @@ public static partial class Interpreter
                 var collections = frame.Collections;
                 var localSlots = frame.LocalSlots;
                 var boundCalls = BindBytecodeCalls(body, plan);
+                var memberCaches = BindObjectMemberCaches(body, plan.MemberSlotCount);
                 var instructions = plan.Instructions;
                 int address = rangeStart;
                 int previousAddress = -1;
@@ -136,6 +138,9 @@ public static partial class Interpreter
                                     PushValue(VmValue.FromInteger(list.Count));
                                 else if (instance is BasicDictionary dictionary)
                                     PushValue(VmValue.FromInteger(dictionary.Count));
+                                else if (instance is ObjectInstance objectInstance)
+                                    PushValue(ReadBoundMemberVm(objectInstance, BoundObjectMember(objectInstance),
+                                        span, copy: instruction.Operand != 1));
                                 else
                                 {
                                     var value = ReadMember(instance, instruction.Text!, instruction.Flag,
@@ -153,6 +158,10 @@ public static partial class Interpreter
                                 var collection = Take()!;
                                 if (collection is BasicArray array && index.Kind == VmValueKind.Integer)
                                     PushValue(array.ReadVmValueAt(array.CheckIndex(index.IntegerValue, span), copy: !instruction.Flag));
+                                else if (collection is BasicList list && index.Kind == VmValueKind.Integer)
+                                    PushValue(list.ReadVmValueAt(index.IntegerValue, span, copy: !instruction.Flag));
+                                else if (collection is BasicDictionary dictionary)
+                                    PushValue(dictionary.ReadVmValueAt(index, span, copy: !instruction.Flag));
                                 else
                                     PushValue(ReadIndexCell(collection, index.ToObject(), span).ReadVmValue(copy: !instruction.Flag));
                                 break;
@@ -163,8 +172,11 @@ public static partial class Interpreter
                             case OpCode.AddressMember:
                             {
                                 var receiver = Pop();
-                                Push(MemberAddress(receiver.Value.ToObject(), instruction.Text!, instruction.Flag,
-                                    scope, span, instructions[receiver.Address].Span));
+                                var instance = receiver.Value.ToObject();
+                                Push(instance is ObjectInstance objectInstance
+                                    ? ObjectMemberAddress(objectInstance, BoundObjectMember(objectInstance), span)
+                                    : MemberAddress(instance, instruction.Text!, instruction.Flag,
+                                        scope, span, instructions[receiver.Address].Span));
                                 break;
                             }
                             case OpCode.AddressIndex:
@@ -173,6 +185,14 @@ public static partial class Interpreter
                                 var collection = Take()!;
                                 if (collection is BasicArray array && index.Kind == VmValueKind.Integer)
                                     PushValue(VmValue.FromArrayAddress(array, array.CheckIndex(index.IntegerValue, span)));
+                                else if (collection is BasicDictionary dictionary)
+                                {
+                                    var key = dictionary.NormalizeVmKey(index, span);
+                                    if (key.Kind == VmValueKind.Integer)
+                                        PushValue(VmValue.FromDictionaryIntegerAddress(dictionary, key.IntegerValue));
+                                    else
+                                        Push(new DictionaryVmAddress(dictionary, key, span));
+                                }
                                 else
                                     Push(IndexAddress(collection, index.ToObject(), span));
                                 break;
@@ -180,12 +200,17 @@ public static partial class Interpreter
                             case OpCode.Store:
                             {
                                 var value = TakeValue();
-                                var addressValue = TakeValue();
+                                var addressEntry = Pop();
+                                var addressValue = addressEntry.Value;
                                 if (!addressValue.TryStoreArrayAddress(value))
                                 {
+                                    if (addressValue.TryStoreDictionaryIntegerAddress(value, instructions[addressEntry.Address].Span))
+                                        break;
                                     var target = addressValue.ToObject()!;
                                     if (target is Cell cell)
                                         cell.AssignVmValue(value);
+                                    else if (target is DictionaryVmAddress indexed)
+                                        indexed.Dictionary.SetVmValue(indexed.Key, value, indexed.Span);
                                     else
                                         Store(target, value.ToObject());
                                 }
@@ -206,27 +231,90 @@ public static partial class Interpreter
                                     }
                                 }
                                 else
-                                    Push(RuntimeValues.CopyValue(CallRoutine(instruction.Text!,
-                                        TakeArguments(instruction.Operand), instruction.Flag, span)));
+                                {
+                                    var arguments = TakeVmArguments(instruction.Operand);
+                                    try
+                                    {
+                                        if (StandardLibrary.TryInvokeStringBuiltin(instruction.Text!, arguments, span, out var result))
+                                            PushValue(result);
+                                        else
+                                            Push(RuntimeValues.CopyValue(CallRoutine(instruction.Text!,
+                                                BoxArguments(arguments), instruction.Flag, span)));
+                                        CheckAsyncCancellation();
+                                    }
+                                    finally
+                                    {
+                                        arguments.Clear();
+                                    }
+                                }
                                 break;
                             }
                             case OpCode.PrepareMethod:
                             {
                                 var receiver = Pop();
-                                Push(PrepareMethod(receiver.Value.ToObject(), instruction.Text!, instruction.Flag,
-                                    scope, span, instructions[receiver.Address].Span));
+                                var instance = receiver.Value.ToObject();
+                                var collectionMethod = plan.CollectionMethodsByAddress[currentAddress];
+                                if (instance is ObjectInstance objectInstance)
+                                {
+                                    var member = BoundObjectMember(objectInstance);
+                                    if (member.DispatchSlot >= 0)
+                                        PushValue(VmValue.FromObjectMethod(objectInstance, member.DispatchSlot));
+                                    else
+                                        Push(new PreparedMethod(objectInstance, instruction.Text!, member));
+                                }
+                                else if (collectionMethod != CollectionMethod.Unknown && instance is (BasicList or BasicDictionary))
+                                    PushValue(VmValue.FromCollectionMethod(instance, collectionMethod));
+                                else
+                                    Push(PrepareMethod(instance, instruction.Text!, instruction.Flag,
+                                        scope, span, instructions[receiver.Address].Span));
                                 break;
                             }
                             case OpCode.CallMethod:
                             {
-                                var arguments = TakeArguments(instruction.Operand);
-                                var method = (PreparedMethod)Take()!;
-                                Push(RuntimeValues.CopyValue(CallMethod(method, arguments, span)));
+                                var arguments = TakeVmArguments(instruction.Operand);
+                                try
+                                {
+                                    var prepared = Pop();
+                                    VmValue result;
+                                    if (prepared.Value.TryGetCollectionMethod(out var receiver, out var collectionMethod))
+                                    {
+                                        result = receiver is BasicList list
+                                            ? list.InvokeVm(collectionMethod, arguments, span)
+                                            : ((BasicDictionary)receiver!).InvokeVm(collectionMethod, arguments, span);
+                                    }
+                                    else if (prepared.Value.TryGetObjectMethod(out receiver, out int memberSlot))
+                                    {
+                                        var instance = (ObjectInstance)receiver!;
+                                        result = InvokeBoundObjectMethod(instance, instance.Layout.GetMemberAt(memberSlot), arguments, span);
+                                    }
+                                    else
+                                    {
+                                        var method = (PreparedMethod)prepared.Value.ToObject()!;
+                                        result = method.Receiver is ObjectInstance
+                                            ? InvokePreparedVmMethod(method, arguments, span)
+                                            : VmValue.FromObject(CallMethod(method, BoxArguments(arguments), span));
+                                    }
+                                    PushValue(result.Copy());
+                                }
+                                finally
+                                {
+                                    arguments.Clear();
+                                }
                                 break;
                             }
                             case OpCode.NewObject:
-                                Push(CreateInstance(instruction.Text!, TakeArguments(instruction.Operand), span));
+                            {
+                                var arguments = TakeVmArguments(instruction.Operand);
+                                try
+                                {
+                                    Push(CreateInstanceVm(instruction.Text!, arguments, span));
+                                }
+                                finally
+                                {
+                                    arguments.Clear();
+                                }
                                 break;
+                            }
                             case OpCode.NewArray:
                                 Push(BasicArray.CreateDefaultVmArray(CanonicalTypeName(instruction.Text!), TakeValue().IntegerValue, DefaultValue, span));
                                 break;
@@ -441,12 +529,33 @@ public static partial class Interpreter
                     [MethodImpl(MethodImplOptions.NoInlining)]
                     VmValue TakeValue() => Pop().Value;
 
-                    object? Take() => TakeValue().ToObject();
+                    object? Take()
+                    {
+                        var entry = Pop();
+                        // Async and Wait capture ordinary prepared call objects for
+                        // later execution on another worker. Materialize only there.
+                        if (entry.Value.TryGetCollectionMethod(out var receiver, out _))
+                            return new PreparedMethod(receiver!, instructions[entry.Address].Text!);
+                        if (entry.Value.TryGetObjectMethod(out receiver, out int memberSlot))
+                        {
+                            var instance = (ObjectInstance)receiver!;
+                            return new PreparedMethod(instance, instructions[entry.Address].Text!, instance.Layout.GetMemberAt(memberSlot));
+                        }
+                        return entry.Value.ToObject();
+                    }
 
                     Cell Local()
                     {
                         int slot = plan.NameSlots[currentAddress];
                         return localSlots[slot] ?? frame.CacheLocal(slot, scope.Find(instruction.Text!));
+                    }
+
+                    BoundMember BoundObjectMember(ObjectInstance instance)
+                    {
+                        int slot = plan.MemberSlots[currentAddress];
+                        return slot < 0
+                            ? ResolveMember(instance, instruction.Text!, instruction.Flag, scope, span)
+                            : memberCaches[slot].Resolve(instance, instruction.Text!, instruction.Flag, scope, span);
                     }
 
                     Span<VmValue> TakeVmArguments(int count)

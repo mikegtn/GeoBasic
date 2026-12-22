@@ -5,7 +5,7 @@ using System.Runtime.CompilerServices;
 namespace GeoBasic.Core;
 
 /// <summary>Native execution of a verified, statically typed routine or loop.</summary>
-internal sealed class NativeBlock
+internal sealed partial class NativeBlock
 {
     private delegate VmValue EntryPoint(NativeBlockContext context);
 
@@ -24,20 +24,21 @@ internal sealed class NativeBlock
     }
 
     internal static NativeBlock? TryCompileLoop(WhileStmt loop, Func<string, string?> outerType,
-        Func<string, NativeCallSignature?> resolveCall) => Compile(il =>
+        Func<string, NativeCallSignature?> resolveCall, Func<string, bool>? isUnshadowedBuiltin = null) => Compile(il =>
     {
-        var emitter = new Emitter(il, null, outerType, resolveCall);
+        var emitter = new Emitter(il, null, outerType, resolveCall, isUnshadowedBuiltin);
         emitter.EmitLoop(loop);
         return emitter;
     });
 
-    internal static NativeBlock? TryCompileRoutine(RoutineDecl routine, Func<string, NativeCallSignature?> resolveCall)
+    internal static NativeBlock? TryCompileRoutine(RoutineDecl routine, Func<string, NativeCallSignature?> resolveCall,
+        Func<string, bool>? isUnshadowedBuiltin = null)
     {
         if (routine.VirtualKind != VirtualKind.None || routine.TypeParameters is { Count: > 0 })
             return null;
         return Compile(il =>
         {
-            var emitter = new Emitter(il, ParseType(routine.ReturnType), null, resolveCall);
+            var emitter = new Emitter(il, ParseType(routine.ReturnType), null, resolveCall, isUnshadowedBuiltin);
             emitter.EmitRoutine(routine);
             return emitter;
         });
@@ -98,7 +99,7 @@ internal sealed class NativeBlock
         }
     }
 
-    private enum ValueType { Integer, Boolean, Double, IntegerArray, BooleanArray, DoubleArray, Nothing }
+    private enum ValueType { Integer, Boolean, Double, String, IntegerArray, BooleanArray, DoubleArray, StringArray, IntegerList, IntegerDictionary, Nothing }
     private sealed class UnsupportedBlockException : Exception;
     private sealed class ZeroStepException : Exception;
 
@@ -107,9 +108,13 @@ internal sealed class NativeBlock
         "INTEGER" => ValueType.Integer,
         "BOOLEAN" => ValueType.Boolean,
         "DOUBLE" => ValueType.Double,
+        "STRING" => ValueType.String,
         "INTEGER[]" => ValueType.IntegerArray,
         "BOOLEAN[]" => ValueType.BooleanArray,
         "DOUBLE[]" => ValueType.DoubleArray,
+        "STRING[]" => ValueType.StringArray,
+        "LIST(OF INTEGER)" => ValueType.IntegerList,
+        "DICTIONARY(OF INTEGER,INTEGER)" or "DICTIONARY(OF INTEGER, INTEGER)" => ValueType.IntegerDictionary,
         _ => throw new UnsupportedBlockException()
     };
 
@@ -118,9 +123,13 @@ internal sealed class NativeBlock
         ValueType.Integer => "Integer",
         ValueType.Boolean => "Boolean",
         ValueType.Double => "Double",
+        ValueType.String => "String",
         ValueType.IntegerArray => "Integer[]",
         ValueType.BooleanArray => "Boolean[]",
         ValueType.DoubleArray => "Double[]",
+        ValueType.StringArray => "String[]",
+        ValueType.IntegerList => "List(Of Integer)",
+        ValueType.IntegerDictionary => "Dictionary(Of Integer,Integer)",
         _ => throw new UnsupportedBlockException()
     };
 
@@ -129,11 +138,16 @@ internal sealed class NativeBlock
         ValueType.Integer => typeof(long),
         ValueType.Boolean => typeof(bool),
         ValueType.Double => typeof(double),
-        ValueType.IntegerArray or ValueType.BooleanArray or ValueType.DoubleArray or ValueType.Nothing => typeof(BasicArray),
+        ValueType.String => typeof(string),
+        ValueType.IntegerList => typeof(BasicList),
+        ValueType.IntegerDictionary => typeof(BasicDictionary),
+        ValueType.IntegerArray or ValueType.BooleanArray or ValueType.DoubleArray or ValueType.StringArray or ValueType.Nothing => typeof(BasicArray),
         _ => throw new UnsupportedBlockException()
     };
 
-    private static bool IsArray(ValueType type) => type is ValueType.IntegerArray or ValueType.BooleanArray or ValueType.DoubleArray;
+    private static bool IsArray(ValueType type) => type is ValueType.IntegerArray or ValueType.BooleanArray or ValueType.DoubleArray or ValueType.StringArray;
+    private static bool IsCollection(ValueType type) => type is ValueType.IntegerList or ValueType.IntegerDictionary;
+    private static bool IsReference(ValueType type) => IsArray(type) || IsCollection(type);
     private static bool IsNumber(ValueType type) => type is ValueType.Integer or ValueType.Double;
 
     private static ValueType ElementType(ValueType type) => type switch
@@ -141,6 +155,7 @@ internal sealed class NativeBlock
         ValueType.IntegerArray => ValueType.Integer,
         ValueType.BooleanArray => ValueType.Boolean,
         ValueType.DoubleArray => ValueType.Double,
+        ValueType.StringArray => ValueType.String,
         _ => throw new UnsupportedBlockException()
     };
 
@@ -149,6 +164,7 @@ internal sealed class NativeBlock
         ValueType.Integer => ValueType.IntegerArray,
         ValueType.Boolean => ValueType.BooleanArray,
         ValueType.Double => ValueType.DoubleArray,
+        ValueType.String => ValueType.StringArray,
         _ => throw new UnsupportedBlockException()
     };
 
@@ -167,9 +183,10 @@ internal sealed class NativeBlock
 
     private static long Remainder(long dividend, long divisor) => divisor == -1 ? 0L : dividend % divisor;
 
-    private sealed class Emitter(ILGenerator il, ValueType? returnType, Func<string, string?>? outerType,
-        Func<string, NativeCallSignature?> resolveCall)
+    private sealed partial class Emitter(ILGenerator il, ValueType? returnType, Func<string, string?>? outerType,
+        Func<string, NativeCallSignature?> resolveCall, Func<string, bool>? isUnshadowedBuiltin)
     {
+        private ILGenerator Generator => il;
         private sealed class Local(ValueType type, LocalBuilder storage, int bindingIndex = -1)
         {
             internal ValueType Type { get; } = type;
@@ -179,7 +196,8 @@ internal sealed class NativeBlock
         }
 
         private const BindingFlags Members = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-        private static MethodInfo ContextMethod(string name) => typeof(NativeBlockContext).GetMethod(name, Members)!;
+        private static MethodInfo ContextMethod(string name) => typeof(NativeBlockContext).GetMethod(name, Members)
+            ?? throw new InvalidOperationException($"Missing native context method '{name}'.");
         private static MethodInfo ValueMethod(string name) => typeof(VmValue).GetMethod(name, Members)!;
         private static MethodInfo ValueGetter(string name) => typeof(VmValue).GetProperty(name, Members)!.GetMethod!;
         private static MethodInfo BlockMethod(string name) => typeof(NativeBlock).GetMethod(name, Members)!;
@@ -263,6 +281,9 @@ internal sealed class NativeBlock
                     ValueType.Integer => "ReadInteger",
                     ValueType.Boolean => "ReadBoolean",
                     ValueType.Double => "ReadDouble",
+                    ValueType.String => "ReadString",
+                    ValueType.IntegerList => "ReadIntegerList",
+                    ValueType.IntegerDictionary => "ReadIntegerDictionary",
                     _ => "ReadArray"
                 }));
                 il.Emit(OpCodes.Stloc, local.Storage);
@@ -283,6 +304,9 @@ internal sealed class NativeBlock
                 ValueType.Integer => "WriteInteger",
                 ValueType.Boolean => "WriteBoolean",
                 ValueType.Double => "WriteDouble",
+                ValueType.String => "WriteString",
+                ValueType.IntegerList => "WriteIntegerList",
+                ValueType.IntegerDictionary => "WriteIntegerDictionary",
                 _ => "WriteArray"
             }));
         }
@@ -395,14 +419,12 @@ internal sealed class NativeBlock
                     return false;
                 }
                 case AssignStmt { Target: IndexExpr index } assignment:
-                {
-                    // The receiver and index are evaluated, and the address
-                    // checked, before evaluating the right-hand side.
-                    var element = ArrayAddress(index);
-                    Convert(Expression(assignment.Value), element);
-                    il.Emit(OpCodes.Call, ContextMethod(ElementMethod(element, write: true)));
+                    IndexWrite(index, assignment.Value);
                     return false;
-                }
+                case ExprStmt { Expression: CallExpr call }:
+                    if (Call(call) != ValueType.Nothing)
+                        il.Emit(OpCodes.Pop);
+                    return false;
                 case ReturnStmt { Value: not null } returned when inlineReturn is { } target:
                     Convert(Expression(returned.Value), target.Type);
                     il.Emit(OpCodes.Stloc, target.Storage);
@@ -433,7 +455,9 @@ internal sealed class NativeBlock
                 case ValueType.Integer: il.Emit(OpCodes.Ldc_I8, 0L); break;
                 case ValueType.Boolean: il.Emit(OpCodes.Ldc_I4_0); break;
                 case ValueType.Double: il.Emit(OpCodes.Ldc_R8, 0d); break;
-                case ValueType.IntegerArray or ValueType.BooleanArray or ValueType.DoubleArray or ValueType.Nothing:
+                case ValueType.String: il.Emit(OpCodes.Ldstr, string.Empty); break;
+                case ValueType.IntegerArray or ValueType.BooleanArray or ValueType.DoubleArray or ValueType.StringArray
+                    or ValueType.IntegerList or ValueType.IntegerDictionary or ValueType.Nothing:
                     il.Emit(OpCodes.Ldnull);
                     break;
                 default: throw new UnsupportedBlockException();
@@ -442,7 +466,7 @@ internal sealed class NativeBlock
 
         private void Convert(ValueType actual, ValueType target)
         {
-            if (actual == target || actual == ValueType.Nothing && IsArray(target))
+            if (actual == target || actual == ValueType.Nothing && IsReference(target))
                 return;
             if (actual == ValueType.Integer && target == ValueType.Double)
             {
@@ -584,6 +608,9 @@ internal sealed class NativeBlock
                 case LiteralExpr { Value: double number }:
                     il.Emit(OpCodes.Ldc_R8, number);
                     return ValueType.Double;
+                case LiteralExpr { Value: string value }:
+                    il.Emit(OpCodes.Ldstr, value);
+                    return ValueType.String;
                 case LiteralExpr { Value: null }:
                     il.Emit(OpCodes.Ldnull);
                     return ValueType.Nothing;
@@ -597,12 +624,12 @@ internal sealed class NativeBlock
                     return Binary(binary);
                 case NewArrayExpr array:
                     return NewArray(array);
+                case NewExpr created:
+                    return NewCollection(created);
                 case MemberExpr member:
                     return Member(member);
                 case IndexExpr index:
-                    var element = ArrayAddress(index);
-                    il.Emit(OpCodes.Call, ContextMethod(ElementMethod(element, write: false)));
-                    return element;
+                    return IndexRead(index);
                 case CallExpr call:
                     return Call(call);
                 default:
@@ -624,29 +651,15 @@ internal sealed class NativeBlock
 
         private ValueType Member(MemberExpr member)
         {
-            if (!member.Name.Equals("Length", StringComparison.OrdinalIgnoreCase) || member.IsNullableArrayLength)
-                throw new UnsupportedBlockException();
             il.Emit(OpCodes.Ldarg_0);
             var receiver = Expression(member.Receiver);
-            if (!IsArray(receiver))
+            if (IsCollection(receiver))
+                return CollectionMember(member, receiver);
+            if (!IsArray(receiver) || !member.Name.Equals("Length", StringComparison.OrdinalIgnoreCase) || member.IsNullableArrayLength)
                 throw new UnsupportedBlockException();
             il.Emit(OpCodes.Ldc_I4, Location(member.Receiver.Span));
             il.Emit(OpCodes.Call, ContextMethod("ArrayLength"));
             return ValueType.Integer;
-        }
-
-        private ValueType ArrayAddress(IndexExpr index)
-        {
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldarg_0);
-            var receiver = Expression(index.Receiver);
-            var element = ElementType(receiver);
-            il.Emit(OpCodes.Ldc_I4, Location(index.Receiver.Span));
-            il.Emit(OpCodes.Call, ContextMethod("RequireArray"));
-            Require(Expression(index.Index), ValueType.Integer);
-            il.Emit(OpCodes.Ldc_I4, Location(index.Span));
-            il.Emit(OpCodes.Call, ContextMethod("ArrayAddress"));
-            return element;
         }
 
         private static string ElementMethod(ValueType type, bool write) =>
@@ -654,6 +667,10 @@ internal sealed class NativeBlock
 
         private ValueType Call(CallExpr call)
         {
+            if (TryStringBuiltin(call, out var stringResult))
+                return stringResult;
+            if (call.Callee is MemberExpr && call.ReceiverRoutine is null && call.BoundBuiltinName is null)
+                return CollectionCall(call);
             if (call.Callee is not NameExpr name || call.BoundBuiltinName is not null || call.ReceiverRoutine is not null ||
                 call.TypeArguments is { Count: > 0 })
                 throw new UnsupportedBlockException();
@@ -806,10 +823,10 @@ internal sealed class NativeBlock
             var temporary = il.DeclareLocal(typeof(VmValue));
             il.Emit(OpCodes.Stloc, temporary);
             il.Emit(OpCodes.Ldloca, temporary);
-            if (IsArray(type))
+            if (IsReference(type) || type == ValueType.String)
             {
                 il.Emit(OpCodes.Call, ValueMethod(nameof(VmValue.ToObject)));
-                il.Emit(OpCodes.Castclass, typeof(BasicArray));
+                il.Emit(OpCodes.Castclass, ClrType(type));
             }
             else
                 il.Emit(OpCodes.Call, ValueGetter(type switch
@@ -858,8 +875,11 @@ internal sealed class NativeBlock
             if (IsNumber(left) && IsNumber(right))
                 return NumericBinary(binary, operation, left, right);
 
-            bool equalReferences = left == right && (IsArray(left) || left == ValueType.Nothing) ||
-                left == ValueType.Nothing && IsArray(right) || right == ValueType.Nothing && IsArray(left);
+            if (left == ValueType.String && right == ValueType.String)
+                return StringBinary(operation);
+
+            bool equalReferences = left == right && (IsReference(left) || left == ValueType.Nothing) ||
+                left == ValueType.Nothing && IsReference(right) || right == ValueType.Nothing && IsReference(left);
             if ((left == ValueType.Boolean && right == ValueType.Boolean || equalReferences) && operation is "=" or "<>")
             {
                 il.Emit(OpCodes.Ceq);

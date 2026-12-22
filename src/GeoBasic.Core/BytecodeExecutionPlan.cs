@@ -15,6 +15,9 @@ internal sealed class BytecodeExecutionPlan
     internal int[] StatementLocations { get; }
     internal bool[] EmptyScopes { get; }
     internal VmBinaryOperator[] BinaryOperators { get; }
+    internal CollectionMethod[] CollectionMethodsByAddress { get; }
+    internal int[] MemberSlots { get; }
+    internal int MemberSlotCount { get; }
     internal int SlotCount { get; }
     internal NativeLoopRegion?[]? NativeLoops { get; }
 
@@ -25,8 +28,11 @@ internal sealed class BytecodeExecutionPlan
         StatementLocations = new int[Instructions.Length];
         EmptyScopes = new bool[Instructions.Length];
         BinaryOperators = new VmBinaryOperator[Instructions.Length];
+        CollectionMethodsByAddress = new CollectionMethod[Instructions.Length];
+        MemberSlots = new int[Instructions.Length];
         Array.Fill(NameSlots, -1);
         Array.Fill(StatementLocations, -1);
+        Array.Fill(MemberSlots, -1);
 
         var names = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
         var locations = new Dictionary<(string? Source, int Line), int>();
@@ -41,6 +47,9 @@ internal sealed class BytecodeExecutionPlan
                     names.Add(instruction.Text!, slot = names.Count);
                 NameSlots[i] = slot;
             }
+            if (instruction.Code is (OpCode.ReadMember or OpCode.AddressMember or OpCode.PrepareMethod) &&
+                !GenericSpecializer.IsSpecialization(instruction.Text!))
+                MemberSlots[i] = MemberSlotCount++;
 
             // Match the canonical VM's definition of an executable statement location.
             // Numeric location IDs avoid comparing source paths on every instruction.
@@ -71,6 +80,9 @@ internal sealed class BytecodeExecutionPlan
                     break;
                 case OpCode.Binary:
                     BinaryOperators[i] = VmValue.DecodeBinary(instruction.Text!);
+                    break;
+                case OpCode.PrepareMethod:
+                    CollectionMethodsByAddress[i] = CollectionMethods.Decode(instruction.Text!);
                     break;
             }
         }

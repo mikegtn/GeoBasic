@@ -1591,6 +1591,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("optimized execution and fallback semantic parity", OptimizedExecutionTests.ExecutionParity),
     ("native block execution and fallback semantic parity", NativeBlockExecutionTests.ExecutionParity),
     ("compact primitive arrays and inline leaf semantic parity", CompactArrayAndInlineTests.ExecutionParity),
+    ("VM string operations preserve ordinal semantics", VmStringOperations),
+    ("native string operations and fallback parity", StringNativeTests.ExecutionParity),
+    ("native typed collection engagement", OptimizedCollectionsTests.NativeEngagement),
+    ("compact collection addresses and ordering", OptimizedCollectionsTests.AddressAndOrdering),
+    ("object layout, virtual dispatch and fault parity", ObjectOptimizationTests.ExecutionParity),
     ("compiled module symbols without source", CompiledSymbolTests.ModuleDeclarations),
     ("compiled module symbols reject invalid artifacts", CompiledSymbolTests.InvalidArtifact),
     ("source and bytecode debugger statements, scopes and property frames", DebuggingTests.StatementParity),
@@ -1690,4 +1695,16 @@ static void CheckOutput(StringWriter output, string expected)
     string actual = output.ToString().Replace("\r\n", "\n").TrimEnd('\n');
     if (actual != expected)
         throw new InvalidOperationException($"Expected '{expected}', received '{actual}'.");
+}
+
+static void VmStringOperations()
+{
+    var left = VmValue.FromObject("alpha\u00e9");
+    var right = VmValue.FromObject("alpha\u0301");
+    if (!VmValue.TryBinary(VmBinaryOperator.Equal, left, right, out var equal) || equal.BooleanValue ||
+        !VmValue.TryBinary(VmBinaryOperator.NotEqual, left, right, out var unequal) || !unequal.BooleanValue ||
+        !VmValue.TryBinary(VmBinaryOperator.LessThan, left, right, out var less) || !less.BooleanValue ||
+        !VmValue.TryBinary(VmBinaryOperator.Concatenate, left, right, out var combined) ||
+        !Equals(combined.ToObject(), "alpha\u00e9alpha\u0301"))
+        throw new InvalidOperationException("String VM operations must preserve ordinal comparison and concatenation.");
 }

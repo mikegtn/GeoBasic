@@ -50,6 +50,7 @@ def run_workload(command, checksum, warmups, repetitions, geobasic):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, default=ROOT / "src/GeoBasic.Cli/bin/Release/net10.0/geobasic.exe")
+    parser.add_argument("--compiler-runtime", type=Path, help="Generate bytecode with another GeoBasic version to check compatibility")
     parser.add_argument("--baseline-runtime", type=Path, help="An original GeoBasic runtime for comparison")
     parser.add_argument("--previous-runtime", type=Path, help="An intermediate GeoBasic runtime for comparison")
     parser.add_argument("--csharp", type=Path, default=SUITE / "csharp/bin/Release/net10.0/RuntimeBenchmarks.exe")
@@ -74,6 +75,7 @@ def main():
     mode_labels = {"interpreted": "GeoBasic interpreted", "compiled": "GeoBasic compiled", "python": "Python",
                    "csharp": "C# checked Int64", "baseline": "GeoBasic baseline compiled", "previous": "GeoBasic previous compiled"}
     runtime = str(args.runtime.resolve())
+    compiler_runtime = str((args.compiler_runtime or args.runtime).resolve())
     results = {}
     with tempfile.TemporaryDirectory(prefix="geobasic-runtime-bench-") as directory:
         for case_number, (name, case) in enumerate(cases.items()):
@@ -81,7 +83,7 @@ def main():
             bytecode = source.with_suffix(".blc")
             source.write_text((SUITE / f"{name}.bas").read_text(encoding="utf-8-sig") + "\n" + DRIVER,
                               encoding="utf-8")
-            compiled = subprocess.run([runtime, "compile", str(source), str(bytecode)], capture_output=True, text=True)
+            compiled = subprocess.run([compiler_runtime, "compile", str(source), str(bytecode)], capture_output=True, text=True)
             if compiled.returncode != 0:
                 raise RuntimeError(f"Compilation failed for {name}: {compiled.stderr.strip()}")
             programs = {
@@ -132,7 +134,8 @@ def main():
     print(f"All {len(results) * len(labels) * args.runs} timed batches passed their checksum validation.")
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps({"runs": args.runs, "target_ms": args.target_ms, "cases": results}, indent=2), encoding="utf-8")
+        args.json.write_text(json.dumps({"runs": args.runs, "target_ms": args.target_ms,
+                                         "compiler_runtime": compiler_runtime, "cases": results}, indent=2), encoding="utf-8")
 
 
 if __name__ == "__main__":

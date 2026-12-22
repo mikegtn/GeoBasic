@@ -105,7 +105,8 @@ public static partial class Interpreter
                 {
                     attemptedComplex = true;
                     if (Body is not null)
-                        complex = execution.PrepareNativeBlock(NativeBlock.TryCompileRoutine(Routine, execution.ResolveNativeLeaf));
+                        complex = execution.PrepareNativeBlock(NativeBlock.TryCompileRoutine(Routine,
+                            execution.ResolveNativeLeaf, execution.IsUnshadowedBuiltin));
                 }
                 return complex;
             }
@@ -118,10 +119,50 @@ public static partial class Interpreter
         private readonly Dictionary<BytecodeBody, BoundRoutineCall?[]> bytecodeCallTargets =
             new(ReferenceEqualityComparer.Instance);
 
+        private readonly record struct CachedMember(ObjectLayout? Layout, ClassDecl? BaseOwner, BoundMember? Member);
+
+        // Two entries cover common polymorphic call sites, including alternating
+        // derived classes. Cache declarations, never instance storage.
+        private struct ObjectMemberCache
+        {
+            private CachedMember first;
+            private CachedMember second;
+
+            internal BoundMember Resolve(ObjectInstance instance, string name, bool baseAccess, Scope scope, SourceSpan span)
+            {
+                var layout = instance.Layout;
+                var baseOwner = baseAccess ? scope.DeclaringClass : null;
+                if (ReferenceEquals(first.Layout, layout) && ReferenceEquals(first.BaseOwner, baseOwner))
+                    return first.Member!;
+                if (ReferenceEquals(second.Layout, layout) && ReferenceEquals(second.BaseOwner, baseOwner))
+                    return second.Member!;
+                var bound = ResolveMember(instance, name, baseAccess, scope, span);
+                second = first;
+                first = new CachedMember(layout, baseOwner, bound);
+                return bound;
+            }
+        }
+
+        private readonly Dictionary<BytecodeBody, ObjectMemberCache[]> bytecodeMemberCaches =
+            new(ReferenceEqualityComparer.Instance);
+
+        private ObjectMemberCache[] BindObjectMemberCaches(BytecodeBody body, int count)
+        {
+            if (count == 0)
+                return [];
+            if (!bytecodeMemberCaches.TryGetValue(body, out var caches))
+            {
+                caches = new ObjectMemberCache[count];
+                bytecodeMemberCaches.Add(body, caches);
+            }
+            return caches;
+        }
+
         private void InvalidateBytecodeCallTargets()
         {
             routineCallTargets.Clear();
             bytecodeCallTargets.Clear();
+            bytecodeMemberCaches.Clear();
             nativeLoopBlocks.Clear();
         }
 

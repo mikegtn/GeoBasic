@@ -1,0 +1,164 @@
+using System.Reflection;
+using System.Reflection.Emit;
+
+namespace GeoBasic.Core;
+
+internal sealed partial class NativeBlock
+{
+    private sealed partial class Emitter
+    {
+        private static MethodInfo StringMethod(string name, params Type[] parameterTypes) =>
+            typeof(string).GetMethod(name, parameterTypes)!;
+        private static MethodInfo LibraryMethod(string name) => typeof(StandardLibrary).GetMethod(name, Members)!;
+        private static MethodInfo CollectionLibraryMethod(string name) => typeof(CollectionLibrary).GetMethod(name, Members)!;
+
+        private ValueType StringBinary(string operation)
+        {
+            switch (operation)
+            {
+                case "&":
+                    il.Emit(OpCodes.Call, StringMethod(nameof(string.Concat), typeof(string), typeof(string)));
+                    return ValueType.String;
+                case "=": case "<>":
+                    il.Emit(OpCodes.Call, StringMethod(nameof(string.Equals), typeof(string), typeof(string)));
+                    if (operation == "<>")
+                        InvertBoolean();
+                    return ValueType.Boolean;
+                case "<": case "<=": case ">": case ">=":
+                    il.Emit(OpCodes.Call, StringMethod(nameof(string.CompareOrdinal), typeof(string), typeof(string)));
+                    il.Emit(OpCodes.Ldc_I4_0);
+                    il.Emit(operation is "<" or ">=" ? OpCodes.Clt : OpCodes.Cgt);
+                    if (operation is "<=" or ">=")
+                        InvertBoolean();
+                    return ValueType.Boolean;
+                default:
+                    throw new UnsupportedBlockException();
+            }
+        }
+
+        private bool TryStringBuiltin(CallExpr call, out ValueType result)
+        {
+            result = ValueType.Nothing;
+            if (call.TypeArguments is { Count: > 0 })
+                return false;
+
+            string name;
+            IReadOnlyList<Expr> arguments = call.Arguments;
+            if (call.Callee is MemberExpr receiver && call.ReceiverRoutine is { IsBuiltin: true } binding)
+            {
+                name = binding.Name;
+                arguments = [receiver.Receiver, .. call.Arguments];
+            }
+            else if (call.Callee is BuiltinNameExpr builtin)
+                name = builtin.Name;
+            else if (call.Callee is NameExpr plain && isUnshadowedBuiltin?.Invoke(plain.Name) == true)
+                name = plain.Name;
+            else
+                return false;
+
+            switch (name.ToUpperInvariant())
+            {
+                case "LEN":
+                    RequireArgumentCount(1);
+                    var sized = Expression(arguments[0]);
+                    if (sized == ValueType.String)
+                    {
+                        il.Emit(OpCodes.Callvirt, typeof(string).GetProperty(nameof(string.Length))!.GetMethod!);
+                        il.Emit(OpCodes.Conv_I8);
+                    }
+                    else if (IsArray(sized))
+                    {
+                        Span();
+                        il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.Length)));
+                    }
+                    else
+                        throw new UnsupportedBlockException();
+                    result = ValueType.Integer;
+                    return true;
+                case "TOSTR":
+                    RequireArgumentCount(1);
+                    var converted = Expression(arguments[0]);
+                    if (converted != ValueType.String)
+                        il.Emit(OpCodes.Call, LibraryMethod(converted switch
+                        {
+                            ValueType.Integer => nameof(StandardLibrary.FormatInteger),
+                            ValueType.Double => nameof(StandardLibrary.FormatDouble),
+                            ValueType.Boolean => nameof(StandardLibrary.FormatBoolean),
+                            _ => throw new UnsupportedBlockException()
+                        }));
+                    result = ValueType.String;
+                    return true;
+                case "LEFT": case "RIGHT":
+                    Arguments(ValueType.String, ValueType.Integer);
+                    Span();
+                    il.Emit(OpCodes.Call, LibraryMethod(name.Equals("Left", StringComparison.OrdinalIgnoreCase)
+                        ? nameof(StandardLibrary.Left) : nameof(StandardLibrary.Right)));
+                    result = ValueType.String;
+                    return true;
+                case "MID":
+                    Arguments(ValueType.String, ValueType.Integer, ValueType.Integer);
+                    Span();
+                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.Mid)));
+                    result = ValueType.String;
+                    return true;
+                case "TRIM": case "UCASE": case "LCASE":
+                    Arguments(ValueType.String);
+                    il.Emit(OpCodes.Callvirt, StringMethod(name.ToUpperInvariant() switch
+                    {
+                        "TRIM" => nameof(string.Trim),
+                        "UCASE" => nameof(string.ToUpperInvariant),
+                        _ => nameof(string.ToLowerInvariant)
+                    }));
+                    result = ValueType.String;
+                    return true;
+                case "INSTR":
+                    Arguments(ValueType.String, ValueType.String);
+                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.InStr)));
+                    result = ValueType.Integer;
+                    return true;
+                case "REPLACE":
+                    il.Emit(OpCodes.Ldstr, name);
+                    Arguments(ValueType.String, ValueType.String, ValueType.String);
+                    Span();
+                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.Replace)));
+                    result = ValueType.String;
+                    return true;
+                case "SPLIT":
+                    Arguments(ValueType.String, ValueType.String);
+                    Span();
+                    il.Emit(OpCodes.Call, CollectionLibraryMethod(nameof(CollectionLibrary.Split)));
+                    result = ValueType.StringArray;
+                    return true;
+                case "JOIN":
+                    il.Emit(OpCodes.Ldstr, name);
+                    Arguments(ValueType.StringArray, ValueType.String);
+                    Span();
+                    il.Emit(OpCodes.Call, CollectionLibraryMethod(nameof(CollectionLibrary.Join)));
+                    result = ValueType.String;
+                    return true;
+                default:
+                    return false;
+            }
+
+            void RequireArgumentCount(int count)
+            {
+                if (arguments.Count != count)
+                    throw new UnsupportedBlockException();
+            }
+
+            void Arguments(params ValueType[] types)
+            {
+                RequireArgumentCount(types.Length);
+                for (int i = 0; i < types.Length; i++)
+                    Require(Expression(arguments[i]), types[i]);
+            }
+
+            void Span()
+            {
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Ldc_I4, Location(call.Span));
+                il.Emit(OpCodes.Call, ContextMethod("GetLocation"));
+            }
+        }
+    }
+}

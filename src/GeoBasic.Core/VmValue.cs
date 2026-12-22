@@ -1,6 +1,6 @@
 namespace GeoBasic.Core;
 
-internal enum VmValueKind { Reference, Integer, Boolean, Double, ArrayAddress }
+internal enum VmValueKind { Reference, Integer, Boolean, Double, ArrayAddress, DictionaryIntegerAddress, CollectionMethod, ObjectMethod }
 
 internal enum VmBinaryOperator
 {
@@ -45,6 +45,43 @@ internal readonly struct VmValue
         return true;
     }
 
+    // Like an array address, capture a normalized key before evaluating the RHS.
+    // A dictionary assignment may insert a key, so store through the dictionary,
+    // even when the key happened to exist when the address was evaluated.
+    internal static VmValue FromDictionaryIntegerAddress(BasicDictionary dictionary, long key) =>
+        new(VmValueKind.DictionaryIntegerAddress, key, dictionary);
+
+    internal bool TryStoreDictionaryIntegerAddress(VmValue value, SourceSpan span)
+    {
+        if (Kind != VmValueKind.DictionaryIntegerAddress)
+            return false;
+        ((BasicDictionary)reference!).SetVmValue(FromInteger(bits), value, span);
+        return true;
+    }
+
+    internal static VmValue FromCollectionMethod(object receiver, CollectionMethod method) =>
+        new(VmValueKind.CollectionMethod, (int)method, receiver);
+
+    internal bool TryGetCollectionMethod(out object? receiver, out CollectionMethod method)
+    {
+        receiver = Kind == VmValueKind.CollectionMethod ? reference : null;
+        method = (CollectionMethod)bits;
+        return receiver is not null;
+    }
+
+    // The object layout owns an immutable dispatch table. Capture the receiver
+    // and the resolved slot before arguments are evaluated, without allocating
+    // a call descriptor for each invocation.
+    internal static VmValue FromObjectMethod(object receiver, int slot) =>
+        new(VmValueKind.ObjectMethod, slot, receiver);
+
+    internal bool TryGetObjectMethod(out object? receiver, out int slot)
+    {
+        receiver = Kind == VmValueKind.ObjectMethod ? reference : null;
+        slot = (int)bits;
+        return receiver is not null;
+    }
+
     public static VmValue FromObject(object? value) => value switch
     {
         long integer => FromInteger(integer),
@@ -59,6 +96,9 @@ internal readonly struct VmValue
         VmValueKind.Boolean => BooleanValue,
         VmValueKind.Double => DoubleValue,
         VmValueKind.ArrayAddress => throw new InvalidOperationException("An array address cannot be used as a value."),
+        VmValueKind.DictionaryIntegerAddress => throw new InvalidOperationException("A dictionary address cannot be used as a value."),
+        VmValueKind.CollectionMethod => throw new InvalidOperationException("A prepared collection method cannot be used as a value."),
+        VmValueKind.ObjectMethod => throw new InvalidOperationException("A prepared object method cannot be used as a value."),
         _ => reference
     };
 
@@ -181,6 +221,34 @@ internal readonly struct VmValue
             {
                 result = FromBoolean(left.BooleanValue != right.BooleanValue);
                 return true;
+            }
+        }
+
+        if (left.reference is string first && right.reference is string second)
+        {
+            switch (op)
+            {
+                case VmBinaryOperator.Equal:
+                    result = FromBoolean(string.Equals(first, second, StringComparison.Ordinal));
+                    return true;
+                case VmBinaryOperator.NotEqual:
+                    result = FromBoolean(!string.Equals(first, second, StringComparison.Ordinal));
+                    return true;
+                case VmBinaryOperator.LessThan:
+                    result = FromBoolean(string.CompareOrdinal(first, second) < 0);
+                    return true;
+                case VmBinaryOperator.LessThanOrEqual:
+                    result = FromBoolean(string.CompareOrdinal(first, second) <= 0);
+                    return true;
+                case VmBinaryOperator.GreaterThan:
+                    result = FromBoolean(string.CompareOrdinal(first, second) > 0);
+                    return true;
+                case VmBinaryOperator.GreaterThanOrEqual:
+                    result = FromBoolean(string.CompareOrdinal(first, second) >= 0);
+                    return true;
+                case VmBinaryOperator.Concatenate:
+                    result = FromObject(string.Concat(first, second));
+                    return true;
             }
         }
 

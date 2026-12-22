@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using System.Globalization;
 using System.Runtime.CompilerServices;
 
@@ -58,43 +57,78 @@ public static partial class Interpreter
             throw new InvalidOperationException($"Unresolved variable '{name}'.");
     }
 
-    private sealed record BoundMember(ClassDecl Owner, MemberDecl Declaration);
+    internal sealed record BoundMember(ClassDecl Owner, MemberDecl Declaration, int StorageSlot = -1, int DispatchSlot = -1)
+    {
+        public string? RoutineKey { get; } = Declaration is RoutineDecl routine ? BytecodeKeys.Routine(Owner, routine) : null;
+    }
 
-    private sealed class ObjectInstance
+    internal readonly record struct ObjectStorageSlot(BoundMember Member, string TypeName, VmValue? InitialValue);
+
+    // A class's verified member declarations, dispatch tables and field layout are
+    // shared by its instances. Each instance owns only its addressable value cells.
+    internal sealed class ObjectLayout
     {
         private readonly IReadOnlyList<ClassDecl> hierarchy;
-        private readonly ConcurrentDictionary<string, BoundMember> members = new(StringComparer.OrdinalIgnoreCase);
-        private readonly Dictionary<MemberDecl, Cell> storage = new(ReferenceEqualityComparer.Instance);
+        private readonly Dictionary<string, BoundMember> members = new(StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<string, Dictionary<string, BoundMember>> baseMembers = new(StringComparer.OrdinalIgnoreCase);
+        private readonly BoundMember[] dispatch;
+        private readonly Dictionary<ClassDecl, RoutineDecl?> constructors = new(ReferenceEqualityComparer.Instance);
+        public readonly ObjectStorageSlot[] Storage;
         public string TypeName => hierarchy[^1].Name;
 
-        public ObjectInstance(IReadOnlyList<ClassDecl> hierarchy, Func<string, object?> defaultValue)
+        public ObjectLayout(IReadOnlyList<ClassDecl> hierarchy)
         {
             this.hierarchy = hierarchy;
+            var storage = new List<ObjectStorageSlot>();
+            var dispatchMembers = new List<BoundMember>();
             foreach (var type in hierarchy)
             {
+                constructors.Add(type, type.Members.OfType<RoutineDecl>()
+                    .SingleOrDefault(method => method.Name.Equals("New", StringComparison.OrdinalIgnoreCase)));
                 foreach (var member in type.Members)
                 {
-                    members[member.Name] = new BoundMember(type, member);
-                    switch (member)
+                    string? storageType = member switch
                     {
-                        case FieldDecl field:
-                            storage.Add(field, new Cell(field.TypeName, defaultValue(field.TypeName)));
-                            break;
-                        case PropertyDecl { Getter: null, Setter: null, VirtualKind: not VirtualKind.Abstract } property:
-                            storage.Add(property, new Cell(property.TypeName, defaultValue(property.TypeName)));
-                            break;
+                        FieldDecl field => field.TypeName,
+                        PropertyDecl { Getter: null, Setter: null, VirtualKind: not VirtualKind.Abstract } property => property.TypeName,
+                        _ => null
+                    };
+                    var bound = new BoundMember(type, member, storageType is null ? -1 : storage.Count, dispatchMembers.Count);
+                    dispatchMembers.Add(bound);
+                    members[member.Name] = bound;
+                    if (storageType is not null)
+                    {
+                        VmValue? initial = storageType.ToUpperInvariant() switch
+                        {
+                            "INTEGER" => VmValue.FromInteger(0),
+                            "BOOLEAN" => VmValue.FromBoolean(false),
+                            "DOUBLE" => VmValue.FromDouble(0),
+                            "STRING" => VmValue.FromObject(string.Empty),
+                            _ => null
+                        };
+                        storage.Add(new ObjectStorageSlot(bound, storageType, initial));
                     }
                 }
+                if (!ReferenceEquals(type, hierarchy[^1]))
+                    baseMembers.Add(type.Name, new Dictionary<string, BoundMember>(members, StringComparer.OrdinalIgnoreCase));
             }
+            Storage = storage.ToArray();
+            dispatch = dispatchMembers.ToArray();
         }
+
+        public BoundMember GetMemberAt(int slot) => dispatch[slot];
+        public RoutineDecl? GetConstructor(ClassDecl type) => constructors[type];
 
         public BoundMember FindMember(string name, string? startType)
         {
-            if (startType is null && members.TryGetValue(name, out var existing))
+            // Generic methods can be appended while a REPL instance is alive.
+            // Their declaration identities can change the virtual target, so resolve
+            // those names against the current hierarchy. Field layouts never change.
+            bool specialization = GenericSpecializer.IsSpecialization(name);
+            var table = startType is null ? members : baseMembers.GetValueOrDefault(startType);
+            if (!specialization && table is not null && table.TryGetValue(name, out var existing))
                 return existing;
 
-            // A REPL can instantiate additional generic methods for an existing object.
-            // Its original declarations retain storage identity, but gain new method members.
             bool withinBase = startType is null;
             for (int i = hierarchy.Count - 1; i >= 0; i--)
             {
@@ -108,35 +142,12 @@ public static partial class Interpreter
                     candidate.Name.Equals(name, StringComparison.OrdinalIgnoreCase));
                 if (member is not null)
                 {
-                    var bound = new BoundMember(type, member);
-                    if (startType is null)
-                        members[name] = bound;
-                    return bound;
+                    if (table is not null && table.TryGetValue(name, out var bound) && ReferenceEquals(bound.Declaration, member))
+                        return bound;
+                    return new BoundMember(type, member);
                 }
             }
             throw new InvalidOperationException($"Unresolved base member '{name}'.");
-        }
-
-        public Cell FindStorage(MemberDecl declaration) => storage[declaration];
-
-        public IReadOnlyList<KeyValuePair<string, Cell>> DebugStorage()
-        {
-            var names = storage.Keys.GroupBy(member => member.Name, StringComparer.OrdinalIgnoreCase)
-                .Where(group => group.Count() > 1)
-                .Select(group => group.Key)
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
-            var values = new List<KeyValuePair<string, Cell>>(storage.Count);
-            foreach (var owner in hierarchy)
-            {
-                foreach (var member in owner.Members)
-                {
-                    if (!storage.TryGetValue(member, out var cell))
-                        continue;
-                    string name = names.Contains(member.Name) ? $"{owner.Name}.{member.Name}" : member.Name;
-                    values.Add(new KeyValuePair<string, Cell>(name, cell));
-                }
-            }
-            return values;
         }
 
         public bool IsAssignableTo(string targetType, IReadOnlyDictionary<string, InterfaceDecl> interfaces)
@@ -163,6 +174,49 @@ public static partial class Interpreter
         }
     }
 
+    internal sealed class ObjectInstance
+    {
+        public ObjectLayout Layout { get; }
+        private readonly Cell[] storage;
+        public string TypeName => Layout.TypeName;
+
+        public ObjectInstance(ObjectLayout layout, Func<string, object?> defaultValue)
+        {
+            Layout = layout;
+            storage = new Cell[layout.Storage.Length];
+            for (int i = 0; i < storage.Length; i++)
+            {
+                var slot = layout.Storage[i];
+                storage[i] = new Cell(slot.TypeName, slot.InitialValue ?? VmValue.FromObject(defaultValue(slot.TypeName)));
+            }
+        }
+
+        public BoundMember FindMember(string name, string? startType) => Layout.FindMember(name, startType);
+        public Cell FindStorage(BoundMember member) => storage[member.StorageSlot];
+        public Cell AtSlot(int slot) => storage[slot];
+
+        public IReadOnlyList<KeyValuePair<string, Cell>> DebugStorage()
+        {
+            var names = Layout.Storage.GroupBy(slot => slot.Member.Declaration.Name, StringComparer.OrdinalIgnoreCase)
+                .Where(group => group.Count() > 1)
+                .Select(group => group.Key)
+                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var values = new List<KeyValuePair<string, Cell>>(storage.Length);
+            foreach (var slot in Layout.Storage)
+            {
+                var member = slot.Member;
+                string name = member.Declaration.Name;
+                if (names.Contains(name))
+                    name = $"{member.Owner.Name}.{name}";
+                values.Add(new KeyValuePair<string, Cell>(name, storage[member.StorageSlot]));
+            }
+            return values;
+        }
+
+        public bool IsAssignableTo(string targetType, IReadOnlyDictionary<string, InterfaceDecl> interfaces) =>
+            Layout.IsAssignableTo(targetType, interfaces);
+    }
+
     private sealed class ReturnSignal(object? value) : Exception
     {
         public object? Value { get; } = value;
@@ -175,6 +229,7 @@ public static partial class Interpreter
         private readonly Scope topLevelScope = new();
         private readonly Dictionary<string, ClassDecl> classes =
             program.Classes.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
+        private readonly Dictionary<ClassDecl, ObjectLayout> objectLayouts = new(ReferenceEqualityComparer.Instance);
         private readonly Dictionary<string, RoutineDecl> routines =
             program.Routines.ToDictionary(declaration => declaration.Name, StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, RecordDecl> records =
@@ -235,6 +290,7 @@ public static partial class Interpreter
         internal void AddBytecode(BytecodeProgram code)
         {
             InvalidateBytecodeCallTargets();
+            objectRoutineTargets.Clear();
             foreach (var body in code.Bodies)
                 compiledBodies.Add(body.Key, body);
         }
@@ -242,6 +298,7 @@ public static partial class Interpreter
         internal void AddDeclarations(ProgramSyntax submission)
         {
             InvalidateBytecodeCallTargets();
+            objectRoutineTargets.Clear();
             asyncStatementLocations = null;
             foreach (var declaration in submission.Classes)
                 classes.Add(declaration.Name, declaration);
@@ -258,6 +315,7 @@ public static partial class Interpreter
         internal void AddSpecializedMethods(IReadOnlyList<ClassDecl> declarations)
         {
             asyncStatementLocations = null;
+            objectRoutineTargets.Clear();
             foreach (var declaration in declarations)
             {
                 if (!classes.TryGetValue(declaration.Name, out var existing))
@@ -482,9 +540,14 @@ public static partial class Interpreter
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
+            return ObjectMemberAddress(instance, bound, span);
+        }
+
+        private static object ObjectMemberAddress(ObjectInstance instance, BoundMember bound, SourceSpan span)
+        {
             return bound.Declaration is PropertyDecl { Setter: not null }
                 ? new SetterAddress(instance, bound, span)
-                : instance.FindStorage(bound.Declaration);
+                : instance.FindStorage(bound);
         }
 
         private void Store(object address, object? value)
@@ -677,8 +740,18 @@ public static partial class Interpreter
                 return RuntimeValues.ConvertValue(property.TypeName, value);
             }
 
-            var storedValue = instance.FindStorage(bound.Declaration).Value;
+            var storedValue = instance.FindStorage(bound).Value;
             return bound.Declaration is PropertyDecl ? RuntimeValues.CopyValue(storedValue) : storedValue;
+        }
+
+        private VmValue ReadBoundMemberVm(ObjectInstance instance, BoundMember bound, SourceSpan span, bool copy)
+        {
+            if (bound.StorageSlot >= 0)
+                return instance.FindStorage(bound).ReadVmValue(copy || bound.Declaration is PropertyDecl);
+            var property = (PropertyDecl)bound.Declaration;
+            var value = ExecuteRoutineBody(property.Getter!, InstanceScope(instance, bound.Owner), span,
+                BytecodeKeys.Getter(bound.Owner, property));
+            return VmValue.FromObject(RuntimeValues.ConvertValue(property.TypeName, value));
         }
 
         private readonly record struct PreparedCall(string? RoutineName, bool ForceBuiltin,
@@ -758,6 +831,43 @@ public static partial class Interpreter
             _ => throw new InvalidOperationException("Unresolved method receiver.")
         };
 
+        private VmValue InvokePreparedVmMethod(PreparedMethod prepared, ReadOnlySpan<VmValue> arguments, SourceSpan span) =>
+            InvokeBoundObjectMethod((ObjectInstance)prepared.Receiver, prepared.Member!, arguments, span);
+
+        private VmValue InvokeBoundObjectMethod(ObjectInstance instance, BoundMember member, ReadOnlySpan<VmValue> arguments, SourceSpan span)
+        {
+            var routine = (RoutineDecl)member.Declaration;
+            var target = BindObjectRoutine(instance.Layout, routine, member.Owner, member.RoutineKey!);
+            EnterRoutine(span);
+            bool debugFrame = false;
+            try
+            {
+                if (CanRunNativeBlock && target?.TryInvokeNative(instance, arguments, out var result) == true)
+                    return result;
+
+                var scope = InstanceScope(instance, member.Owner);
+                DeclareVmParameters(scope, routine, arguments);
+                if (debugger is not null)
+                {
+                    PushDebugFrame(DebugRoutineName(member.RoutineKey!), routine.Body.Count > 0 ? routine.Body[0].Span : span, scope);
+                    debugFrame = true;
+                }
+                var value = target is not null ? ExecuteBytecodeValue(target.Body, scope) :
+                    VmValue.FromObject(ExecuteBody(routine.Body, scope));
+                if (routine.ReturnType is null)
+                    return default;
+                if (value.Kind == VmValueKind.Integer && routine.ReturnType.Equals("Double", StringComparison.OrdinalIgnoreCase))
+                    return VmValue.FromDouble(value.IntegerValue);
+                return value.Copy();
+            }
+            finally
+            {
+                if (debugFrame)
+                    PopDebugFrame();
+                routineDepth--;
+            }
+        }
+
         private object CreateInstance(NewExpr creation, Scope scope) =>
             CreateInstance(creation.TypeName, EvaluateArguments(creation.Arguments, scope), creation.Span);
 
@@ -783,10 +893,60 @@ public static partial class Interpreter
             if (declaration.IsAbstract)
                 throw new BasicException(span, $"Cannot create an instance of abstract class '{declaration.Name}'.");
 
-            var hierarchy = GetHierarchy(declaration);
-            var instance = new ObjectInstance(hierarchy, DefaultValue);
+            var instance = AllocateInstance(declaration);
             InvokeConstructor(declaration, instance, arguments, span);
             return instance;
+        }
+
+        private object CreateInstanceVm(string typeName, ReadOnlySpan<VmValue> arguments, SourceSpan span)
+        {
+            if (!classes.TryGetValue(typeName, out var declaration))
+                return CreateInstance(typeName, BoxArguments(arguments), span);
+            if (declaration.IsAbstract)
+                throw new BasicException(span, $"Cannot create an instance of abstract class '{declaration.Name}'.");
+            var instance = AllocateInstance(declaration);
+            // Constructors with base chaining retain the original parameter and
+            // base-call execution machinery. Leaf constructors can enter directly.
+            if (declaration.BaseTypeName is null)
+            {
+                var constructor = instance.Layout.GetConstructor(declaration);
+                if (constructor is not null && CanRunNativeBlock &&
+                    BindObjectRoutine(instance.Layout, constructor, declaration, BytecodeKeys.Routine(declaration, constructor)) is { } target)
+                {
+                    EnterRoutine(span);
+                    try
+                    {
+                        if (target.TryInvokeNative(instance, arguments, out _))
+                            return instance;
+                    }
+                    finally
+                    {
+                        routineDepth--;
+                    }
+                }
+            }
+            InvokeConstructor(declaration, instance, BoxArguments(arguments), span);
+            return instance;
+        }
+
+        private static object?[] BoxArguments(ReadOnlySpan<VmValue> arguments)
+        {
+            if (arguments.IsEmpty)
+                return [];
+            var result = new object?[arguments.Length];
+            for (int i = 0; i < arguments.Length; i++)
+                result[i] = arguments[i].ToObject();
+            return result;
+        }
+
+        private ObjectInstance AllocateInstance(ClassDecl declaration)
+        {
+            if (!objectLayouts.TryGetValue(declaration, out var layout))
+            {
+                layout = new ObjectLayout(GetHierarchy(declaration));
+                objectLayouts.Add(declaration, layout);
+            }
+            return new ObjectInstance(layout, DefaultValue);
         }
 
         private IReadOnlyList<ClassDecl> GetHierarchy(ClassDecl declaration)
@@ -808,7 +968,7 @@ public static partial class Interpreter
             bool framePushed = false;
             try
             {
-                var constructor = FindConstructor(declaration);
+                var constructor = instance.Layout.GetConstructor(declaration);
                 var scope = InstanceScope(instance, declaration);
                 if (debugger is not null)
                 {
@@ -953,6 +1113,15 @@ public static partial class Interpreter
             {
                 var parameter = routine.Parameters[i];
                 scope.Declare(parameter.Name, parameter.TypeName, arguments[i]);
+            }
+        }
+
+        private static void DeclareVmParameters(Scope scope, RoutineDecl routine, ReadOnlySpan<VmValue> arguments)
+        {
+            for (int i = 0; i < routine.Parameters.Count; i++)
+            {
+                var parameter = routine.Parameters[i];
+                scope.DeclareVmValue(parameter.Name, parameter.TypeName, arguments[i]);
             }
         }
 
