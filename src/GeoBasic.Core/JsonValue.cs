@@ -10,6 +10,10 @@ internal sealed class JsonValue
 
     public JsonElement Element { get; }
 
+    // The source element belongs to a validated JsonValue. Take independent ownership
+    // when a typed JSON document contains a JsonValue member.
+    internal static JsonValue FromElement(JsonElement element) => new(element);
+
     public static JsonValue Parse(ReadOnlyMemory<byte> utf8)
     {
         using var document = JsonDocument.Parse(utf8);

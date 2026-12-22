@@ -136,6 +136,40 @@ internal static class HttpTests
         });
     }
 
+    public static void TypedJsonRequests()
+    {
+        ForBoth((run, server) =>
+        {
+            using var output = new StringWriter();
+            run($$"""
+                Type Coordinates
+                    Latitude As Double
+                End Type
+                Class Station
+                    Public Property Name As String
+                    Public Property Position As Coordinates
+                End Class
+                Class SearchResult
+                    Public Property Results As List(Of Station)
+                    Public Property Counts As Dictionary(Of String,Integer)
+                End Class
+                Sub Completed(response As HttpResponse)
+                    Dim result = JsonDeserialize(Of SearchResult)(response.Body)
+                    Print result.Results[0].Name
+                    Print result.Results[0].Position.Latitude
+                    result.Counts["found"] = 2
+                    Dim posted = HttpPost("{{server.Url}}/typed-echo", JsonSerialize(result), "application/json")
+                    Dim echo = JsonDeserialize(Of SearchResult)(ParseJson(posted))
+                    Print echo.Counts["found"]
+                End Sub
+                Async(HttpRequest("GET", "{{server.Url}}/typed-json") As HttpResponse, Completed)
+                """, output, TextReader.Null);
+            Require(Lines(output).SequenceEqual(new[] { "Bath", "51.4", "2" }),
+                "Unexpected typed HTTP JSON result: " + output);
+            server.VerifyRequests(2);
+        });
+    }
+
     public static void ExtendedValidation()
     {
         ExpectCheckError("Print HttpPost(\"\")", "expects 2 or 3 or 4");
@@ -378,6 +412,9 @@ internal static class HttpTests
                             contentType.Contains("text/plain") && contentType.Contains("charset=utf-8") => "put-headers",
                         "/request-body" when request.StartsWith("PATCH ") && client == "geobasic" && text == "payload" &&
                             contentType.Contains("text/plain") && contentType.Contains("charset=utf-8") => "written",
+                        "/typed-json" when request.StartsWith("GET ") =>
+                            "{\"results\":[{\"name\":\"Bath\",\"position\":{\"latitude\":51.4}}],\"counts\":{\"found\":1},\"extra\":true}",
+                        "/typed-echo" when request.StartsWith("POST ") && contentType.Contains("application/json") => text,
                         "/metadata" => "denied",
                         "/redirect" => "redirect",
                         "/async" when request.StartsWith("GET ") => WaitForCaller(),
@@ -401,7 +438,8 @@ internal static class HttpTests
                         _ => ""
                     };
                     byte[] responseBody = Encoding.UTF8.GetBytes(response);
-                    byte[] responseHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {responseBody.Length}\r\n{extraHeaders}Connection: close\r\n\r\n");
+                    string responseContentType = path is "/typed-json" or "/typed-echo" ? "application/json" : "text/plain";
+                    byte[] responseHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {responseContentType}; charset=utf-8\r\nContent-Length: {responseBody.Length}\r\n{extraHeaders}Connection: close\r\n\r\n");
                     stream.Write(responseHeader);
                     stream.Write(responseBody);
                     Interlocked.Increment(ref requestCount);

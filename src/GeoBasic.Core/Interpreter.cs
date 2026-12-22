@@ -648,6 +648,9 @@ public static partial class Interpreter
 
         private PreparedCall PrepareCall(CallExpr call, Scope scope)
         {
+            if (call.BoundBuiltinName is { } bound && call.ReceiverRoutine is null)
+                return new PreparedCall(bound, true, null, EvaluateArguments(call.Arguments, scope), call.Span);
+
             if (call.Callee is BuiltinNameExpr builtin)
                 return new PreparedCall(builtin.Name, true, null, EvaluateArguments(call.Arguments, scope), call.Span);
 
@@ -675,7 +678,14 @@ public static partial class Interpreter
             if (!forceBuiltin && routines.TryGetValue(name, out var routine))
                 return Invoke(routine, null, arguments, span);
 
-            var result = StandardLibrary.Invoke(name, arguments, span, sharedInput, workerCancellation);
+            object? result;
+            if (name.Equals("JsonSerialize", StringComparison.OrdinalIgnoreCase))
+                result = SerializeTypedJson(arguments[0], span);
+            else if (GenericTypeNames.TryParse(name, out var definition, out var types) &&
+                definition.Equals("JsonDeserialize", StringComparison.OrdinalIgnoreCase))
+                result = DeserializeTypedJson(types[0], arguments[0], span);
+            else
+                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, workerCancellation);
             // A synchronous library operation may have been blocked when its worker was cancelled.
             CheckAsyncCancellation();
             return result;

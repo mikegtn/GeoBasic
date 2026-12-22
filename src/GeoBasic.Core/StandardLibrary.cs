@@ -47,7 +47,14 @@ internal static class StandardLibrary
     };
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
-        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) || HttpLibrary.IsBuiltIn(name);
+        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) ||
+        HttpLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name);
+
+    // Typed JSON calls require the current execution's declarations and are bound
+    // by TypeChecker and implemented by Interpreter.Execution.
+    internal static bool IsTypedJsonBuiltin(string name) =>
+        name.Equals("JsonSerialize", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("JsonDeserialize", StringComparison.OrdinalIgnoreCase);
 
     internal static string CheckCall(string name, IReadOnlyList<string> argumentTypes, SourceSpan span,
         Func<string, bool> isEnum, Func<string, string, bool> isAssignable)

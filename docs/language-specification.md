@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.17**
+**Language version 0.18**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -713,7 +713,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.17. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.18. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1051,6 +1051,52 @@ JsonValue is an immutable reference type representing a JSON object, array, stri
 
 Extraction requires the corresponding JSON kind. JsonInt accepts integer number tokens within the Int64 range; fraction or exponent tokens are rejected. A missing key, invalid index, non-finite Double, wrong value kind or attempt to operate on a Nothing reference produces a runtime error. JsonValue objects are immutable; updates create new references while the original objects or arrays retain their contents.
 
+### Typed JSON serialisation
+
+The typed JSON routines map GeoBasic values to and from JSON text. The existing JsonValue routines continue to support untyped JSON documents.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| JsonSerialize | (T) → String | Serialises a supported value to JSON text |
+| JsonDeserialize(Of T) | (String) → T | Parses JSON text and maps it to the specified type |
+| JsonDeserialize(Of T) | (JsonValue) → T | Maps an existing JSON value to the specified type |
+
+JsonDeserialize requires one explicit type argument. This may be a primitive type, a declared record or class, an array, a closed generic type or a supported constructed collection type. Its result participates in the usual static type checking and generic specialisation. Module-qualified types can be supplied as type arguments even when their declarations are available only in a compiled module. Both routines support receiver syntax, for example `value.JsonSerialize()` and `json.JsonDeserialize(Of T)()`.
+
+| GeoBasic type | JSON representation |
+|---|---|
+| Integer, Integer?, Double | Number, or null for an absent nullable Integer |
+| Boolean | Boolean |
+| String | String |
+| DateTime, Duration | ISO UTC round-trip timestamp or invariant duration String |
+| Enum | String containing the declared member name |
+| JsonValue | Its existing JSON representation |
+| T[], List(Of T) | Array, or null for an absent reference |
+| Dictionary(Of String,T) | Object whose property names are the dictionary's String keys |
+| Record | Object containing its declared fields |
+| Class | Object containing its public readable fields and properties |
+
+Number conversion enforces the destination type and range. Double values must be finite. Enum deserialisation accepts a declared member name case-insensitively or its declared integer value. JSON strings and property names are represented using valid JSON escaping. JSON null maps to Nothing for compatible reference and nullable types. Deserialising JSON null as JsonValue preserves the distinct JSON null value. Null for a non-nullable destination is an error.
+
+Class serialisation uses the runtime object's effective public members, including inherited members and overridden property accessors. Public readable properties are read using ordinary getter semantics. Private and protected members and methods are excluded. Records expose their declared data fields. Class deserialisation creates an instance of the concrete destination class using its implicit or public parameterless constructor. It assigns recognised fields and public writable properties through ordinary assignment and setter semantics. Abstract classes and interfaces cannot be instantiated from non-null JSON. The routine does not infer a concrete type from a JSON object or preserve object identity between repeated references.
+
+JSON object member names match declared class and record members case-insensitively. Serialised member names use the declaration's spelling. Unrecognised fields and fields corresponding to read-only properties are ignored during deserialisation. Missing fields retain their default or constructor-initialised values. Multiple JSON keys matching the same writable member produce an error. String-keyed dictionaries retain the exact spelling and case of their JSON keys. Other dictionary key types cannot be mapped to JSON objects by these routines.
+
+Serialisation traverses nested supported values. A reference cycle is an error. Repeated acyclic references can be serialised as separate JSON values. Invalid JSON, incompatible shapes, unsupported types, invalid Unicode, excessive nesting and collection sizes beyond the language's normal limits are runtime errors.
+
+```basic
+Class Station
+    Public Property Name As String
+    Public Property Platforms As Integer?
+End Class
+
+Dim stations = JsonDeserialize(Of List(Of Station))("[{""name"":""Bath"",""platforms"":2}]")
+Print stations[0].Name
+Print JsonSerialize(stations)
+```
+
+These routines can be combined directly with HTTP. An HttpResponse's Body is JSON text when supplied by a JSON endpoint, and JsonSerialize produces a compatible String body for HttpPost or HttpPut. Both routines participate in Async sender calls with the ordinary typed result rules.
+
 ## 11. Diagnostics and execution
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
@@ -1190,5 +1236,7 @@ Version 0.15 reserves Async as a keyword. Earlier bytecode remains compatible wi
 Version 0.16 extends Async to parameterised calls and instance methods and introduces HttpGet and HttpPut. Previously compiled parameterless Async calls remain executable.
 
 Version 0.17 introduces the HttpResponse native type name, HTTP POST and DELETE requests, custom headers, authentication and detailed response inspection. Existing HttpGet and HttpPut signatures and earlier compiled artifacts remain supported.
+
+Version 0.18 introduces typed JSON serialisation and deserialisation. Existing JsonValue operations and earlier compiled artifacts remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

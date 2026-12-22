@@ -64,15 +64,77 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 113);
+    assert.equal(builtinList.length, 115);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
-        'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth']) {
+        'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
     assert.ok(complete('Dim x As ').includes('CsvTable'));
     assert.ok(complete('Dim x As ').includes('HttpResponse'));
     assert.ok(complete('Dim x As ').includes('Vehicles'));
+});
+
+test('typed JSON signatures and result members resolve source and compiled module types', () => {
+    const compiled = ls.parseDocument([
+        'Module Models',
+        'Class Place',
+        '    Public Property Name As String',
+        'End Class',
+        'Class Envelope(Of T)',
+        '    Public Property Payload As T',
+        'End Class',
+        'End Module'
+    ].join('\n'), path.resolve('Models.blc'));
+    const source = ls.parseDocument([
+        'Import Models',
+        'Dim response As HttpResponse',
+        'Dim envelope = JsonDeserialize(Of Models.Envelope(Of Models.Place))(response.Body)',
+        'Dim places = JsonDeserialize(Of List(Of Models.Place))(response.Body)',
+        'Dim array = JsonDeserialize(Of Models.Place[])(response.Body)',
+        'Dim parsed = ParseJson(response.Body)',
+        'Dim item = parsed.JsonDeserialize(Of Models.Place)()',
+        'Dim text = item.JsonSerialize()',
+        'Dim badKeys = New Dictionary(Of Integer,String)()',
+        'Dim goodKeys = New Dictionary(Of String,Models.Place)()',
+        'Dim unsupported As CsvTable',
+        'Sub Completed(result As Models.Place)',
+        'End Sub',
+        'Sub Unrelated(result As Integer)',
+        'End Sub',
+        'Async(JsonDeserialize(Of Models.Place)(response.Body) As Models.Place, Completed)'
+    ].join('\n'), entryPath);
+    const all = [source, compiled];
+    const complete = before => names(ls.completionSymbols(source, all, 15, before));
+    const hover = expression => ls.hoverSymbol(source, all, 15, expression);
+    const signature = before => ls.signatureAt(source, all, 15, before);
+
+    assert.equal(hover('envelope').type, 'Models.Envelope(Of Models.Place)');
+    assert.equal(hover('envelope.Payload.Name').type, 'String');
+    assert.ok(complete('Print envelope.Payload.').includes('Name'));
+    assert.equal(hover('places').type, 'List(Of Models.Place)');
+    assert.ok(complete('Print places[0].').includes('Name'));
+    assert.ok(complete('Print array[0].').includes('Name'));
+    assert.ok(complete('Print item.').includes('Name'));
+    assert.equal(hover('text').type, 'String');
+    assert.match(ls.labelFor(signature('JsonDeserialize(Of Models.Place)(').symbol),
+        /JsonDeserialize\(Of Models\.Place\)\(source As String or JsonValue\) As Models\.Place/);
+    assert.match(ls.labelFor(signature('parsed.JsonDeserialize(Of Models.Place)(').symbol),
+        /JsonDeserialize\(Of Models\.Place\)\(\) As Models\.Place/);
+    assert.equal(signature('JsonSerialize(').symbol.type, 'String');
+    assert.ok(complete('Print item.').includes('JsonSerialize'));
+    assert.ok(complete('Print goodKeys.').includes('JsonSerialize'));
+    assert.ok(!complete('Print badKeys.').includes('JsonSerialize'));
+    assert.ok(!complete('Print unsupported.').includes('JsonSerialize'));
+    assert.ok(!complete('Print response.').includes('JsonSerialize'));
+    assert.ok(complete('Print response.Body.').includes('JsonDeserialize'));
+    assert.ok(complete('Print parsed.').includes('JsonDeserialize'));
+    assert.ok(complete('JsonDeserialize(Of ').includes('Models'));
+    assert.ok(complete('JsonDeserialize(Of ').includes('List'));
+    assert.ok(!complete('JsonDeserialize(Of ').includes('item'));
+    assert.ok(complete('JsonDeserialize(Of Models.').includes('Place'));
+    assert.ok(complete('Async(JsonDeserialize(Of Models.Place)(response.Body) As Models.Place, ').includes('Completed'));
+    assert.ok(!complete('Async(JsonDeserialize(Of Models.Place)(response.Body) As Models.Place, ').includes('Unrelated'));
 });
 
 test('HTTP response properties, header arrays and Async handlers resolve their types', () => {
@@ -173,7 +235,7 @@ test('completes direct imported modules, inherited and interface members, enum v
     assert.ok(!complete('train.').includes('name'));
     assert.ok(complete('copy.').includes('Destination'));
     assert.ok(complete('fleet[0].').includes('Destination'));
-    assert.deepEqual(complete('fleet[1].Position.'), ['Latitude']);
+    assert.deepEqual(complete('fleet[1].Position.'), ['Latitude', 'JsonSerialize']);
     assert.ok(complete('numbers.').includes('Length'));
     assert.ok(complete('numbers.').includes('Append'));
     assert.ok(!complete('numbers.').includes('Trim'));

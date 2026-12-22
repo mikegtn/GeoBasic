@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.17 is implemented in C# on .NET 10 and extends native HTTP requests with POST, DELETE, custom headers, authentication and typed response inspection.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.18 is implemented in C# on .NET 10 and adds typed JSON serialisation and deserialisation for objects, records and collections.
 
 ## Run locally
 
@@ -196,6 +196,33 @@ Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpRespons
 
 Use the URL of your own service. Supply an `Authorization` header with `HttpBasicAuth(username, password)` or `HttpBearerAuth(token)` for Basic or Bearer authentication. Use the dictionary to supply other authentication schemes or API-key headers. `HttpPost` and `HttpPut` can send JSON by supplying `"application/json"` as the content type.
 
+## Typed JSON
+
+`JsonDeserialize(Of T)(source)` converts JSON text or a `JsonValue` into the specified GeoBasic type. `JsonSerialize(value)` produces JSON text from a typed value, including nested objects, records, arrays, lists and string-keyed dictionaries.
+
+```basic
+Class Station
+    Public Property Name As String
+    Public Property Platforms As Integer?
+End Class
+
+Class SearchResult
+    Public Property Stations As List(Of Station)
+End Class
+
+Sub Complete(response As HttpResponse)
+    Dim result = JsonDeserialize(Of SearchResult)(response.Body)
+    For Each station In result.Stations
+        Print station.Name
+    Next station
+    Print JsonSerialize(result)
+End Sub
+
+Async(HttpRequest("GET", "http://localhost:8080/stations") As HttpResponse, Complete)
+```
+
+Class mapping uses public readable members for serialisation and public writable members for deserialisation. JSON names match GeoBasic members case-insensitively. Unknown fields in an incoming object are ignored, and missing fields retain the constructed object's defaults. A concrete class needs an accessible parameterless constructor or its implicit constructor.
+
 ## Visual Studio Code
 
 The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members and Async sender/handler references participate in completion, signature hints and hover help.
@@ -208,7 +235,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.9.0.vsix
+code --install-extension vscode-extension/geobasic-0.10.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -239,6 +266,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.
 - Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
+- Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

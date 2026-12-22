@@ -112,6 +112,7 @@ public sealed record CallExpr(Expr Callee, IReadOnlyList<Expr> Arguments, Source
     // Rebound during type checking, including when compiled metadata is loaded.
     // This is deliberately excluded from the persisted source representation.
     internal ReceiverRoutineBinding? ReceiverRoutine { get; set; }
+    internal string? BoundBuiltinName { get; set; }
 }
 internal sealed record ReceiverRoutineBinding(string Name, bool IsBuiltin);
 public sealed record NewExpr(string TypeName, IReadOnlyList<Expr> Arguments, SourceSpan Span) : Expr(Span)

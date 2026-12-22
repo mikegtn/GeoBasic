@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.9.0.vsix
+code --install-extension .\geobasic-0.10.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -17,7 +17,7 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 113 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 115 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures.
@@ -64,6 +64,8 @@ During debugging, Async senders appear as separate threads in Call Stack. Set a 
 ## HTTP requests
 
 Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only status, body and header properties. Completion and contextual help expose these members in ordinary code and Async completion handlers.
+
+`JsonSerialize(value)` serialises a typed value to JSON text. `JsonDeserialize(Of T)(source)` accepts text or a JsonValue and returns the specified type. The editor provides type completion, contextual signatures and member completion on the deserialised value, including for user types imported from compiled modules.
 
 ## Exceptions
 

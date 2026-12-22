@@ -586,6 +586,20 @@ function inheritsType(from, expected, current, seen = new Set()) {
     return inheritedTypes(from, current).some(base => inheritsType(base, expected, current, seen));
 }
 
+function jsonCompatibleType(actual, current) {
+    const { name, doc } = actual;
+    if (name.endsWith('[]')) return jsonCompatibleType({ name: name.slice(0, -2), doc }, current);
+    const generic = genericType(name);
+    if (sameName(generic.definition, 'List') && generic.args.length === 1)
+        return jsonCompatibleType({ name: generic.args[0], doc }, current);
+    if (sameName(generic.definition, 'Dictionary') && generic.args.length === 2)
+        return sameName(generic.args[0], 'String') && jsonCompatibleType({ name: generic.args[1], doc }, current);
+    if (['integer', 'integer?', 'double', 'boolean', 'string', 'datetime', 'duration', 'jsonvalue'].includes(key(name)))
+        return true;
+    if (current.parameters.some(parameter => sameName(parameter.name, name))) return true;
+    return ['class', 'interface', 'type', 'enum'].includes(declaredType(name, doc, current.all)?.symbol.kind);
+}
+
 function typeMatches(actual, expected, current, builtin, expectedDoc = current.doc) {
     const actualName = actual.name;
     if (!actualName || !expected) return false;
@@ -594,6 +608,7 @@ function typeMatches(actual, expected, current, builtin, expectedDoc = current.d
             if (sameName(option, 'T[]')) return actualName.endsWith('[]');
             if (sameName(option, 'Number')) return ['integer', 'double', 'number'].includes(key(actualName));
             if (sameName(option, 'Enum')) return declaredType(actualName, actual.doc, current.all)?.symbol.kind === 'enum';
+            if (sameName(option, 'JSON-compatible value')) return jsonCompatibleType(actual, current);
             return sameName(actualName, option);
         });
     }
@@ -765,7 +780,7 @@ function receiverRoutines(receiver, current, blocked) {
         } else if (!typeMatches(receiver.valueType, expected, current, builtin)) continue;
         const element = receiver.array ? receiver.valueType.name.slice(0, -2) : receiver.valueType.name;
         if (builtin && routine.name === 'ArraySort' && !['integer', 'double', 'string', 'datetime', 'duration'].includes(key(element))) continue;
-        const specialize = value => builtin ? value.replace(/\bT\b/g, element) : value;
+        const specialize = value => builtin && !routine.typeParameters?.length ? value.replace(/\bT\b/g, element) : value;
         const genericResult = builtin && routine.type === 'T[]';
         const numericResult = builtin && routine.type === 'Number' &&
             (routine.name === 'Abs' || routine.name === 'Sum' || sameName(element, 'Double'));
@@ -958,8 +973,7 @@ function expressionAt(line, column) {
     }
 }
 
-function asyncCallContext(before) {
-    const call = callAt(before);
+function asyncCallContext(call) {
     if (!call || !sameName(call.name, 'Async')) return undefined;
     const sender = call.arguments[0] || '';
     let depth = 0;
@@ -993,7 +1007,10 @@ function asyncRoutineCandidate(symbol, async, current) {
 
 function completionSymbols(doc, all, line, before) {
     const current = context(doc, all, line);
-    const async = asyncCallContext(before);
+    const call = callAt(before);
+    const async = asyncCallContext(call);
+    const typeArguments = /^Of(?:\s|$)/i.test(call?.arguments[0] || '');
+    const typeSymbol = symbol => ['class', 'interface', 'type', 'enum'].includes(symbol.kind);
     const match = re(String.raw`(${memberChain})\s*\.\s*(${identifier})?$`).exec(expressionCode(before));
     if (match) {
         const result = resolveChain(chainParts(match[1]), current);
@@ -1003,13 +1020,13 @@ function completionSymbols(doc, all, line, before) {
         if (async?.stage === 'handler')
             return (receiver?.module ? memberList(receiver, current) : getMembers(receiver?.type, current))
                 .filter(symbol => asyncRoutineCandidate(symbol, async, current));
-        if (async?.stage === 'type')
-            return memberList(receiver, current).filter(symbol => ['class', 'interface', 'type', 'enum'].includes(symbol.kind));
+        if (async?.stage === 'type' || typeArguments)
+            return memberList(receiver, current).filter(typeSymbol);
         return memberList(receiver, current);
     }
-    const symbols = async ? globalSymbols(current).filter(symbol => {
+    const symbols = async || typeArguments ? globalSymbols(current).filter(symbol => {
         if (symbol.kind === 'module') return true;
-        if (async.stage === 'type') return ['class', 'interface', 'type', 'enum'].includes(symbol.kind);
+        if (async?.stage === 'type' || typeArguments) return typeSymbol(symbol);
         if (current.doc.declarations.includes(symbol)) return asyncRoutineCandidate(symbol, async, current);
         if (async.stage === 'sender') return symbol.kind === 'variable' || asyncRoutineCandidate(symbol, async, current) ||
             current.owner && (sameName(symbol.name, 'Me') || sameName(symbol.name, 'MyBase'));

@@ -1187,5 +1187,26 @@
     "type": "JsonValue",
     "description": "Copies an array with one value appended.",
     "category": "JSON values"
+  },
+  {
+    "name": "JsonSerialize",
+    "kind": "routine",
+    "parameters": [
+      "value As JSON-compatible value"
+    ],
+    "type": "String",
+    "description": "Serialises a typed GeoBasic value to JSON text, including public object members, records and nested collections. Nothing becomes JSON null. Cycles and unsupported values raise an exception.",
+    "category": "JSON values"
+  },
+  {
+    "name": "JsonDeserialize",
+    "kind": "routine",
+    "typeParameters": ["T"],
+    "parameters": [
+      "source As String or JsonValue"
+    ],
+    "type": "T",
+    "description": "Deserialises JSON text or a JsonValue to the explicitly specified type T, including nested objects, records and collections. A non-null class instance requires an accessible parameterless constructor.",
+    "category": "JSON values"
   }
 ]

@@ -504,6 +504,57 @@ async function asyncSmoke(extension) {
     }
 }
 
+async function typedJsonSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-typed-json-'));
+    const modulePath = path.join(directory, 'Models.bas');
+    const artifact = path.join(directory, 'Models.blc');
+    const program = path.join(directory, 'main.bas');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    try {
+        await fs.writeFile(modulePath, [
+            'Module Models',
+            'Class Place',
+            '    Public Property Name As String',
+            '    Public Property Scores As List(Of Integer)',
+            'End Class',
+            'End Module'
+        ].join('\n'));
+        execFileSync('dotnet', [runtime, 'compile', modulePath, artifact], { cwd: directory, windowsHide: true });
+        await fs.unlink(modulePath);
+        await fs.writeFile(program, [
+            'Import Models',
+            'Sub Completed(value As Models.Place)',
+            '    Print value.Name',
+            'End Sub',
+            'Dim raw = "{""Name"":""Bath"",""Scores"":[7,9]}"',
+            'Dim item = JsonDeserialize(Of Models.Place)(raw)',
+            'Print item.Name',
+            'Dim second = raw.JsonDeserialize(Of Models.Place)()',
+            'Print second.Scores[1]',
+            'Print JsonDeserialize(Of Models.Place)(item.JsonSerialize()).Name',
+            'Async(JsonDeserialize(Of Models.Place)(raw) As Models.Place, Completed)'
+        ].join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, token, offset = 0) => new vscode.Position(line, doc.lineAt(line).text.indexOf(token) + offset);
+        const completion = async (line, token, offset = 0) => (await vscode.commands.executeCommand(
+            'vscode.executeCompletionItemProvider', doc.uri, at(line, token, offset))).items;
+        assert.ok((await completion(5, 'Models.', 'Models.'.length)).some(item => item.label === 'Place'));
+        assert.ok((await completion(6, 'Name')).some(item => item.label === 'Name' && item.kind === vscode.CompletionItemKind.Property));
+        assert.ok((await completion(7, 'JsonDeserialize')).some(item => item.label === 'JsonDeserialize' && item.kind === vscode.CompletionItemKind.Function));
+        assert.ok((await completion(10, 'Completed')).some(item => item.label === 'Completed'));
+        const signature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(5, '(raw)', 1));
+        assert.match(signature.signatures[0].label, /JsonDeserialize\(Of Models\.Place\).* As Models\.Place/);
+        const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(6, 'item', 1));
+        assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('item As Models.Place'))));
+        const output = execFileSync('dotnet', [runtime, 'run', program], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+        assert.equal(output.replace(/\r\n/g, '\n'), 'Bath\n9\nBath\nBath\n');
+    } finally {
+        for (const file of [modulePath, artifact, program]) await fs.unlink(file).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function run() {
     const extension = vscode.extensions.getExtension('mikegtn.geobasic');
     assert.ok(extension, 'GeoBasic extension is registered');
@@ -589,6 +640,8 @@ async function run() {
     console.log('GeoBasic VS Code compiled module and receiver routine integration passed');
     await genericModuleSmoke(extension);
     console.log('GeoBasic VS Code generic compiled-module and collection integration passed');
+    await typedJsonSmoke(extension);
+    console.log('GeoBasic VS Code typed JSON and compiled-module integration passed');
     await constrainedDispatchSmoke(extension);
     console.log('GeoBasic VS Code constrained generic interface and dispatch integration passed');
     await asyncSmoke(extension);

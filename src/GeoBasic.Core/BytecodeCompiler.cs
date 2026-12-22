@@ -449,6 +449,13 @@ internal static class BytecodeCompiler
 
         private (string? Routine, bool ForceBuiltin, int Count) PrepareCall(CallExpr call)
         {
+            if (call.BoundBuiltinName is { } bound && call.ReceiverRoutine is null)
+            {
+                foreach (var argument in call.Arguments)
+                    Expression(argument);
+                return (bound, true, call.Arguments.Count);
+            }
+
             switch (call.Callee)
             {
                 case NameExpr name:

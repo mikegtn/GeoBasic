@@ -1611,6 +1611,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),
+    ("typed JSON deserialisation and serialisation of HTTP data", HttpTests.TypedJsonRequests),
+    ("typed JSON binding, source-less modules and bytecode", TypedJsonBindingTests.BindAndLink),
+    ("typed JSON call validation", TypedJsonBindingTests.Validation),
+    ("typed JSON object and collection roundtrip", TypedJsonTests.RoundTrip),
+    ("typed JSON mapping errors and cycles", TypedJsonTests.Errors),
     ("date strings", () =>
     {
         using var output = new StringWriter();

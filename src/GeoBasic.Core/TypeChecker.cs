@@ -1306,12 +1306,15 @@ public static class TypeChecker
         private string CheckCall(CallExpr call, Context context)
         {
             call.ReceiverRoutine = null;
+            call.BoundBuiltinName = null;
             RoutineDecl routine;
             switch (call.Callee)
             {
                 case BuiltinNameExpr builtin:
-                    RejectGenericArguments(call);
                     var builtinArguments = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
+                    if (StandardLibrary.IsTypedJsonBuiltin(builtin.Name))
+                        return CheckTypedJsonCall(call, builtin.Name, builtinArguments);
+                    RejectGenericArguments(call);
                     return StandardLibrary.CheckCall(builtin.Name, builtinArguments, call.Span, type => enums.ContainsKey(type), IsAssignable);
                 case NameExpr name:
                     if (specializer is not null && specializer.HasRoutine(name.Name))
@@ -1319,15 +1322,21 @@ public static class TypeChecker
                         specializer.SpecializeRoutineCall(call, name.Name, call.Arguments.Select(argument => CheckValue(argument, context)).ToArray());
                         return CheckCall(call, context);
                     }
-                    RejectGenericArguments(call);
                     if (!routines.TryGetValue(name.Name, out var globalRoutine))
                     {
                         if (!StandardLibrary.IsBuiltIn(name.Name))
+                        {
+                            RejectGenericArguments(call);
                             throw new BasicException(name.Span, $"Unknown routine '{name.Name}'.");
+                        }
                         UsedBuiltins.Add(name.Name);
                         var argumentTypes = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
+                        if (StandardLibrary.IsTypedJsonBuiltin(name.Name))
+                            return CheckTypedJsonCall(call, name.Name, argumentTypes);
+                        RejectGenericArguments(call);
                         return StandardLibrary.CheckCall(name.Name, argumentTypes, call.Span, type => enums.ContainsKey(type), IsAssignable);
                     }
+                    RejectGenericArguments(call);
                     routine = globalRoutine;
                     break;
                 case MemberExpr member:
@@ -1364,7 +1373,6 @@ public static class TypeChecker
                                 [receiverType, .. call.Arguments.Select(argument => CheckValue(argument, context))], receiverSyntax: true);
                             return CheckCall(call, context);
                         }
-                        RejectGenericArguments(call);
                         var result = CheckReceiverRoutine(call, member, receiverType, context);
                         if (result is not null)
                             return result;
@@ -1418,6 +1426,59 @@ public static class TypeChecker
                 throw new BasicException(call.Span, "Explicit generic arguments require a generic routine or method.");
         }
 
+        private string CheckTypedJsonCall(CallExpr call, string name, IReadOnlyList<string> argumentTypes)
+        {
+            if (argumentTypes.Count != 1)
+                throw new BasicException(call.Span, $"'{name}' expects 1 argument, but received {argumentTypes.Count}.");
+
+            if (NameIs(name, "JsonSerialize"))
+            {
+                RejectGenericArguments(call);
+                ValidateJsonMappedType(argumentTypes[0], call.Span);
+                call.BoundBuiltinName = "JsonSerialize";
+                return StringType;
+            }
+
+            if (call.TypeArguments?.Count != 1)
+                throw new BasicException(call.Span, "'JsonDeserialize' requires one explicit type argument (Of T).");
+            if (argumentTypes[0] is not (StringType or JsonValueType))
+                throw new BasicException(call.Span, $"'JsonDeserialize' expects String or JsonValue, but received {argumentTypes[0]}.");
+
+            string targetType = ResolveType(call.TypeArguments[0], call.Span);
+            ValidateJsonMappedType(targetType, call.Span);
+            call.BoundBuiltinName = GenericTypeNames.Format("JsonDeserialize", [targetType]);
+            return targetType;
+        }
+
+        private void ValidateJsonMappedType(string type, SourceSpan span)
+        {
+            if (type is StringType or IntegerType or NullableIntegerType or DoubleType or BooleanType or DateTimeType or
+                DurationType or JsonValueType or NothingType || classes.ContainsKey(type) || interfaces.ContainsKey(type) ||
+                records.ContainsKey(type) || enums.ContainsKey(type))
+                return;
+
+            if (IsArray(type))
+            {
+                ValidateJsonMappedType(type[..^2], span);
+                return;
+            }
+
+            if (TryCollectionType(type, out var name, out var arguments))
+            {
+                if (NameIs(name, "List"))
+                {
+                    ValidateJsonMappedType(arguments[0], span);
+                    return;
+                }
+                if (arguments[0] != StringType)
+                    throw new BasicException(span, "JSON object dictionaries require String keys.");
+                ValidateJsonMappedType(arguments[1], span);
+                return;
+            }
+
+            throw new BasicException(span, $"Type '{type}' cannot be mapped to JSON.");
+        }
+
         private bool HasDeclaredMember(string receiverType, string name)
         {
             if (classes.TryGetValue(receiverType, out var type))
@@ -1443,6 +1504,7 @@ public static class TypeChecker
             string localName = context.ModulePrefix + member.Name;
             if (routines.TryGetValue(localName, out var routine))
             {
+                RejectGenericArguments(call);
                 CheckArguments(routine.Name, routine.Parameters, [member.Receiver, .. call.Arguments],
                     call.Span, context, receiverType);
                 call.ReceiverRoutine = new ReceiverRoutineBinding(routine.Name, false);
@@ -1460,6 +1522,13 @@ public static class TypeChecker
             if (context.ModulePrefix.Length == 0)
                 UsedBuiltins.Add(member.Name);
             var types = new[] { receiverType }.Concat(call.Arguments.Select(argument => CheckValue(argument, context))).ToArray();
+            if (StandardLibrary.IsTypedJsonBuiltin(builtinName))
+            {
+                string result = CheckTypedJsonCall(call, builtinName, types);
+                call.ReceiverRoutine = new ReceiverRoutineBinding(call.BoundBuiltinName!, true);
+                return result;
+            }
+            RejectGenericArguments(call);
             var resultType = StandardLibrary.CheckCall(builtinName, types, call.Span, type => enums.ContainsKey(type), IsAssignable);
             call.ReceiverRoutine = new ReceiverRoutineBinding(builtinName, true);
             return resultType;
