@@ -990,6 +990,8 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
+[The GeoBook 0.40](docs/GeoBook-0.40.pdf) is the language handbook and technical reference for GeoBasic 0.40.
+
 ## Project layout
 
 | Directory | Purpose |
@@ -999,6 +1001,6 @@ The [language specification](docs/language-specification.md) defines the grammar
 | `vscode-extension` | VS Code language support and debugger integration |
 | `tests/GeoBasic.Tests` | Automated executable language-conformance tests |
 | `examples` | Example BASIC programs |
-| `docs` | Language specification |
+| `docs` | Language specification and The GeoBook |
 
 The VS Code extension packages the GeoBasic runtime. Python-backed UI toolkits are installed separately. Packaging the extension uses the VS Code extension manager (`vsce`).
