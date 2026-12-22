@@ -10,6 +10,7 @@ internal static class DatabaseProviderTests
         const string expected = "True\nTrue\nFalse\nTrue\n1\nkept\n" +
             "True\nTrue\nTrue\nTrue\nTrue\nTrue\n" +
             "False\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n" +
+            "True\nFalse\n0\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n" +
             "False\nTrue\n1\n1\nTrue\n0\noriginal\nFalse\nTrue\n";
         string source = $$"""
             Dim values = New Dictionary(Of String,DBValue)()
@@ -96,6 +97,49 @@ internal static class DatabaseProviderTests
             End Try
             direct.Close()
 
+            Dim analytics = New Database("{{driverName}}", "advanced queries")
+            analytics.Open()
+            Print analytics.SupportsAdvancedQueries
+            Print analytics.SupportsAnalyticQueries
+            Print analytics.Count(advanced)
+            Dim definition = query.ProjectAs("name", "name")
+            Dim cte = New DBQuery("named_items").With("named_items", definition).ProjectAs("name", "name")
+            Dim compound = definition.UnionAll(definition)
+            Dim win = New DBWindow().OrderBy("name")
+            Dim ranked = definition.Window("ROW_NUMBER", "*", "Rank", win)
+            Dim nested = query.Where(New DBExpr(compound).Exists())
+            Try
+                analytics.Select(cte)
+            Catch err
+                Print InStr(err.Message, "does not support CTEs") > 0
+            End Try
+            Try
+                analytics.SelectOne(Of String?)(compound)
+            Catch err
+                Print InStr(err.Message, "does not support CTEs") > 0
+            End Try
+            Try
+                analytics.Count(ranked)
+            Catch err
+                Print InStr(err.Message, "does not support CTEs") > 0
+            End Try
+            Try
+                analytics.Exists(nested)
+            Catch err
+                Print InStr(err.Message, "does not support CTEs") > 0
+            End Try
+            Try
+                analytics.Update(nested.AllRows(), values)
+            Catch err
+                Print InStr(err.Message, "do not accept table aliases") > 0
+            End Try
+            Try
+                analytics.Delete(ranked.AllRows())
+            Catch err
+                Print InStr(err.Message, "do not accept table aliases") > 0
+            End Try
+            analytics.Close()
+
             Dim outerOnly = New Database("{{driverName}}", "no savepoints")
             outerOnly.Open()
             Print outerOnly.SupportsSavepoints
@@ -152,7 +196,7 @@ internal static class DatabaseProviderTests
                 BasicEngine.RunFile(entry, output);
                 string actual = output.ToString().ReplaceLineEndings("\n");
                 Check(actual == expected, $"Unexpected provider output:\n{actual}");
-                Check(connections.Count == 3, "Invalidated connection must not reopen.");
+                Check(connections.Count == 4, "Invalidated connection must not reopen.");
 
                 var direct = connections[0];
                 Check(direct.BeginCalls == 0 && direct.InsertCalls == 1 && direct.RowCount == 1 && direct.Disposed,
@@ -161,12 +205,17 @@ internal static class DatabaseProviderTests
                     direct.SelectCalls == 1 && direct.UpdateCalls == 0 && direct.DeleteCalls == 0,
                     "A driver without extended query capabilities must reject unsupported reads and writes before dispatch.");
 
-                var outerOnly = connections[1];
+                var analytics = connections[1];
+                Check(((IDatabaseConnection)analytics).SupportsAdvancedQueries && !((IDatabaseConnection)analytics).SupportsAnalyticQueries &&
+                    analytics.SelectCalls == 1 && analytics.UpdateCalls == 0 && analytics.DeleteCalls == 0 && analytics.Disposed,
+                    "A custom driver supporting M28 queries must opt into M29 before receiving analytic queries.");
+
+                var outerOnly = connections[2];
                 Check(outerOnly.BeginCalls == 1 && outerOnly.CommitCalls == 1 && outerOnly.SavepointCalls == 0 &&
                     outerOnly.InsertCalls == 1 && outerOnly.RowCount == 1 && outerOnly.Disposed,
                     "An unsupported nested savepoint must reject the nested write before the provider sees it.");
 
-                var uncertain = connections[2];
+                var uncertain = connections[3];
                 Check(uncertain.BeginCalls == 1 && uncertain.CommitCalls == 1 && uncertain.RollbackCalls == 0 &&
                     uncertain.InsertCalls == 1 && uncertain.RowCount == 1 && uncertain.Disposed,
                     "An unconfirmed commit must quarantine the connection without claiming the provider's committed row was undone.");
@@ -213,6 +262,8 @@ internal static class DatabaseProviderTests
         public bool SupportsTransactions => mode != "no transaction";
         public bool SupportsSavepoints => false;
         public bool SupportsReturning => false;
+        public bool SupportsJoinedQueries => mode == "advanced queries";
+        public bool SupportsAdvancedQueries => mode == "advanced queries";
         public DatabaseTransactionState TransactionState { get; private set; }
 
         public void BeginTransaction()

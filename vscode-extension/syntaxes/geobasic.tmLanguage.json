@@ -81,7 +81,7 @@
     },
     {
       "name": "storage.type.geobasic",
-      "match": "\\b(?i:Integer|String)\\s*\\?|\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|HttpResponse|MCPServer|MCPTool|MCPPrompt|MCPResource|UIWindow|UIElement|UIEvent|Database|DBValue|DBQuery|DBExpr|DBColumn|DBTable|DBMigration|Exception|List|Dictionary|KeyValuePair|Of|Structure)\\b"
+      "match": "\\b(?i:Integer|String)\\s*\\?|\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|HttpResponse|MCPServer|MCPTool|MCPPrompt|MCPResource|UIWindow|UIElement|UIEvent|Database|DBValue|DBQuery|DBExpr|DBWindow|DBColumn|DBTable|DBMigration|Exception|List|Dictionary|KeyValuePair|Of|Structure)\\b"
     },
     {
       "name": "support.function.builtin.geobasic",

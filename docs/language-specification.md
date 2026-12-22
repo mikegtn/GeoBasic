@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.28**
+**Language version 0.29**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -11,6 +11,8 @@ Version 0.26 adds PostgreSQL, MySQL and SQL Server database drivers through the 
 Version 0.27 adds DBColumn, DBTable and DBMigration definitions, portable schema operations, native foreign-key constraints and joined DBQuery projections.
 
 Version 0.28 introduces DBExpr, composed predicates, aggregate expressions, grouping, HAVING and nested queries within the portable database API.
+
+Version 0.29 adds common table expressions, window functions, set operations and direct binding of database queries to UI collection controls.
 
 ## 1. Source text
 
@@ -61,6 +63,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | Database | Reference to a driver-managed database connection | Nothing |
 | DBQuery | Reference to an immutable database query | Nothing |
 | DBExpr | Reference to an immutable database scalar or predicate expression | Nothing |
+| DBWindow | Reference to an immutable database window definition | Nothing |
 | DBValue | Reference to an immutable database scalar, including SQL NULL | Nothing |
 | DBColumn | Reference to an immutable portable column definition | Nothing |
 | DBTable | Reference to an immutable portable table and relationship definition | Nothing |
@@ -78,7 +81,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBExpr, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBExpr, DBWindow, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -1252,6 +1255,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Bind | (class or interface reference, String [, String] [, Boolean]) → Sub |
 | BindItems | (class or interface reference, String, String) → Sub |
 | BindRows | (class or interface reference, String) → Sub |
+| BindQuery | (Database, DBQuery [, Duration or Number]) → Sub |
 | Unbind | (String) → Boolean |
 
 | UIEvent member | Type |
@@ -1293,6 +1297,16 @@ ListBox and ComboBox display the Strings in Items. Assign a String array or use 
 DataGrid displays read-only cells from the immutable CsvTable assigned to Data. Columns supplies optional heading strings. When headings are omitted, the grid generates headings from the table's column count. BindRows(target, member) reads an array or typed List of objects or records and uses the strings in Columns as public member names to project into Data. The collection and projected values are reevaluated on Refresh. If Columns and Data are both bound, their schema and contents are refreshed together, including a change to the number of columns. In XML, Items and Columns accept pipe-delimited strings, such as `Columns="Name|Code|Miles"`.
 
 All three controls expose SelectedIndex, starting at zero. The value -1 represents no selection. A non-negative index outside the collection clears the selection. SelectedText returns the selected item or the first selected grid cell, and an empty string when nothing is selected. SelectedIndex can be bound to an Integer model member in both directions. Programmatic refreshes do not generate Change events. Unbind("Items") removes an item projection and Unbind("Data") removes a row projection.
+
+#### Database query bindings
+
+`BindQuery(database As Database, query As DBQuery [, interval])` reads a query on an existing open database connection and binds its result to a DataGrid, ListBox or ComboBox. The query must have explicit projected columns, with exactly one column for ListBox and ComboBox. DataGrid obtains its headings from the output column names or aliases and its cells from the result values. The order of the query result is retained. SQL NULL displays as an empty string, binary values as hexadecimal text prefixed with `0x`, and other scalar values use normal GeoBasic display formatting. Query binding is one-way. Applications change stored data through the portable database operations.
+
+BindQuery reads the initial result immediately. Show, Refresh and UI event processing refresh the binding. The optional interval is a Duration or a number of seconds and defaults to one second. It must be finite and non-negative, with a maximum of 2147483.647 seconds. While NextEvent waits, the window also polls the database using this interval. Zero disables periodic polling during the wait. Changes to committed data on other connections become visible on subsequent successful refreshes. The program must continue processing UI events or call Refresh explicitly. Refreshes run on the calling execution and can take as long as the database read. A changed result updates the common UI model and its backend snapshot, preserving the selected index where valid and clearing it when it falls outside the new result. Refreshes leave the event queue free of synthetic Change events.
+
+The binding requires a connection with no active or uncertain transaction. During event-driven polling, a busy connection or active transaction is skipped and can be tried again on the next refresh. Initial binding, Show and explicit Refresh raise an exception if the connection is busy or its transaction state is unsuitable. If the connection is closed or the read fails, the error propagates to the caller and the last materialised result remains displayed. Binding and live UI refresh calls are excluded inside a GeoBasic Transaction. Commit the database changes before refreshing the control.
+
+Rebinding a control replaces the previous collection binding. A query binding owns Items on ListBox and ComboBox, or both Columns and Data on DataGrid. `Unbind("Items")`, `Unbind("Data")` or `Unbind("Columns")` detaches the corresponding binding. The last displayed result remains available. Existing bindings to other properties, including a two-way SelectedIndex binding, can operate independently.
 
 #### Modal dialogs
 
@@ -1345,6 +1359,7 @@ The native `Database` type represents an explicitly opened connection to a datab
 | SupportsTransactionalDdl | Boolean | Capability to commit or roll back schema operations atomically |
 | SupportsJoinedQueries | Boolean | Capability to execute aliased and joined query shapes |
 | SupportsAdvancedQueries | Boolean | Capability to execute expression-based filters, grouped queries and subqueries |
+| SupportsAnalyticQueries | Boolean | Capability to execute common table expressions, window functions and set operations |
 | Open | () | Opens the connection |
 | Close | () | Closes the connection |
 | Tables | () → String[] | Names of tables |
@@ -1406,6 +1421,82 @@ Grouping requires explicit projected columns for Select and SelectOne. Every loc
 Subqueries can be used in scalar projections or comparisons, IN/NOT IN and EXISTS/NOT EXISTS predicates. Membership requires exactly one explicit projected column. Scalar subqueries also require exactly one projected column and a limit of at most one row or an ungrouped aggregate projection. EXISTS can omit its projection. A scalar subquery that returns zero rows evaluates to SQL NULL. For a correlated subquery, give the enclosing table an alias and apply Outer to a qualified DBExpr in the nested query. The reference resolves to the immediately enclosing query and cannot be shadowed by an inner alias. Ordinary references remain local to their own query. Nested queries share the same connection and parameter binding and are checked for transactional capabilities on every table.
 
 Update and Delete may use composed Where predicates on an ordinary single-table query, including column comparisons, ranges, membership values and logical groups. An advanced write still requires a filter or AllRows. Joined, grouped, projected, ordered or limited queries and subquery expressions are read-only. Custom database adapters advertise SupportsAdvancedQueries before receiving extended queries so unsupported query shapes cannot be silently misinterpreted.
+
+#### Common table expressions
+
+`With(name As String, definition As DBQuery)` returns a query with a named common table expression (CTE). The definition must have explicit projected columns with unique output names. A reference to the CTE as a source table or joined table uses those names as columns. A query may declare several CTEs on its root. Their names must be unique within that query, compared case-insensitively. Definitions are available to subsequent definitions, the main query, its set operation branches and nested subqueries. A CTE name takes precedence over a physical table with the same name in its scope. Recursive definitions, forward references and nested With declarations raise an error. The CTE and its consumers share a single native SQL statement and connection, including any enlisted database transaction.
+
+```basic
+Dim totals = New DBQuery("stations").GroupBy("region").ProjectAs("region", "Region").Aggregate("SUM", "platforms", "Total")
+Dim ranked = New DBQuery("totals").With("totals", totals).ProjectAs("Region", "Region").ProjectAs("Total", "Total").Window("RANK", "*", "Place", New DBWindow().OrderBy("Total", True))
+Dim results = db.Select(ranked.OrderBy("Place"))
+```
+
+The definition's projection and filters determine its rows. A limit on a definition restricts those rows before they reach its consumers. Ordering without a limit on an intermediate result gives no guarantee of the final row order. Apply OrderBy to the consuming query to order its returned rows.
+
+#### Window functions
+
+`New DBWindow()` creates an immutable window definition with no partition columns, ordering or explicit row frame. Every builder returns a new DBWindow. Its read-only properties are PartitionColumns (String[]), OrderCount (Integer), HasFrame (Boolean) and FrameStart and FrameEnd (Integer?). Both bounds default to Nothing. Window partitioning and ordering accept local column names, including qualified names on joined queries.
+
+| DBWindow builder | Arguments | Behaviour |
+|---|---|---|
+| PartitionBy | column As String or columns As String[] | Appends unique partition columns |
+| OrderBy | column As String [, descending As Boolean] | Appends an ascending or descending ordering key |
+| RowsBetween | start As Integer?, end As Integer? | Defines inclusive row-frame bounds |
+
+Window functions operate over rows of the result after Where filtering and retain the individual rows. PartitionBy divides these rows into groups. An empty partition list treats all rows as one partition. OrderBy inside the window specifies the order used by the function within each partition. The containing query's own OrderBy determines output order.
+
+RowsBetween allows a negative offset for preceding rows, zero for the current row and a positive offset for following rows. Nothing as the start represents unbounded preceding and Nothing as the end represents unbounded following. Finite offsets are limited to the interval -2147483647 through 2147483647 and the start must precede or equal the end. An explicit frame requires at least one window ordering column. When a frame is omitted the selected database applies its native default. Supply `RowsBetween(Nothing, Nothing)` with an ordered window to include the whole partition in frame-sensitive calculations.
+
+| Window builder | Arguments | Result |
+|---|---|---|
+| DBQuery.Window | function As String, column As String, alias As String, window As DBWindow [, offset As Integer [, defaultValue As DBValue]] | DBQuery with a named window projection |
+| DBExpr.Window | function As String, window As DBWindow [, offset As Integer [, defaultValue As DBValue]] | DBExpr containing a window function |
+| DBExpr.Over | window As DBWindow | DBExpr applying a window to a non-distinct aggregate |
+
+Function names are case-insensitive. DBExpr.Window accepts a local column or literal value as its operand. The Kind of a window expression is Window.
+
+| Function | Result |
+|---|---|
+| ROW_NUMBER | Integer, the sequential position within a partition starting at one |
+| RANK | Integer, the rank of the current row, with equal ordering values sharing a rank and gaps after ties |
+| DENSE_RANK | Integer, rank with equal values sharing a rank and no gaps after ties |
+| LAG, LEAD | Value of a preceding or following row in partition order |
+| FIRST_VALUE, LAST_VALUE | Value in the first or last row of the current frame |
+| COUNT | Integer, count of rows for `*` or non-NULL operand values |
+| SUM, AVG, MIN, MAX | Aggregate over the current partition or frame, with the ordinary aggregate return types |
+
+Ranking functions require the `*` operand. COUNT also supports `*`. Other window functions require a scalar operand. Ranking, LAG, LEAD, FIRST_VALUE and LAST_VALUE require a window ordering key. Ranking, LAG and LEAD cannot specify a row frame. Only LAG and LEAD accept an offset and a default. Their offset is a positive Integer up to 2147483647 and defaults to one. A missing preceding or following row produces SQL NULL unless a compatible default value is supplied. Choose nullable result members where a value may be absent. Native database comparison, NULL ordering and tie semantics apply.
+
+```basic
+Dim ordered = New DBWindow().PartitionBy("region").OrderBy("id")
+Dim running = ordered.RowsBetween(Nothing, 0)
+Dim calculations = New DBQuery("stations").ProjectAs("id", "Id").Window("ROW_NUMBER", "*", "Sequence", ordered).Window("LAG", "platforms", "Previous", ordered).ProjectAs(New DBExpr("platforms").Aggregate("SUM").Over(running), "RunningTotal")
+Dim rows = db.Select(calculations.OrderBy("id"))
+```
+
+Window expressions can appear in projections and order expressions of ungrouped queries. OrderBy can refer to a named window projection using its output alias. WHERE, HAVING, aggregate operands, nested window operands and grouped queries reject local window functions. DISTINCT window aggregates are excluded. Use a CTE to filter or group window results in an outer query, or to apply a window function to the results of a grouped query. Window COUNT and rankings return Integer, window AVG returns Double and integral SUM retains the portable Integer result within range, including projections from CTEs and set operations.
+
+#### Set operations
+
+Set operations combine two query results by projection position. Each branch must explicitly project the same number of columns, and the corresponding columns must have compatible database types. The combined result retains the output names of the first branch.
+
+| DBQuery builder | Argument | Behaviour |
+|---|---|---|
+| Union | query As DBQuery | Combines rows from both results and removes duplicates |
+| UnionAll | query As DBQuery | Combines all rows, retaining duplicates |
+| Intersect | query As DBQuery | Returns the distinct rows present in both results |
+| Except | query As DBQuery | Returns the distinct rows present in the left result and absent from the right |
+
+Builders associate from left to right. An explicitly nested operand has its own grouping. When set operations are present, OrderBy and Limit on the root query apply to the complete combined result. OrderBy accepts only the root's output column names or aliases. An operand may specify its own ordering and limit, including a further compound query. To limit the first branch independently, place that branch in a CTE and use it as the initial query source. Compound branches cannot refer directly to an enclosing row through Outer. A nested local subquery within a branch retains ordinary correlation rules.
+
+```basic
+Dim western = New DBQuery("stations").Where("region", "=", New DBValue("West")).ProjectAs("code", "Code")
+Dim southern = New DBQuery("stations").Where("region", "=", New DBValue("South")).ProjectAs("code", "Code")
+Dim codes = db.Select(Of String[])(western.Union(southern).OrderBy("Code").Limit(20))
+```
+
+Count and Exists operate on the rows of the final combined result, respecting duplicate removal and pagination. Select and SelectOne use the ordinary typed result mapping. CTEs, window functions and set operations are read-only query shapes and cannot target Update or Delete. Values remain native SQL parameters throughout definitions, branches and nested queries. All four bundled drivers advertise SupportsAnalyticQueries. A custom driver must advertise the same capability before it receives these query shapes. The connected server must also support the native SQL operations. MySQL requires version 8.0.31 or later for Intersect and Except. See the [MySQL set operation documentation](https://dev.mysql.com/doc/refman/8.0/en/set-operations.html).
 
 The portable operations below are synchronous. They operate on an open Database. A connection already executing an operation raises an exception on a concurrent or reentrant method call. Rows are materialised before being returned to GeoBasic and have no live reader. Count and Exists apply the query's filtering and limits. Update and Delete require at least one predicate or explicit AllRows, and reject projection, ordering and pagination.
 
@@ -1661,5 +1752,7 @@ Version 0.26 registers PostgreSQL, MySQL and SQLServer adapters without changing
 Version 0.27 introduces DBColumn, DBTable and DBMigration native types and DBQuery join builders. Native calls and immutable definitions use existing bytecode instructions. The Type keyword can appear as a member name after a dot. Earlier compiled programs remain supported.
 
 Version 0.28 introduces the DBExpr native type and extends the DBQuery API. And, Or, Not and In can appear as member names after a dot. Existing native member-call bytecode supports the new operations, and earlier compiled programs remain supported.
+
+Version 0.29 introduces the DBWindow native type, analytic DBQuery and DBExpr builders, and UIElement.BindQuery. The new types and operations use existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -281,6 +281,13 @@ public static partial class Interpreter
                 case DatabaseExpression expression:
                     return DescribeNativeMcpFields(name, type, expression.Kind,
                         DescribeValue("Kind", "String", expression.Kind));
+                case DatabaseWindow window:
+                    return DescribeNativeMcpFields(name, type, "DBWindow",
+                        DescribeValue("PartitionColumns", "String[]", BasicArray.FromValues("String", window.PartitionColumns, default)),
+                        DescribeValue("OrderCount", "Integer", (long)window.Orders.Count),
+                        DescribeValue("HasFrame", "Boolean", window.HasFrame),
+                        DescribeValue("FrameStart", "Integer?", window.Start),
+                        DescribeValue("FrameEnd", "Integer?", window.End));
                 case DatabaseColumn column:
                     return DescribeNativeMcpFields(name, type, $"{column.Name} As {column.Type}",
                         DescribeValue("Name", "String", column.Name),

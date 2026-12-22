@@ -625,6 +625,17 @@ async function databaseSmoke(extension) {
         'Dim predicate = code.Compare("=", New DBValue("BRI")).And(New DBExpr("name").IsNull())',
         'Dim grouped = query.Where(predicate).GroupBy("code").Aggregate("COUNT", "*", "Total")',
         'Print db.SelectOne(Of Integer)(grouped)',
+        'Dim ordering = New DBWindow().OrderBy("code")',
+        'Dim ranked = query.ProjectAs("code", "Code").Window("ROW_NUMBER", "*", "Place", ordering)',
+        'Dim report = New DBQuery("ranked").With("ranked", ranked).ProjectAs("Code", "Code")',
+        'Print db.Count(report.Union(query.ProjectAs("code", "Code")))',
+        'Dim window = New UIWindow("Report", "Headless")',
+        'Dim grid = New UIElement("DataGrid")',
+        'window.Add(grid)',
+        'grid.BindQuery(db, report, Seconds(1))',
+        'window.Show()',
+        'Print CsvRows(grid.Data)',
+        'window.Close()',
         'db.Close()'
     ];
     try {
@@ -646,12 +657,21 @@ async function databaseSmoke(extension) {
             new vscode.Position(18, 'Dim grouped = query.'.length));
         assert.ok(groupedCompletion.items.some(item => item.label === 'GroupBy'));
         assert.ok(groupedCompletion.items.some(item => item.label === 'Aggregate'));
+        assert.ok(groupedCompletion.items.some(item => item.label === 'With'));
+        assert.ok(groupedCompletion.items.some(item => item.label === 'Union'));
+        const windowCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(20, 'Dim ordering = New DBWindow().'.length));
+        assert.ok(windowCompletion.items.some(item => item.label === 'RowsBetween'));
+        const bindLine = lines.findIndex(line => line.startsWith('grid.BindQuery'));
+        const binding = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            new vscode.Position(bindLine, lines[bindLine].indexOf('report') + 'report'.length));
+        assert.ok(binding.signatures.some(signature => signature.label.includes('query As DBQuery')));
         execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
         for (const entry of [program, compiled]) {
             const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
-            assert.deepEqual(result.trim().split(/\r?\n/), ['BRI', 'True', '1']);
+            assert.deepEqual(result.trim().split(/\r?\n/), ['BRI', 'True', '1', '1', '1']);
         }
-        console.log('GeoBasic VS Code SQLite expressions, groups, typed rows, transactions and bytecode integration passed');
+        console.log('GeoBasic VS Code SQLite expressions, analytical queries, UI query binding and bytecode integration passed');
     } finally {
         await fs.unlink(compiled).catch(() => {});
         await fs.unlink(program).catch(() => {});

@@ -75,6 +75,56 @@ internal static class SqlServerDatabaseTests
         Equal("SELECT COUNT_BIG(*) AS [geobasic_row] FROM [tickets]",
             Call<string>(db, "SelectSql", aggregate, "1", parameters));
 
+        parameters.Clear();
+        var cte = new DatabaseQuery("qualified").With("qualified", new DatabaseQuery("tickets")
+                .ProjectAs("fare", "Fare").Where("fare", ">", new DatabaseValue(8L)))
+            .ProjectAs("Fare", "Value").Where("Fare", "<", new DatabaseValue(42L)).OrderBy("Fare").Limit(2);
+        string Quote(string name) => "[" + name.Replace("]", "]]") + "]";
+        string cteCount = DatabaseQuerySql.Read(cte, DatabaseSchemaProvider.SQLServer, Quote, parameters,
+            innerQuery => Call<string>(db, "CountSql", innerQuery));
+        Equal("WITH [qualified] AS (SELECT [tickets].[fare] AS [Fare] FROM [tickets] WHERE [tickets].[fare] > @p0) SELECT COUNT_BIG(*) FROM (SELECT 1 AS [geobasic_row] FROM [qualified] WHERE [qualified].[Fare] < @p1 ORDER BY [qualified].[Fare] ASC OFFSET @p2 ROWS FETCH NEXT @p3 ROWS ONLY) AS [geobasic_count]", cteCount);
+        Equal(8L, parameters[0].Value);
+        Equal(42L, parameters[1].Value);
+        Equal(0L, parameters[2].Value);
+        Equal(2L, parameters[3].Value);
+
+        parameters.Clear();
+        var compound = new DatabaseQuery("station_a").ProjectAs("id", "Value")
+            .Where("id", ">", new DatabaseValue(1L))
+            .UnionAll(new DatabaseQuery("station_b").ProjectAs("id", "AnotherName")
+                .Where("id", "<", new DatabaseValue(8L)).Limit(2))
+            .Except(new DatabaseQuery("station_c").Project(["id"]).Where("id", "=", new DatabaseValue(4L)))
+            .OrderBy("Value", true).Limit(3, 1);
+        string compoundSql = DatabaseQuerySql.Read(compound, DatabaseSchemaProvider.SQLServer, Quote, parameters,
+            innerQuery => Call<string>(db, "CountSql", innerQuery));
+        Equal(true, compoundSql.StartsWith("SELECT COUNT_BIG(*) FROM (SELECT * FROM (SELECT * FROM (SELECT [station_a].[id] AS [Value]", StringComparison.Ordinal));
+        Equal(true, compoundSql.Contains("UNION ALL SELECT * FROM (SELECT [station_b].[id] AS [AnotherName] FROM [station_b] WHERE [station_b].[id] < @p1 ORDER BY (SELECT NULL) OFFSET @p2 ROWS FETCH NEXT @p3 ROWS ONLY)", StringComparison.Ordinal));
+        Equal(true, compoundSql.Contains("EXCEPT SELECT [station_c].[id] FROM [station_c] WHERE [station_c].[id] = @p4", StringComparison.Ordinal));
+        Equal(true, compoundSql.EndsWith("ORDER BY [Value] DESC OFFSET @p5 ROWS FETCH NEXT @p6 ROWS ONLY) AS [geobasic_count]", StringComparison.Ordinal));
+        Equal(true, parameters.Select(parameter => parameter.Value).SequenceEqual(new object[] { 1L, 8L, 0L, 2L, 4L, 1L, 3L }));
+
+        parameters.Clear();
+        var orderedWindow = new DatabaseWindow().PartitionBy("area").OrderBy("id");
+        var framedWindow = orderedWindow.RowsBetween(null, 0);
+        var windows = new DatabaseQuery("tickets").Project(["id"])
+            .Window("ROW_NUMBER", "*", "RowNo", orderedWindow)
+            .ProjectAs(DatabaseExpression.Column("fare").Aggregate("AVG").Over(framedWindow), "Mean")
+            .Window("COUNT", "*", "TotalRows", framedWindow)
+            .Window("LAG", "fare", "Previous", orderedWindow, 1, new DatabaseValue(-1L));
+        string windowSql = DatabaseQuerySql.Read(windows, DatabaseSchemaProvider.SQLServer, Quote, parameters);
+        Equal("SELECT [id], ROW_NUMBER() OVER (PARTITION BY [area] ORDER BY [id] ASC) AS [RowNo], AVG(CAST([fare] AS FLOAT(53))) OVER (PARTITION BY [area] ORDER BY [id] ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS [Mean], COUNT_BIG(*) OVER (PARTITION BY [area] ORDER BY [id] ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS [TotalRows], LAG([fare], 1, @p0) OVER (PARTITION BY [area] ORDER BY [id] ASC) AS [Previous] FROM [tickets]", windowSql);
+        Equal(-1L, parameters.Single().Value);
+
+        parameters.Clear();
+        var windowPage = windows.OrderBy("Previous").Limit(2);
+        Equal(true, DatabaseQuerySql.Read(windowPage, DatabaseSchemaProvider.SQLServer, Quote, parameters)
+            .EndsWith("ORDER BY [Previous] ASC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY", StringComparison.Ordinal));
+        parameters.Clear();
+        string countedWindow = DatabaseQuerySql.Read(windowPage, DatabaseSchemaProvider.SQLServer, Quote, parameters,
+            innerQuery => Call<string>(db, "CountSql", innerQuery));
+        Equal("SELECT COUNT_BIG(*) FROM (SELECT 1 AS [geobasic_row] FROM [tickets] ORDER BY LAG([tickets].[fare], 1, @p0) OVER (PARTITION BY [tickets].[area] ORDER BY [tickets].[id] ASC) ASC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY) AS [geobasic_count]", countedWindow);
+        Equal(true, parameters.Select(parameter => parameter.Value).SequenceEqual(new object[] { -1L, 0L, 2L }));
+
         var data = new Dictionary<string, DatabaseValue> { ["name]"] = new("A") };
         string[] returning = ["id", "name]"];
         parameters.Clear();
@@ -151,6 +201,32 @@ internal static class SqlServerDatabaseTests
         }
 
         TestDistinctAverage(db, table + "_average");
+        TestAnalyticQuery(db, table + "_analytic");
+    }
+
+    private static void TestAnalyticQuery(IDatabaseConnection db, string table)
+    {
+        string quoted = "[" + table + "]";
+        var noParameters = new Dictionary<string, DatabaseValue>();
+        db.ExecuteSql($"CREATE TABLE {quoted} ([amount] BIGINT NOT NULL)", noParameters);
+        try
+        {
+            foreach (long amount in new long[] { 1, 2, 3 })
+                db.Insert(table, new Dictionary<string, DatabaseValue> { ["amount"] = new(amount) });
+            var window = new DatabaseWindow().OrderBy("amount").RowsBetween(null, 0);
+            var totals = new DatabaseQuery(table).Project(["amount"])
+                .Window("SUM", "amount", "Total", window)
+                .Window("AVG", "amount", "Mean", window)
+                .Window("COUNT", "*", "Rows", window);
+            var analytic = new DatabaseQuery("totals").With("totals", totals).OrderBy("amount");
+            var rows = db.Select(analytic);
+            Equal(3L, db.Count(analytic));
+            Equal(true, db.Exists(analytic));
+            Equal(3L, rows[1].Values[1].Value);
+            Equal(1.5d, rows[1].Values[2].Value);
+            Equal(2L, rows[1].Values[3].Value);
+        }
+        finally { db.ExecuteSql($"DROP TABLE {quoted}", noParameters); }
     }
 
     private static void TestDistinctAverage(IDatabaseConnection db, string table)

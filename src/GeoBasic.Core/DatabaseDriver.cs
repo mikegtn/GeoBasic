@@ -97,7 +97,10 @@ public sealed partial record DatabaseQuery
 
     public DatabaseQuery OrderBy(string column, bool descending = false)
     {
-        Reference(column);
+        if (SetOperations.Count > 0 || WindowOrderProjection(column) is not null)
+            ValidateIdentifier(column);
+        else
+            Reference(column);
         return this with { Orders = Append(Orders, new DatabaseOrder(column, descending)) };
     }
 
@@ -182,7 +185,8 @@ public sealed partial record DatabaseQuery
         foreach (var predicate in Predicates)
             Reference(predicate.Column);
         foreach (var order in Orders)
-            if (order.Expression is null) Reference(order.Column);
+            if (order.Expression is null && SetOperations.Count == 0 && WindowOrderProjection(order.Column) is null)
+                Reference(order.Column);
         foreach (var group in GroupColumns)
             Reference(group);
         ValidateProjectionNames(Projections);
@@ -234,36 +238,65 @@ public sealed partial record DatabaseQuery
     // Resolve table and column names before emitting SQL. Each joined table is
     // verified by the provider, including tables on the optional side of a join.
     internal DatabaseQuery Resolve(Func<string, string> resolveTable, Action<string> verifyTable,
-        Func<string, IReadOnlyList<string>>? getColumns, Func<string, string>? resolveOuter = null)
+        Func<string, IReadOnlyList<string>>? getColumns, Func<string, string>? resolveOuter = null) =>
+        Resolve(resolveTable, verifyTable, getColumns, resolveOuter, null);
+
+    private sealed record ResolvedCommonScope(IReadOnlySet<string> AllNames, IReadOnlyDictionary<string, DatabaseCommonTable> Tables);
+
+    private DatabaseQuery Resolve(Func<string, string> resolveTable, Action<string> verifyTable,
+        Func<string, IReadOnlyList<string>>? getColumns, Func<string, string>? resolveOuter, ResolvedCommonScope? scope)
     {
-        string table = resolveTable(Table);
-        verifyTable(table);
+        IReadOnlyList<DatabaseCommonTable> commonTables = CommonTables;
+        if (CommonTables.Count > 0)
+        {
+            var declared = CommonTables.Select(table => table.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var resolved = new Dictionary<string, DatabaseCommonTable>(StringComparer.OrdinalIgnoreCase);
+            scope = new ResolvedCommonScope(declared, resolved);
+            foreach (var definition in CommonTables)
+            {
+                var query = definition.Query.Resolve(resolveTable, verifyTable, getColumns, null, scope);
+                resolved.Add(definition.Name, definition with { Query = query });
+            }
+            commonTables = Array.AsReadOnly(CommonTables.Select(table => resolved[table.Name]).ToArray());
+        }
+
+        var knownColumns = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        string ResolveSource(string name)
+        {
+            if (scope?.Tables.TryGetValue(name, out var common) == true)
+            {
+                knownColumns.TryAdd(common.Name, common.Query.OutputColumns);
+                return common.Name;
+            }
+            if (scope?.AllNames.Contains(name) == true)
+                throw new InvalidOperationException($"Common table '{name}' cannot be referenced before its definition.");
+            string result = resolveTable(name);
+            verifyTable(result);
+            return result;
+        }
+        string table = ResolveSource(Table);
         var joins = Joins.Select(join =>
         {
-            string joinedTable = resolveTable(join.Table);
-            verifyTable(joinedTable);
+            string joinedTable = ResolveSource(join.Table);
             return join with { Table = joinedTable };
         }).ToArray();
-        if (getColumns is null && BaseAlias is null && table == Table && !RequiresAdvancedQuerySupport)
+        if (getColumns is null && BaseAlias is null && table == Table && !RequiresAdvancedQuerySupport && knownColumns.Count == 0)
             return this;
 
         var aliases = joins.ToDictionary(join => join.Alias, join => join.Table, StringComparer.OrdinalIgnoreCase);
         if (BaseAlias is not null)
             aliases.Add(BaseAlias, table);
-        var knownColumns = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
-
         string ResolveColumn(string column)
         {
             var reference = Reference(column);
             string source = reference.Alias is null ? table : aliases[reference.Alias];
             string name = reference.Name;
-            if (getColumns is not null)
+            if (knownColumns.TryGetValue(source, out var columns))
+                name = ResolveIdentifier(name, columns);
+            else if (getColumns is not null)
             {
-                if (!knownColumns.TryGetValue(source, out var columns))
-                {
-                    columns = getColumns(source);
-                    knownColumns.Add(source, columns);
-                }
+                columns = getColumns(source);
+                knownColumns.Add(source, columns);
                 name = ResolveIdentifier(name, columns);
             }
             return reference.Alias is null ? name : reference.Alias + "." + name;
@@ -281,27 +314,41 @@ public sealed partial record DatabaseQuery
             Column = column.IsOuter
                 ? (resolveOuter ?? throw new InvalidOperationException("An outer reference requires an enclosing query."))(column.Column)
                 : ResolveColumn(column.Column)
-        }, subquery => subquery.Resolve(resolveTable, verifyTable, getColumns, ResolveOuterColumn));
+        }, subquery => subquery.Resolve(resolveTable, verifyTable, getColumns, ResolveOuterColumn, scope));
 
         var result = this with
         {
             Table = table,
+            CommonTables = commonTables,
+            SetOperations = Array.AsReadOnly(SetOperations.Select(operation => operation with
+            {
+                Query = operation.Query.Resolve(resolveTable, verifyTable, getColumns, resolveOuter, scope)
+            }).ToArray()),
             Joins = Array.AsReadOnly(joins.Select(join => join with
             {
                 LeftColumn = ResolveColumn(join.LeftColumn),
                 RightColumn = ResolveColumn(join.RightColumn)
             }).ToArray()),
             Predicates = Array.AsReadOnly(Predicates.Select(predicate => predicate with { Column = ResolveColumn(predicate.Column) }).ToArray()),
-            Orders = Array.AsReadOnly(Orders.Select(order => order.Expression is null
-                ? order with { Column = ResolveColumn(order.Column) }
+            Orders = SetOperations.Count > 0 ? Orders : Array.AsReadOnly(Orders.Select(order => order.Expression is null
+                ? order with { Column = WindowOrderProjection(order.Column)?.OutputAlias ?? ResolveColumn(order.Column) }
                 : order with { Expression = Rewrite(order.Expression) }).ToArray()),
             ExpressionFilters = Array.AsReadOnly(ExpressionFilters.Select(Rewrite).ToArray()),
             GroupColumns = Array.AsReadOnly(GroupColumns.Select(ResolveColumn).ToArray()),
             HavingFilters = Array.AsReadOnly(HavingFilters.Select(Rewrite).ToArray())
         };
-        return result.WithProjections(Projections.Select(projection => projection.Expression is null
+        result = result.WithProjections(Projections.Select(projection => projection.Expression is null
             ? projection with { Column = ResolveColumn(projection.Column) }
             : projection with { Expression = Rewrite(projection.Expression) }).ToArray());
+        if (SetOperations.Count > 0)
+        {
+            var outputColumns = result.OutputColumns;
+            result = result with { Orders = Array.AsReadOnly(Orders.Select(order => order with
+            {
+                Column = ResolveIdentifier(order.Column, outputColumns)
+            }).ToArray()) };
+        }
+        return result;
     }
 
     internal static string ResolveIdentifier(string name, IReadOnlyList<string> available)
@@ -385,6 +432,8 @@ public interface IDatabaseConnection : IDisposable
     bool SupportsJoinedQueries => false;
     /// <summary>Opt in when the adapter handles expression predicates, grouping, aggregates and subqueries.</summary>
     bool SupportsAdvancedQueries => false;
+    /// <summary>Opt in when the adapter handles common tables, set operations and window functions.</summary>
+    bool SupportsAnalyticQueries => false;
     DatabaseTransactionState TransactionState { get; }
 
     void BeginTransaction();

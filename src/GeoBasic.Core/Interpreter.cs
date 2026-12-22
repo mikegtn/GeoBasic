@@ -802,7 +802,7 @@ public static partial class Interpreter
                 return response.ReadMember(name, span);
             if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource)
                 return ReadMcpMember(receiver, name, span);
-            if (receiver is BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration)
+            if (receiver is BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return ReadDatabaseMember(receiver, name, span);
             if (receiver is BasicUiWindow window)
                 return window.ReadMember(name, span);
@@ -894,7 +894,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicUiWindow or BasicUiElement or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicUiWindow or BasicUiElement or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -911,6 +911,7 @@ public static partial class Interpreter
             DatabaseValue value => CallDatabaseValueMethod(value, prepared.Name, span),
             DatabaseQuery query => CallDatabaseQueryMethod(query, prepared.Name, arguments, span),
             DatabaseExpression expression => CallDatabaseExpressionMethod(expression, prepared.Name, arguments, span),
+            DatabaseWindow window => CallDatabaseWindowMethod(window, prepared.Name, arguments, span),
             DatabaseColumn or DatabaseTable or DatabaseMigration => CallDatabaseSchemaBuilderMethod(prepared.Receiver, prepared.Name, arguments, span),
             BasicUiWindow window => CallUiWindowMethod(window, prepared.Name, arguments, span),
             BasicUiElement element => CallUiElementMethod(element, prepared.Name, arguments, span),
@@ -1455,6 +1456,7 @@ public static partial class Interpreter
         DatabaseValue => DatabaseBindings.ValueType,
         DatabaseQuery => DatabaseBindings.QueryType,
         DatabaseExpression => DatabaseBindings.ExpressionType,
+        DatabaseWindow => DatabaseBindings.WindowType,
         DatabaseColumn => DatabaseBindings.ColumnType,
         DatabaseTable => DatabaseBindings.TableType,
         DatabaseMigration => DatabaseBindings.MigrationType,
@@ -1495,6 +1497,7 @@ public static partial class Interpreter
         DatabaseValue databaseValue => databaseValue.Kind,
         DatabaseQuery => DatabaseBindings.QueryType,
         DatabaseExpression => DatabaseBindings.ExpressionType,
+        DatabaseWindow => DatabaseBindings.WindowType,
         DatabaseColumn => DatabaseBindings.ColumnType,
         DatabaseTable => DatabaseBindings.TableType,
         DatabaseMigration => DatabaseBindings.MigrationType,

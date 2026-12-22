@@ -19,6 +19,8 @@ public static partial class Interpreter
                         return new DatabaseQuery((string)arguments[0]!);
                     case DatabaseBindings.ExpressionType:
                         return CreateDatabaseExpression(arguments[0], span);
+                    case DatabaseBindings.WindowType:
+                        return new DatabaseWindow();
                     case DatabaseBindings.ValueType:
                         return CreateDatabaseValue(arguments[0], span);
                     case DatabaseBindings.ColumnType:
@@ -77,10 +79,16 @@ public static partial class Interpreter
                     (BasicDatabase db, "SUPPORTSTRANSACTIONALDDL") => db.Connection is IDatabaseSchemaConnection { SupportsTransactionalDdl: true },
                     (BasicDatabase db, "SUPPORTSJOINEDQUERIES") => db.Connection.SupportsJoinedQueries,
                     (BasicDatabase db, "SUPPORTSADVANCEDQUERIES") => db.Connection.SupportsAdvancedQueries,
+                    (BasicDatabase db, "SUPPORTSANALYTICQUERIES") => db.Connection.SupportsAnalyticQueries,
                     (DatabaseQuery query, "TABLE") => query.Table,
                     (DatabaseValue value, "KIND") => value.Kind,
                     (DatabaseValue value, "ISNULL") => value.Kind == "Null",
                     (DatabaseExpression expression, "KIND") => expression.Kind,
+                    (DatabaseWindow window, "PARTITIONCOLUMNS") => BasicArray.FromValues("String", window.PartitionColumns, span),
+                    (DatabaseWindow window, "ORDERCOUNT") => (long)window.Orders.Count,
+                    (DatabaseWindow window, "HASFRAME") => window.HasFrame,
+                    (DatabaseWindow window, "FRAMESTART") => window.Start,
+                    (DatabaseWindow window, "FRAMEEND") => window.End,
                     (DatabaseColumn column, "NAME") => column.Name,
                     (DatabaseColumn column, "TYPE") => column.Type,
                     (DatabaseColumn column, "NULLABLE") => column.Nullable,
@@ -137,6 +145,14 @@ public static partial class Interpreter
                     "GROUPBY" => query.GroupBy(DatabaseColumns(args[0], span)),
                     "HAVING" => query.Having(RequireDatabaseExpression(args[0], span)),
                     "AGGREGATE" => query.Aggregate((string)args[0]!, (string)args[1]!, (string)args[2]!, args.Length == 4 && (bool)args[3]!),
+                    "WITH" => query.With((string)args[0]!, RequireDatabaseQuery(args[1], span)),
+                    "UNION" => query.Union(RequireDatabaseQuery(args[0], span)),
+                    "UNIONALL" => query.UnionAll(RequireDatabaseQuery(args[0], span)),
+                    "INTERSECT" => query.Intersect(RequireDatabaseQuery(args[0], span)),
+                    "EXCEPT" => query.Except(RequireDatabaseQuery(args[0], span)),
+                    "WINDOW" => query.Window((string)args[0]!, (string)args[1]!, (string)args[2]!,
+                        RequireSchemaValue<DatabaseWindow>(args[3], span), args.Length >= 5 ? (long)args[4]! : null,
+                        args.Length == 6 ? RequireSchemaValue<DatabaseValue>(args[5], span) : null),
                     "ALIAS" => query.Alias((string)args[0]!),
                     "INNERJOIN" => query.InnerJoin((string)args[0]!, (string)args[1]!, (string)args[2]!, (string)args[3]!),
                     "LEFTJOIN" => query.LeftJoin((string)args[0]!, (string)args[1]!, (string)args[2]!, (string)args[3]!),
@@ -260,6 +276,8 @@ public static partial class Interpreter
                 throw new BasicException(span, "The selected database driver does not support joined queries or aliases.");
             if (query.RequiresAdvancedQuerySupport && !connection.SupportsAdvancedQueries)
                 throw new BasicException(span, "The selected database driver does not support advanced queries.");
+            if (query.RequiresAnalyticQuerySupport && !connection.SupportsAnalyticQueries)
+                throw new BasicException(span, "The selected database driver does not support CTEs, window functions or set operations.");
             return query;
         }
 
@@ -267,7 +285,7 @@ public static partial class Interpreter
         {
             var query = RequireDatabaseQuery(value, span);
             if (query.HasWriteIncompatibleShape)
-                throw new BasicException(span, "Update and Delete do not accept table aliases, joins, projections, grouping, ordering, limits or subqueries.");
+                throw new BasicException(span, "Update and Delete do not accept table aliases, joins, projections, grouping, ordering, limits, subqueries, CTEs or set operations.");
             if (query.RequiresAdvancedQuerySupport && !connection.SupportsAdvancedQueries)
                 throw new BasicException(span, "The selected database driver does not support advanced queries.");
             return query;

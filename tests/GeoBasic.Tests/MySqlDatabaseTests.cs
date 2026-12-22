@@ -26,6 +26,7 @@ internal static class MySqlDatabaseTests
                 setup.ExecuteSql($"CREATE TABLE `{nonTransactional}` (id BIGINT PRIMARY KEY) ENGINE=MyISAM", NoParameters);
                 TestNonTransactionalTable(source, nonTransactional);
                 TestNonTransactionalSubquery(source, ordinary, nonTransactional);
+                TestNonTransactionalAnalyticQueries(source, ordinary, nonTransactional);
             }
             if (Convert.ToBoolean(setup.QuerySql("SELECT @@global.innodb_deadlock_detect", NoParameters)[0].Values[0].Value))
             {
@@ -65,6 +66,20 @@ internal static class MySqlDatabaseTests
         RejectManagedTable(() => db.Select(query));
         Check(db.TransactionState == DatabaseTransactionState.Active,
             "Rejecting a MyISAM subquery table preserves the native transaction");
+        db.RollbackTransaction();
+    }
+
+    private static void TestNonTransactionalAnalyticQueries(string source, string ordinary, string nonTransactional)
+    {
+        using var db = DatabaseDrivers.Open("MySQL", source);
+        db.BeginTransaction();
+        var nonTransactionalRows = new DatabaseQuery(nonTransactional).Project(["id"]);
+        var commonTable = new DatabaseQuery("cte_rows").With("cte_rows", nonTransactionalRows).Project(["id"]);
+        RejectManagedTable(() => db.Select(commonTable));
+        var compound = new DatabaseQuery(ordinary).Project(["id"]).UnionAll(nonTransactionalRows);
+        RejectManagedTable(() => db.Select(compound));
+        Check(db.TransactionState == DatabaseTransactionState.Active,
+            "Rejecting a MyISAM table in a CTE or a set operand preserves the native transaction");
         db.RollbackTransaction();
     }
 

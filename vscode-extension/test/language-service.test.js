@@ -224,6 +224,7 @@ test('abstract UI elements, event properties, constructors and binding overloads
     assert.ok(complete('field.').includes('Checked'));
     assert.ok(complete('field.').includes('BindRows'));
     assert.ok(complete('field.').includes('BindItems'));
+    assert.ok(complete('field.').includes('BindQuery'));
     assert.ok(complete('field.').includes('SelectedIndex'));
     assert.ok(complete('field.').includes('ColumnSpan'));
     assert.ok(complete('other.').includes('Text'));
@@ -235,6 +236,9 @@ test('abstract UI elements, event properties, constructors and binding overloads
     assert.equal(ls.signatureAt(source, all, 10, 'window.ShowDialog("Confirm", ').symbol.type, 'String');
     assert.deepEqual(ls.signatureAt(source, all, 10, 'field.BindItems(data, "Stations", ').symbol.parameters,
         ['target As Class', 'member As String', 'displayMember As String']);
+    const queryBinding = ls.signatureAt(source, all, 10, 'field.BindQuery(db, query, ').symbol;
+    assert.deepEqual(queryBinding.parameters, ['database As Database', 'query As DBQuery', 'interval As Duration or Number']);
+    assert.match(queryBinding.description, /read-only database query/);
     const constructor = ls.signatureAt(source, all, 10, 'New UIWindow("Form", ');
     assert.deepEqual(constructor.symbol.parameters, ['title As String', 'backend As String']);
     assert.match(constructor.symbol.description, /GTK \(GNOME\), Qt \(KDE\)/);
@@ -416,6 +420,47 @@ test('structured database expressions and grouped queries expose fluent types an
     assert.equal(signature('query.Aggregate("COUNT", "*", "count", ').symbol.parameters[3], 'distinct As Boolean');
     const datatype = require('../syntaxes/geobasic.tmLanguage.json').patterns.find(pattern => pattern.name === 'storage.type.geobasic');
     assert.match(datatype.match, /DBExpr/);
+});
+
+test('analytic database queries expose window, CTE and set operation completion and signatures', () => {
+    const source = ls.parseDocument([
+        'Type RankedStation',
+        '    Code As String',
+        '    Position As Integer',
+        'End Type',
+        'Dim db = New Database("SQLite", "Data Source=:memory:")',
+        'Dim spec = New DBWindow().PartitionBy("region").OrderBy("platforms", True).RowsBetween(Nothing, 0)',
+        'Dim sum = New DBExpr("platforms").Aggregate("SUM").Over(spec)',
+        'Dim rows = New DBQuery("stations").ProjectAs("code", "Code").ProjectAs(sum, "Total")',
+        'Dim rankSpec = New DBWindow().OrderBy("Total", True)',
+        'Dim rankQuery = New DBQuery("totals").With("totals", rows).ProjectAs("Code", "Code").Window("ROW_NUMBER", "*", "Position", rankSpec)',
+        'Dim compound = rankQuery.UnionAll(New DBQuery("totals").ProjectAs("Code", "Code").Window("ROW_NUMBER", "*", "Position", rankSpec))',
+        'Dim ranked = db.Select(Of RankedStation[])(compound)',
+        'Print ranked[0].Position'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 12;
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const signature = before => ls.signatureAt(source, all, line, before);
+    assert.ok(complete('Dim window As ').includes('DBWindow'));
+    assert.ok(complete('db.').includes('SupportsAnalyticQueries'));
+    assert.ok(['PartitionBy', 'OrderBy', 'RowsBetween', 'HasFrame', 'PartitionColumns'].every(member => complete('spec.').includes(member)));
+    assert.ok(['With', 'Union', 'UnionAll', 'Intersect', 'Except', 'Window'].every(member => complete('rows.').includes(member)));
+    assert.ok(complete('Dim ordering = New DBWindow().').includes('RowsBetween'));
+    assert.ok(complete('Dim report = New DBQuery("stations").ProjectAs("code", "Code").').includes('Window'));
+    assert.equal(hover('spec').type, 'DBWindow');
+    assert.equal(hover('spec.FrameEnd').type, 'Integer?');
+    assert.equal(hover('sum').type, 'DBExpr');
+    assert.equal(hover('rankQuery').type, 'DBQuery');
+    assert.equal(hover('compound').type, 'DBQuery');
+    assert.equal(hover('ranked[0].Position').type, 'Integer');
+    assert.deepEqual(signature('New DBWindow(').symbol.parameters, []);
+    assert.deepEqual(signature('spec.RowsBetween(Nothing, ').symbol.parameters, ['start As Integer?', 'end As Integer?']);
+    assert.equal(signature('rankQuery.With("totals", ').symbol.parameters[1], 'query As DBQuery');
+    assert.equal(signature('rankQuery.Window("LAG", "Total", "Prev", rankSpec, 1, ').symbol.parameters[5], 'defaultValue As DBValue');
+    const datatype = require('../syntaxes/geobasic.tmLanguage.json').patterns.find(pattern => pattern.name === 'storage.type.geobasic');
+    assert.match(datatype.match, /DBWindow/);
 });
 
 test('nullable String retains its type and offers only compatible routines and handlers', () => {

@@ -47,7 +47,7 @@ internal static class UiBindings
     {
         WindowType => name.ToUpperInvariant() is "ADD" or "FIND" or "LOADXML" or "LOADFILE" or "SHOW" or
             "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG",
-        ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or "UNBIND",
+        ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or "BINDQUERY" or "UNBIND",
         _ => false
     };
 
@@ -89,6 +89,12 @@ internal static class UiBindings
             case "BINDITEMS":
                 if (arguments.Length != 3 || !isClassReference(arguments[0]) || arguments[1] != "String" || arguments[2] != "String")
                     throw new BasicException(span, "BindItems expects a class or interface object, collection member name and display member name.");
+                return "Void";
+            case "BINDQUERY":
+                if (arguments.Length is < 2 or > 3 || arguments[0] != DatabaseBindings.DatabaseType ||
+                    arguments[1] != DatabaseBindings.QueryType ||
+                    arguments.Length == 3 && arguments[2] is not ("Integer" or "Double" or "Duration"))
+                    throw new BasicException(span, "BindQuery expects a Database, DBQuery and optional Duration or numeric polling interval in seconds.");
                 return "Void";
             case "BIND":
                 if (arguments.Length is < 2 or > 4 || !isClassReference(arguments[0]) || arguments[1] != "String" ||

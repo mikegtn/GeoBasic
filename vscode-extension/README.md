@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.20.0.vsix
+code --install-extension .\geobasic-0.21.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -65,6 +65,8 @@ The editor supports immutable `DBColumn`, `DBTable` and `DBMigration` definition
 
 `DBExpr` supports completion for comparisons, Boolean composition, membership, ranges, NULL tests, aggregates and subqueries. The editor provides contextual help and signatures for grouped `DBQuery` projections, `GroupBy`, `Having`, aggregate ordering and expanded Where overloads. Explicit generic Select and SelectOne results retain their typed member completion.
 
+Analytic query builders have completion, contextual help and signature hints for common table expressions (`DBQuery.With`), set operations (`Union`, `UnionAll`, `Intersect`, `Except`), and window functions (`DBQuery.Window`, `DBExpr.Over` and `DBExpr.Window`). The native `DBWindow` type has fluent members for partitioning, ordering and row frames. Typed projections retain member completion, and the debugger exposes stored query and window definitions. Use `db.SupportsAnalyticQueries` to check the driver's support.
+
 ## Asynchronous routines
 
 Use the `async` snippet for `Async(Sender(arguments) As Integer?, Handler)`. Completion suggests sender routines and instance methods, with signature hints for their argument lists, result types and compatible completion handlers. The sender runs on a worker, and the completion handler receives the result on the scheduling execution thread. A Sub supplies Nothing to a compatible result type. Syntax, signature help and contextual help are available in source and compiled-module imports.
@@ -88,6 +90,16 @@ The native `MCPServer`, `MCPTool`, `MCPPrompt` and `MCPResource` types support h
 `UIWindow`, `UIElement` and `UIEvent` provide typed completion, constructor and method signatures, and contextual help for the abstract UI API. `UIElement.Bind` exposes its one-way and two-way binding forms through signature help. Window and element properties can be inspected while debugging. UI descriptions can be saved and edited as XML files and loaded through `UIWindow.LoadFile`. Select Windows, Tk, GTK (GNOME) or Qt (KDE) when constructing a window.
 
 Completion, signature help and debugging also cover MenuBar, Grid, ListBox, ComboBox and DataGrid properties through UIElement, native ShowDialog calls, BindItems and BindRows collection projections, and selection events. The Python adapters require the corresponding toolkit in the runtime's Python environment. Set `GEOBASIC_PYTHON`, `GEOBASIC_GTK_PYTHON` or `GEOBASIC_QT_PYTHON` in the environment inherited by VS Code to select the appropriate Python executable.
+
+`UIElement.BindQuery` exposes completion and signatures for database-backed DataGrid, ListBox and ComboBox controls. It binds an open Database and a DBQuery with explicit projected output columns. A list or combo box requires one column.
+
+```basic
+Dim totals = New DBQuery("stations").GroupBy("region").ProjectAs("region", "Region").Aggregate("SUM", "platforms", "Platforms")
+Dim ranked = New DBQuery("totals").With("totals", totals).ProjectAs("Region", "Region").ProjectAs("Platforms", "Platforms").Window("RANK", "*", "Place", New DBWindow().OrderBy("Platforms", True))
+grid.BindQuery(db, ranked, Seconds(1))
+```
+
+The controls display committed query results and update when the program pumps events with NextEvent, shows the window or calls Refresh. The optional polling interval defaults to one second. Zero disables periodic polling. CRUD routines in event handlers can update the database, and the subsequent refresh displays those changes. The same binding API works with all UI backends.
 
 ## Exceptions
 

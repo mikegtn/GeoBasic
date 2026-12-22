@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.28 extends portable database queries with aggregate functions, grouping, HAVING, subqueries and composed predicates for SQLite, PostgreSQL, MySQL and SQL Server.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.29 adds common table expressions, window functions and set operations for SQLite, PostgreSQL, MySQL and SQL Server, together with direct database query bindings for graphical controls.
 
 ## Run locally
 
@@ -255,6 +255,37 @@ The same expression API supports scalar subqueries, IN and EXISTS predicates, an
 
 See the [portable database analytics example](examples/database-analytics.bas) for grouped station results and scalar subqueries.
 
+### Common table expressions, window functions and set operations
+
+Use `With` to give intermediate query results a name and refer to their projected columns in another query. A `DBWindow` defines partition columns, ordering and an optional frame of rows around the current row. Window functions calculate ranks, running totals and values in neighbouring rows while retaining each row of the query. For example, group stations by region, calculate total platforms and rank the regions using a single database query.
+
+```basic
+Dim totals = New DBQuery("stations").GroupBy("region").ProjectAs("region", "Region").Aggregate("SUM", "platforms", "Total")
+Dim byTotal = New DBWindow().OrderBy("Total", True)
+Dim ranked = New DBQuery("totals").With("totals", totals).ProjectAs("Region", "Region").ProjectAs("Total", "Total").Window("RANK", "*", "Place", byTotal).OrderBy("Place")
+Dim results = db.Select(ranked)
+```
+
+Use `RowsBetween(Nothing, 0)` on an ordered window for a running aggregate and `RowsBetween(-1, 0)` for a two-row rolling calculation. `DBExpr.Aggregate(...).Over(window)` creates a window aggregate. LAG and LEAD retrieve values before or after the current row. A CTE can give an outer query access to these calculated columns for further filtering and grouping.
+
+Set operations combine compatible query projections by column position. `Union` and `UnionAll` combine rows, `Intersect` returns common rows, and `Except` returns rows present in the first result and absent from the second. All branches require explicit projections. The first branch supplies the result column names, and the combined result supports typed mapping, ordering, pagination, Count and Exists.
+
+```basic
+Dim west = New DBQuery("stations").Where("region", "=", New DBValue("West")).ProjectAs("code", "Code")
+Dim south = New DBQuery("stations").Where("region", "=", New DBValue("South")).ProjectAs("code", "Code")
+Dim stationCodes = db.Select(Of String[])(west.Union(south).OrderBy("Code"))
+```
+
+All four bundled drivers expose `SupportsAnalyticQueries`. These query builders also work in compiled GeoBasic and participate in native database transactions. MySQL 8.0.31 or later is required for Intersect and Except. The [language specification](docs/language-specification.md#common-table-expressions) describes the supported expressions and scope rules.
+
+The [database dashboard example](examples/database-dashboard.bas) combines a grouped CTE, regional ranking and a DataGrid query binding. Supply the database driver, connection string and UI backend on three input lines. Run this Headless example to display the recalculated regional totals after a committed insert.
+
+```powershell
+@('SQLite', 'Data Source=:memory:', 'Headless') | dotnet run --project src/GeoBasic.Cli -- run examples/database-dashboard.bas
+```
+
+Choose Native, Windows, Tk, GTK or Qt to open the interactive dashboard. Use a dedicated sample database when specifying a persistent connection string. The example creates and retains its `dashboard_observations` table.
+
 See the [SQLite example](examples/database.bas), [portable database example](examples/database-portable.bas) and [database language specification](docs/language-specification.md#databases). The portable example reads the driver name and connection string on separate input lines and creates a demonstration table in a dedicated database. The adapters use [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/), [Npgsql](https://www.npgsql.org/), [MySqlConnector](https://mysqlconnector.net/) and [Microsoft.Data.SqlClient](https://learn.microsoft.com/en-us/sql/connect/ado-net/introduction-microsoft-data-sqlclient-namespace).
 
 Run the shared conformance suite against SQLite and any configured server databases. Supply disposable test databases using `GEOBASIC_POSTGRESQL_CONNECTION`, `GEOBASIC_MYSQL_CONNECTION` and `GEOBASIC_SQLSERVER_CONNECTION` in the environment and allow the test account to create and drop fixture tables. The test runs the same source and bytecode program for each configured driver. Unconfigured servers are reported as skipped. The repository's database conformance workflow provisions all three server databases in service containers.
@@ -490,6 +521,15 @@ window.Find("details").Bind(model, "Selection", "SelectedIndex", True)
 
 The example's [XML description](examples/ui-controls.xml) gives the DataGrid its column member names and lays out the controls and menus.
 
+`BindQuery` connects a DataGrid, ListBox or ComboBox directly to an open database and a DBQuery. A DataGrid takes its headings and rows from an explicit query projection. ListBox and ComboBox require a single projected column.
+
+```basic
+Dim stationRows = New DBQuery("stations").ProjectAs("code", "Code").ProjectAs("name", "Station").OrderBy("name")
+window.Find("details").BindQuery(db, stationRows)
+```
+
+The binding refreshes on Show, Refresh and while NextEvent processes UI events. By default it polls once a second during an event wait. Pass a number of seconds or a Duration as the third argument to choose a polling interval, or zero to use event-driven and explicit refreshes only. Committed changes made through GeoBasic or another database connection become visible at the next successful refresh. The binding displays query results read-only, while application event handlers can use ordinary database operations to amend the stored data. Call `window.Refresh()` after a transaction commits to update the display immediately.
+
 The Python adapters use `python` on Windows and `python3` on other platforms by default. Set `GEOBASIC_PYTHON` to select another executable. `GEOBASIC_GTK_PYTHON` and `GEOBASIC_QT_PYTHON` override that setting for their respective toolkits, allowing each to use a separate Python environment.
 
 Embedding hosts can integrate further toolkits through the public C# `IUiBackend` adapter interface and `UiBackends.Register` factory registry.
@@ -506,7 +546,7 @@ On Windows, the executable language test suite accepts `--native-win32` to exerc
 
 ## Visual Studio Code
 
-The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members and Async sender/handler references participate in completion, signature hints and hover help.
+The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members, Async sender/handler references, analytic database queries and UI query bindings participate in completion, signature hints and hover help.
 
 Build and package the extension from the repository root with .NET 10, Node.js and npm installed.
 
@@ -516,7 +556,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.20.0.vsix
+code --install-extension vscode-extension/geobasic-0.21.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -549,8 +589,8 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
-- Backend-neutral UI windows, menus, dialogs, grid layouts, collection-bound ListBox, ComboBox and DataGrid, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
-- Portable database connections, parameterised CRUD, typed result mapping, SQLite, PostgreSQL, MySQL, SQL Server and automatic native transaction enlistment.
+- Backend-neutral UI windows, menus, dialogs, grid layouts, object and database query bindings for ListBox, ComboBox and DataGrid, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
+- Portable database connections, parameterised CRUD, typed result mapping, schema and migrations, joins, aggregate and window functions, common table expressions, set operations, SQLite, PostgreSQL, MySQL, SQL Server and automatic native transaction enlistment.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

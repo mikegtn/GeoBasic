@@ -20,6 +20,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     public virtual bool SupportsReturning => true;
     public bool SupportsJoinedQueries => true;
     public bool SupportsAdvancedQueries => true;
+    public bool SupportsAnalyticQueries => true;
     public virtual DatabaseTransactionState TransactionState =>
         IsDisposed || Connection.State != ConnectionState.Open ? DatabaseTransactionState.Unknown :
         Transaction?.Connection is not null ? DatabaseTransactionState.Active : DatabaseTransactionState.Inactive;
@@ -225,8 +226,8 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         query = ResolveQuery(query);
         var parameters = new List<DatabaseValue>();
-        string projection = DatabaseQuerySql.Projection(query, SchemaProvider, QuoteIdentifier, parameters);
-        using var command = CreateCommand(SelectSql(query, projection, parameters), parameters);
+        string sql = DatabaseQuerySql.Read(query, SchemaProvider, QuoteIdentifier, parameters);
+        using var command = CreateCommand(sql, parameters);
         return ExecuteCommand(command, current => ReadRows(current, query));
     }
 
@@ -234,7 +235,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
-        using var command = CreateCommand(CountSql(SelectSql(query, "1", parameters)), parameters);
+        using var command = CreateCommand(DatabaseQuerySql.Read(query, SchemaProvider, QuoteIdentifier, parameters, CountSql), parameters);
         return ExecuteCommand(command, command => Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture));
     }
 
@@ -242,7 +243,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
-        using var command = CreateCommand(ExistsSql(SelectSql(query, "1", parameters)), parameters);
+        using var command = CreateCommand(DatabaseQuerySql.Read(query, SchemaProvider, QuoteIdentifier, parameters, ExistsSql), parameters);
         return ExecuteCommand(command, command => Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture));
     }
 
@@ -346,7 +347,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         if (query.Columns.Count != 0 || query.LimitCount.HasValue || query.Orders.Count != 0)
             throw new InvalidOperationException("Update and Delete do not accept projection, ordering or pagination.");
         if (query.HasWriteIncompatibleShape)
-            throw new InvalidOperationException("Update and Delete do not accept grouped queries, aggregates or subqueries.");
+            throw new InvalidOperationException("Update and Delete do not accept grouped queries, aggregates, subqueries or analytic queries.");
     }
 
     private DatabaseQuery ResolveQuery(DatabaseQuery query, bool projectionRequired = true)
@@ -445,36 +446,85 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         using var reader = command.ExecuteReader();
         var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
+        var integralSums = query is null ? null : Enumerable.Range(0, columns.Length)
+            .Select(index => IsSumProjection(query, index, query.CommonTables, query.CommonTables.Count)).ToArray();
         var rows = new List<DatabaseRow>();
         while (reader.Read())
         {
             var values = Enumerable.Range(0, columns.Length)
                 .Select(index => reader.IsDBNull(index) ? new DatabaseValue(null) :
-                    ReadProjectedValue(reader.GetValue(index), query, index)).ToArray();
+                    ReadProjectedValue(reader.GetValue(index), integralSums?[index] == true)).ToArray();
             rows.Add(new DatabaseRow(columns, values));
         }
         return rows.AsReadOnly();
     }
 
-    private DatabaseValue ReadProjectedValue(object value, DatabaseQuery? query, int index)
+    private DatabaseValue ReadProjectedValue(object value, bool integralSum)
     {
         // PostgreSQL and MySQL return decimal for SUM over integer columns.
         // Preserve integral aggregate values as the portable Integer type,
         // without changing native raw SQL decimal conversions.
-        if (value is decimal number && decimal.Truncate(number) == number &&
-            query is not null && index < query.Projections.Count &&
-            IsSumProjection(query.Projections[index].Expression))
+        if (integralSum && value is decimal number && decimal.Truncate(number) == number)
             return new DatabaseValue(checked((long)number));
         return ReadValue(value);
     }
 
-    private static bool IsSumProjection(DatabaseExpression? expression) => expression switch
+    // SUM over integer columns is an exact numeric on PostgreSQL and MySQL.
+    // Carry that projection's origin through CTE column references, subqueries
+    // and compound operand positions before reading the native result.
+    private static bool IsSumProjection(DatabaseQuery query, int index, IReadOnlyList<DatabaseCommonTable> tables, int visible)
     {
-        DatabaseAggregateExpression aggregate => aggregate.Function.Equals("SUM", StringComparison.OrdinalIgnoreCase),
+        if (query.Projections.Count == 0)
+        {
+            if (query.Joins.Count == 0 && FindCommonTable(query.Table, tables, visible) is int position)
+                return IsSumProjection(tables[position].Query, index, tables, position);
+        }
+        else if (index < query.Projections.Count)
+        {
+            var projection = query.Projections[index];
+            bool sum = projection.Expression is null
+                ? IsSumColumn(query, projection.Column, tables, visible)
+                : IsSumExpression(query, projection.Expression, tables, visible);
+            if (sum) return true;
+        }
+        return query.SetOperations.Any(operation => IsSumProjection(operation.Query, index, tables, visible));
+    }
+
+    private static bool IsSumExpression(DatabaseQuery query, DatabaseExpression? expression,
+        IReadOnlyList<DatabaseCommonTable> tables, int visible) => expression switch
+    {
+        DatabaseColumnExpression { IsOuter: false } column => IsSumColumn(query, column.Column, tables, visible),
+        DatabaseAggregateExpression aggregate when aggregate.Function is "MIN" or "MAX" =>
+            IsSumExpression(query, aggregate.Operand, tables, visible),
+        DatabaseAggregateExpression aggregate => aggregate.Function == "SUM",
+        DatabaseWindowExpression window when window.Function is "MIN" or "MAX" or "LAG" or "LEAD" or "FIRST_VALUE" or "LAST_VALUE" =>
+            IsSumExpression(query, window.Operand, tables, visible),
+        DatabaseWindowExpression window => window.Function == "SUM",
         DatabaseSubqueryExpression subquery when subquery.Query.Projections.Count == 1 =>
-            IsSumProjection(subquery.Query.Projections[0].Expression),
+            IsSumProjection(subquery.Query, 0, tables, visible),
         _ => false
     };
+
+    private static bool IsSumColumn(DatabaseQuery query, string column, IReadOnlyList<DatabaseCommonTable> tables, int visible)
+    {
+        if (visible == 0) return false;
+        var reference = query.Reference(column);
+        string source = reference.Alias is null || StringComparer.OrdinalIgnoreCase.Equals(reference.Alias, query.BaseAlias)
+            ? query.Table : query.Joins.First(join => StringComparer.OrdinalIgnoreCase.Equals(join.Alias, reference.Alias)).Table;
+        if (FindCommonTable(source, tables, visible) is not int position) return false;
+        var definition = tables[position].Query;
+        for (int index = 0; index < definition.OutputColumns.Count; index++)
+            if (StringComparer.OrdinalIgnoreCase.Equals(definition.OutputColumns[index], reference.Name))
+                return IsSumProjection(definition, index, tables, position);
+        return false;
+    }
+
+    private static int? FindCommonTable(string name, IReadOnlyList<DatabaseCommonTable> tables, int visible)
+    {
+        for (int i = visible - 1; i >= 0; i--)
+            if (StringComparer.OrdinalIgnoreCase.Equals(tables[i].Name, name)) return i;
+        return null;
+    }
 
     protected IReadOnlyList<string> ReadNames(DbCommand command) => ExecuteCommand(command, current =>
     {

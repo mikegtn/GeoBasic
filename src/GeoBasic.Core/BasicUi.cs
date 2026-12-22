@@ -12,9 +12,10 @@ internal interface IUiBindingContext
     object? ReadBinding(object target, string member, SourceSpan span);
     void WriteBinding(object target, string member, object? value, SourceSpan span);
     CsvTable ReadRows(object target, string member, string[] columns, SourceSpan span);
+    CsvTable? ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span);
 }
 
-internal sealed class BasicUiElement
+internal sealed partial class BasicUiElement
 {
     internal static readonly object TreeGate = new();
     private static long nextId;
@@ -343,6 +344,7 @@ internal sealed class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            UnbindDatabaseProperty(property);
             bindings[property] = new UiBinding(this, property, target, member, twoWay);
             owner = Owner;
         }
@@ -357,6 +359,7 @@ internal sealed class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            UnbindDatabaseProperty("Data");
             bindings["Data"] = new UiBinding(this, "Data", target, member, false, ProjectRows: true);
             owner = Owner;
         }
@@ -381,6 +384,7 @@ internal sealed class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            UnbindDatabaseProperty("Items");
             bindings["Items"] = new UiBinding(this, "Items", target, member, false, DisplayMember: displayMember);
             owner = Owner;
         }
@@ -396,7 +400,7 @@ internal sealed class BasicUiElement
 
     internal bool Unbind(string property)
     {
-        lock (TreeGate) return bindings.Remove(property);
+        lock (TreeGate) return bindings.Remove(property) | UnbindDatabaseProperty(property);
     }
 
     internal UiBinding[] AllBindings()
@@ -447,7 +451,7 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
     };
 }
 
-internal sealed class BasicUiWindow : IDisposable
+internal sealed partial class BasicUiWindow : IDisposable
 {
     private readonly object backendGate = new();
     private readonly string requestedBackend;
@@ -569,15 +573,16 @@ internal sealed class BasicUiWindow : IDisposable
         }
     }
 
-    internal void Refresh(IUiBindingContext context, SourceSpan span)
+    internal void Refresh(IUiBindingContext context, SourceSpan span, bool skipBusyQueries = false)
     {
-        RefreshBindings(context, span);
+        RefreshBindings(context, span, skipBusyQueries);
         PushSnapshot(span);
     }
 
-    private void RefreshBindings(IUiBindingContext context, SourceSpan span)
+    private void RefreshBindings(IUiBindingContext context, SourceSpan span, bool skipBusyQueries = false)
     {
         // Establish collection contents and column definitions before applying a selection.
+        RefreshDatabaseQueries(context, span, force: true, skipBusy: skipBusyQueries);
         var bindings = Root.AllBindings();
         var boundDataGrids = bindings.Where(binding => binding.Element.Kind == "DataGrid" &&
             binding.Property.Equals("Data", StringComparison.OrdinalIgnoreCase)).Select(binding => binding.Element).ToHashSet();
@@ -649,7 +654,7 @@ internal sealed class BasicUiWindow : IDisposable
         lock (backendGate)
             if (backend is null) return null;
         var watch = Stopwatch.StartNew();
-        Refresh(context, span);
+        Refresh(context, span, skipBusyQueries: true);
         while (true)
         {
             cancellation.ThrowIfCancellationRequested();
@@ -657,15 +662,18 @@ internal sealed class BasicUiWindow : IDisposable
             IUiBackend? current;
             lock (backendGate) current = backend;
             if (current is null) return null;
+            if (RefreshDatabaseQueries(context, span, force: false, skipBusy: true))
+                PushSnapshot(span);
             UiBackendEvent? item = null;
             var remaining = timeout - watch.Elapsed;
             if (remaining < TimeSpan.Zero) remaining = TimeSpan.Zero;
-            var slice = whileWaiting is not null && remaining > TimeSpan.FromMilliseconds(25)
+            bool pumping = whileWaiting is not null || Root.HasPollingDatabaseQuery();
+            var slice = pumping && remaining > TimeSpan.FromMilliseconds(25)
                 ? TimeSpan.FromMilliseconds(25) : remaining;
             InvokeBackend(() => item = current.NextEvent(slice, cancellation), span);
             if (item is null)
             {
-                if (whileWaiting is null || watch.Elapsed >= timeout) return null;
+                if (!pumping || watch.Elapsed >= timeout) return null;
                 continue;
             }
             if (item.Kind.Equals("Close", StringComparison.OrdinalIgnoreCase))
@@ -689,7 +697,7 @@ internal sealed class BasicUiWindow : IDisposable
                 var result = new BasicUiEvent(kind, target,
                     item.Text ?? (string)target.ReadMember(target.IsSelectionControl ? "SelectedText" : "Text", span)!,
                     item.Checked ?? (bool)target.ReadMember("Checked", span)!, selection);
-                Refresh(context, span);
+                Refresh(context, span, skipBusyQueries: true);
                 return result;
             }
             // An element may have been removed after the toolkit queued its event.

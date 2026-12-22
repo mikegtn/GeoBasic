@@ -6,13 +6,14 @@ internal static class DatabaseBindings
     internal const string ValueType = "DBValue";
     internal const string QueryType = "DBQuery";
     internal const string ExpressionType = "DBExpr";
+    internal const string WindowType = "DBWindow";
     internal const string ColumnType = "DBColumn";
     internal const string TableType = "DBTable";
     internal const string MigrationType = "DBMigration";
     internal const string RowType = "Dictionary(Of String,DBValue)";
     internal const string RowsType = "List(Of Dictionary(Of String,DBValue))";
     internal const string MapType = "Dictionary(Of String,String)";
-    internal static readonly string[] TypeNames = [DatabaseType, ValueType, QueryType, ExpressionType, ColumnType, TableType, MigrationType];
+    internal static readonly string[] TypeNames = [DatabaseType, ValueType, QueryType, ExpressionType, WindowType, ColumnType, TableType, MigrationType];
 
     internal static string? CanonicalType(string name) =>
         TypeNames.FirstOrDefault(type => type.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -22,10 +23,14 @@ internal static class DatabaseBindings
     internal static string? PropertyType(string type, string name) => (type, name.ToUpperInvariant()) switch
     {
         (DatabaseType, "DRIVER") => "String",
-        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING" or "SUPPORTSTRANSACTIONALDDL" or "SUPPORTSJOINEDQUERIES" or "SUPPORTSADVANCEDQUERIES") => "Boolean",
+        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING" or "SUPPORTSTRANSACTIONALDDL" or "SUPPORTSJOINEDQUERIES" or "SUPPORTSADVANCEDQUERIES" or "SUPPORTSANALYTICQUERIES") => "Boolean",
         (ValueType, "KIND") => "String",
         (ValueType, "ISNULL") => "Boolean",
         (ExpressionType, "KIND") => "String",
+        (WindowType, "PARTITIONCOLUMNS") => "String[]",
+        (WindowType, "HASFRAME") => "Boolean",
+        (WindowType, "FRAMESTART" or "FRAMEEND") => "Integer?",
+        (WindowType, "ORDERCOUNT") => "Integer",
         (QueryType, "TABLE") => "String",
         (ColumnType, "NAME" or "TYPE") => "String",
         (ColumnType, "NULLABLE" or "HASDEFAULT" or "ISIDENTITY") => "Boolean",
@@ -44,9 +49,11 @@ internal static class DatabaseBindings
             "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS" or "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS") => true,
         (DatabaseType or MigrationType, _) when IsSchemaOperation(name) => true,
         (QueryType, "WHERE" or "WHERENULL" or "ORDERBY" or "PROJECT" or "LIMIT" or "ALLROWS" or
-            "ALIAS" or "INNERJOIN" or "LEFTJOIN" or "PROJECTAS" or "GROUPBY" or "HAVING" or "AGGREGATE") => true,
+            "ALIAS" or "INNERJOIN" or "LEFTJOIN" or "PROJECTAS" or "GROUPBY" or "HAVING" or "AGGREGATE" or
+            "WITH" or "UNION" or "UNIONALL" or "INTERSECT" or "EXCEPT" or "WINDOW") => true,
         (ExpressionType, "COMPARE" or "AND" or "OR" or "NOT" or "ISNULL" or "ISNOTNULL" or "IN" or
-            "NOTIN" or "BETWEEN" or "AGGREGATE" or "EXISTS" or "OUTER") => true,
+            "NOTIN" or "BETWEEN" or "AGGREGATE" or "EXISTS" or "OUTER" or "WINDOW" or "OVER") => true,
+        (WindowType, "PARTITIONBY" or "ORDERBY" or "ROWSBETWEEN") => true,
         (ValueType, "TOINT" or "TODBL" or "TOSTR" or "TOBOOL" or "TODATETIME" or "TODURATION" or "TOBYTES") => true,
         (ColumnType, "WITHDEFAULT" or "IDENTITY") => true,
         (TableType, "COLUMN" or "PRIMARYKEY" or "UNIQUE" or "FOREIGNKEY") => true,
@@ -56,6 +63,14 @@ internal static class DatabaseBindings
     internal static bool IsScalarType(string type, Func<string, bool> isEnum) =>
         type is "Integer" or "Integer?" or "Double" or "String" or "String?" or "Boolean" or "DateTime" or
             "Duration" or "Integer[]" or ValueType or "Nothing" || isEnum(type);
+
+    private static void CheckWindowArguments(string name, IReadOnlyList<string> arguments, SourceSpan span, string[] required)
+    {
+        if (arguments.Count < required.Length || arguments.Count > required.Length + 2)
+            throw new BasicException(span, $"'{name}' expects a window specification and optional offset and default value.");
+        var expected = required.Concat(new[] { "Integer", ValueType }.Take(arguments.Count - required.Length)).ToArray();
+        Require(name, arguments, span, expected);
+    }
 
     internal static string CheckCreation(string type, IReadOnlyList<string> arguments, Func<string, bool> isEnum, SourceSpan span)
     {
@@ -71,6 +86,9 @@ internal static class DatabaseBindings
             case ExpressionType:
                 if (arguments.Count != 1 || arguments[0] is not ("String" or ValueType or QueryType))
                     throw new BasicException(span, "DBExpr requires one column name, DBValue or DBQuery.");
+                break;
+            case WindowType:
+                Require(type, arguments, span);
                 break;
             case ColumnType:
                 CheckColumnArguments(type, arguments, span);
@@ -142,6 +160,14 @@ internal static class DatabaseBindings
                     if (arguments.Count == 3) Require(name, arguments, span, "String", "String", "String");
                     else Require(name, arguments, span, "String", "String", "String", "Boolean");
                     break;
+                case "WITH": Require(name, arguments, span, "String", QueryType); break;
+                case "UNION":
+                case "UNIONALL":
+                case "INTERSECT":
+                case "EXCEPT": Require(name, arguments, span, QueryType); break;
+                case "WINDOW":
+                    CheckWindowArguments(name, arguments, span, ["String", "String", "String", WindowType]);
+                    break;
             }
             return QueryType;
         }
@@ -162,9 +188,28 @@ internal static class DatabaseBindings
                     if (arguments.Count == 1) Require(name, arguments, span, "String");
                     else Require(name, arguments, span, "String", "Boolean");
                     break;
+                case "WINDOW": CheckWindowArguments(name, arguments, span, ["String", WindowType]); break;
+                case "OVER": Require(name, arguments, span, WindowType); break;
                 default: Require(name, arguments, span); break;
             }
             return ExpressionType;
+        }
+
+        if (type == WindowType)
+        {
+            switch (method)
+            {
+                case "PARTITIONBY": Require(name, arguments, span, ColumnNameType(arguments, 0)); break;
+                case "ORDERBY":
+                    if (arguments.Count == 1) Require(name, arguments, span, "String");
+                    else Require(name, arguments, span, "String", "Boolean");
+                    break;
+                case "ROWSBETWEEN":
+                    if (arguments.Count != 2 || arguments.Any(argument => argument is not ("Integer" or "Integer?" or "Nothing")))
+                        throw new BasicException(span, "RowsBetween expects two Integer? row bounds.");
+                    break;
+            }
+            return WindowType;
         }
 
         if (type == ColumnType)

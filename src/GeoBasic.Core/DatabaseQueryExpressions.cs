@@ -7,15 +7,15 @@ public sealed partial record DatabaseQuery
     public IReadOnlyList<DatabaseExpression> HavingFilters { get; private init; } = Array.Empty<DatabaseExpression>();
 
     public bool RequiresAdvancedQuerySupport => ExpressionFilters.Count > 0 || GroupColumns.Count > 0 || HavingFilters.Count > 0 ||
-        Projections.Any(projection => projection.Expression is not null) || Orders.Any(order => order.Expression is not null);
+        Projections.Any(projection => projection.Expression is not null) || Orders.Any(order => order.Expression is not null) || RequiresAnalyticQuerySupport;
 
     public bool HasFilters => Predicates.Count > 0 || ExpressionFilters.Count > 0;
 
     public bool HasWriteIncompatibleShape => RequiresJoinedQuerySupport || Projections.Count > 0 || Orders.Count > 0 || LimitCount is not null ||
-        GroupColumns.Count > 0 || HavingFilters.Count > 0 || ExpressionFilters.Any(expression => expression.ContainsSubquery);
+        GroupColumns.Count > 0 || HavingFilters.Count > 0 || ExpressionFilters.Any(expression => expression.ContainsSubquery) || RequiresAnalyticQuerySupport;
 
     public bool IsGrouped => GroupColumns.Count > 0 || HasAggregateProjection ||
-        HavingFilters.Any(expression => expression.ContainsAggregate) || Orders.Any(order => order.Expression?.ContainsAggregate == true);
+        HavingFilters.Any(expression => expression.ContainsAggregate) || SetOperations.Count == 0 && Orders.Any(order => order.Expression?.ContainsAggregate == true);
 
     internal bool HasAggregateProjection => Projections.Any(projection => projection.Expression?.ContainsAggregate == true);
 
@@ -63,15 +63,53 @@ public sealed partial record DatabaseQuery
     }
 
     /// <summary>Validates the query shape before it can execute on any database provider.</summary>
-    public void ValidateRead(bool projectionRequired = true) => ValidateRead(projectionRequired, null, 0);
+    public void ValidateRead(bool projectionRequired = true) => ValidateRead(projectionRequired, null, 0, null);
 
-    private sealed record OuterScope(DatabaseQuery Query, bool GroupedClause);
+    private sealed record OuterScope(DatabaseQuery Query, bool GroupedClause, bool CompoundBranch = false);
+    private sealed record CommonScope(IReadOnlySet<string> AllNames, IReadOnlySet<string> Available);
 
-    private void ValidateRead(bool projectionRequired, OuterScope? outer, int depth)
+    private void ValidateRead(bool projectionRequired, OuterScope? outer, int depth, CommonScope? scope)
     {
         CheckNesting(depth);
+        if (CommonTables.Count > 0)
+        {
+            if (depth != 0)
+                throw new InvalidOperationException("With declarations must appear on the root query.");
+            var declared = CommonTables.Select(table => table.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var available = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var table in CommonTables)
+            {
+                if (table.Query.Projections.Count == 0)
+                    throw new InvalidOperationException($"Common table '{table.Name}' requires explicit projected columns.");
+                table.Query.ValidateRead(true, null, depth + 1, new CommonScope(declared, available));
+                available.Add(table.Name);
+            }
+            scope = new CommonScope(declared, available);
+        }
+        if (scope is not null)
+        {
+            foreach (string name in new[] { Table }.Concat(Joins.Select(join => join.Table)))
+                if (scope.AllNames.Contains(name) && !scope.Available.Contains(name))
+                    throw new InvalidOperationException($"Common table '{name}' cannot be referenced before its definition.");
+        }
         ValidateReferences();
         bool grouped = IsGrouped;
+        if (SetOperations.Count > 0)
+        {
+            if (Projections.Count == 0)
+                throw new InvalidOperationException("Set operations require explicit projected columns in every branch.");
+            // Portable compound statements are built from derived branches.
+            // Direct references to an enclosing row need lateral semantics,
+            // which cannot be represented uniformly by the adapters.
+            if (outer is not null)
+                outer = new OuterScope(outer.Query, outer.GroupedClause, true);
+            foreach (var operation in SetOperations)
+            {
+                if (operation.Query.Projections.Count != Projections.Count)
+                    throw new InvalidOperationException("All set operation branches must project the same number of columns.");
+                operation.Query.ValidateRead(true, outer, depth + 1, scope);
+            }
+        }
         if (projectionRequired && Projections.Count == 0 && (Joins.Count > 0 || grouped))
             throw new InvalidOperationException("Select on a joined or grouped query requires an explicit projection.");
         if (HavingFilters.Count > 0 && !grouped)
@@ -82,7 +120,7 @@ public sealed partial record DatabaseQuery
         foreach (var expression in ExpressionFilters)
         {
             DatabaseExpression.RequirePredicate(expression);
-            ValidateExpression(expression, false, false, false, outer, depth + 1);
+            ValidateExpression(expression, false, false, false, false, outer, depth + 1, scope);
         }
         foreach (var projection in Projections)
         {
@@ -91,28 +129,37 @@ public sealed partial record DatabaseQuery
             else
             {
                 DatabaseExpression.RequireScalar(projection.Expression);
-                ValidateExpression(projection.Expression, true, grouped, false, outer, depth + 1);
+                ValidateExpression(projection.Expression, true, grouped, false, !grouped, outer, depth + 1, scope);
             }
         }
         foreach (var expression in HavingFilters)
         {
             DatabaseExpression.RequirePredicate(expression);
-            ValidateExpression(expression, true, grouped, false, outer, depth + 1);
+            ValidateExpression(expression, true, grouped, false, false, outer, depth + 1, scope);
         }
         foreach (var order in Orders)
         {
-            if (order.Expression is null)
-                ValidateColumn(order.Column, grouped);
+            if (SetOperations.Count > 0)
+            {
+                if (order.Expression is not null)
+                    throw new InvalidOperationException("Set ordering requires a projected output column name.");
+                ResolveIdentifier(order.Column, OutputColumns);
+            }
+            else if (order.Expression is null)
+            {
+                if (WindowOrderProjection(order.Column) is null)
+                    ValidateColumn(order.Column, grouped);
+            }
             else
             {
                 DatabaseExpression.RequireScalar(order.Expression);
-                ValidateExpression(order.Expression, true, grouped, false, outer, depth + 1);
+                ValidateExpression(order.Expression, true, grouped, false, !grouped, outer, depth + 1, scope);
             }
         }
     }
 
     private void ValidateExpression(DatabaseExpression expression, bool aggregatesAllowed, bool groupedClause, bool insideAggregate,
-        OuterScope? outer, int depth)
+        bool windowsAllowed, OuterScope? outer, int depth, CommonScope? scope)
     {
         CheckNesting(depth);
         switch (expression)
@@ -127,36 +174,48 @@ public sealed partial record DatabaseQuery
                 if (!aggregatesAllowed || insideAggregate)
                     throw new InvalidOperationException("Aggregate expressions are not allowed in Where or inside another aggregate.");
                 if (aggregate.Operand is not null)
-                    ValidateExpression(aggregate.Operand, aggregatesAllowed, groupedClause, true, outer, depth + 1);
+                    ValidateExpression(aggregate.Operand, aggregatesAllowed, groupedClause, true, false, outer, depth + 1, scope);
+                return;
+            case DatabaseWindowExpression window:
+                if (!windowsAllowed || insideAggregate)
+                    throw new InvalidOperationException("Window expressions require the projection or order of an ungrouped query.");
+                if (window.Operand is not null)
+                    ValidateExpression(window.Operand, false, false, false, false, outer, depth + 1, scope);
+                foreach (string partition in window.Window.PartitionColumns)
+                    ValidateColumn(partition, false);
+                foreach (var order in window.Window.Orders)
+                    ValidateColumn(order.Column, false);
                 return;
             case DatabaseSubqueryExpression subquery:
-                ValidateSubquery(subquery.Query, true, true, groupedClause && !insideAggregate, depth + 1);
+                ValidateSubquery(subquery.Query, true, true, groupedClause && !insideAggregate, depth + 1, scope);
                 return;
             case DatabaseExistsExpression exists:
-                ValidateSubquery(exists.Query, false, false, groupedClause && !insideAggregate, depth + 1);
+                ValidateSubquery(exists.Query, false, false, groupedClause && !insideAggregate, depth + 1, scope);
                 return;
             case DatabaseInExpression { Query: not null } membership:
-                ValidateSubquery(membership.Query, true, false, groupedClause && !insideAggregate, depth + 1);
+                ValidateSubquery(membership.Query, true, false, groupedClause && !insideAggregate, depth + 1, scope);
                 break;
         }
 
         foreach (var child in expression.Children())
-            ValidateExpression(child, aggregatesAllowed, groupedClause, insideAggregate, outer, depth + 1);
+            ValidateExpression(child, aggregatesAllowed, groupedClause, insideAggregate, windowsAllowed, outer, depth + 1, scope);
     }
 
-    private void ValidateSubquery(DatabaseQuery query, bool singleColumn, bool singleRow, bool groupedClause, int depth)
+    private void ValidateSubquery(DatabaseQuery query, bool singleColumn, bool singleRow, bool groupedClause, int depth, CommonScope? scope)
     {
         if (singleColumn && query.Projections.Count != 1)
             throw new InvalidOperationException("A scalar or In subquery requires exactly one projected column.");
-        if (singleRow && query.LimitCount is not (0 or 1) && !(query.GroupColumns.Count == 0 && query.HasAggregateProjection))
+        if (singleRow && query.LimitCount is not (0 or 1) && !(query.SetOperations.Count == 0 && query.GroupColumns.Count == 0 && query.HasAggregateProjection))
             throw new InvalidOperationException("A scalar subquery requires Limit(1) or a single ungrouped aggregate projection.");
-        query.ValidateRead(singleColumn, new OuterScope(this, groupedClause), depth);
+        query.ValidateRead(singleColumn, new OuterScope(this, groupedClause), depth, scope);
     }
 
     private void ValidateOuterColumn(string column, OuterScope? scope)
     {
         if (scope is null)
             throw new InvalidOperationException("An outer reference requires an enclosing query.");
+        if (scope.CompoundBranch)
+            throw new InvalidOperationException("Compound subquery branches cannot refer directly to an enclosing query.");
         var reference = SplitQualifiedReference(column);
         scope.Query.ResolveAlias(reference.Alias);
         if ((BaseAlias ?? Table).Equals(reference.Alias, StringComparison.OrdinalIgnoreCase) ||

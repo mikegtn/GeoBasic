@@ -47,7 +47,29 @@ public static partial class Interpreter
                     "AGGREGATE" => expression.Aggregate((string)args[0]!, args.Length == 2 && (bool)args[1]!),
                     "EXISTS" => expression.Exists(),
                     "OUTER" => expression.Outer(),
+                    "OVER" => expression.Over(RequireSchemaValue<DatabaseWindow>(args[0], span)),
+                    "WINDOW" => expression.Window((string)args[0]!, RequireSchemaValue<DatabaseWindow>(args[1], span),
+                        args.Length >= 3 ? (long)args[2]! : null,
+                        args.Length == 4 ? RequireSchemaValue<DatabaseValue>(args[3], span) : null),
                     _ => throw new BasicException(span, $"Unknown DBExpr method '{name}'.")
+                };
+            }
+            catch (Exception error) when (error is not BasicException and not OperationCanceledException)
+            {
+                throw new BasicException(span, error.Message);
+            }
+        }
+
+        private static DatabaseWindow CallDatabaseWindowMethod(DatabaseWindow window, string name, object?[] args, SourceSpan span)
+        {
+            try
+            {
+                return name.ToUpperInvariant() switch
+                {
+                    "PARTITIONBY" => window.PartitionBy(SchemaColumnNames(args[0], span)),
+                    "ORDERBY" => window.OrderBy((string)args[0]!, args.Length == 2 && (bool)args[1]!),
+                    "ROWSBETWEEN" => window.RowsBetween((long?)args[0], (long?)args[1]),
+                    _ => throw new BasicException(span, $"Unknown DBWindow method '{name}'.")
                 };
             }
             catch (Exception error) when (error is not BasicException and not OperationCanceledException)

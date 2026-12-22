@@ -102,8 +102,9 @@ const types = {
     UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target, text, checked state and selected index.',
     Database: 'Provider-independent database connection. Select SQLite, PostgreSQL, MySQL or SQLServer in New Database(driver, source), then call Open. Structured CRUD operations can participate in a Transaction. Check SupportsReturning before InsertReturning.',
     DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
-    DBQuery: 'Immutable database selection with predicates, projections, grouping, aggregates, inner and left joins, ordering and pagination. Methods return a new query. DBExpr builds structured SQL predicates and projections without raw SQL.',
+    DBQuery: 'Immutable database selection with predicates, joins, grouping, CTEs, window functions, set operations, ordering and pagination. Each builder returns a new query.',
     DBExpr: 'Immutable structured database expression. Construct it from a column name, DBValue or DBQuery, then combine comparisons, predicates, aggregates or subqueries. Values are bound as parameters.',
+    DBWindow: 'Immutable window specification. PartitionBy and OrderBy define the rows of a window; RowsBetween supplies optional signed or unbounded row-frame bounds.',
     DBColumn: 'Immutable database column definition. Specify a portable data type, nullability and optional length. WithDefault and Identity return a new definition.',
     DBTable: 'Immutable table schema definition. Add columns, primary keys, unique constraints and foreign keys before creating the table or adding it to a migration.',
     DBMigration: 'Immutable versioned sequence of portable database schema operations. Apply it using Database.Migrate outside a Transaction.',
@@ -691,7 +692,7 @@ function knownArgumentKind(actual, current) {
     const name = key(genericType(actual.name).definition);
     if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'uiwindow', 'uielement', 'uievent',
-        'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
+        'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
     if (name === 'integer?' || name === 'string?') return 'nullable';
 }
@@ -959,6 +960,8 @@ function uiMembers(type) {
                     ['target As Class', 'member As String', 'property As String', 'twoWay As Boolean']]),
             routine('BindRows', ['target As Class', 'member As String'], '', 'Projects an array or typed List of class, interface or record values into DataGrid.Data using Columns as member names.'),
             routine('BindItems', ['target As Class', 'member As String', 'displayMember As String'], '', 'Projects a public member of each object or record in an array or typed List into ListBox or ComboBox choices.'),
+            routine('BindQuery', ['database As Database', 'query As DBQuery'], '', 'Binds a DataGrid, ListBox or ComboBox to a read-only database query with explicit output columns. Refreshes committed results while NextEvent pumps, on Show and on Refresh. Default polling interval is one second; zero disables periodic polling.',
+                [['database As Database', 'query As DBQuery', 'interval As Duration or Number']]),
             routine('Unbind', ['property As String'], 'Boolean', 'Removes a property binding.')
         ];
         case 'uievent': return [
@@ -1023,6 +1026,7 @@ function databaseMembers(type) {
             property('SupportsTransactionalDdl', 'Boolean', 'Whether the connected driver supports transactional schema changes for migrations.'),
             property('SupportsJoinedQueries', 'Boolean', 'Whether the connected driver supports aliases, joined queries and named projections.'),
             property('SupportsAdvancedQueries', 'Boolean', 'Whether the connected driver supports structured expressions, groups, aggregates and subqueries.'),
+            property('SupportsAnalyticQueries', 'Boolean', 'Whether the connected driver supports common table expressions, window functions and set operations.'),
             routine('Open', [], '', 'Opens the database connection. Call outside a Transaction.'),
             routine('Close', [], '', 'Closes the database connection. Call outside a Transaction.'),
             { ...routine('Select', [query], databaseRowsType,
@@ -1067,6 +1071,15 @@ function databaseMembers(type) {
             routine('Having', [expression], 'DBQuery', 'Adds a predicate evaluated against grouped or aggregated results.'),
             routine('Aggregate', ['function As String', column, 'alias As String'], 'DBQuery', 'Appends a named COUNT, SUM, AVG, MIN or MAX aggregate. The column can be * for COUNT.',
                 [['function As String', column, 'alias As String', 'distinct As Boolean']]),
+            routine('With', ['name As String', query], 'DBQuery', 'Adds a nonrecursive common table expression with explicit projected columns. Subsequent CTEs and the main query may reference its name.'),
+            routine('Union', [query], 'DBQuery', 'Combines queries and removes duplicate result rows. Both queries must project the same number of columns.'),
+            routine('UnionAll', [query], 'DBQuery', 'Combines queries, preserving duplicate result rows.'),
+            routine('Intersect', [query], 'DBQuery', 'Returns distinct rows present in both queries.'),
+            routine('Except', [query], 'DBQuery', 'Returns distinct rows present in the first query and absent from the other query.'),
+            routine('Window', ['function As String', column, 'alias As String', 'window As DBWindow'], 'DBQuery',
+                'Appends a named window expression. Use * for ROW_NUMBER, RANK or DENSE_RANK. LAG and LEAD accept an optional offset and default DBValue.',
+                [['function As String', column, 'alias As String', 'window As DBWindow', 'offset As Integer'],
+                    ['function As String', column, 'alias As String', 'window As DBWindow', 'offset As Integer', 'defaultValue As DBValue']]),
             routine('Limit', ['count As Integer'], 'DBQuery', 'Returns a new query with a row limit and optional offset.', [['count As Integer', 'offset As Integer']]),
             routine('AllRows', [], 'DBQuery', 'Permits an update or delete of all rows when the query has no predicates.')
         ];
@@ -1092,7 +1105,21 @@ function databaseMembers(type) {
                 [['lower As DBValue', 'upper As DBValue'], ['lower As DBValue', 'upper As DBExpr'], ['lower As DBExpr', 'upper As DBValue']]),
             routine('Aggregate', ['function As String'], 'DBExpr', 'Creates a COUNT, SUM, AVG, MIN or MAX aggregate with optional DISTINCT.', [['function As String', 'distinct As Boolean']]),
             routine('Exists', [], 'DBExpr', 'Creates an EXISTS predicate from a query expression.'),
-            routine('Outer', [], 'DBExpr', 'Marks a qualified column as a reference to the nearest parent query in a correlated subquery.')
+            routine('Outer', [], 'DBExpr', 'Marks a qualified column as a reference to the nearest parent query in a correlated subquery.'),
+            routine('Over', ['window As DBWindow'], 'DBExpr', 'Applies a window to a non-distinct aggregate expression.'),
+            routine('Window', ['function As String', 'window As DBWindow'], 'DBExpr', 'Creates an analytic function expression, including ranking, LAG, LEAD, FIRST_VALUE, LAST_VALUE and window aggregates.',
+                [['function As String', 'window As DBWindow', 'offset As Integer'],
+                    ['function As String', 'window As DBWindow', 'offset As Integer', 'defaultValue As DBValue']])
+        ];
+        case 'dbwindow': return [
+            property('PartitionColumns', 'String[]', 'Columns defining independent window partitions.'),
+            property('OrderCount', 'Integer', 'Number of ordering columns.'),
+            property('HasFrame', 'Boolean', 'Whether explicit row-frame bounds have been set.'),
+            property('FrameStart', 'Integer?', 'Starting row bound; Nothing means unbounded preceding.'),
+            property('FrameEnd', 'Integer?', 'Ending row bound; Nothing means unbounded following.'),
+            routine('PartitionBy', [column], 'DBWindow', 'Appends partition columns.', [['columns As String[]']]),
+            routine('OrderBy', [column], 'DBWindow', 'Appends an ordered window column.', [[column, 'descending As Boolean']]),
+            routine('RowsBetween', ['start As Integer?', 'end As Integer?'], 'DBWindow', 'Sets inclusive row-frame bounds. Negative offsets precede the current row, zero is current row, positive offsets follow it and Nothing is unbounded.')
         ];
         case 'dbcolumn': return [
             property('Name', 'String', 'Column identifier.'),
@@ -1201,19 +1228,23 @@ function specializePart(symbol, part, current, visited) {
     return symbol;
 }
 
-function resolveChain(parts, current, visited = new Set()) {
+function resolveChain(parts, current, visited = new Set(), constructFirst = false) {
     if (!parts.length) return undefined;
     const first = partName(parts[0]);
     let symbol;
     let doc = current.doc;
-    if (!first) {
+    if (constructFirst && first) {
+        const constructed = typeOfExpression(`New ${parts[0]}`, current, visited);
+        symbol = { name: first, kind: 'variable', type: constructed.name };
+        doc = constructed.doc;
+    } else if (!first) {
         const type = parts[0].startsWith('"') ? 'String' : /[.eE]/.test(parts[0]) ? 'Double' : 'Integer';
         symbol = { name: parts[0], kind: 'variable', type };
     } else if (['true', 'false'].includes(key(first))) symbol = { name: first, kind: 'variable', type: 'Boolean' };
     else if (current.owner && sameName(first, 'Me')) symbol = { name: 'Me', kind: 'variable', type: current.owner.name };
     else if (current.owner && sameName(first, 'MyBase')) symbol = { name: 'MyBase', kind: 'variable', type: current.owner.bases[0] || '' };
     else symbol = globalSymbols(current).find(item => sameName(item.name, first));
-    symbol = specializePart(symbol, parts[0], current, visited);
+    if (!constructFirst) symbol = specializePart(symbol, parts[0], current, visited);
     doc = symbol?.declarationDocument || doc;
     ({ symbol, doc } = applyIndex(symbol, parts[0], doc, current, visited));
     if (!symbol) return undefined;
@@ -1302,7 +1333,8 @@ function completionSymbols(doc, all, line, before) {
     const typeSymbol = symbol => ['class', 'interface', 'type', 'enum'].includes(symbol.kind);
     const match = re(String.raw`(${memberChain})\s*\.\s*(${identifier})?$`).exec(expressionCode(before));
     if (match) {
-        const result = resolveChain(chainParts(match[1]), current);
+        const constructed = /\bNew\s*$/i.test(before.slice(0, match.index));
+        const result = resolveChain(chainParts(match[1]), current, new Set(), constructed);
         const receiver = asReceiver(result?.symbol, result?.doc, current);
         if (async?.stage === 'sender')
             return memberList(receiver, current).filter(symbol => asyncRoutineCandidate(symbol, async, current));
@@ -1427,12 +1459,13 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIElement')) {
         symbol = { name: 'New UIElement', kind: 'routine', type: 'UIElement', parameters: ['kind As String'],
             overloads: [['kind As String', 'name As String']], description: types.UIElement };
-    } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue', 'dbexpr', 'dbcolumn', 'dbtable', 'dbmigration'].includes(key(symbol.name))) {
+    } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(key(symbol.name))) {
         const constructors = {
             database: ['driver As String', 'source As String'],
             dbquery: ['table As String'],
             dbvalue: [databaseScalar],
             dbexpr: ['column As String'],
+            dbwindow: [],
             dbcolumn: ['name As String', 'type As String'],
             dbtable: ['name As String'],
             dbmigration: ['version As Integer', 'name As String']

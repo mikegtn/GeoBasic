@@ -13,7 +13,7 @@ internal static class ModuleLinker
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType,
         UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType,
         DatabaseBindings.DatabaseType, DatabaseBindings.QueryType, DatabaseBindings.ValueType, DatabaseBindings.ExpressionType,
-        DatabaseBindings.ColumnType, DatabaseBindings.TableType, DatabaseBindings.MigrationType
+        DatabaseBindings.ColumnType, DatabaseBindings.TableType, DatabaseBindings.MigrationType, DatabaseBindings.WindowType
     };
 
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,

@@ -28,6 +28,7 @@ public abstract record DatabaseExpression
         DatabaseColumnExpression => "Column",
         DatabaseLiteralExpression => "Literal",
         DatabaseAggregateExpression => "Aggregate",
+        DatabaseWindowExpression => "Window",
         DatabaseComparisonExpression => "Comparison",
         DatabaseLogicalExpression => "Logical",
         DatabaseNotExpression => "Not",
@@ -124,8 +125,8 @@ public abstract record DatabaseExpression
         string normalized = function.Trim().ToUpperInvariant();
         if (normalized is not ("COUNT" or "SUM" or "AVG" or "MIN" or "MAX"))
             throw new InvalidOperationException($"Unsupported database aggregate function '{function}'.");
-        if (ContainsAggregate || ContainsSubquery || this is DatabaseColumnExpression { IsOuter: true })
-            throw new InvalidOperationException("Aggregate operands cannot contain aggregates, subqueries or outer references.");
+        if (ContainsAggregate || ContainsSubquery || ContainsWindow || this is DatabaseColumnExpression { IsOuter: true })
+            throw new InvalidOperationException("Aggregate operands cannot contain aggregates, windows, subqueries or outer references.");
         if (this is DatabaseColumnExpression { Column: "*", IsOuter: false })
         {
             if (normalized != "COUNT" || distinct)
@@ -133,6 +134,45 @@ public abstract record DatabaseExpression
             return new DatabaseAggregateExpression(normalized, null, false);
         }
         return new DatabaseAggregateExpression(normalized, this, distinct);
+    }
+
+    public DatabaseExpression Over(DatabaseWindow window)
+    {
+        if (this is not DatabaseAggregateExpression aggregate || aggregate.Distinct)
+            throw new InvalidOperationException("Over requires a non-distinct aggregate expression.");
+        return CreateWindow(aggregate.Function, aggregate.Operand, window, null, null);
+    }
+
+    public DatabaseExpression Window(string function, DatabaseWindow window, long? offset = null, DatabaseValue? defaultValue = null)
+    {
+        ArgumentNullException.ThrowIfNull(function);
+        if (this is not (DatabaseColumnExpression { IsOuter: false } or DatabaseLiteralExpression))
+            throw new InvalidOperationException("Window operands must be local column references or literal values.");
+        var operand = this is DatabaseColumnExpression { Column: "*" } ? null : this;
+        return CreateWindow(function.Trim().ToUpperInvariant(), operand, window, offset, defaultValue);
+    }
+
+    private static DatabaseExpression CreateWindow(string function, DatabaseExpression? operand, DatabaseWindow window,
+        long? offset, DatabaseValue? defaultValue)
+    {
+        ArgumentNullException.ThrowIfNull(window);
+        bool ranking = function is "ROW_NUMBER" or "RANK" or "DENSE_RANK";
+        bool offsetFunction = function is "LAG" or "LEAD";
+        bool valueFunction = function is "FIRST_VALUE" or "LAST_VALUE";
+        bool aggregate = function is "COUNT" or "SUM" or "AVG" or "MIN" or "MAX";
+        if (!ranking && !offsetFunction && !valueFunction && !aggregate)
+            throw new InvalidOperationException($"Unsupported database window function '{function}'.");
+        if (ranking && operand is not null || !ranking && function != "COUNT" && operand is null)
+            throw new InvalidOperationException("Ranking functions require '*' and value functions require a scalar column.");
+        if (!offsetFunction && (offset is not null || defaultValue is not null))
+            throw new InvalidOperationException("Only LAG and LEAD accept an offset or a default value.");
+        if (offset is < 1 or > int.MaxValue)
+            throw new InvalidOperationException("A window offset must be a positive 32-bit integer.");
+        if ((ranking || offsetFunction || valueFunction || window.HasFrame) && window.Orders.Count == 0)
+            throw new InvalidOperationException("This window function or frame requires an OrderBy column.");
+        if ((ranking || offsetFunction) && window.HasFrame)
+            throw new InvalidOperationException("Ranking functions, LAG and LEAD do not accept a window frame.");
+        return new DatabaseWindowExpression(function, operand, window, offsetFunction ? offset ?? 1 : null, defaultValue);
     }
 
     public DatabaseExpression Exists() => this is DatabaseSubqueryExpression subquery
@@ -151,6 +191,7 @@ public abstract record DatabaseExpression
         DatabaseNotExpression or DatabaseNullTestExpression or DatabaseInExpression or DatabaseBetweenExpression or DatabaseExistsExpression;
 
     internal bool ContainsAggregate => Contains(expression => expression is DatabaseAggregateExpression);
+    internal bool ContainsWindow => Contains(expression => expression is DatabaseWindowExpression);
     internal bool ContainsSubquery => Contains(expression => expression is DatabaseSubqueryExpression or DatabaseExistsExpression or DatabaseInExpression { Query: not null });
 
     private bool Contains(Func<DatabaseExpression, bool> matches)
@@ -184,6 +225,7 @@ public abstract record DatabaseExpression
     internal IEnumerable<DatabaseExpression> Children() => this switch
     {
         DatabaseAggregateExpression { Operand: not null } aggregate => [aggregate.Operand],
+        DatabaseWindowExpression { Operand: not null } window => [window.Operand],
         DatabaseComparisonExpression comparison => [comparison.Left, comparison.Right],
         DatabaseLogicalExpression logical => [logical.Left, logical.Right],
         DatabaseNotExpression not => [not.Operand],
@@ -200,6 +242,11 @@ public abstract record DatabaseExpression
         {
             DatabaseColumnExpression value => column(value),
             DatabaseAggregateExpression { Operand: not null } a => a with { Operand = Map(a.Operand) },
+            DatabaseWindowExpression w => w with
+            {
+                Operand = w.Operand is null ? null : Map(w.Operand),
+                Window = w.Window.Resolve(name => column(new DatabaseColumnExpression(name, false)).Column)
+            },
             DatabaseComparisonExpression c => c with { Left = Map(c.Left), Right = Map(c.Right) },
             DatabaseLogicalExpression l => l with { Left = Map(l.Left), Right = Map(l.Right) },
             DatabaseNotExpression n => n with { Operand = Map(n.Operand) },

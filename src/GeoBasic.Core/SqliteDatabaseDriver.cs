@@ -56,6 +56,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     public bool SupportsReturning => raw.sqlite3_libversion_number() >= 3035000;
     public bool SupportsJoinedQueries => true;
     public bool SupportsAdvancedQueries => true;
+    public bool SupportsAnalyticQueries => true;
     public bool SupportsTransactionalDdl => true;
 
     public bool TableExists(string table)
@@ -153,8 +154,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     {
         query = ResolveQuery(query);
         var parameters = new List<DatabaseValue>();
-        string projection = DatabaseQuerySql.Projection(query, DatabaseSchemaProvider.SQLite, Identifier, parameters);
-        string sql = SelectSql(query, projection, parameters);
+        string sql = DatabaseQuerySql.Read(query, DatabaseSchemaProvider.SQLite, Identifier, parameters);
         using var command = CreateCommand(sql, parameters);
         return ReadRows(command);
     }
@@ -163,8 +163,9 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     {
         query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
-        string inner = SelectSql(query, "1", parameters);
-        using var command = CreateCommand($"SELECT COUNT(*) FROM ({inner})", parameters);
+        string sql = DatabaseQuerySql.Read(query, DatabaseSchemaProvider.SQLite, Identifier, parameters,
+            inner => $"SELECT COUNT(*) FROM ({inner})");
+        using var command = CreateCommand(sql, parameters);
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
     }
 
@@ -172,8 +173,9 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     {
         query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
-        string inner = SelectSql(query, "1", parameters);
-        using var command = CreateCommand($"SELECT EXISTS({inner})", parameters);
+        string sql = DatabaseQuerySql.Read(query, DatabaseSchemaProvider.SQLite, Identifier, parameters,
+            inner => $"SELECT EXISTS({inner})");
+        using var command = CreateCommand(sql, parameters);
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
     }
 
@@ -249,9 +251,6 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
         return ReadNames(command);
     }
 
-    private static string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters) =>
-        DatabaseQuerySql.Select(query, projection, DatabaseSchemaProvider.SQLite, Identifier, parameters);
-
     private static DatabaseQuery ResolveQuery(DatabaseQuery query, bool projectionRequired = true)
     {
         query.ValidateRead(projectionRequired);
@@ -283,7 +282,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
         if (query.Columns.Count != 0 || query.LimitCount.HasValue || query.Orders.Count != 0)
             throw new InvalidOperationException("Update and Delete do not accept projection, ordering or pagination.");
         if (query.HasWriteIncompatibleShape)
-            throw new InvalidOperationException("Update and Delete do not accept grouped queries, aggregates or subqueries.");
+            throw new InvalidOperationException("Update and Delete do not accept grouped queries, aggregates, subqueries or analytic queries.");
     }
 
     private static void ValidateColumns(IReadOnlyDictionary<string, DatabaseValue> values)

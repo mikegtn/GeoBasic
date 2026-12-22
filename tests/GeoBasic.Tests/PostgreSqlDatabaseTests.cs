@@ -54,6 +54,14 @@ internal static class PostgreSqlDatabaseTests
         }
         Check(db.Count(new DatabaseQuery("geobasicmetadata")) == 2, "Commit after caught statement failure and nested rollback");
 
+        var nullRows = new DatabaseQuery("geobasicmetadata").ProjectAs(DatabaseExpression.Value(new DatabaseValue(null)), "Value");
+        var ids = new DatabaseQuery("geobasicmetadata").ProjectAs("id", "Value");
+        var nullableCompound = nullRows.Union(ids);
+        var values = db.Select(nullableCompound).Select(record => record.Values[0].Value).ToArray();
+        Check(values.Length == 3 && values.Contains(null) && values.Contains(1L) && values.Contains(2L),
+            "A UNION can infer compatible output types when a branch projects NULL");
+        Check(db.Count(nullableCompound) == 3, "A compound Count retains the nullable projection");
+
         db.ExecuteSql("CREATE TEMPORARY TABLE parent_table (id BIGINT PRIMARY KEY)", NoParameters);
         db.ExecuteSql("""
             CREATE TEMPORARY TABLE child_table (

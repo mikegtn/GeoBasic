@@ -143,13 +143,69 @@ RICH_EXPECTED = [
     "Bristol", "Bristol", "1", "-1", "True", "False",
 ]
 
+DATABASE_PROGRAM = """
+Dim backend = ReadLine()
+Dim db = New Database("SQLite", "Data Source=:memory:")
+db.Open()
+db.CreateTable(New DBTable("stations").Column("id", "Integer").Column("name", "String").PrimaryKey("id"))
+Dim window = New UIWindow("Database stations", backend)
+window.LoadFile("ui-controls.xml")
+Dim stations = window.Find("stations")
+Dim choice = window.Find("choice")
+Dim details = window.Find("details")
+Dim query = New DBQuery("stations")
+Dim names = query.ProjectAs("name", "Name").OrderBy("id")
+stations.BindQuery(db, names)
+choice.BindQuery(db, names)
+details.BindQuery(db, query.ProjectAs("name", "Name").ProjectAs("id", "Id").OrderBy("id"))
+Try
+    window.Show()
+    Print CsvRows(details.Data)
+    Print details.Columns.Len()
+    Print stations.Items.Len()
+    Dim row = New Dictionary(Of String,DBValue)()
+    row.Add("id", New DBValue(1))
+    row.Add("name", New DBValue("Bath Spa"))
+    Transaction
+        db.Insert("stations", row)
+        row["id"] = New DBValue(2)
+        row["name"] = New DBValue("Bristol Temple Meads")
+        db.Insert("stations", row)
+    End Transaction
+    window.Refresh()
+    Print stations.Items.Len()
+    Print choice.Items[1]
+    Print CsvCell(details.Data, 1, 1)
+    stations.SelectedIndex = 1
+    choice.SelectedIndex = 1
+    details.SelectedIndex = 1
+    db.Delete(query.Where("id", "=", New DBValue(2)))
+    Dim event = window.NextEvent(0)
+    Print stations.SelectedIndex
+    Print choice.SelectedIndex
+    Print details.SelectedIndex
+    Print CsvRows(details.Data)
+    Print stations.Items[0]
+    Print event = Nothing
+Finally
+    window.Close()
+    db.Close()
+End Try
+Print window.IsOpen
+"""
+
+DATABASE_EXPECTED = [
+    "0", "2", "0", "2", "Bristol Temple Meads", "2",
+    "-1", "-1", "-1", "1", "Bath Spa", "True", "False",
+]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
-    parser.add_argument("--form", choices=["basic", "rich", "both"], default="both")
+    parser.add_argument("--form", choices=["basic", "rich", "database", "both", "all"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
@@ -159,8 +215,14 @@ def main():
     forms = {
         "basic": ("ui-form.xml", PROGRAM, EXPECTED),
         "rich": ("ui-controls.xml", RICH_PROGRAM, RICH_EXPECTED),
+        "database": ("ui-controls.xml", DATABASE_PROGRAM, DATABASE_EXPECTED),
     }
-    selected_forms = forms if args.form == "both" else {args.form: forms[args.form]}
+    if args.form == "all":
+        selected_forms = forms
+    elif args.form == "both":
+        selected_forms = {name: forms[name] for name in ("basic", "rich")}
+    else:
+        selected_forms = {args.form: forms[args.form]}
 
     with tempfile.TemporaryDirectory(prefix="geobasic-toolkit-") as directory:
         directory = Path(directory)

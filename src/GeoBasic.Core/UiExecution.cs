@@ -40,7 +40,7 @@ public static partial class Interpreter
                         CheckDebugWait();
                         bool ready = !dispatchingAsync && pendingAsync.Any(work => work.Sender.IsCompleted);
                         AsyncStatementBoundary();
-                        if (ready) window.Refresh(this, span);
+                        if (ready) window.Refresh(this, span, skipBusyQueries: true);
                     });
                 default: throw new BasicException(span, $"UIWindow has no method '{name}'.");
             }
@@ -67,6 +67,11 @@ public static partial class Interpreter
                         throw new BasicException(span, "UI binding requires an existing class instance.");
                     element.BindItems(itemsTarget, (string)arguments[1]!, (string)arguments[2]!, this, span);
                     return null;
+                case "BINDQUERY":
+                    if (arguments[0] is not BasicDatabase database || arguments[1] is not DatabaseQuery query)
+                        throw new BasicException(span, "BindQuery requires an existing Database and DBQuery.");
+                    element.BindQuery(database, query, UiQueryPollInterval(arguments, span), this, span);
+                    return null;
                 case "UNBIND": return element.Unbind((string)arguments[0]!);
                 default: throw new BasicException(span, $"UIElement has no method '{name}'.");
             }
@@ -83,6 +88,20 @@ public static partial class Interpreter
             };
             if (!double.IsFinite(seconds) || seconds < 0 || seconds > int.MaxValue / 1000d)
                 throw new BasicException(span, "UI event timeout must be a non-negative finite Duration or number of seconds within the supported range.");
+            return TimeSpan.FromSeconds(seconds);
+        }
+
+        private static TimeSpan UiQueryPollInterval(object?[] arguments, SourceSpan span)
+        {
+            double seconds = arguments.Length == 2 ? 1d : arguments[2] switch
+            {
+                TimeSpan duration => duration.TotalSeconds,
+                long number => number,
+                double number => number,
+                _ => double.NaN
+            };
+            if (!double.IsFinite(seconds) || seconds < 0 || seconds > int.MaxValue / 1000d)
+                throw new BasicException(span, "BindQuery interval must be a non-negative finite Duration or number of seconds within the supported range.");
             return TimeSpan.FromSeconds(seconds);
         }
 
@@ -177,6 +196,49 @@ public static partial class Interpreter
                 if (text.Contains('\0')) throw new BasicException(span, "DataGrid cells cannot contain NUL characters.");
                 return text;
             }).ToArray()), span);
+        }
+
+        CsvTable? IUiBindingContext.ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            RejectTransactionEffect("UI database query binding", span);
+            if (Monitor.IsEntered(database.Gate) || !Monitor.TryEnter(database.Gate))
+            {
+                if (skipBusy) return null;
+                throw new BasicException(span, "The database connection is busy with another operation.");
+            }
+
+            try
+            {
+                var connection = database.Connection;
+                var state = ReadDatabaseState(connection);
+                if (state == DatabaseTransactionState.Active && skipBusy)
+                    return null;
+                if (state != DatabaseTransactionState.Inactive)
+                    throw new BasicException(span, "UI database query bindings require a connection without an active or unknown transaction.");
+
+                var headings = query.OutputColumns;
+                if (headings.Count == 0)
+                    throw new BasicException(span, "BindQuery requires explicit projected columns with stable output names.");
+                var rows = connection.Select(RequireDatabaseReadQuery(connection, query, span));
+                CheckAsyncCancellation();
+                return CsvTable.FromRows(headings.Count, rows.Select(row =>
+                {
+                    if (!row.Columns.SequenceEqual(headings, StringComparer.OrdinalIgnoreCase))
+                        throw new BasicException(span, "Database query result columns do not match the UI binding projection.");
+                    return row.Values.Select(value => value.Value switch
+                    {
+                        null => string.Empty,
+                        byte[] bytes => "0x" + Convert.ToHexString(bytes),
+                        object scalar => Format(scalar)
+                    }).ToArray();
+                }), span);
+            }
+            catch (Exception error) when (error is not BasicException and not OperationCanceledException)
+            {
+                throw new BasicException(span, $"Database query binding: {error.Message}");
+            }
+            finally { Monitor.Exit(database.Gate); }
         }
 
         void IUiBindingContext.WriteBinding(object target, string member, object? value, SourceSpan span)
