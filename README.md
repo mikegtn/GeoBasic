@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.23 is implemented in C# on .NET 10 and extends its Windows, Tk, GTK and Qt UI adapters with menus, native modal dialogs, grid layouts, ListBox, ComboBox and DataGrid.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.23 includes Windows, Tk, GTK and Qt UI adapters with menus, native modal dialogs, grid layouts, list boxes, combo boxes and data grids.
 
 ## Run locally
 
@@ -267,6 +267,8 @@ Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpRespons
 ```
 
 Use the URL of your own service. Supply an `Authorization` header with `HttpBasicAuth(username, password)` or `HttpBearerAuth(token)` for Basic or Bearer authentication. Use the dictionary to supply other authentication schemes or API-key headers. `HttpPost` and `HttpPut` can send JSON by supplying `"application/json"` as the content type.
+
+The `examples/http.bas` program prompts for a URL. The `examples/http-local-status.bas` and `examples/http-local-status-inferred.bas` programs demonstrate explicit and inferred header dictionary types against a service at `http://localhost:8080/status`.
 
 ## Typed JSON
 
