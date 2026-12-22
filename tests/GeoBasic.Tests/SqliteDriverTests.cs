@@ -9,6 +9,7 @@ internal static class SqliteDriverTests
         Check(db.TransactionState == DatabaseTransactionState.Inactive, "Initial transaction state");
 
         CheckResultStorage(db);
+        CheckProjectionStorage((SqliteDatabaseConnection)db);
         CheckBatchShapes(db);
 
         db.ExecuteSql("CREATE TABLE \"order\" (\"id\" INTEGER PRIMARY KEY, \"value\" TEXT, \"payload\" BLOB)",
@@ -127,6 +128,66 @@ internal static class SqliteDriverTests
         values[0] = new(2L);
         Check(externalRow.Columns[0] == "original" && (long)externalRow.Values[0].Value! == 1,
             "Public row constructor defensively copies external storage");
+    }
+
+    private static void CheckProjectionStorage(SqliteDatabaseConnection db)
+    {
+        var parameters = new Dictionary<string, DatabaseValue>();
+        db.ExecuteSql("CREATE TEMP TABLE projection_storage (id INTEGER, scalar); " +
+            "INSERT INTO projection_storage VALUES (1, 41), (2, 2.5), (3, 'text'), (4, NULL), (5, X'0011')",
+            parameters);
+        var query = new DatabaseQuery("projection_storage").OrderBy("id");
+        var rows = db.Select(query);
+        var projected = db.SelectForProjection(query);
+        string[] kinds = ["Integer", "Double", "String", "Null", "Blob"];
+        Check(rows.Count == kinds.Length && projected.Count == kinds.Length &&
+            ReferenceEquals(projected[0].Columns, projected[1].Columns),
+            "Typed projection owns the complete result and shares immutable column names");
+        for (int i = 0; i < kinds.Length; i++)
+        {
+            var raw = projected[i].ReadScalar(1);
+            Check(rows[i].Values[1].Kind == kinds[i] && DatabaseValue.KindOf(raw) == kinds[i] &&
+                (long)projected[i].ReadScalar(0)! == i + 1L, "Dynamic SQLite storage classes and row order");
+            Check(raw is byte[] blob
+                ? blob.SequenceEqual((byte[])rows[i].Values[1].Value!)
+                : Equals(raw, rows[i].Values[1].Value), "Native and deferred scalar values match");
+        }
+        var binary = (byte[])projected[4].ReadScalar(1)!;
+        binary[0] = 99;
+        var values = projected[4].Values;
+        Check(ReferenceEquals(values, projected[4].Values) &&
+            ReferenceEquals(values[1], projected[4].Values[1]) &&
+            ((IList<DatabaseValue>)values).IsReadOnly &&
+            ((byte[])values[1].Value!)[0] == 0,
+            "Deferred values publish stable immutable wrappers and protect binary storage");
+        var published = (byte[])values[1].Value!;
+        published[0] = 100;
+        Check(((byte[])projected[4].ReadScalar(1)!)[0] == 0,
+            "Projected values remain detached from public binary reads");
+
+        var rawRows = db.QuerySqlForProjection("SELECT scalar FROM projection_storage WHERE id = @id",
+            new Dictionary<string, DatabaseValue> { ["id"] = new(3L) });
+        Check(rawRows.Count == 1 && (string)rawRows[0].ReadScalar(0)! == "text",
+            "Raw SQL projection preserves named parameter binding");
+        AssertRejected(() => db.QuerySqlForProjection("BEGIN", parameters), "Raw SQL projection still rejects transaction control");
+        db.BeginTransaction();
+        try
+        {
+            AssertRejected(() => db.QuerySqlForProjection("SELECT scalar FROM projection_storage", parameters),
+                "Raw SQL projection is unavailable in a managed transaction");
+            Check(db.SelectForProjection(query).Count == kinds.Length &&
+                db.TransactionState == DatabaseTransactionState.Active,
+                "Portable typed selection respects the active transaction");
+        }
+        finally { db.RollbackTransaction(); }
+
+        db.ExecuteSql("INSERT INTO projection_storage VALUES (6, 1e999)", parameters);
+        AssertRejected(() => db.Select(query), "Native reading still rejects non-finite doubles");
+        AssertRejected(() => db.SelectForProjection(query), "Typed projection eagerly rejects later invalid scalars");
+        AssertRejected(() => db.QuerySqlForProjection("SELECT scalar FROM projection_storage ORDER BY id", parameters),
+            "Raw SQL projection eagerly rejects later invalid scalars");
+        Check(db.Count(query) == 6 && db.TransactionState == DatabaseTransactionState.Inactive,
+            "Projection errors close the reader and leave the connection usable");
     }
 
     private static void CheckBatchShapes(IDatabaseConnection db)

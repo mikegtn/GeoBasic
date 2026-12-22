@@ -205,6 +205,25 @@ public static partial class Interpreter
             }
         }
 
+        // Database projection has converted every storage slot before creating
+        // this implicit-root instance. Initialize the owned cells directly.
+        internal ObjectInstance(ObjectLayout layout, object?[] convertedValues, int[] columnAtSlot)
+        {
+            Layout = layout;
+            primitiveStorage = layout.PrimitiveCount == 0 ? [] : new long[layout.PrimitiveCount];
+            if (layout.PrimitiveCount != layout.Storage.Length)
+                storage = new Cell?[layout.Storage.Length];
+            for (int i = 0; i < layout.Storage.Length; i++)
+            {
+                ref readonly var slot = ref layout.Storage[i];
+                var value = convertedValues[columnAtSlot[i]];
+                if (slot.PrimitiveIndex >= 0)
+                    AssignFieldVm(i, VmValue.FromObject(value));
+                else
+                    storage![i] = new Cell(slot.TypeName, value);
+            }
+        }
+
         public BoundMember FindMember(string name, string? startType) => Layout.FindMember(name, startType);
         public Cell FindStorage(BoundMember member) => AtSlot(member.StorageSlot);
 

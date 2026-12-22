@@ -114,6 +114,8 @@ Native SQLite and ADO result readers share an immutable column schema and retain
 
 Class projections into arrays use compact object storage and reuse verified member bindings. Freshly projected records can be adopted into their result array while retaining ordinary value-copy and stable-address semantics. Database dictionary inputs are captured under the collection lock. Array formula results use range-indexed storage, numeric matrix multiplication can use typed operands, and worksheet coordinate names and immutable snapshot metadata are reused. Integer sums and means operate directly over their verified numeric collections; integer quantiles use bounded rank selection with exact interpolation. Ordinary map points use an allocation-free visible-world-copy calculation for rendering and hit testing.
 
+Typed SQLite projections buffer validated, detached scalars before invoking any GeoBasic constructor or setter. Complete repeated row shapes can initialize verified record fields and implicit-root class storage directly. Spreadsheet array formulas retain homogeneous numeric and Boolean intermediates in typed buffers and materialise cell values at the result boundary. Mixed values, per-cell errors, calculation limits, and ordinary member and transaction semantics continue through the existing checks.
+
 The following local benchmarks compare database, Math and Map workloads using the same bytecode from the preceding runtime. The module and spreadsheet benchmarks measure the underlying CLR operations and their allocations. All use local data.
 
 ```powershell

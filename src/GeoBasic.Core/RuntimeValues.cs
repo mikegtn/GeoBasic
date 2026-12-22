@@ -176,10 +176,10 @@ internal sealed class Cell
         new Cell(typeName, (object?)null) { value = record };
 }
 
-internal sealed class BasicRecord(string typeName)
+internal sealed class BasicRecord(string typeName, int capacity = 0)
 {
     public string TypeName { get; } = typeName;
-    public Dictionary<string, Cell> Fields { get; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, Cell> Fields { get; } = new(capacity, StringComparer.OrdinalIgnoreCase);
 
     public BasicRecord Copy()
     {

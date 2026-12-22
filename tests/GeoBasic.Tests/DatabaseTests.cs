@@ -79,6 +79,7 @@ internal static class DatabaseTests
         });
         CheckProjectionOrder();
         CheckProjectionValues();
+        CheckCompleteProjectionShape();
         CheckOwnedProjectionRecord();
         CheckDatabaseValueSnapshot();
     }
@@ -181,6 +182,121 @@ internal static class DatabaseTests
         original.Assign(copy);
         if (!ReferenceEquals(original.Value, record) || record.Fields["Label"].Value as string != "copy")
             throw new InvalidOperationException("Assigning a projected record did not preserve its field addresses.");
+    }
+
+    private static void CheckCompleteProjectionShape()
+    {
+        const string source = """
+            Type DataRecord
+                Number As Integer
+                Status As Boolean
+                Measure As Double
+                Text As String?
+                Raw As Integer[]
+            End Type
+            Class DataRow
+                Public Number As Integer
+                Public Property Status As Boolean
+                Public Measure As Double
+                Public Text As String?
+                Public Raw As Integer[]
+            End Class
+            Type PartialRecord
+                Number As Integer
+                Nested As DataRecord
+            End Type
+            Class PartialRow
+                Public Number As Integer
+                Public Nested As DataRecord
+            End Class
+            Type BinaryRecord
+                Raw As DBValue
+            End Type
+            Class BinaryRow
+                Public Raw As DBValue
+            End Class
+            Dim db = New Database("SQLite", "Data Source=:memory:")
+            db.Open()
+            Try
+                db.ExecuteSql("CREATE TABLE data (num INTEGER, flag INTEGER, measure REAL, text TEXT, payload BLOB)")
+                db.ExecuteSql("INSERT INTO data VALUES (1,1,1.25,'first',X'01'),(2,0,3.5,NULL,X'0203')")
+                Dim map = New Dictionary(Of String,String)()
+                map.Add("num", "number")
+                map.Add("flag", "status")
+                map.Add("payload", "raw")
+                Dim query = New DBQuery("data").Project(Split("payload,text,measure,flag,num", ",")).OrderBy("num")
+                Dim objects = db.Select(Of DataRow[])(query, map)
+                Dim records = db.Select(Of DataRecord[])(query, map)
+                Print objects[1].Number = 2 And Not objects[1].Status And objects[1].Measure = 3.5
+                Print records[1].Number = 2 And Not records[1].Status And records[1].Measure = 3.5
+                Print objects[1].Text = Nothing And records[1].Text = Nothing
+                Print objects[1].Raw[1] = 3 And records[1].Raw[1] = 3
+                Dim sql = "SELECT payload AS Raw, text AS Text, measure AS Measure, flag AS Status, num AS Number FROM data ORDER BY num"
+                Dim sqlRecords = db.QuerySql(Of DataRecord[])(sql)
+                Dim sqlObjects = db.QuerySql(Of DataRow[])(sql)
+                Print sqlRecords[1].Number = 2 And Not sqlRecords[1].Status And sqlRecords[1].Measure = 3.5
+                Print sqlObjects[1].Number = 2 And Not sqlObjects[1].Status And sqlObjects[1].Measure = 3.5
+                Dim binaryRecords = db.QuerySql(Of BinaryRecord[])("SELECT payload AS Raw FROM data ORDER BY num")
+                Dim binaryObjects = db.QuerySql(Of BinaryRow[])("SELECT payload AS Raw FROM data ORDER BY num")
+                Dim recordBytes = binaryRecords[1].Raw.ToBytes()
+                Dim objectBytes = binaryObjects[1].Raw.ToBytes()
+                Print recordBytes[1] = 3 And objectBytes[1] = 3
+                Dim copied = records[1]
+                copied.Number = 20
+                Print records[1].Number
+                Dim alias = objects[1]
+                alias.Number = 30
+                Print objects[1].Number
+                Try
+                    Transaction
+                        records[1].Number = 50
+                        objects[1].Number = 60
+                        Throw "rollback"
+                    End Transaction
+                Catch
+                    Print records[1].Number
+                    Print objects[1].Number
+                End Try
+                Dim partialRecords = db.QuerySql(Of PartialRecord[])("SELECT num AS Number FROM data ORDER BY num")
+                Dim partialObjects = db.QuerySql(Of PartialRow[])("SELECT num AS Number FROM data ORDER BY num")
+                partialRecords[1].Nested.Number = 10
+                partialObjects[1].Nested.Number = 11
+                Print partialRecords[0].Nested.Number
+                Print partialObjects[0].Nested.Number
+                Dim duplicateMap = New Dictionary(Of String,String)()
+                duplicateMap.Add("num", "Number")
+                Dim duplicateQuery = New DBQuery("data").ProjectAs("num", "num").ProjectAs("num", "number")
+                Try
+                    Dim invalid = db.Select(Of DataRecord[])(duplicateQuery, duplicateMap)
+                Catch err
+                    Print InStr(err.Message, "Multiple database columns refer to member") > 0
+                End Try
+                Try
+                    Dim invalid = db.Select(Of DataRow[])(duplicateQuery, duplicateMap)
+                Catch err
+                    Print InStr(err.Message, "Multiple database columns refer to member") > 0
+                End Try
+                db.ExecuteSql("INSERT INTO data VALUES (3,2,9,NULL,X'01')")
+                Try
+                    Dim invalid = db.Select(Of DataRecord[])(query, map)
+                Catch err
+                    Print InStr(err.Message, "to 'Boolean'") > 0
+                End Try
+                Try
+                    Dim invalid = db.Select(Of DataRow[])(query, map)
+                Catch err
+                    Print InStr(err.Message, "to 'Boolean'") > 0
+                End Try
+            Finally
+                db.Close()
+            End Try
+            """;
+        WithProgram(source, (path, compiled) =>
+        {
+            foreach (var entry in new[] { path, compiled })
+                RequireOutput(Run(entry), ["True", "True", "True", "True", "True", "True", "True", "2", "30", "2", "30",
+                    "0", "0", "True", "True", "True", "True"]);
+        });
     }
 
     private static void CheckDatabaseValueSnapshot()

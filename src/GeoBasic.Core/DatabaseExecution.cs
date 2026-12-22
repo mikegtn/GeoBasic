@@ -219,10 +219,11 @@ public static partial class Interpreter
             switch (method)
             {
                 case "SELECT":
-                    return ProjectDatabaseRows(connection.Select(RequireDatabaseReadQuery(connection, args[0], span)),
+                    return ProjectDatabaseRows(SelectDatabaseRows(connection, RequireDatabaseReadQuery(connection, args[0], span),
+                            target is null ? null : DatabaseBindings.SequenceElementType(target)),
                         target ?? DatabaseBindings.RowsType, ReadDatabaseMap(args, 1, span), span);
                 case "SELECTONE":
-                    return ProjectSingleDatabaseRow(connection.Select(RequireDatabaseReadQuery(connection, args[0], span)),
+                    return ProjectSingleDatabaseRow(SelectDatabaseRows(connection, RequireDatabaseReadQuery(connection, args[0], span), target),
                         target!, ReadDatabaseMap(args, 1, span), span);
                 case "COUNT":
                     return connection.Count(RequireDatabaseReadQuery(connection, args[0], span));
@@ -248,7 +249,8 @@ public static partial class Interpreter
                 case "DELETE":
                     return connection.Delete(RequireDatabaseWriteQuery(connection, args[0], span));
                 case "QUERYSQL":
-                    return ProjectDatabaseRows(connection.QuerySql((string)args[0]!, ReadSqlParameters(args, span)),
+                    return ProjectDatabaseRows(QuerySqlDatabaseRows(connection, (string)args[0]!, ReadSqlParameters(args, span),
+                            target is null ? null : DatabaseBindings.SequenceElementType(target)),
                         target ?? DatabaseBindings.RowsType, null, span);
                 case "EXECUTESQL":
                     return connection.ExecuteSql((string)args[0]!, ReadSqlParameters(args, span));
@@ -483,10 +485,27 @@ public static partial class Interpreter
         }
 
         private readonly record struct DatabaseRowShape(IReadOnlyList<string>? Columns,
-            (string Name, string Type)[]? Members, ClassProjectionShape? Class = null);
+            (string Name, string Type)[]? Members, ClassProjectionShape? Class = null,
+            RecordProjectionShape? Record = null);
 
         private sealed record ClassProjectionShape(ObjectLayout Layout, BoundMember[] Bindings,
-            object?[] Pending, bool ImplicitRootConstructor);
+            object?[] Pending, bool ImplicitRootConstructor, int[]? ColumnAtSlot);
+
+        private sealed record RecordProjectionShape(RecordDecl Declaration, int[] ColumnAtField, object?[] Pending);
+
+        private IReadOnlyList<DatabaseRow> SelectDatabaseRows(IDatabaseConnection connection, DatabaseQuery query, string? target) =>
+            connection is SqliteDatabaseConnection sqlite && IsDatabaseEntity(target)
+                ? sqlite.SelectForProjection(query)
+                : connection.Select(query);
+
+        private IReadOnlyList<DatabaseRow> QuerySqlDatabaseRows(IDatabaseConnection connection, string sql,
+            IReadOnlyDictionary<string, DatabaseValue> parameters, string? target) =>
+            connection is SqliteDatabaseConnection sqlite && IsDatabaseEntity(target)
+                ? sqlite.QuerySqlForProjection(sql, parameters)
+                : connection.QuerySql(sql, parameters);
+
+        private bool IsDatabaseEntity(string? target) => target is not null &&
+            (classes.ContainsKey(target) || records.ContainsKey(target));
 
         private object ProjectDatabaseRows(IReadOnlyList<DatabaseRow> rows, string target,
             Dictionary<string, string>? map, SourceSpan span)
@@ -496,16 +515,17 @@ public static partial class Interpreter
                 throw new BasicException(span, "Database result exceeds the collection length limit.");
             DatabaseRowShape shape = default;
             bool asArray = target.EndsWith("[]", StringComparison.Ordinal);
+            bool repeated = rows.Count > 1;
             if (asArray && classes.ContainsKey(element))
             {
                 var array = BasicArray.CreateObjectDefaultArray(element, rows.Count, span);
                 for (int i = 0; i < rows.Count; i++)
-                    array.WriteObjectAt(i, (ObjectInstance)ProjectDatabaseRow(rows[i], element, map, span, ref shape)!);
+                    array.WriteObjectAt(i, (ObjectInstance)ProjectDatabaseRow(rows[i], element, map, span, ref shape, repeated)!);
                 return array;
             }
             var values = new object?[rows.Count];
             for (int i = 0; i < values.Length; i++)
-                values[i] = ProjectDatabaseRow(rows[i], element, map, span, ref shape);
+                values[i] = ProjectDatabaseRow(rows[i], element, map, span, ref shape, repeated);
             if (asArray)
                 return records.ContainsKey(element)
                     ? BasicArray.FromOwnedRecords(element, values, span)
@@ -522,16 +542,43 @@ public static partial class Interpreter
             if (rows.Count != 1)
                 throw new BasicException(span, $"Expected exactly one database row, but received {rows.Count}.");
             DatabaseRowShape shape = default;
-            return ProjectDatabaseRow(rows[0], target, map, span, ref shape);
+            return ProjectDatabaseRow(rows[0], target, map, span, ref shape, repeated: false);
         }
 
         private object? ProjectDatabaseRow(DatabaseRow row, string target, Dictionary<string, string>? map, SourceSpan span,
-            ref DatabaseRowShape shape)
+            ref DatabaseRowShape shape, bool repeated)
         {
             // A successful row established the shape for this projection only.
             // Native result rows share an immutable column list. Other adapters
             // may return distinct lists and must pass the same validation again.
             bool knownShape = ReferenceEquals(shape.Columns, row.Columns);
+            if (knownShape && shape.Record is { } recordShape)
+            {
+                // A successful row already resolved every field. Convert in
+                // column order, then initialize the fresh cells in declaration
+                // order (which is also their JSON and database write order).
+                var pendingValues = recordShape.Pending;
+                for (int i = 0; i < pendingValues.Length; i++)
+                    pendingValues[i] = ConvertDatabaseValue(row, i, shape.Members![i].Type, span);
+                var recordDeclaration = recordShape.Declaration;
+                var projected = new BasicRecord(recordDeclaration.Name, recordDeclaration.Fields.Count);
+                for (int i = 0; i < recordShape.ColumnAtField.Length; i++)
+                {
+                    var field = recordDeclaration.Fields[i];
+                    projected.Fields.Add(field.Name, new Cell(field.TypeName, pendingValues[recordShape.ColumnAtField[i]]));
+                }
+                return projected;
+            }
+            if (knownShape && shape.Class is { ColumnAtSlot: { } columnAtSlot } classShape && CanRunNativeBlock)
+            {
+                // Only verified implicit root constructors with every storage
+                // slot projected directly can bypass default field creation.
+                for (int i = 0; i < classShape.Pending.Length; i++)
+                    classShape.Pending[i] = ConvertDatabaseValue(row, i, shape.Members![i].Type, span);
+                EnterRoutine(span);
+                try { return new ObjectInstance(classShape.Layout, classShape.Pending, columnAtSlot); }
+                finally { routineDepth--; }
+            }
             if (!knownShape && row.Columns.Distinct(StringComparer.OrdinalIgnoreCase).Count() != row.Columns.Count)
                 throw new BasicException(span, "Database result has duplicate column names. Use distinct column aliases.");
             if (target == DatabaseBindings.RowType)
@@ -548,7 +595,7 @@ public static partial class Interpreter
             {
                 if (map is not null || row.Columns.Count != 1)
                     throw new BasicException(span, "A scalar database projection requires exactly one column and no mapping.");
-                var scalar = ConvertDatabaseValue(row.Values[0], target, span);
+                var scalar = ConvertDatabaseValue(row, 0, target, span);
                 if (!knownShape) shape = new DatabaseRowShape(row.Columns, null);
                 return scalar;
             }
@@ -573,9 +620,23 @@ public static partial class Interpreter
                     if (!record.Fields.TryGetValue(name, out var field))
                         throw new BasicException(span, $"Database column '{row.Columns[i]}' has no matching member '{name}' in '{target}'.");
                     if (!knownShape) members[i] = (name, CanonicalTypeName(field.TypeName));
-                    field.Assign(ConvertDatabaseValue(row.Values[i], members[i].Type, span));
+                    field.Assign(ConvertDatabaseValue(row, i, members[i].Type, span));
                 }
-                if (!knownShape) shape = new DatabaseRowShape(row.Columns, members);
+                if (!knownShape)
+                {
+                    // Partial projections still initialize every default value,
+                    // including independent nested records. The full projection
+                    // has assigned every field of this otherwise unexposed row.
+                    RecordProjectionShape? recordProjection = null;
+                    if (repeated && members.Length == declaration.Fields.Count)
+                    {
+                        var columns = members.Select((member, index) => (member.Name, index))
+                            .ToDictionary(entry => entry.Name, entry => entry.index, StringComparer.OrdinalIgnoreCase);
+                        recordProjection = new RecordProjectionShape(declaration,
+                            declaration.Fields.Select(field => columns[field.Name]).ToArray(), new object?[members.Length]);
+                    }
+                    shape = new DatabaseRowShape(row.Columns, members, Record: recordProjection);
+                }
                 return record;
             }
             Dictionary<string, MemberDecl>? writable = null;
@@ -603,7 +664,7 @@ public static partial class Interpreter
                 }
                 // Resolve and convert each column in order. In particular, a
                 // conversion fault precedes this row's constructor and setters.
-                pending[i] = ConvertDatabaseValue(row.Values[i], members[i].Type, span);
+                pending[i] = ConvertDatabaseValue(row, i, members[i].Type, span);
             }
             // The VM's verified implicit root constructor path retains the
             // routine-depth guard and falls back for debugger/cancellation.
@@ -624,16 +685,33 @@ public static partial class Interpreter
                     Store(ObjectMemberAddress(instance, bound, span), pending[i]);
             }
             if (!knownLayout)
+            {
+                // The first row confirmed member resolution and assignment in
+                // the ordinary order. A complete, direct-storage projection
+                // needs no default cells if there is no constructor code.
+                int[]? columnsBySlot = null;
+                if (repeated && implicitRoot && bindings.Length == instance.Layout.Storage.Length &&
+                    bindings.All(bound => bound.StorageSlot >= 0 && bound.Declaration is not PropertyDecl { Setter: not null }) &&
+                    bindings.Select(bound => bound.StorageSlot).Distinct().Count() == bindings.Length)
+                {
+                    columnsBySlot = new int[bindings.Length];
+                    for (int i = 0; i < bindings.Length; i++)
+                        columnsBySlot[bindings[i].StorageSlot] = i;
+                }
                 shape = new DatabaseRowShape(row.Columns, members,
-                    new ClassProjectionShape(instance.Layout, bindings, pending, implicitRoot));
+                    new ClassProjectionShape(instance.Layout, bindings, pending, implicitRoot, columnsBySlot));
+            }
             return instance;
         }
 
-        private object? ConvertDatabaseValue(DatabaseValue value, string target, SourceSpan span)
+        private object? ConvertDatabaseValue(DatabaseRow row, int column, string target, SourceSpan span) =>
+            target == DatabaseBindings.ValueType ? row.Values[column] : ConvertRawDatabaseValue(row.ReadScalar(column), target, span);
+
+        private object? ConvertDatabaseValue(DatabaseValue value, string target, SourceSpan span) =>
+            target == DatabaseBindings.ValueType ? value : ConvertRawDatabaseValue(value.Value, target, span);
+
+        private object? ConvertRawDatabaseValue(object? raw, string target, SourceSpan span)
         {
-            if (target == DatabaseBindings.ValueType)
-                return value;
-            object? raw = value.Value;
             if (raw is null && target is "String?" or "Integer?" or "Integer[]")
                 return null;
             switch (target, raw)
@@ -655,7 +733,7 @@ public static partial class Interpreter
                     if (raw is long enumNumber && enums.TryGetValue(target, out var enumeration) &&
                         enumeration.Members.FirstOrDefault(member => member.Value == enumNumber) is { } defined)
                         return EnumValue(enumeration, defined);
-                    throw new BasicException(span, $"Cannot convert database value of kind '{value.Kind}' to '{target}'.");
+                    throw new BasicException(span, $"Cannot convert database value of kind '{DatabaseValue.KindOf(raw)}' to '{target}'.");
             }
         }
 

@@ -53,29 +53,100 @@ internal static class SpreadsheetFormulaEvaluator
     private sealed record Call(string Name, IReadOnlyList<Expr> Arguments) : Expr;
     private sealed record ArrayConstant(int Rows, int Columns, IReadOnlyList<Expr> Values) : Expr;
 
+    private enum MatrixStorage { General, Numeric, Boolean }
+
     private sealed class Matrix
     {
+        private object?[]? values;
         internal int Rows { get; }
         internal int Columns { get; }
-        internal object?[] Values { get; }
+        internal int Length => Rows * Columns;
+        internal double[]? Numbers { get; private set; }
+        internal bool[]? Booleans { get; private set; }
 
-        internal Matrix(int rows, int columns)
+        internal static int CheckedLength(int rows, int columns)
         {
             if (rows < 1 || columns < 1 || (long)rows * columns > MaxRangeCells) throw InvalidValue();
+            return rows * columns;
+        }
+
+        internal Matrix(int rows, int columns, MatrixStorage storage = MatrixStorage.General)
+        {
+            int length = CheckedLength(rows, columns);
             Rows = rows;
             Columns = columns;
-            Values = new object?[rows * columns];
+            switch (storage)
+            {
+                case MatrixStorage.Numeric: Numbers = new double[length]; break;
+                case MatrixStorage.Boolean: Booleans = new bool[length]; break;
+                default: values = new object?[length]; break;
+            }
+        }
+
+        // Arithmetic produces numbers via Normalize. Keep their identical numeric
+        // representation unboxed, including canonical zero, until a consumer
+        // needs a scalar. An element error switches to general storage.
+        internal void SetNumber(int index, double value)
+        {
+            if (Numbers is { } numbers && double.IsFinite(value))
+            {
+                numbers[index] = value == 0 ? 0 : value;
+                return;
+            }
+            Values[index] = double.IsFinite(value) ? Normalize(value) : new FormulaError("#NUM!");
+        }
+
+        internal object?[] Values
+        {
+            get
+            {
+                if (values is not null) return values;
+                var boxed = new object?[Length];
+                if (Numbers is { } numbers)
+                {
+                    for (int i = 0; i < numbers.Length; i++) boxed[i] = Normalize(numbers[i]);
+                    Numbers = null;
+                }
+                else if (Booleans is { } booleans)
+                {
+                    for (int i = 0; i < booleans.Length; i++) boxed[i] = booleans[i];
+                    Booleans = null;
+                }
+                return values = boxed;
+            }
         }
 
         internal object? this[int row, int column]
         {
-            get => Values[row * Columns + column];
+            get => GetValue(row * Columns + column);
             set => Values[row * Columns + column] = value;
+        }
+
+        internal object? GetValue(int index)
+        {
+            if (Numbers is { } numbers) return Normalize(numbers[index]);
+            if (Booleans is { } booleans) return booleans[index];
+            return values![index];
         }
 
         internal static Matrix From(object? value)
         {
             if (value is Matrix matrix) return matrix;
+            // Only compact a scalar if reading it back retains its original type
+            // and value. Referenced integers can exceed double's exact precision.
+            if (value is long integer && IsInteger((double)integer) && (long)(double)integer == integer ||
+                value is double number && double.IsFinite(number) && !IsInteger(number))
+            {
+                var numeric = new Matrix(1, 1, MatrixStorage.Numeric);
+                numeric.Numbers![0] = Number(value);
+                return numeric;
+            }
+            if (value is bool flag)
+            {
+                var boolean = new Matrix(1, 1, MatrixStorage.Boolean);
+                boolean.Booleans![0] = flag;
+                return boolean;
+            }
             var result = new Matrix(1, 1);
             result[0, 0] = value;
             return result;
@@ -413,10 +484,13 @@ internal static class SpreadsheetFormulaEvaluator
     private static object Normalize(double value)
     {
         if (!double.IsFinite(value)) throw InvalidNumber();
-        if (value >= long.MinValue && value < 9_223_372_036_854_775_808d && Math.Truncate(value) == value)
+        if (IsInteger(value))
             return (long)value;
         return value;
     }
+
+    private static bool IsInteger(double value) =>
+        value >= long.MinValue && value < 9_223_372_036_854_775_808d && Math.Truncate(value) == value;
 
     private sealed class Workbook
     {
@@ -550,6 +624,10 @@ internal static class SpreadsheetFormulaEvaluator
             return new(value, value.Kind, formula);
         }
 
+        private static SpreadsheetValue NumericResult(double value, string? formula = null) =>
+            IsInteger(value) ? new(new DatabaseValue((long)value), "Integer", formula)
+                : new(new DatabaseValue(value), "Double", formula);
+
         private SpreadsheetValue EvaluateCell(int sheet, int row, int column, int depth)
         {
             if (depth > MaxDependencyDepth) throw InvalidValue();
@@ -615,6 +693,15 @@ internal static class SpreadsheetFormulaEvaluator
             catch (FormulaError error) { result = error; }
             finally { EndEvaluation(anchor); }
             var values = new SpreadsheetValue[(int)range.Area];
+            // A numeric matrix already contains finite normalized values. Write
+            // the snapshot directly, with its formula metadata on the anchor.
+            if (result is Matrix numeric && numeric.Numbers is { } numbers &&
+                numeric.Rows == range.LastRow - range.FirstRow + 1 && numeric.Columns == range.LastColumn - range.FirstColumn + 1)
+            {
+                values[0] = NumericResult(numbers[0], array.Formula);
+                for (int i = 1; i < values.Length; i++) values[i] = NumericResult(numbers[i]);
+                return evaluation.Values = values;
+            }
             int index = 0;
             for (int row = range.FirstRow; row <= range.LastRow; row++)
             for (int column = range.FirstColumn; column <= range.LastColumn; column++)
@@ -655,21 +742,23 @@ internal static class SpreadsheetFormulaEvaluator
                 case Range range: return matrix ? ReadRange(range, sheet, depth) : throw InvalidValue();
                 case ArrayConstant array:
                     var elements = new Matrix(array.Rows, array.Columns);
-                    for (int i = 0; i < elements.Values.Length; i++)
+                    for (int i = 0; i < elements.Length; i++)
                     {
                         try { elements.Values[i] = RequireScalar(Evaluate(array.Values[i], sheet, depth + 1)); }
                         catch (FormulaError error) { elements.Values[i] = error; }
                     }
                     return elements;
                 case Unary unary:
-                    return Map(Evaluate(unary.Operand, sheet, depth + 1, matrix), item =>
+                    return MapNumber(Evaluate(unary.Operand, sheet, depth + 1, matrix), unary.Op switch
                     {
-                        double operand = Number(item);
-                        return Normalize(unary.Op switch { "+" => operand, "-" => -operand, "%" => operand / 100, _ => throw InvalidValue() });
+                        "+" => static value => value,
+                        "-" => static value => -value,
+                        "%" => static value => value / 100,
+                        _ => throw InvalidValue()
                     });
                 case Binary binary:
                     return Map(Evaluate(binary.Left, sheet, depth + 1, matrix), Evaluate(binary.Right, sheet, depth + 1, matrix),
-                        (left, right) => BinaryOperation(binary.Op, left, right));
+                        (left, right) => BinaryOperation(binary.Op, left, right), binary.Op);
                 case Call call: return Function(call, sheet, depth + 1, matrix);
                 default: throw InvalidValue();
             }
@@ -707,16 +796,29 @@ internal static class SpreadsheetFormulaEvaluator
         {
             if (value is not Matrix matrix) return operation(RequireScalar(value));
             var result = new Matrix(matrix.Rows, matrix.Columns);
-            Spend(result.Values.Length);
-            for (int i = 0; i < result.Values.Length; i++)
+            Spend(result.Length);
+            for (int i = 0; i < result.Length; i++)
             {
-                try { result.Values[i] = operation(RequireScalar(matrix.Values[i])); }
+                try { result.Values[i] = operation(RequireScalar(matrix.GetValue(i))); }
                 catch (FormulaError error) { result.Values[i] = error; }
             }
             return result;
         }
 
-        private object? Map(object? first, object? second, Func<object?, object?, object?> operation)
+        private object? MapNumber(object? value, Func<double, double> operation)
+        {
+            if (value is not Matrix matrix) return Normalize(operation(Number(RequireScalar(value))));
+            if (matrix.Numbers is not { } numbers)
+                return Map(value, item => Normalize(operation(Number(item))));
+            var result = new Matrix(matrix.Rows, matrix.Columns, MatrixStorage.Numeric);
+            Spend(result.Length);
+            for (int i = 0; i < numbers.Length; i++) result.SetNumber(i, operation(numbers[i]));
+            return result;
+        }
+
+        private enum NumericOperation { None, Add, Subtract, Multiply, Divide, Power, Mod, Equal, NotEqual, Less, LessEqual, Greater, GreaterEqual }
+
+        private object? Map(object? first, object? second, Func<object?, object?, object?> operation, string? numericOperator = null)
         {
             if (first is not Matrix && second is not Matrix) return operation(RequireScalar(first), RequireScalar(second));
             var left = Matrix.From(first);
@@ -725,8 +827,17 @@ internal static class SpreadsheetFormulaEvaluator
             if (left.Rows != rows && left.Rows != 1 || right.Rows != rows && right.Rows != 1 ||
                 left.Columns != columns && left.Columns != 1 || right.Columns != columns && right.Columns != 1)
                 throw InvalidValue();
+            Spend(Matrix.CheckedLength(rows, columns));
+            var numericOperation = numericOperator switch
+            {
+                "+" => NumericOperation.Add, "-" => NumericOperation.Subtract, "*" => NumericOperation.Multiply,
+                "/" => NumericOperation.Divide, "^" => NumericOperation.Power, "MOD" => NumericOperation.Mod, "=" => NumericOperation.Equal,
+                "<>" => NumericOperation.NotEqual, "<" => NumericOperation.Less, "<=" => NumericOperation.LessEqual,
+                ">" => NumericOperation.Greater, ">=" => NumericOperation.GreaterEqual, _ => NumericOperation.None
+            };
+            if (numericOperation != NumericOperation.None && NumericValues(left) is { } a && NumericValues(right) is { } b)
+                return MapNumeric(left, right, rows, columns, numericOperation, a, b);
             var result = new Matrix(rows, columns);
-            Spend(result.Values.Length);
             for (int row = 0; row < rows; row++)
             for (int column = 0; column < columns; column++)
             {
@@ -737,6 +848,48 @@ internal static class SpreadsheetFormulaEvaluator
                         RequireScalar(right[right.Rows == 1 ? 0 : row, right.Columns == 1 ? 0 : column]));
                 }
                 catch (FormulaError error) { result[row, column] = error; }
+            }
+            return result;
+        }
+
+        private Matrix MapNumeric(Matrix left, Matrix right, int rows, int columns, NumericOperation operation, double[] a, double[] b)
+        {
+            var result = new Matrix(rows, columns, operation >= NumericOperation.Equal ? MatrixStorage.Boolean : MatrixStorage.Numeric);
+            bool[]? flags = result.Booleans;
+            int leftRowStride = left.Rows == 1 ? 0 : left.Columns, rightRowStride = right.Rows == 1 ? 0 : right.Columns;
+            int leftColumnStride = left.Columns == 1 ? 0 : 1, rightColumnStride = right.Columns == 1 ? 0 : 1;
+            int index = 0;
+            for (int row = 0; row < rows; row++)
+            {
+                int ai = row * leftRowStride, bi = row * rightRowStride;
+                for (int column = 0; column < columns; column++, ai += leftColumnStride, bi += rightColumnStride, index++)
+                {
+                    double x = a[ai], y = b[bi];
+                    if (flags is not null)
+                    {
+                        flags[index] = operation switch
+                        {
+                            NumericOperation.Equal => x == y,
+                            NumericOperation.NotEqual => x != y,
+                            NumericOperation.Less => x < y,
+                            NumericOperation.LessEqual => x <= y,
+                            NumericOperation.Greater => x > y,
+                            _ => x >= y
+                        };
+                    }
+                    else if (operation is NumericOperation.Divide or NumericOperation.Mod && y == 0)
+                        result.Values[index] = new FormulaError("#DIV/0!");
+                    else
+                        result.SetNumber(index, operation switch
+                        {
+                            NumericOperation.Add => x + y,
+                            NumericOperation.Subtract => x - y,
+                            NumericOperation.Multiply => x * y,
+                            NumericOperation.Divide => x / y,
+                            NumericOperation.Mod => x - y * Math.Floor(x / y),
+                            _ => Math.Pow(x, y)
+                        });
+                }
             }
             return result;
         }
@@ -811,9 +964,10 @@ internal static class SpreadsheetFormulaEvaluator
                         object? value = Arg(0);
                         if (value is Matrix values)
                         {
+                            if (values.Numbers is not null || values.Booleans is not null) return values;
                             if (!values.Values.Any(item => item is FormulaError)) return values;
-                            var errors = new Matrix(values.Rows, values.Columns);
-                            for (int i = 0; i < errors.Values.Length; i++) errors.Values[i] = values.Values[i] is FormulaError;
+                            var errors = new Matrix(values.Rows, values.Columns, MatrixStorage.Boolean);
+                            for (int i = 0; i < errors.Length; i++) errors.Booleans![i] = values.Values[i] is FormulaError;
                             return Select(errors, Matrix.From(Safe(() => Arg(1))), values);
                         }
                         return RequireScalar(value);
@@ -843,8 +997,8 @@ internal static class SpreadsheetFormulaEvaluator
                 case "COUNTA":
                     Count(1, MaxTokens);
                     return Aggregate(name, Arguments(args, sheet, depth));
-                case "ABS": Count(1, 1); return Map(Arg(0), value => Normalize(Math.Abs(Number(value))));
-                case "INT": Count(1, 1); return Map(Arg(0), value => Normalize(Math.Floor(Number(value))));
+                case "ABS": Count(1, 1); return MapNumber(Arg(0), Math.Abs);
+                case "INT": Count(1, 1); return MapNumber(Arg(0), Math.Floor);
                 case "ROUND": Count(2, 2); return Map(Arg(0), Arg(1), (value, digits) => Round(Number(value), Number(digits)));
                 case "MOD":
                     Count(2, 2);
@@ -853,32 +1007,33 @@ internal static class SpreadsheetFormulaEvaluator
                         double dividend = Number(a), divisor = Number(b);
                         if (divisor == 0) throw new FormulaError("#DIV/0!");
                         return Normalize(dividend - divisor * Math.Floor(dividend / divisor));
-                    });
-                case "SQRT": Count(1, 1); return Map(Arg(0), value => Normalize(Math.Sqrt(Number(value))));
-                case "POWER": Count(2, 2); return Map(Arg(0), Arg(1), (a, b) => Normalize(Math.Pow(Number(a), Number(b))));
+                    }, "MOD");
+                case "SQRT": Count(1, 1); return MapNumber(Arg(0), Math.Sqrt);
+                case "POWER": Count(2, 2); return Map(Arg(0), Arg(1), (a, b) => Normalize(Math.Pow(Number(a), Number(b))), "^");
                 case "LEN": Count(1, 1); return Map(Arg(0), value => (long)Text(value).Length);
                 case "LOWER": Count(1, 1); return Map(Arg(0), value => Text(value).ToLowerInvariant());
                 case "UPPER": Count(1, 1); return Map(Arg(0), value => Text(value).ToUpperInvariant());
                 case "TRANSPOSE":
                     Count(1, 1);
                     var original = RangeArg(0);
-                    var transposed = new Matrix(original.Columns, original.Rows);
-                    Spend(transposed.Values.Length);
+                    var transposed = new Matrix(original.Columns, original.Rows, original.Numbers is not null ? MatrixStorage.Numeric :
+                        original.Booleans is not null ? MatrixStorage.Boolean : MatrixStorage.General);
+                    Spend(transposed.Length);
                     for (int row = 0; row < original.Rows; row++)
                     for (int column = 0; column < original.Columns; column++)
-                        transposed[column, row] = original[row, column];
+                    {
+                        if (original.Numbers is { } numbers) transposed.Numbers![column * original.Rows + row] = numbers[row * original.Columns + column];
+                        else if (original.Booleans is { } flags) transposed.Booleans![column * original.Rows + row] = flags[row * original.Columns + column];
+                        else transposed[column, row] = original[row, column];
+                    }
                     return transposed;
                 case "SEQUENCE":
                     Count(1, 4);
                     int rows = Dimension(Arg(0)), columns = args.Count > 1 ? Dimension(Arg(1)) : 1;
                     double start = args.Count > 2 ? Number(Arg(2)) : 1, step = args.Count > 3 ? Number(Arg(3)) : 1;
-                    var sequence = new Matrix(rows, columns);
-                    Spend(sequence.Values.Length);
-                    for (int i = 0; i < sequence.Values.Length; i++)
-                    {
-                        try { sequence.Values[i] = Normalize(start + i * step); }
-                        catch (FormulaError error) { sequence.Values[i] = error; }
-                    }
+                    var sequence = new Matrix(rows, columns, MatrixStorage.Numeric);
+                    Spend(sequence.Length);
+                    for (int i = 0; i < sequence.Length; i++) sequence.SetNumber(i, start + i * step);
                     return sequence;
                 case "MMULT":
                     Count(2, 2);
@@ -904,8 +1059,8 @@ internal static class SpreadsheetFormulaEvaluator
                     var lookup = RangeArg(1);
                     if (lookup.Rows != 1 && lookup.Columns != 1) throw InvalidValue();
                     object? search = Arg(0);
-                    for (int i = 0; i < lookup.Values.Length; i++)
-                        if (Compare(search, RequireScalar(lookup.Values[i])) == 0) return (long)i + 1;
+                    for (int i = 0; i < lookup.Length; i++)
+                        if (Compare(search, RequireScalar(lookup.GetValue(i))) == 0) return (long)i + 1;
                     throw new FormulaError("#N/A");
                 case "CONCAT":
                 case "CONCATENATE":
@@ -928,8 +1083,27 @@ internal static class SpreadsheetFormulaEvaluator
             int columns = Math.Max(condition.Columns, Math.Max(whenTrue.Columns, whenFalse.Columns));
             foreach (var matrix in new[] { condition, whenTrue, whenFalse })
                 if (matrix.Rows != 1 && matrix.Rows != rows || matrix.Columns != 1 && matrix.Columns != columns) throw InvalidValue();
+            if ((condition.Booleans is not null || condition.Numbers is not null) &&
+                whenTrue.Numbers is { } yes && whenFalse.Numbers is { } no)
+            {
+                var numeric = new Matrix(rows, columns, MatrixStorage.Numeric);
+                Spend(numeric.Length);
+                double[] target = numeric.Numbers!;
+                var flags = condition.Booleans;
+                var numbers = condition.Numbers;
+                int offset = 0;
+                for (int row = 0; row < rows; row++)
+                for (int column = 0; column < columns; column++)
+                {
+                    int ci = (condition.Rows == 1 ? 0 : row) * condition.Columns + (condition.Columns == 1 ? 0 : column);
+                    bool flag = flags is not null ? flags[ci] : numbers![ci] != 0;
+                    Matrix choice = flag ? whenTrue : whenFalse;
+                    target[offset++] = (flag ? yes : no)[(choice.Rows == 1 ? 0 : row) * choice.Columns + (choice.Columns == 1 ? 0 : column)];
+                }
+                return numeric;
+            }
             var result = new Matrix(rows, columns);
-            Spend(result.Values.Length);
+            Spend(result.Length);
             for (int row = 0; row < rows; row++)
             for (int column = 0; column < columns; column++)
             {
@@ -950,24 +1124,24 @@ internal static class SpreadsheetFormulaEvaluator
         private Matrix Multiply(Matrix left, Matrix right)
         {
             if (left.Columns != right.Rows) throw InvalidValue();
-            var result = new Matrix(left.Rows, right.Columns);
-            Spend((long)result.Values.Length * left.Columns);
+            Spend((long)Matrix.CheckedLength(left.Rows, right.Columns) * left.Columns);
             // Prove that every operand is numeric before entering a typed
             // kernel. The ordinary path below retains element-specific error
             // and invalid-type ordering for all mixed matrices.
             if (NumericValues(left) is { } leftValues && NumericValues(right) is { } rightValues)
             {
+                var numeric = new Matrix(left.Rows, right.Columns, MatrixStorage.Numeric);
                 for (int row = 0; row < left.Rows; row++)
                 for (int column = 0; column < right.Columns; column++)
                 {
                     double sum = 0;
                     for (int k = 0; k < left.Columns; k++)
                         sum += leftValues[row * left.Columns + k] * rightValues[k * right.Columns + column];
-                    try { result[row, column] = Normalize(sum); }
-                    catch (FormulaError error) { result[row, column] = error; }
+                    numeric.SetNumber(row * right.Columns + column, sum);
                 }
-                return result;
+                return numeric;
             }
+            var result = new Matrix(left.Rows, right.Columns);
             for (int row = 0; row < left.Rows; row++)
             for (int column = 0; column < right.Columns; column++)
             {
@@ -989,10 +1163,12 @@ internal static class SpreadsheetFormulaEvaluator
 
         private static double[]? NumericValues(Matrix matrix)
         {
-            var result = new double[matrix.Values.Length];
+            if (matrix.Numbers is { } numbers) return numbers;
+            if (matrix.Booleans is not null || matrix.GetValue(0) is not (long or double)) return null;
+            var result = new double[matrix.Length];
             for (int index = 0; index < result.Length; index++)
             {
-                switch (matrix.Values[index])
+                switch (matrix.GetValue(index))
                 {
                     case long integer: result[index] = integer; break;
                     case double number: result[index] = number; break;
@@ -1006,14 +1182,14 @@ internal static class SpreadsheetFormulaEvaluator
         {
             var first = factors[0];
             if (factors.Any(factor => factor.Rows != first.Rows || factor.Columns != first.Columns)) throw InvalidValue();
-            Spend((long)first.Values.Length * factors.Length);
+            Spend((long)first.Length * factors.Length);
             double sum = 0;
-            for (int i = 0; i < first.Values.Length; i++)
+            for (int i = 0; i < first.Length; i++)
             {
                 double product = 1;
                 foreach (var factor in factors)
                 {
-                    object? value = RequireScalar(factor.Values[i]);
+                    object? value = RequireScalar(factor.GetValue(i));
                     product *= value is long or double ? Number(value) : 0;
                 }
                 sum += product;
@@ -1044,7 +1220,7 @@ internal static class SpreadsheetFormulaEvaluator
                     object? value = Safe(() => Evaluate(expression, sheet, depth + 1, true));
                     if (value is Matrix matrix)
                     {
-                        foreach (var item in matrix.Values) yield return (Result(item), false);
+                        for (int i = 0; i < matrix.Length; i++) yield return (Result(matrix.GetValue(i)), false);
                     }
                     else yield return (Result(value), true);
                 }

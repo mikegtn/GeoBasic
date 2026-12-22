@@ -151,13 +151,17 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
         RequireTransaction().Release(name);
     }
 
-    public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query)
+    public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query) => Select(query, false);
+
+    internal IReadOnlyList<DatabaseRow> SelectForProjection(DatabaseQuery query) => Select(query, true);
+
+    private IReadOnlyList<DatabaseRow> Select(DatabaseQuery query, bool forProjection)
     {
         query = ResolveQuery(query);
         var parameters = new List<DatabaseValue>();
         string sql = DatabaseQuerySql.Read(query, DatabaseSchemaProvider.SQLite, Identifier, parameters);
         using var command = CreateCommand(sql, parameters);
-        return ReadRows(command);
+        return ReadRows(command, forProjection);
     }
 
     public long Count(DatabaseQuery query)
@@ -311,6 +315,9 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
     public IReadOnlyList<DatabaseRow> QuerySql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) =>
         ExecuteRaw(sql, parameters, ReadRows);
 
+    internal IReadOnlyList<DatabaseRow> QuerySqlForProjection(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) =>
+        ExecuteRaw(sql, parameters, static command => ReadRows(command, true));
+
     public long ExecuteSql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) =>
         ExecuteRaw(sql, parameters, command => Math.Max(0L, command.ExecuteNonQuery()));
 
@@ -453,7 +460,9 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
         return command;
     }
 
-    private static IReadOnlyList<DatabaseRow> ReadRows(SqliteCommand command)
+    private static IReadOnlyList<DatabaseRow> ReadRows(SqliteCommand command) => ReadRows(command, false);
+
+    private static IReadOnlyList<DatabaseRow> ReadRows(SqliteCommand command, bool forProjection)
     {
         using var reader = command.ExecuteReader();
         var names = new string[reader.FieldCount];
@@ -463,12 +472,30 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) :
         var rows = new List<DatabaseRow>();
         while (reader.Read())
         {
-            var values = new DatabaseValue[names.Length];
-            for (int i = 0; i < values.Length; i++)
-                values[i] = new DatabaseValue(reader.IsDBNull(i) ? null : reader.GetValue(i));
-            rows.Add(DatabaseRow.FromOwnedValues(columns, values));
+            if (forProjection)
+            {
+                var scalars = new object?[names.Length];
+                for (int i = 0; i < scalars.Length; i++)
+                    scalars[i] = DatabaseValue.Normalize(ReadValue(reader, i));
+                rows.Add(DatabaseRow.FromOwnedScalars(columns, scalars));
+            }
+            else
+            {
+                var values = new DatabaseValue[names.Length];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = new DatabaseValue(ReadValue(reader, i));
+                rows.Add(DatabaseRow.FromOwnedValues(columns, values));
+            }
         }
         return rows.AsReadOnly();
+    }
+
+    private static object? ReadValue(SqliteDataReader reader, int index)
+    {
+        // GetValue preserves each row's native SQLite storage class and
+        // returns DBNull for NULL, avoiding a separate native null check.
+        var value = reader.GetValue(index);
+        return value is DBNull ? null : value;
     }
 
     private static IReadOnlyList<string> ReadNames(SqliteCommand command)

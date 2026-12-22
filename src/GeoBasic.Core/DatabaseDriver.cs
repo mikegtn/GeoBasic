@@ -7,22 +7,27 @@ public sealed class DatabaseValue
 {
     private readonly object? value;
 
-    public DatabaseValue(object? value)
+    public DatabaseValue(object? value) => this.value = Normalize(value);
+
+    // Validate and detach a scalar when reading it from a provider, even when
+    // the typed projection does not need to allocate a DatabaseValue wrapper.
+    internal static object? Normalize(object? value) => value switch
     {
-        this.value = value switch
-        {
-            null => null,
-            long or string or bool or TimeSpan => value,
-            double number when double.IsFinite(number) => number,
-            DateTimeOffset date => date.ToUniversalTime(),
-            byte[] bytes => (byte[])bytes.Clone(),
-            _ => throw new InvalidOperationException("Unsupported database value.")
-        };
-    }
+        null => null,
+        long or string or bool or TimeSpan => value,
+        double number when double.IsFinite(number) => value,
+        DateTimeOffset date => date.ToUniversalTime(),
+        byte[] bytes => (byte[])bytes.Clone(),
+        _ => throw new InvalidOperationException("Unsupported database value.")
+    };
 
-    public object? Value => value is byte[] bytes ? (byte[])bytes.Clone() : value;
+    public object? Value => CopyForRead(value);
 
-    public string Kind => value switch
+    internal static object? CopyForRead(object? value) => value is byte[] bytes ? (byte[])bytes.Clone() : value;
+
+    public string Kind => KindOf(value);
+
+    internal static string KindOf(object? value) => value switch
     {
         null => "Null",
         long => "Integer",
@@ -387,6 +392,11 @@ public sealed partial record DatabaseQuery
 /// <summary>A detached result row in the order returned by the database.</summary>
 public sealed record DatabaseRow
 {
+    // A regular row owns a read-only DatabaseValue list. Native typed
+    // projection may instead retain validated, detached scalars until a
+    // DatabaseValue is actually requested.
+    private readonly object storage;
+
     public DatabaseRow(IReadOnlyList<string> Columns, IReadOnlyList<DatabaseValue> Values)
     {
         ArgumentNullException.ThrowIfNull(Columns);
@@ -394,7 +404,7 @@ public sealed record DatabaseRow
         if (Columns.Count != Values.Count)
             throw new InvalidOperationException("Database row columns and values must have equal lengths.");
         this.Columns = Array.AsReadOnly(Columns.ToArray());
-        this.Values = Array.AsReadOnly(Values.ToArray());
+        storage = Array.AsReadOnly(Values.ToArray());
     }
 
     // Native readers own these newly allocated values and may share the same
@@ -408,14 +418,52 @@ public sealed record DatabaseRow
         return new((columns, Array.AsReadOnly(values)));
     }
 
-    private DatabaseRow((IReadOnlyList<string> Columns, IReadOnlyList<DatabaseValue> Values) owned)
+    // The native reader has already validated these scalars and copied all
+    // binary values. Only the new row owns the supplied array.
+    internal static DatabaseRow FromOwnedScalars(System.Collections.ObjectModel.ReadOnlyCollection<string> columns,
+        object?[] scalars)
+    {
+        if (columns.Count != scalars.Length)
+            throw new InvalidOperationException("Database row columns and values must have equal lengths.");
+        return new((columns, new DeferredValues(scalars)));
+    }
+
+    private DatabaseRow((IReadOnlyList<string> Columns, object Storage) owned)
     {
         Columns = owned.Columns;
-        Values = owned.Values;
+        storage = owned.Storage;
     }
 
     public IReadOnlyList<string> Columns { get; }
-    public IReadOnlyList<DatabaseValue> Values { get; }
+    public IReadOnlyList<DatabaseValue> Values => storage is DeferredValues deferred
+        ? deferred.Values
+        : (IReadOnlyList<DatabaseValue>)storage;
+
+    internal object? ReadScalar(int index) => storage is DeferredValues deferred
+        ? deferred.Read(index)
+        : ((IReadOnlyList<DatabaseValue>)storage)[index].Value;
+
+    private sealed class DeferredValues(object?[] scalars)
+    {
+        private IReadOnlyList<DatabaseValue>? materialized;
+
+        internal object? Read(int index) => DatabaseValue.CopyForRead(scalars[index]);
+
+        internal IReadOnlyList<DatabaseValue> Values
+        {
+            get
+            {
+                var existing = Volatile.Read(ref materialized);
+                if (existing is not null)
+                    return existing;
+                var values = new DatabaseValue[scalars.Length];
+                for (int i = 0; i < values.Length; i++)
+                    values[i] = new DatabaseValue(scalars[i]);
+                var result = Array.AsReadOnly(values);
+                return Interlocked.CompareExchange(ref materialized, result, null) ?? result;
+            }
+        }
+    }
 }
 
 public enum DatabaseTransactionState

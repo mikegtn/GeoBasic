@@ -7,6 +7,7 @@ internal static class SpreadsheetAdvancedFormulaTests
     {
         Translation();
         Matrices();
+        NumericMatrixKernels();
         SingleArraySheets();
         NativeWorkbooks();
     }
@@ -119,6 +120,62 @@ internal static class SpreadsheetAdvancedFormulaTests
         Expect(output, "N2", 8L);
         Expect(output, "O1", "#N/A", "MMULT({\"x\",2},{#N/A;3})", "Error");
         Expect(output, "P1", "#NUM!", "MMULT({1E308},{2})", "Error");
+    }
+
+    private static void NumericMatrixKernels()
+    {
+        const string broadcast = "SEQUENCE(2,1,1,2)+SEQUENCE(1,3,10,10)";
+        const string selected = "IF(SEQUENCE(2,1)=1,A4,SEQUENCE(2,1,1,2))";
+        const string comparison = "SEQUENCE(2,1,0,1)>0";
+        const string divide = "1/(-SEQUENCE(2,1,0,-1))";
+        const string overflow = "IFERROR(SEQUENCE(3,1,1E308,1E308),99)";
+        const string multiply = "MMULT(SEQUENCE(2,1,1E308,-1E308),SEQUENCE(1,2,2,-1))";
+        const string integers = "SEQUENCE(1,2,-9223372036854775808,18446744073709551616)";
+        var sheet = new SpreadsheetSheet("Numeric", [Number(4, 1, 9_007_199_254_740_993L)])
+        {
+            ArrayFormulas = [
+                Array("A1:C2", broadcast), Array("D1:D2", selected), Array("E1:E2", comparison),
+                Array("F1:F2", divide), Array("G1:G3", overflow), Array("H1:I2", multiply),
+                Array("J1:K1", integers), Array("L1:L3", "TRANSPOSE(SEQUENCE(1,2,0.5,0.5))"),
+                Array("M1:N2", "SEQUENCE(2,2)+SEQUENCE(1,3)")
+            ]
+        };
+        var output = SpreadsheetFormulaEvaluator.Recalculate([sheet])[0];
+        Expect(output, "A1", 11L, broadcast, "Integer");
+        Expect(output, "C2", 33L);
+        Expect(output, "D1", 9_007_199_254_740_993L, selected, "Integer");
+        Expect(output, "D2", 3L);
+        Expect(output, "E1", false, comparison, "Boolean");
+        Expect(output, "E2", true, kind: "Boolean");
+        Expect(output, "F1", "#DIV/0!", divide, "Error");
+        Expect(output, "F2", 1L, kind: "Integer");
+        Expect(output, "G1", 1E308, overflow, "Double");
+        Expect(output, "G2", 99L);
+        Expect(output, "G3", 99L);
+        Expect(output, "H1", "#NUM!", multiply, "Error");
+        Expect(output, "I1", 1E308, kind: "Double");
+        Expect(output, "H2", 0L);
+        Expect(output, "I2", 0L);
+        Expect(output, "J1", long.MinValue, integers, "Integer");
+        Expect(output, "K1", 9223372036854775808d, kind: "Double");
+        Expect(output, "L1", 0.5, "TRANSPOSE(SEQUENCE(1,2,0.5,0.5))", "Double");
+        Expect(output, "L2", 1L, kind: "Integer");
+        Expect(output, "L3", "#N/A", kind: "Error");
+        Expect(output, "M1", "#VALUE!", "SEQUENCE(2,2)+SEQUENCE(1,3)", "Error");
+
+        // Temporary matrices in a numeric expression should occupy a compact
+        // buffer. The final snapshot still contains independently readable cells.
+        const string expression = "IF(SEQUENCE(20000,1)<=10000,SEQUENCE(20000,1)*3,SEQUENCE(20000,1)*2)";
+        var large = new SpreadsheetSheet("Large", []) { ArrayFormulas = [Array("A1:A20000", expression)] };
+        SpreadsheetFormulaEvaluator.Recalculate([large]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var result = SpreadsheetFormulaEvaluator.Recalculate([large])[0];
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(result.Cells.Count == 20_000 && bytes < 4_500_000, $"Numeric matrix recalculation allocated {bytes:N0} bytes.");
+        Expect(result, "A1", 3L, expression);
+        Expect(result, "A10000", 30_000L);
+        Expect(result, "A10001", 20_002L);
+        Expect(result, "A20000", 40_000L);
     }
 
     private static void NativeWorkbooks()
