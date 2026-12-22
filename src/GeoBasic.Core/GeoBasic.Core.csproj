@@ -4,11 +4,13 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.21.0</Version>
+    <Version>0.22.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <PackageReference Include="ModelContextProtocol.Core" Version="2.5.0" />
+    <EmbeddedResource Include="GtkUiBridge.py" LogicalName="GeoBasic.Core.GtkUiBridge.py" />
+    <EmbeddedResource Include="QtUiBridge.py" LogicalName="GeoBasic.Core.QtUiBridge.py" />
   </ItemGroup>
 
 </Project>

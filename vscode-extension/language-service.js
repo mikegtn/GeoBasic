@@ -96,7 +96,7 @@ const types = {
     MCPTool: 'Read-only description of an advertised MCP tool, including its name, description and input schema.',
     MCPPrompt: 'Read-only description of a server-advertised reusable MCP prompt.',
     MCPResource: 'Read-only description of an MCP resource offered by a server.',
-    UIWindow: 'Backend-independent UI window, with a native toolkit, XML markup, an element tree and events.',
+    UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
     UIElement: 'A backend-independent UI control or container. Supports properties, child elements and data binding.',
     UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target control, text and checked state.',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',

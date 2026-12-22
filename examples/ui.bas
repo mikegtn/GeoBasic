@@ -9,7 +9,7 @@ Dim model = New FormModel()
 model.Station = "Bath Spa"
 model.Status = "Ready"
 
-' Use "Tk" as the backend to render the same form with tkinter.
+' Choose "Windows", "Tk", "GTK" or "Qt" to render the same form with that toolkit.
 Dim window = New UIWindow("GeoBasic station form", "Native")
 window.LoadFile("examples/ui-form.xml")
 

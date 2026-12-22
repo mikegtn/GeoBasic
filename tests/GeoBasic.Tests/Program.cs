@@ -1629,7 +1629,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("MCP native type and argument validation", McpTests.Validation),
     ("UI model, events and data binding", UiTests.ModelAndBinding),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
-    ("Tk backend process protocol", TkUiBackendTests.ProtocolFixture),
+    ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>
     {
         using var output = new StringWriter();

@@ -227,6 +227,7 @@ test('abstract UI elements, event properties, constructors and binding overloads
     assert.equal(ls.hoverSymbol(source, all, 10, 'event.Checked').type, 'Boolean');
     const constructor = ls.signatureAt(source, all, 10, 'New UIWindow("Form", ');
     assert.deepEqual(constructor.symbol.parameters, ['title As String', 'backend As String']);
+    assert.match(constructor.symbol.description, /GTK \(GNOME\), Qt \(KDE\)/);
     const binding = ls.signatureAt(source, all, 10, 'field.Bind(data, "Name", "Text", ');
     assert.equal(binding.symbol.parameters.at(-1), 'twoWay As Boolean');
     assert.equal(ls.signatureAt(source, all, 10, 'window.NextEvent(').symbol.type, 'UIEvent');

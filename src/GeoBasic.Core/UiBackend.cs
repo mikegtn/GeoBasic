@@ -38,6 +38,10 @@ public static class UiBackends
     {
         Factories["Headless"] = () => new HeadlessUiBackend();
         Factories["Tk"] = () => new TkUiBackend();
+        Factories["GTK"] = PythonUiBackend.Gtk;
+        Factories["GNOME"] = PythonUiBackend.Gtk;
+        Factories["Qt"] = PythonUiBackend.Qt;
+        Factories["KDE"] = PythonUiBackend.Qt;
         if (OperatingSystem.IsWindows())
             Factories["Windows"] = () => new Win32UiBackend();
     }

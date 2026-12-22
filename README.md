@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.21 is implemented in C# on .NET 10 and introduces a backend-independent UI model with Windows and Tk adapters, XML markup, control events and object binding.
+GeoBasic is a new structured, statically typed BASIC dialect with a class-based object model. Version 0.22 is implemented in C# on .NET 10 and supports a backend-independent UI model with Windows, Tk, GTK and Qt adapters, XML markup, control events and object binding.
 
 ## Run locally
 
@@ -262,7 +262,16 @@ Methods execute synchronously and can be scheduled with either Async or Wait. Fo
 
 ## User interfaces
 
-GeoBasic describes windows, containers and controls using toolkit-independent native types. `UIWindow` selects the `Native`, `Windows`, `Tk` or `Headless` backend. Windows uses real Win32 controls and Tk uses real Tk controls through Python's tkinter library. Native chooses Windows on Windows and Tk on other supported hosts. The headless adapter supports testing without displaying a window.
+GeoBasic describes windows, containers and controls using toolkit-independent native types. Select a backend through the second argument to `New UIWindow(title, backend)`. The same XML descriptions, data bindings, controls and event handlers work with all four graphical adapters.
+
+| Backend | Toolkit | Runtime requirements |
+| --- | --- | --- |
+| `Windows` | Win32 | Windows |
+| `Tk` | Tk | Python with tkinter |
+| `GTK` or `GNOME` | GTK 4 | Python with [PyGObject and GTK 4](https://pygobject.gnome.org/getting_started.html) |
+| `Qt` or `KDE` | Qt 6 Widgets | Python with [PySide6](https://doc.qt.io/qtforpython-6/gettingstarted.html) |
+
+Backend names are case-insensitive. `Native` chooses Windows on Windows and Tk on other supported hosts. The `Headless` adapter supports testing without displaying a window.
 
 ```basic
 Class FormModel
@@ -296,7 +305,19 @@ End Try
 
 `LoadFile(path)` loads the same XML vocabulary from disk. `Bind` connects a public class member to a control property. TextBox.Text and CheckBox.Checked support two-way binding. `Refresh` updates one-way bindings from the data model, while `NextEvent` receives control events and processes queued Async completions.
 
-The abstraction includes panels, labels, text boxes, buttons and check boxes. Additional toolkits such as GTK or Qt can be integrated through the public C# `IUiBackend` adapter interface and `UiBackends.Register` factory registry. They do not require changes to the GeoBasic markup or UI API. The Tk adapter requires Python with tkinter installed. Set `GEOBASIC_PYTHON` if the Python executable is located outside the usual PATH.
+The abstraction includes panels, labels, text boxes, buttons and check boxes. Each graphical adapter creates the corresponding native toolkit controls. You can run [the station form example](examples/ui.bas) with any of the four backends by changing the backend argument.
+
+The Python adapters use `python` on Windows and `python3` on other platforms by default. Set `GEOBASIC_PYTHON` to select another executable. `GEOBASIC_GTK_PYTHON` and `GEOBASIC_QT_PYTHON` override that setting for their respective toolkits, allowing each to use a separate Python environment.
+
+Embedding hosts can integrate further toolkits through the public C# `IUiBackend` adapter interface and `UiBackends.Register` factory registry.
+
+With the toolkit dependencies available, run the shared form conformance test against a built CLI. The test opens and closes the same form in source and bytecode modes. Use repeated `--backend` arguments to select individual toolkits.
+
+```powershell
+python tests/ui_toolkit_conformance.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
+```
+
+The GTK and Qt adapters also have native widget tests in `tests/gtk_ui_bridge.py` and `tests/qt_ui_bridge_test.py`. Run each with its toolkit's Python executable. The Qt tests use an offscreen display, while the GTK tests require a graphical or virtual display. To run the shared Qt conformance test without opening a desktop window, set `QT_QPA_PLATFORM=offscreen`.
 
 ## Visual Studio Code
 
@@ -310,7 +331,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.13.0.vsix
+code --install-extension vscode-extension/geobasic-0.14.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -343,7 +364,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
-- Backend-neutral UI windows, controls, XML descriptions, event handling and one-way or two-way object binding with Windows and Tk adapters.
+- Backend-neutral UI windows, controls, XML descriptions, event handling and one-way or two-way object binding with Win32, Tk, GTK 4 and Qt 6 adapters.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
@@ -359,4 +380,4 @@ The [language specification](docs/language-specification.md) defines the grammar
 | `examples` | Example BASIC programs |
 | `docs` | Language specification |
 
-The runtime and extension have no external package dependencies. Packaging the extension uses the VS Code extension manager (`vsce`).
+The VS Code extension packages the GeoBasic runtime. Python-backed UI toolkits are installed separately. Packaging the extension uses the VS Code extension manager (`vsce`).

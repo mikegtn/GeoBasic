@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.13.0.vsix
+code --install-extension .\geobasic-0.14.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -75,7 +75,9 @@ The native `MCPServer`, `MCPTool`, `MCPPrompt` and `MCPResource` types support h
 
 ## User interfaces
 
-`UIWindow`, `UIElement` and `UIEvent` provide typed completion, constructor and method signatures, and contextual help for the abstract UI API. `UIElement.Bind` exposes its one-way and two-way binding forms through signature help. Window and element properties can be inspected while debugging. UI descriptions can be saved and edited as XML files and loaded through `UIWindow.LoadFile`.
+`UIWindow`, `UIElement` and `UIEvent` provide typed completion, constructor and method signatures, and contextual help for the abstract UI API. `UIElement.Bind` exposes its one-way and two-way binding forms through signature help. Window and element properties can be inspected while debugging. UI descriptions can be saved and edited as XML files and loaded through `UIWindow.LoadFile`. Select Windows, Tk, GTK (GNOME) or Qt (KDE) when constructing a window.
+
+The Python adapters require the corresponding toolkit in the runtime's Python environment. Set `GEOBASIC_PYTHON`, `GEOBASIC_GTK_PYTHON` or `GEOBASIC_QT_PYTHON` in the environment inherited by VS Code to select the appropriate Python executable.
 
 ## Exceptions
 

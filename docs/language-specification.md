@@ -1,8 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.21**
+**Language version 0.22**
 
-GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. This specification defines the source language independently of its C# implementation.
+GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. This specification defines the source language independently of its C# implementation.
 
 ## 1. Source text
 
@@ -731,7 +731,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.21. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.22. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1235,9 +1235,13 @@ window.Show()
 
 #### Backends and portability
 
-The Windows backend uses native Win32 controls. The Tk backend creates Tk controls using Python's tkinter library. The Headless backend provides a model and event-wait interface for nonvisual tests. Native selects Windows on Windows and Tk on other supported platforms. Tk requires Python with tkinter available. The `GEOBASIC_PYTHON` environment variable can identify an alternate Python executable.
+The bundled backends are selected by case-insensitive names. Windows uses native Win32 controls on Windows. Tk creates Tk controls using Python's tkinter library. GTK and its alias GNOME create GTK 4 controls using PyGObject. Qt and its alias KDE create Qt 6 Widgets using PySide6. The Headless backend provides a model and event-wait interface for nonvisual tests. Native selects Windows on Windows and Tk on other supported platforms.
 
-The public C# `IUiBackend` interface receives immutable window and control snapshots and returns toolkit events. An embedding host registers a backend factory with `UiBackends.Register(name, factory)` before running GeoBasic code. This permits implementations for GTK, Qt and other toolkits without changing a program's abstract XML or element model. The currently bundled graphical adapters are Windows and Tk.
+Tk, GTK and Qt require their corresponding Python toolkit dependencies. GeoBasic uses `python` on Windows and `python3` elsewhere by default. The `GEOBASIC_PYTHON` environment variable selects a shared alternative executable. `GEOBASIC_GTK_PYTHON` and `GEOBASIC_QT_PYTHON` take precedence for their respective adapters. A missing toolkit or failure to open a display produces a runtime error when showing the window.
+
+All graphical backends receive the same abstract window and control tree, including layout orientation, visibility, enabled state, dimensions, text and checked state. They emit the same Click, Change and Close events. GeoBasic applies object bindings and dispatches event handling through its common UI model. Visual appearance and sizing follow the toolkit's conventions.
+
+The public C# `IUiBackend` interface receives immutable window and control snapshots and returns toolkit events. An embedding host registers a backend factory with `UiBackends.Register(name, factory)` before running GeoBasic code. A program can use any registered toolkit with the same XML descriptions, element model, data bindings and event handlers.
 
 ## 11. Diagnostics and execution
 
@@ -1386,5 +1390,7 @@ Version 0.19 adds Wait with an optional completion timeout and reserves Wait as 
 Version 0.20 adds MCPServer, MCPTool, MCPPrompt and MCPResource native type names and remote MCP discovery and invocation. Earlier compiled artifacts remain supported.
 
 Version 0.21 adds UIWindow, UIElement and UIEvent native type names, markup loading, UI events and object binding. Earlier compiled artifacts remain supported.
+
+Version 0.22 adds the GTK/GNOME and Qt/KDE backend names. The UI API and bytecode format are compatible with version 0.21.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
