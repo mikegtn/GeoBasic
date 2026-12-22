@@ -372,6 +372,52 @@ test('portable schema, migration and joined-query contexts resolve native types'
     assert.match(datatype.match, /DBColumn\|DBTable\|DBMigration/);
 });
 
+test('structured database expressions and grouped queries expose fluent types and overloads', () => {
+    const source = ls.parseDocument([
+        'Type RegionSummary',
+        '    Region As String',
+        '    StationCount As Integer',
+        'End Type',
+        'Dim db = New Database("SQLite", "Data Source=:memory:")',
+        'Dim nameColumn = New DBExpr("name")',
+        'Dim bound = New DBValue("Bath")',
+        'Dim conditions = nameColumn.Compare("=", bound).Or(nameColumn.IsNull()).Not()',
+        'Dim values = New DBValue[2]',
+        'Dim membership = nameColumn.In(values)',
+        'Dim subquery = New DBQuery("stations").ProjectAs("name", "Name")',
+        'Dim existence = New DBExpr(subquery).Exists()',
+        'Dim countExpr = New DBExpr("*").Aggregate("COUNT")',
+        'Dim query = New DBQuery("stations").Where(conditions).GroupBy("region").ProjectAs("region", "Region").ProjectAs(countExpr, "StationCount").Having(countExpr.Compare(">", New DBValue(1))).OrderBy(countExpr, True)',
+        'Dim rows = db.Select(Of RegionSummary[])(query)',
+        'Print rows[0].Region'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 15;
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const signature = before => ls.signatureAt(source, all, line, before);
+
+    assert.ok(complete('Dim expression As ').includes('DBExpr'));
+    assert.ok(complete('db.').includes('SupportsAdvancedQueries'));
+    assert.ok(['Kind', 'Compare', 'And', 'Or', 'Not', 'IsNull', 'IsNotNull', 'In', 'NotIn', 'Between', 'Aggregate', 'Exists', 'Outer'].every(member => complete('nameColumn.').includes(member)));
+    assert.ok(['Where', 'GroupBy', 'Having', 'Aggregate', 'ProjectAs', 'OrderBy'].every(member => complete('query.').includes(member)));
+    assert.equal(hover('conditions').type, 'DBExpr');
+    assert.equal(hover('conditions.Kind').type, 'String');
+    assert.equal(hover('membership').type, 'DBExpr');
+    assert.equal(hover('existence').type, 'DBExpr');
+    assert.equal(hover('query').type, 'DBQuery');
+    assert.equal(hover('rows[0].StationCount').type, 'Integer');
+    assert.deepEqual(signature('New DBExpr(').signatures.map(overload => overload.parameters[0]),
+        ['column As String', 'value As DBValue', 'query As DBQuery']);
+    assert.equal(signature('nameColumn.Compare("=", bound').symbol.parameters[1], 'other As DBValue');
+    assert.equal(signature('nameColumn.In(subquery').symbol.parameters[0], 'query As DBQuery');
+    assert.equal(signature('query.Where(conditions').symbol.parameters[0], 'expression As DBExpr');
+    assert.equal(signature('query.OrderBy(countExpr, ').symbol.parameters[0], 'expression As DBExpr');
+    assert.equal(signature('query.Aggregate("COUNT", "*", "count", ').symbol.parameters[3], 'distinct As Boolean');
+    const datatype = require('../syntaxes/geobasic.tmLanguage.json').patterns.find(pattern => pattern.name === 'storage.type.geobasic');
+    assert.match(datatype.match, /DBExpr/);
+});
+
 test('nullable String retains its type and offers only compatible routines and handlers', () => {
     const source = ls.parseDocument([
         'Function OptionalText() As String?',

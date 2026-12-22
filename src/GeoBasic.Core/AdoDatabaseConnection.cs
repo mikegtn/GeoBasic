@@ -19,6 +19,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     public virtual bool SupportsSavepoints => true;
     public virtual bool SupportsReturning => true;
     public bool SupportsJoinedQueries => true;
+    public bool SupportsAdvancedQueries => true;
     public virtual DatabaseTransactionState TransactionState =>
         IsDisposed || Connection.State != ConnectionState.Open ? DatabaseTransactionState.Unknown :
         Transaction?.Connection is not null ? DatabaseTransactionState.Active : DatabaseTransactionState.Inactive;
@@ -224,14 +225,14 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         query = ResolveQuery(query);
         var parameters = new List<DatabaseValue>();
-        string projection = DatabaseQuerySql.Projection(query, QuoteIdentifier);
+        string projection = DatabaseQuerySql.Projection(query, SchemaProvider, QuoteIdentifier, parameters);
         using var command = CreateCommand(SelectSql(query, projection, parameters), parameters);
-        return ExecuteCommand(command, ReadRows);
+        return ExecuteCommand(command, current => ReadRows(current, query));
     }
 
     public virtual long Count(DatabaseQuery query)
     {
-        query = ResolveQuery(query);
+        query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
         using var command = CreateCommand(CountSql(SelectSql(query, "1", parameters)), parameters);
         return ExecuteCommand(command, command => Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture));
@@ -239,7 +240,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
 
     public virtual bool Exists(DatabaseQuery query)
     {
-        query = ResolveQuery(query);
+        query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
         using var command = CreateCommand(ExistsSql(SelectSql(query, "1", parameters)), parameters);
         return ExecuteCommand(command, command => Convert.ToBoolean(command.ExecuteScalar(), CultureInfo.InvariantCulture));
@@ -277,7 +278,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     public long Update(DatabaseQuery query, IReadOnlyDictionary<string, DatabaseValue> values)
     {
         ValidateWrite(query);
-        query = ResolveQuery(query);
+        query = ResolveQuery(query, projectionRequired: false);
         values = ResolveWriteValues(query.Table, values);
         if (values.Count == 0)
             throw new InvalidOperationException("Update requires at least one value.");
@@ -292,7 +293,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     public long Delete(DatabaseQuery query)
     {
         ValidateWrite(query);
-        query = ResolveQuery(query);
+        query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
         var sql = new StringBuilder($"DELETE FROM {QuoteIdentifier(query.Table)}");
         AppendPredicates(sql, query, parameters);
@@ -300,23 +301,8 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         return ExecuteCommand(command, ExecuteNonQuery);
     }
 
-    protected virtual string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters)
-    {
-        var sql = new StringBuilder($"SELECT {projection} FROM {DatabaseQuerySql.From(query, QuoteIdentifier)}");
-        AppendPredicates(sql, query, parameters);
-        if (query.Orders.Count > 0)
-        {
-            sql.Append(" ORDER BY ");
-            sql.AppendJoin(", ", query.Orders.Select(order => DatabaseQuerySql.Column(query, order.Column, QuoteIdentifier) + (order.Descending ? " DESC" : " ASC")));
-        }
-        if (query.LimitCount is long limit)
-        {
-            sql.Append(" LIMIT ").Append(Bind(parameters, new DatabaseValue(limit)));
-            if (query.Offset > 0)
-                sql.Append(" OFFSET ").Append(Bind(parameters, new DatabaseValue(query.Offset)));
-        }
-        return sql.ToString();
-    }
+    protected virtual string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters) =>
+        DatabaseQuerySql.Select(query, projection, SchemaProvider, QuoteIdentifier, parameters);
 
     protected virtual string InsertSql(string table, IReadOnlyDictionary<string, DatabaseValue> values,
         List<DatabaseValue> parameters, IReadOnlyList<string>? returning = null)
@@ -327,18 +313,8 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         return returning is null ? sql : sql + " RETURNING " + JoinIdentifiers(returning);
     }
 
-    protected void AppendPredicates(StringBuilder sql, DatabaseQuery query, List<DatabaseValue> parameters)
-    {
-        if (query.Predicates.Count == 0)
-            return;
-        sql.Append(" WHERE ");
-        sql.AppendJoin(" AND ", query.Predicates.Select(predicate =>
-        {
-            string column = DatabaseQuerySql.Column(query, predicate.Column, QuoteIdentifier);
-            return predicate.Operation is "IS NULL" or "IS NOT NULL" ? $"{column} {predicate.Operation}" :
-                $"{column} {predicate.Operation} {Bind(parameters, predicate.Value)}";
-        }));
-    }
+    protected void AppendPredicates(StringBuilder sql, DatabaseQuery query, List<DatabaseValue> parameters) =>
+        DatabaseQuerySql.AppendPredicates(sql, query, SchemaProvider, QuoteIdentifier, parameters);
 
     protected string JoinIdentifiers(IEnumerable<string> names) => string.Join(", ", names.Select(QuoteIdentifier));
 
@@ -365,14 +341,21 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         if (query.RequiresJoinedQuerySupport)
             throw new InvalidOperationException("Update and Delete do not accept table aliases, joins or named projections.");
-        if (query.Predicates.Count == 0 && !query.AllowAllRows)
+        if (!query.HasFilters && !query.AllowAllRows)
             throw new InvalidOperationException("Update and Delete require a predicate or an explicit AllRows selection.");
         if (query.Columns.Count != 0 || query.LimitCount.HasValue || query.Orders.Count != 0)
             throw new InvalidOperationException("Update and Delete do not accept projection, ordering or pagination.");
+        if (query.HasWriteIncompatibleShape)
+            throw new InvalidOperationException("Update and Delete do not accept grouped queries, aggregates or subqueries.");
     }
 
-    private DatabaseQuery ResolveQuery(DatabaseQuery query) =>
-        query.Resolve(ResolveTable, VerifyPortableTable, ResolveColumnNames ? Columns : null);
+    private DatabaseQuery ResolveQuery(DatabaseQuery query, bool projectionRequired = true)
+    {
+        query.ValidateRead(projectionRequired);
+        var resolved = query.Resolve(ResolveTable, VerifyPortableTable, ResolveColumnNames ? Columns : null);
+        resolved.ValidateRead(projectionRequired);
+        return resolved;
+    }
 
     private IReadOnlyDictionary<string, DatabaseValue> ResolveWriteValues(string table, IReadOnlyDictionary<string, DatabaseValue> values)
     {
@@ -456,7 +439,9 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         return result;
     }
 
-    private IReadOnlyList<DatabaseRow> ReadRows(DbCommand command)
+    private IReadOnlyList<DatabaseRow> ReadRows(DbCommand command) => ReadRows(command, null);
+
+    private IReadOnlyList<DatabaseRow> ReadRows(DbCommand command, DatabaseQuery? query)
     {
         using var reader = command.ExecuteReader();
         var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
@@ -464,11 +449,32 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         while (reader.Read())
         {
             var values = Enumerable.Range(0, columns.Length)
-                .Select(index => reader.IsDBNull(index) ? new DatabaseValue(null) : ReadValue(reader.GetValue(index))).ToArray();
+                .Select(index => reader.IsDBNull(index) ? new DatabaseValue(null) :
+                    ReadProjectedValue(reader.GetValue(index), query, index)).ToArray();
             rows.Add(new DatabaseRow(columns, values));
         }
         return rows.AsReadOnly();
     }
+
+    private DatabaseValue ReadProjectedValue(object value, DatabaseQuery? query, int index)
+    {
+        // PostgreSQL and MySQL return decimal for SUM over integer columns.
+        // Preserve integral aggregate values as the portable Integer type,
+        // without changing native raw SQL decimal conversions.
+        if (value is decimal number && decimal.Truncate(number) == number &&
+            query is not null && index < query.Projections.Count &&
+            IsSumProjection(query.Projections[index].Expression))
+            return new DatabaseValue(checked((long)number));
+        return ReadValue(value);
+    }
+
+    private static bool IsSumProjection(DatabaseExpression? expression) => expression switch
+    {
+        DatabaseAggregateExpression aggregate => aggregate.Function.Equals("SUM", StringComparison.OrdinalIgnoreCase),
+        DatabaseSubqueryExpression subquery when subquery.Query.Projections.Count == 1 =>
+            IsSumProjection(subquery.Query.Projections[0].Expression),
+        _ => false
+    };
 
     protected IReadOnlyList<string> ReadNames(DbCommand command) => ExecuteCommand(command, current =>
     {

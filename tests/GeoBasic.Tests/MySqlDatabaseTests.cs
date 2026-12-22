@@ -20,10 +20,12 @@ internal static class MySqlDatabaseTests
                 "MySQL timestamps use UTC across connections");
             setup.ExecuteSql($"CREATE TABLE `{ordinary}` (id BIGINT PRIMARY KEY) ENGINE=InnoDB", NoParameters);
             TestTemporaryShadow(source, ordinary);
+            TestLimitedMembership(source, ordinary);
             if (SupportsMyIsam(setup))
             {
                 setup.ExecuteSql($"CREATE TABLE `{nonTransactional}` (id BIGINT PRIMARY KEY) ENGINE=MyISAM", NoParameters);
                 TestNonTransactionalTable(source, nonTransactional);
+                TestNonTransactionalSubquery(source, ordinary, nonTransactional);
             }
             if (Convert.ToBoolean(setup.QuerySql("SELECT @@global.innodb_deadlock_detect", NoParameters)[0].Values[0].Value))
             {
@@ -52,6 +54,37 @@ internal static class MySqlDatabaseTests
         Check(db.TransactionState == DatabaseTransactionState.Active, "Rejecting a MyISAM table preserves the native transaction");
         db.RollbackTransaction();
         Check(db.Count(new DatabaseQuery(table)) == 0, "Rejected nontransactional writes cannot leak rows");
+    }
+
+    private static void TestNonTransactionalSubquery(string source, string ordinary, string nonTransactional)
+    {
+        using var db = DatabaseDrivers.Open("MySQL", source);
+        db.BeginTransaction();
+        var inner = new DatabaseQuery(nonTransactional).Project(["id"]);
+        var query = new DatabaseQuery(ordinary).Where(DatabaseExpression.Column("id").In(inner));
+        RejectManagedTable(() => db.Select(query));
+        Check(db.TransactionState == DatabaseTransactionState.Active,
+            "Rejecting a MyISAM subquery table preserves the native transaction");
+        db.RollbackTransaction();
+    }
+
+    private static void TestLimitedMembership(string source, string table)
+    {
+        using var db = DatabaseDrivers.Open("MySQL", source);
+        db.Insert(table, IdRow(1));
+        db.Insert(table, IdRow(2));
+        try
+        {
+            var inner = new DatabaseQuery(table).Alias("inner_row").Project(["inner_row.id"])
+                .OrderBy("inner_row.id").Limit(1);
+            var outer = new DatabaseQuery(table).Alias("outer_row");
+            var membership = DatabaseExpression.Column("outer_row.id");
+            Check(db.Count(outer.Where(membership.In(inner))) == 1, "MySQL supports an ordered, limited IN subquery");
+            var correlated = inner.Where(DatabaseExpression.Column("inner_row.id")
+                .Compare("=", membership.Outer()));
+            Check(db.Count(outer.Where(membership.In(correlated))) == 2, "MySQL supports a correlated limited IN subquery");
+        }
+        finally { db.Delete(new DatabaseQuery(table).AllRows()); }
     }
 
     private static void TestTemporaryShadow(string source, string table)

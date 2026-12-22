@@ -37,13 +37,19 @@ public sealed class DatabaseValue
 }
 
 public sealed record DatabasePredicate(string Column, string Operation, DatabaseValue Value);
-public sealed record DatabaseOrder(string Column, bool Descending);
-public sealed record DatabaseProjection(string Column, string? OutputAlias);
+public sealed record DatabaseOrder(string Column, bool Descending)
+{
+    public DatabaseExpression? Expression { get; internal init; }
+}
+public sealed record DatabaseProjection(string Column, string? OutputAlias)
+{
+    public DatabaseExpression? Expression { get; internal init; }
+}
 public enum DatabaseJoinKind { Inner, Left }
 public sealed record DatabaseJoin(DatabaseJoinKind Kind, string Table, string Alias, string LeftColumn, string RightColumn);
 
 /// <summary>Immutable, provider-neutral table selection. Predicates are combined with AND.</summary>
-public sealed record DatabaseQuery
+public sealed partial record DatabaseQuery
 {
     public DatabaseQuery(string table)
     {
@@ -59,7 +65,7 @@ public sealed record DatabaseQuery
     public IReadOnlyList<DatabaseProjection> Projections { get; private init; } = Array.Empty<DatabaseProjection>();
     /// <summary>True when the query uses table aliases, joins or explicit result aliases.</summary>
     public bool RequiresJoinedQuerySupport => BaseAlias is not null || Joins.Count > 0 ||
-        Projections.Any(projection => projection.OutputAlias is not null);
+        Projections.Any(projection => projection.Expression is null && projection.OutputAlias is not null);
     public IReadOnlyList<DatabaseOrder> Orders { get; private init; } = Array.Empty<DatabaseOrder>();
     public long? LimitCount { get; private init; }
     public long Offset { get; private init; }
@@ -148,7 +154,7 @@ public sealed record DatabaseQuery
         ValidateProjectionNames(projections);
         return this with
         {
-            Columns = Array.AsReadOnly(projections.Select(projection => projection.Column).ToArray()),
+            Columns = Array.AsReadOnly(projections.Select(projection => projection.Expression is null ? projection.Column : projection.OutputAlias!).ToArray()),
             Projections = Array.AsReadOnly(projections.ToArray())
         };
     }
@@ -158,8 +164,14 @@ public sealed record DatabaseQuery
         var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var projection in projections)
         {
-            var reference = Reference(projection.Column);
-            string name = projection.OutputAlias ?? reference.Name;
+            string name;
+            if (projection.Expression is null)
+            {
+                var reference = Reference(projection.Column);
+                name = projection.OutputAlias ?? reference.Name;
+            }
+            else
+                name = projection.OutputAlias ?? throw new InvalidOperationException("An expression projection requires an output alias.");
             if (!names.Add(name))
                 throw new InvalidOperationException("A database projection cannot contain duplicate column names. Use ProjectAs with distinct result aliases.");
         }
@@ -170,7 +182,9 @@ public sealed record DatabaseQuery
         foreach (var predicate in Predicates)
             Reference(predicate.Column);
         foreach (var order in Orders)
-            Reference(order.Column);
+            if (order.Expression is null) Reference(order.Column);
+        foreach (var group in GroupColumns)
+            Reference(group);
         ValidateProjectionNames(Projections);
     }
 
@@ -200,6 +214,8 @@ public sealed record DatabaseQuery
         return (alias, name);
     }
 
+    internal static (string Alias, string Name) SplitQualifiedReference(string column) => QualifiedReference(column);
+
     internal (string? Alias, string Name) Reference(string column)
     {
         ValidateIdentifier(column);
@@ -218,7 +234,7 @@ public sealed record DatabaseQuery
     // Resolve table and column names before emitting SQL. Each joined table is
     // verified by the provider, including tables on the optional side of a join.
     internal DatabaseQuery Resolve(Func<string, string> resolveTable, Action<string> verifyTable,
-        Func<string, IReadOnlyList<string>>? getColumns)
+        Func<string, IReadOnlyList<string>>? getColumns, Func<string, string>? resolveOuter = null)
     {
         string table = resolveTable(Table);
         verifyTable(table);
@@ -228,7 +244,7 @@ public sealed record DatabaseQuery
             verifyTable(joinedTable);
             return join with { Table = joinedTable };
         }).ToArray();
-        if (getColumns is null && BaseAlias is null && table == Table)
+        if (getColumns is null && BaseAlias is null && table == Table && !RequiresAdvancedQuerySupport)
             return this;
 
         var aliases = joins.ToDictionary(join => join.Alias, join => join.Table, StringComparer.OrdinalIgnoreCase);
@@ -253,6 +269,20 @@ public sealed record DatabaseQuery
             return reference.Alias is null ? name : reference.Alias + "." + name;
         }
 
+        string ResolveOuterColumn(string column)
+        {
+            var reference = QualifiedReference(column);
+            ResolveAlias(reference.Alias);
+            return ResolveColumn(column);
+        }
+
+        DatabaseExpression Rewrite(DatabaseExpression expression) => expression.Rewrite(column => column with
+        {
+            Column = column.IsOuter
+                ? (resolveOuter ?? throw new InvalidOperationException("An outer reference requires an enclosing query."))(column.Column)
+                : ResolveColumn(column.Column)
+        }, subquery => subquery.Resolve(resolveTable, verifyTable, getColumns, ResolveOuterColumn));
+
         var result = this with
         {
             Table = table,
@@ -262,9 +292,16 @@ public sealed record DatabaseQuery
                 RightColumn = ResolveColumn(join.RightColumn)
             }).ToArray()),
             Predicates = Array.AsReadOnly(Predicates.Select(predicate => predicate with { Column = ResolveColumn(predicate.Column) }).ToArray()),
-            Orders = Array.AsReadOnly(Orders.Select(order => order with { Column = ResolveColumn(order.Column) }).ToArray())
+            Orders = Array.AsReadOnly(Orders.Select(order => order.Expression is null
+                ? order with { Column = ResolveColumn(order.Column) }
+                : order with { Expression = Rewrite(order.Expression) }).ToArray()),
+            ExpressionFilters = Array.AsReadOnly(ExpressionFilters.Select(Rewrite).ToArray()),
+            GroupColumns = Array.AsReadOnly(GroupColumns.Select(ResolveColumn).ToArray()),
+            HavingFilters = Array.AsReadOnly(HavingFilters.Select(Rewrite).ToArray())
         };
-        return result.WithProjections(Projections.Select(projection => projection with { Column = ResolveColumn(projection.Column) }).ToArray());
+        return result.WithProjections(Projections.Select(projection => projection.Expression is null
+            ? projection with { Column = ResolveColumn(projection.Column) }
+            : projection with { Expression = Rewrite(projection.Expression) }).ToArray());
     }
 
     internal static string ResolveIdentifier(string name, IReadOnlyList<string> available)
@@ -346,6 +383,8 @@ public interface IDatabaseConnection : IDisposable
     bool SupportsReturning { get; }
     /// <summary>Opt in when the adapter handles the extended read-query shape represented by DatabaseQuery.</summary>
     bool SupportsJoinedQueries => false;
+    /// <summary>Opt in when the adapter handles expression predicates, grouping, aggregates and subqueries.</summary>
+    bool SupportsAdvancedQueries => false;
     DatabaseTransactionState TransactionState { get; }
 
     void BeginTransaction();

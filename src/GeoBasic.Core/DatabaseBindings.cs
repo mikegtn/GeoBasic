@@ -5,13 +5,14 @@ internal static class DatabaseBindings
     internal const string DatabaseType = "Database";
     internal const string ValueType = "DBValue";
     internal const string QueryType = "DBQuery";
+    internal const string ExpressionType = "DBExpr";
     internal const string ColumnType = "DBColumn";
     internal const string TableType = "DBTable";
     internal const string MigrationType = "DBMigration";
     internal const string RowType = "Dictionary(Of String,DBValue)";
     internal const string RowsType = "List(Of Dictionary(Of String,DBValue))";
     internal const string MapType = "Dictionary(Of String,String)";
-    internal static readonly string[] TypeNames = [DatabaseType, ValueType, QueryType, ColumnType, TableType, MigrationType];
+    internal static readonly string[] TypeNames = [DatabaseType, ValueType, QueryType, ExpressionType, ColumnType, TableType, MigrationType];
 
     internal static string? CanonicalType(string name) =>
         TypeNames.FirstOrDefault(type => type.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -21,9 +22,10 @@ internal static class DatabaseBindings
     internal static string? PropertyType(string type, string name) => (type, name.ToUpperInvariant()) switch
     {
         (DatabaseType, "DRIVER") => "String",
-        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING" or "SUPPORTSTRANSACTIONALDDL" or "SUPPORTSJOINEDQUERIES") => "Boolean",
+        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING" or "SUPPORTSTRANSACTIONALDDL" or "SUPPORTSJOINEDQUERIES" or "SUPPORTSADVANCEDQUERIES") => "Boolean",
         (ValueType, "KIND") => "String",
         (ValueType, "ISNULL") => "Boolean",
+        (ExpressionType, "KIND") => "String",
         (QueryType, "TABLE") => "String",
         (ColumnType, "NAME" or "TYPE") => "String",
         (ColumnType, "NULLABLE" or "HASDEFAULT" or "ISIDENTITY") => "Boolean",
@@ -42,7 +44,9 @@ internal static class DatabaseBindings
             "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS" or "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS") => true,
         (DatabaseType or MigrationType, _) when IsSchemaOperation(name) => true,
         (QueryType, "WHERE" or "WHERENULL" or "ORDERBY" or "PROJECT" or "LIMIT" or "ALLROWS" or
-            "ALIAS" or "INNERJOIN" or "LEFTJOIN" or "PROJECTAS") => true,
+            "ALIAS" or "INNERJOIN" or "LEFTJOIN" or "PROJECTAS" or "GROUPBY" or "HAVING" or "AGGREGATE") => true,
+        (ExpressionType, "COMPARE" or "AND" or "OR" or "NOT" or "ISNULL" or "ISNOTNULL" or "IN" or
+            "NOTIN" or "BETWEEN" or "AGGREGATE" or "EXISTS" or "OUTER") => true,
         (ValueType, "TOINT" or "TODBL" or "TOSTR" or "TOBOOL" or "TODATETIME" or "TODURATION" or "TOBYTES") => true,
         (ColumnType, "WITHDEFAULT" or "IDENTITY") => true,
         (TableType, "COLUMN" or "PRIMARYKEY" or "UNIQUE" or "FOREIGNKEY") => true,
@@ -63,6 +67,10 @@ internal static class DatabaseBindings
             case QueryType:
             case TableType:
                 Require(type, arguments, span, "String");
+                break;
+            case ExpressionType:
+                if (arguments.Count != 1 || arguments[0] is not ("String" or ValueType or QueryType))
+                    throw new BasicException(span, "DBExpr requires one column name, DBValue or DBQuery.");
                 break;
             case ColumnType:
                 CheckColumnArguments(type, arguments, span);
@@ -108,11 +116,15 @@ internal static class DatabaseBindings
         {
             switch (method)
             {
-                case "WHERE": Require(name, arguments, span, "String", "String", ValueType); break;
+                case "WHERE":
+                    if (arguments.Count == 1) Require(name, arguments, span, ExpressionType);
+                    else Require(name, arguments, span, "String", "String", ValueType);
+                    break;
                 case "WHERENULL": Require(name, arguments, span, "String"); break;
                 case "ORDERBY":
-                    if (arguments.Count == 1) Require(name, arguments, span, "String");
-                    else Require(name, arguments, span, "String", "Boolean");
+                    string ordering = StringOrExpressionType(arguments, 0);
+                    if (arguments.Count == 1) Require(name, arguments, span, ordering);
+                    else Require(name, arguments, span, ordering, "Boolean");
                     break;
                 case "PROJECT": Require(name, arguments, span, "String[]"); break;
                 case "LIMIT":
@@ -123,9 +135,36 @@ internal static class DatabaseBindings
                 case "ALIAS": Require(name, arguments, span, "String"); break;
                 case "INNERJOIN":
                 case "LEFTJOIN": Require(name, arguments, span, "String", "String", "String", "String"); break;
-                case "PROJECTAS": Require(name, arguments, span, "String", "String"); break;
+                case "PROJECTAS": Require(name, arguments, span, StringOrExpressionType(arguments, 0), "String"); break;
+                case "GROUPBY": Require(name, arguments, span, ColumnNameType(arguments, 0)); break;
+                case "HAVING": Require(name, arguments, span, ExpressionType); break;
+                case "AGGREGATE":
+                    if (arguments.Count == 3) Require(name, arguments, span, "String", "String", "String");
+                    else Require(name, arguments, span, "String", "String", "String", "Boolean");
+                    break;
             }
             return QueryType;
+        }
+
+        if (type == ExpressionType)
+        {
+            switch (method)
+            {
+                case "COMPARE": Require(name, arguments, span, "String", ValueOrExpressionType(arguments, 1)); break;
+                case "AND":
+                case "OR": Require(name, arguments, span, ExpressionType); break;
+                case "IN":
+                case "NOTIN":
+                    Require(name, arguments, span, arguments.Count == 1 && arguments[0] == QueryType ? QueryType : "DBValue[]");
+                    break;
+                case "BETWEEN": Require(name, arguments, span, ValueOrExpressionType(arguments, 0), ValueOrExpressionType(arguments, 1)); break;
+                case "AGGREGATE":
+                    if (arguments.Count == 1) Require(name, arguments, span, "String");
+                    else Require(name, arguments, span, "String", "Boolean");
+                    break;
+                default: Require(name, arguments, span); break;
+            }
+            return ExpressionType;
         }
 
         if (type == ColumnType)
@@ -239,6 +278,12 @@ internal static class DatabaseBindings
 
     private static string ColumnNameType(IReadOnlyList<string> arguments, int index) =>
         arguments.Count > index && arguments[index] == "String" ? "String" : "String[]";
+
+    private static string StringOrExpressionType(IReadOnlyList<string> arguments, int index) =>
+        arguments.Count > index && arguments[index] == ExpressionType ? ExpressionType : "String";
+
+    private static string ValueOrExpressionType(IReadOnlyList<string> arguments, int index) =>
+        arguments.Count > index && arguments[index] == ValueType ? ValueType : ExpressionType;
 
     private static void CheckColumnArguments(string name, IReadOnlyList<string> arguments, SourceSpan span)
     {

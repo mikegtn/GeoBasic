@@ -102,7 +102,8 @@ const types = {
     UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target, text, checked state and selected index.',
     Database: 'Provider-independent database connection. Select SQLite, PostgreSQL, MySQL or SQLServer in New Database(driver, source), then call Open. Structured CRUD operations can participate in a Transaction. Check SupportsReturning before InsertReturning.',
     DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
-    DBQuery: 'Immutable database table selection with predicates, projections, inner and left joins, ordering and pagination. Methods return a new query. Joined queries use explicit projections for Select and are read-only.',
+    DBQuery: 'Immutable database selection with predicates, projections, grouping, aggregates, inner and left joins, ordering and pagination. Methods return a new query. DBExpr builds structured SQL predicates and projections without raw SQL.',
+    DBExpr: 'Immutable structured database expression. Construct it from a column name, DBValue or DBQuery, then combine comparisons, predicates, aggregates or subqueries. Values are bound as parameters.',
     DBColumn: 'Immutable database column definition. Specify a portable data type, nullability and optional length. WithDefault and Identity return a new definition.',
     DBTable: 'Immutable table schema definition. Add columns, primary keys, unique constraints and foreign keys before creating the table or adding it to a migration.',
     DBMigration: 'Immutable versioned sequence of portable database schema operations. Apply it using Database.Migrate outside a Transaction.',
@@ -690,7 +691,7 @@ function knownArgumentKind(actual, current) {
     const name = key(genericType(actual.name).definition);
     if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'uiwindow', 'uielement', 'uievent',
-        'database', 'dbvalue', 'dbquery', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
+        'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
     if (name === 'integer?' || name === 'string?') return 'nullable';
 }
@@ -981,6 +982,9 @@ function databaseMembers(type) {
     const routine = (name, parameters, valueType, description, overloads) =>
         ({ name, kind: 'routine', parameters, type: valueType, description, overloads });
     const query = 'query As DBQuery';
+    const expression = 'expression As DBExpr';
+    const otherExpression = 'other As DBExpr';
+    const otherValue = 'other As DBValue';
     const table = 'table As String';
     const column = 'column As String';
     const row = `values As ${databaseRowType} or Class or record`;
@@ -1018,6 +1022,7 @@ function databaseMembers(type) {
             property('SupportsReturning', 'Boolean', 'Whether the connected driver can return values from an insert.'),
             property('SupportsTransactionalDdl', 'Boolean', 'Whether the connected driver supports transactional schema changes for migrations.'),
             property('SupportsJoinedQueries', 'Boolean', 'Whether the connected driver supports aliases, joined queries and named projections.'),
+            property('SupportsAdvancedQueries', 'Boolean', 'Whether the connected driver supports structured expressions, groups, aggregates and subqueries.'),
             routine('Open', [], '', 'Opens the database connection. Call outside a Transaction.'),
             routine('Close', [], '', 'Closes the database connection. Call outside a Transaction.'),
             { ...routine('Select', [query], databaseRowsType,
@@ -1052,11 +1057,16 @@ function databaseMembers(type) {
                 'Returns a new query with an inner equality join. Use qualified column names such as s.id and p.station_id.'),
             routine('LeftJoin', [table, 'alias As String', 'leftColumn As String', 'rightColumn As String'], 'DBQuery',
                 'Returns a new query with a left equality join. Unmatched columns on the right have database NULL values.'),
-            routine('Where', [column, 'operation As String', 'value As DBValue'], 'DBQuery', 'Returns a new query with an additional comparison predicate combined using AND.'),
+            routine('Where', [column, 'operation As String', 'value As DBValue'], 'DBQuery', 'Returns a new query with an additional comparison or DBExpr predicate combined using AND.', [[expression]]),
             routine('WhereNull', [column], 'DBQuery', 'Returns a new query with a database NULL predicate.'),
-            routine('OrderBy', [column], 'DBQuery', 'Returns a new query with an additional ordering column.', [[column, 'descending As Boolean']]),
+            routine('OrderBy', [column], 'DBQuery', 'Returns a new query with an additional column or expression in the ordering.',
+                [[column, 'descending As Boolean'], [expression], [expression, 'descending As Boolean']]),
             routine('Project', ['columns As String[]'], 'DBQuery', 'Returns a new query selecting the specified columns.'),
-            routine('ProjectAs', [column, 'alias As String'], 'DBQuery', 'Appends a projected column with a result alias. Use explicit projections for joined selections.'),
+            routine('ProjectAs', [column, 'alias As String'], 'DBQuery', 'Appends a projected column or expression with a result alias. Use explicit projections for joined and grouped selections.', [[expression, 'alias As String']]),
+            routine('GroupBy', [column], 'DBQuery', 'Appends grouping columns to the query.', [['columns As String[]']]),
+            routine('Having', [expression], 'DBQuery', 'Adds a predicate evaluated against grouped or aggregated results.'),
+            routine('Aggregate', ['function As String', column, 'alias As String'], 'DBQuery', 'Appends a named COUNT, SUM, AVG, MIN or MAX aggregate. The column can be * for COUNT.',
+                [['function As String', column, 'alias As String', 'distinct As Boolean']]),
             routine('Limit', ['count As Integer'], 'DBQuery', 'Returns a new query with a row limit and optional offset.', [['count As Integer', 'offset As Integer']]),
             routine('AllRows', [], 'DBQuery', 'Permits an update or delete of all rows when the query has no predicates.')
         ];
@@ -1066,6 +1076,23 @@ function databaseMembers(type) {
             ...[['ToInt', 'Integer'], ['ToDbl', 'Double'], ['ToStr', 'String'], ['ToBool', 'Boolean'],
                 ['ToDateTime', 'DateTime'], ['ToDuration', 'Duration'], ['ToBytes', 'Integer[]']].map(([name, result]) =>
                 routine(name, [], result, `Converts the database value to ${result}. Raises an error for NULL or an incompatible value.`))
+        ];
+        case 'dbexpr': return [
+            property('Kind', 'String', 'Expression category, such as Column, Literal, Comparison, Aggregate or Subquery.'),
+            routine('Compare', ['operation As String', otherExpression], 'DBExpr', 'Returns a comparison predicate. Equality or inequality against a DBValue containing Nothing becomes a database NULL test.',
+                [['operation As String', otherValue]]),
+            routine('And', [otherExpression], 'DBExpr', 'Combines two predicates using SQL AND.'),
+            routine('Or', [otherExpression], 'DBExpr', 'Combines two predicates using SQL OR.'),
+            routine('Not', [], 'DBExpr', 'Negates a SQL predicate.'),
+            routine('IsNull', [], 'DBExpr', 'Tests whether a database expression is NULL.'),
+            routine('IsNotNull', [], 'DBExpr', 'Tests whether a database expression is not NULL.'),
+            routine('In', ['values As DBValue[]'], 'DBExpr', 'Tests membership in a parameterised value list or a single-column subquery.', [[query]]),
+            routine('NotIn', ['values As DBValue[]'], 'DBExpr', 'Tests non-membership using SQL NOT IN and database NULL semantics.', [[query]]),
+            routine('Between', ['lower As DBExpr', 'upper As DBExpr'], 'DBExpr', 'Tests inclusive bounds using database expressions or values.',
+                [['lower As DBValue', 'upper As DBValue'], ['lower As DBValue', 'upper As DBExpr'], ['lower As DBExpr', 'upper As DBValue']]),
+            routine('Aggregate', ['function As String'], 'DBExpr', 'Creates a COUNT, SUM, AVG, MIN or MAX aggregate with optional DISTINCT.', [['function As String', 'distinct As Boolean']]),
+            routine('Exists', [], 'DBExpr', 'Creates an EXISTS predicate from a query expression.'),
+            routine('Outer', [], 'DBExpr', 'Marks a qualified column as a reference to the nearest parent query in a correlated subquery.')
         ];
         case 'dbcolumn': return [
             property('Name', 'String', 'Column identifier.'),
@@ -1400,17 +1427,19 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIElement')) {
         symbol = { name: 'New UIElement', kind: 'routine', type: 'UIElement', parameters: ['kind As String'],
             overloads: [['kind As String', 'name As String']], description: types.UIElement };
-    } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue', 'dbcolumn', 'dbtable', 'dbmigration'].includes(key(symbol.name))) {
+    } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue', 'dbexpr', 'dbcolumn', 'dbtable', 'dbmigration'].includes(key(symbol.name))) {
         const constructors = {
             database: ['driver As String', 'source As String'],
             dbquery: ['table As String'],
             dbvalue: [databaseScalar],
+            dbexpr: ['column As String'],
             dbcolumn: ['name As String', 'type As String'],
             dbtable: ['name As String'],
             dbmigration: ['version As Integer', 'name As String']
         };
         const overloads = sameName(symbol.name, 'DBColumn') ?
-            [['name As String', 'type As String', 'nullable As Boolean'], ['name As String', 'type As String', 'nullable As Boolean', 'length As Integer']] : undefined;
+            [['name As String', 'type As String', 'nullable As Boolean'], ['name As String', 'type As String', 'nullable As Boolean', 'length As Integer']] :
+            sameName(symbol.name, 'DBExpr') ? [['value As DBValue'], ['query As DBQuery']] : undefined;
         symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name,
             parameters: constructors[key(symbol.name)], overloads, description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'type' && symbol.constraints?.some(constraint => sameName(constraint, 'New'))) {

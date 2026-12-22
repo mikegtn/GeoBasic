@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.27**
+**Language version 0.28**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -9,6 +9,8 @@ Version 0.25 introduces portable database operations, the SQLite driver, typed r
 Version 0.26 adds PostgreSQL, MySQL and SQL Server database drivers through the same native types and transactional boundary.
 
 Version 0.27 adds DBColumn, DBTable and DBMigration definitions, portable schema operations, native foreign-key constraints and joined DBQuery projections.
+
+Version 0.28 introduces DBExpr, composed predicates, aggregate expressions, grouping, HAVING and nested queries within the portable database API.
 
 ## 1. Source text
 
@@ -58,6 +60,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | UIEvent | Reference to an event delivered by a UI backend | Nothing |
 | Database | Reference to a driver-managed database connection | Nothing |
 | DBQuery | Reference to an immutable database query | Nothing |
+| DBExpr | Reference to an immutable database scalar or predicate expression | Nothing |
 | DBValue | Reference to an immutable database scalar, including SQL NULL | Nothing |
 | DBColumn | Reference to an immutable portable column definition | Nothing |
 | DBTable | Reference to an immutable portable table and relationship definition | Nothing |
@@ -75,7 +78,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBExpr, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -781,7 +784,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.27. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. The Type keyword is also recognised contextually as a member name after a dot.
+The following EBNF describes version 0.28. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not and In are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1341,6 +1344,7 @@ The native `Database` type represents an explicitly opened connection to a datab
 | SupportsReturning | Boolean | Capability to return inserted rows |
 | SupportsTransactionalDdl | Boolean | Capability to commit or roll back schema operations atomically |
 | SupportsJoinedQueries | Boolean | Capability to execute aliased and joined query shapes |
+| SupportsAdvancedQueries | Boolean | Capability to execute expression-based filters, grouped queries and subqueries |
 | Open | () | Opens the connection |
 | Close | () | Closes the connection |
 | Tables | () → String[] | Names of tables |
@@ -1367,6 +1371,41 @@ The native `Database` type represents an explicitly opened connection to a datab
 A joined query requires a base alias before the first join. Aliases are unique case-insensitively and cannot contain a period. The left and right join columns are qualified names such as `s.operator_id` and `o.id`, with the left alias already present and the right alias identifying the new table. Joins combine in the order supplied and may join the same physical table multiple times using different aliases. Joined comparisons, sorts and projections use qualified names. `Project` replaces the projection and uses the physical column names as result labels. `ProjectAs` appends a qualified or single-table named projection. Joined Select and SelectOne require explicit projected columns, with distinct output names. Count and Exists can omit projections and respect predicates and limits. Join and alias queries support reads only. A custom adapter must implement the extended query shape and advertise SupportsJoinedQueries before it receives these reads.
 
 Output names determine dictionary keys and typed mapping targets. In a LeftJoin, columns on an unmatched right-hand row produce SQL NULL, so a typed destination needs an appropriate nullable type. The ordinary column-to-member mapping remains available for joined results. Joined queries participate in native database transactions, including MySQL's requirement for transactional tables on each side of the join.
+
+#### Database expressions, aggregation and subqueries
+
+`New DBExpr(column As String)` constructs a column reference, `New DBExpr(value As DBValue)` a bound scalar value and `New DBExpr(query As DBQuery)` a subquery expression. DBExpr values are immutable. Their read-only Kind identifies the expression category. Expression builders return DBExpr and distinguish scalar expressions from predicates. Identifiers and operators are validated by the runtime, while values are bound in the native command, including those in nested queries.
+
+| DBExpr builder | Arguments | Behaviour |
+|---|---|---|
+| Compare | operation As String, other As DBExpr or DBValue | Compares scalar expressions using the Where comparison operators |
+| And, Or | predicate As DBExpr | Combines predicates with explicit grouping |
+| Not | () | Negates a predicate |
+| IsNull, IsNotNull | () | Tests a scalar for SQL NULL |
+| Between | lower, upper As DBExpr or DBValue | Tests inclusive bounds |
+| In, NotIn | values As DBValue[] or query As DBQuery | Tests membership in a list or single-column subquery |
+| Aggregate | function As String [, distinct As Boolean] | Creates an aggregate scalar expression |
+| Exists | () | Converts a DBExpr constructed from a DBQuery into an existence predicate |
+| Outer | () | Marks a qualified column reference as belonging to the immediately enclosing query |
+
+Compare accepts `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE` and `NOT LIKE`. Equality or inequality with an explicit SQL NULL value becomes an IS NULL or IS NOT NULL test. Other comparisons with an explicit NULL value raise an error. Predicates follow SQL three-valued logic, so comparisons against NULL data yield unknown and WHERE/HAVING retain only true results. IN with an empty list is false and NOT IN with an empty list is true. NULL elements in a membership list use ordinary SQL membership semantics. Values containing text that resembles SQL remain parameter values.
+
+| Additional DBQuery builder | Arguments | Behaviour |
+|---|---|---|
+| Where | predicate As DBExpr | Appends a row filter, combined with prior filters using AND |
+| GroupBy | column As String or columns As String[] | Appends grouping columns |
+| Aggregate | function As String, column As String, alias As String [, distinct As Boolean] | Appends a named aggregate projection |
+| Having | predicate As DBExpr | Appends a group filter, combined with prior group filters using AND |
+| ProjectAs | expression As DBExpr, alias As String | Appends a named scalar or aggregate projection |
+| OrderBy | expression As DBExpr [, descending As Boolean] | Appends a scalar or aggregate sort expression |
+
+Supported aggregates are COUNT, SUM, AVG, MIN and MAX. The `*` operand is available for COUNT without DISTINCT and counts all input rows. An ordinary COUNT ignores NULL values; DISTINCT counts or aggregates distinct non-NULL values. COUNT returns Integer and AVG returns Double for a nonempty numeric aggregate. SUM of Integer columns returns Integer within its range, with the database's native numeric limits applying. SUM of Double columns returns a floating-point value. MIN and MAX preserve compatible native scalar values. SUM, AVG, MIN and MAX return SQL NULL where there are no non-NULL inputs. Use a nullable scalar or DBValue result when an aggregate may be absent. Aggregate input types, comparison collation and precision follow the database's supported operations.
+
+Grouping requires explicit projected columns for Select and SelectOne. Every local nonaggregated column in a grouped or aggregate-only projection, HAVING predicate or sort must be included in GroupBy. Aggregate expressions are available in projection, HAVING and ordering; row filters precede grouping, so WHERE excludes local aggregate expressions. An aggregate-only query without GroupBy produces one row even with no matching input, unless a HAVING or limit condition excludes it. Count and Exists inspect the result rows or groups, respecting HAVING, filters and limits. A grouped Count or Exists can omit an explicit projection.
+
+Subqueries can be used in scalar projections or comparisons, IN/NOT IN and EXISTS/NOT EXISTS predicates. Membership requires exactly one explicit projected column. Scalar subqueries also require exactly one projected column and a limit of at most one row or an ungrouped aggregate projection. EXISTS can omit its projection. A scalar subquery that returns zero rows evaluates to SQL NULL. For a correlated subquery, give the enclosing table an alias and apply Outer to a qualified DBExpr in the nested query. The reference resolves to the immediately enclosing query and cannot be shadowed by an inner alias. Ordinary references remain local to their own query. Nested queries share the same connection and parameter binding and are checked for transactional capabilities on every table.
+
+Update and Delete may use composed Where predicates on an ordinary single-table query, including column comparisons, ranges, membership values and logical groups. An advanced write still requires a filter or AllRows. Joined, grouped, projected, ordered or limited queries and subquery expressions are read-only. Custom database adapters advertise SupportsAdvancedQueries before receiving extended queries so unsupported query shapes cannot be silently misinterpreted.
 
 The portable operations below are synchronous. They operate on an open Database. A connection already executing an operation raises an exception on a concurrent or reentrant method call. Rows are materialised before being returned to GeoBasic and have no live reader. Count and Exists apply the query's filtering and limits. Update and Delete require at least one predicate or explicit AllRows, and reject projection, ordering and pagination.
 
@@ -1620,5 +1659,7 @@ Version 0.25 introduces the Database, DBQuery and DBValue native type names and 
 Version 0.26 registers PostgreSQL, MySQL and SQLServer adapters without changing the source grammar or bytecode format. Existing database calls and compiled programs use the selected driver at runtime.
 
 Version 0.27 introduces DBColumn, DBTable and DBMigration native types and DBQuery join builders. Native calls and immutable definitions use existing bytecode instructions. The Type keyword can appear as a member name after a dot. Earlier compiled programs remain supported.
+
+Version 0.28 introduces the DBExpr native type and extends the DBQuery API. And, Or, Not and In can appear as member names after a dot. Existing native member-call bytecode supports the new operations, and earlier compiled programs remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -223,33 +223,6 @@ internal sealed class SqlServerDatabaseConnection : AdoDatabaseConnection
         return "[" + name.Replace("]", "]]", StringComparison.Ordinal) + "]";
     }
 
-    protected override string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters)
-    {
-        // COUNT_BIG wraps this statement as a derived table, where SQL Server
-        // requires a name for every projected column.
-        bool counting = projection == "1";
-        string select = query.LimitCount == 0 ? "SELECT TOP (0) " : "SELECT ";
-        string columns = counting ? "1 AS [geobasic_row]" : projection;
-        var sql = new StringBuilder($"{select}{columns} FROM {DatabaseQuerySql.From(query, QuoteIdentifier)}");
-        AppendPredicates(sql, query, parameters);
-
-        if (query.LimitCount > 0 || query.Orders.Count > 0 && !counting)
-        {
-            sql.Append(" ORDER BY ");
-            if (query.Orders.Count == 0)
-                sql.Append("(SELECT NULL)");
-            else
-                sql.AppendJoin(", ", query.Orders.Select(order => DatabaseQuerySql.Column(query, order.Column, QuoteIdentifier) +
-                    (order.Descending ? " DESC" : " ASC")));
-        }
-        if (query.LimitCount is long limit && limit > 0)
-        {
-            sql.Append(" OFFSET ").Append(Bind(parameters, new DatabaseValue(query.Offset))).Append(" ROWS");
-            sql.Append(" FETCH NEXT ").Append(Bind(parameters, new DatabaseValue(limit))).Append(" ROWS ONLY");
-        }
-        return sql.ToString();
-    }
-
     protected override string InsertSql(string table, IReadOnlyDictionary<string, DatabaseValue> values,
         List<DatabaseValue> parameters, IReadOnlyList<string>? returning = null)
     {

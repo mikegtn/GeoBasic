@@ -55,6 +55,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     public bool SupportsSavepoints => true;
     public bool SupportsReturning => raw.sqlite3_libversion_number() >= 3035000;
     public bool SupportsJoinedQueries => true;
+    public bool SupportsAdvancedQueries => true;
     public bool SupportsTransactionalDdl => true;
 
     public bool TableExists(string table)
@@ -150,8 +151,9 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
 
     public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query)
     {
+        query = ResolveQuery(query);
         var parameters = new List<DatabaseValue>();
-        string projection = DatabaseQuerySql.Projection(query, Identifier);
+        string projection = DatabaseQuerySql.Projection(query, DatabaseSchemaProvider.SQLite, Identifier, parameters);
         string sql = SelectSql(query, projection, parameters);
         using var command = CreateCommand(sql, parameters);
         return ReadRows(command);
@@ -159,6 +161,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
 
     public long Count(DatabaseQuery query)
     {
+        query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
         string inner = SelectSql(query, "1", parameters);
         using var command = CreateCommand($"SELECT COUNT(*) FROM ({inner})", parameters);
@@ -167,6 +170,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
 
     public bool Exists(DatabaseQuery query)
     {
+        query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
         string inner = SelectSql(query, "1", parameters);
         using var command = CreateCommand($"SELECT EXISTS({inner})", parameters);
@@ -196,6 +200,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     public long Update(DatabaseQuery query, IReadOnlyDictionary<string, DatabaseValue> values)
     {
         ValidateWrite(query);
+        query = ResolveQuery(query, projectionRequired: false);
         ValidateColumns(values);
         if (values.Count == 0)
             throw new InvalidOperationException("Update requires at least one value.");
@@ -210,6 +215,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     public long Delete(DatabaseQuery query)
     {
         ValidateWrite(query);
+        query = ResolveQuery(query, projectionRequired: false);
         var parameters = new List<DatabaseValue>();
         var sql = new StringBuilder($"DELETE FROM {Identifier(query.Table)}");
         AppendPredicates(sql, query, parameters);
@@ -243,23 +249,15 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
         return ReadNames(command);
     }
 
-    private static string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters)
+    private static string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters) =>
+        DatabaseQuerySql.Select(query, projection, DatabaseSchemaProvider.SQLite, Identifier, parameters);
+
+    private static DatabaseQuery ResolveQuery(DatabaseQuery query, bool projectionRequired = true)
     {
-        var sql = new StringBuilder($"SELECT {projection} FROM {DatabaseQuerySql.From(query, Identifier)}");
-        AppendPredicates(sql, query, parameters);
-        if (query.Orders.Count > 0)
-        {
-            sql.Append(" ORDER BY ");
-            sql.AppendJoin(", ", query.Orders.Select(order => DatabaseQuerySql.Column(query, order.Column, Identifier) +
-                (order.Descending ? " DESC" : " ASC")));
-        }
-        if (query.LimitCount is long limit)
-        {
-            sql.Append(" LIMIT ").Append(Bind(parameters, new DatabaseValue(limit)));
-            if (query.Offset > 0)
-                sql.Append(" OFFSET ").Append(Bind(parameters, new DatabaseValue(query.Offset)));
-        }
-        return sql.ToString();
+        query.ValidateRead(projectionRequired);
+        var resolved = query.Resolve(table => table, _ => { }, null);
+        resolved.ValidateRead(projectionRequired);
+        return resolved;
     }
 
     private static string InsertSql(string table, IReadOnlyDictionary<string, DatabaseValue> values,
@@ -273,28 +271,19 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
             $"({string.Join(", ", values.Values.Select(value => Bind(parameters, value)))})";
     }
 
-    private static void AppendPredicates(StringBuilder sql, DatabaseQuery query, List<DatabaseValue> parameters)
-    {
-        if (query.Predicates.Count == 0)
-            return;
-        sql.Append(" WHERE ");
-        sql.AppendJoin(" AND ", query.Predicates.Select(predicate =>
-        {
-            string column = DatabaseQuerySql.Column(query, predicate.Column, Identifier);
-            return predicate.Operation is "IS NULL" or "IS NOT NULL"
-                ? $"{column} {predicate.Operation}"
-                : $"{column} {predicate.Operation} {Bind(parameters, predicate.Value)}";
-        }));
-    }
+    private static void AppendPredicates(StringBuilder sql, DatabaseQuery query, List<DatabaseValue> parameters) =>
+        DatabaseQuerySql.AppendPredicates(sql, query, DatabaseSchemaProvider.SQLite, Identifier, parameters);
 
     private static void ValidateWrite(DatabaseQuery query)
     {
         if (query.RequiresJoinedQuerySupport)
             throw new InvalidOperationException("Update and Delete do not accept table aliases, joins or named projections.");
-        if (query.Predicates.Count == 0 && !query.AllowAllRows)
+        if (!query.HasFilters && !query.AllowAllRows)
             throw new InvalidOperationException("Update and Delete require a predicate or an explicit AllRows selection.");
         if (query.Columns.Count != 0 || query.LimitCount.HasValue || query.Orders.Count != 0)
             throw new InvalidOperationException("Update and Delete do not accept projection, ordering or pagination.");
+        if (query.HasWriteIncompatibleShape)
+            throw new InvalidOperationException("Update and Delete do not accept grouped queries, aggregates or subqueries.");
     }
 
     private static void ValidateColumns(IReadOnlyDictionary<string, DatabaseValue> values)

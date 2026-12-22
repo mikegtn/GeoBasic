@@ -7,7 +7,10 @@ internal static class DatabaseProviderTests
         string driverName = "RegressionDriver" + Guid.NewGuid().ToString("N");
         var connections = new List<TestConnection>();
         DatabaseDrivers.Register(driverName, () => new TestDriver(connections));
-        const string expected = "True\nTrue\nFalse\nTrue\n1\nkept\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nTrue\n1\n1\nTrue\n0\noriginal\nFalse\nTrue\n";
+        const string expected = "True\nTrue\nFalse\nTrue\n1\nkept\n" +
+            "True\nTrue\nTrue\nTrue\nTrue\nTrue\n" +
+            "False\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\n" +
+            "False\nTrue\n1\n1\nTrue\n0\noriginal\nFalse\nTrue\n";
         string source = $$"""
             Dim values = New Dictionary(Of String,DBValue)()
             values.Add("name", New DBValue("kept"))
@@ -58,6 +61,38 @@ internal static class DatabaseProviderTests
                 direct.Update(aliased.AllRows(), values)
             Catch err
                 Print InStr(err.Message, "do not accept table aliases") > 0
+            End Try
+            Print direct.SupportsAdvancedQueries
+            Dim advanced = query.Where(New DBExpr("name").Compare("=", New DBValue("kept")))
+            Try
+                direct.Select(advanced)
+            Catch err
+                Print InStr(err.Message, "does not support advanced queries") > 0
+            End Try
+            Try
+                direct.SelectOne(Of String?)(advanced)
+            Catch err
+                Print InStr(err.Message, "does not support advanced queries") > 0
+            End Try
+            Try
+                direct.Count(advanced)
+            Catch err
+                Print InStr(err.Message, "does not support advanced queries") > 0
+            End Try
+            Try
+                direct.Exists(advanced)
+            Catch err
+                Print InStr(err.Message, "does not support advanced queries") > 0
+            End Try
+            Try
+                direct.Update(advanced, values)
+            Catch err
+                Print InStr(err.Message, "does not support advanced queries") > 0
+            End Try
+            Try
+                direct.Delete(advanced)
+            Catch err
+                Print InStr(err.Message, "does not support advanced queries") > 0
             End Try
             direct.Close()
 
@@ -122,8 +157,9 @@ internal static class DatabaseProviderTests
                 var direct = connections[0];
                 Check(direct.BeginCalls == 0 && direct.InsertCalls == 1 && direct.RowCount == 1 && direct.Disposed,
                     "A driver without transactions must reject the operation before writing and support portable CRUD outside the block.");
-                Check(!((IDatabaseConnection)direct).SupportsJoinedQueries && direct.SelectCalls == 1,
-                    "A driver without join support must reject extended query shapes before dispatch.");
+                Check(!((IDatabaseConnection)direct).SupportsJoinedQueries && !((IDatabaseConnection)direct).SupportsAdvancedQueries &&
+                    direct.SelectCalls == 1 && direct.UpdateCalls == 0 && direct.DeleteCalls == 0,
+                    "A driver without extended query capabilities must reject unsupported reads and writes before dispatch.");
 
                 var outerOnly = connections[1];
                 Check(outerOnly.BeginCalls == 1 && outerOnly.CommitCalls == 1 && outerOnly.SavepointCalls == 0 &&
@@ -169,6 +205,8 @@ internal static class DatabaseProviderTests
         public int SavepointCalls { get; private set; }
         public int InsertCalls { get; private set; }
         public int SelectCalls { get; private set; }
+        public int UpdateCalls { get; private set; }
+        public int DeleteCalls { get; private set; }
         public int RowCount => rows.Count;
         public bool Disposed { get; private set; }
 
@@ -233,8 +271,16 @@ internal static class DatabaseProviderTests
         public IReadOnlyList<DatabaseRow> InsertReturning(string table, IReadOnlyDictionary<string, DatabaseValue> values,
             IReadOnlyList<string> columns) => throw new NotSupportedException();
 
-        public long Update(DatabaseQuery query, IReadOnlyDictionary<string, DatabaseValue> values) => throw new NotSupportedException();
-        public long Delete(DatabaseQuery query) => throw new NotSupportedException();
+        public long Update(DatabaseQuery query, IReadOnlyDictionary<string, DatabaseValue> values)
+        {
+            UpdateCalls++;
+            throw new NotSupportedException();
+        }
+        public long Delete(DatabaseQuery query)
+        {
+            DeleteCalls++;
+            throw new NotSupportedException();
+        }
         public IReadOnlyList<DatabaseRow> QuerySql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) => throw new NotSupportedException();
         public long ExecuteSql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) => throw new NotSupportedException();
         public IReadOnlyList<string> Tables() => ["items"];

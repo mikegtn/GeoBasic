@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.27 adds portable database schema definitions, migrations, relationships and joined queries for SQLite, PostgreSQL, MySQL and SQL Server.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.28 extends portable database queries with aggregate functions, grouping, HAVING, subqueries and composed predicates for SQLite, PostgreSQL, MySQL and SQL Server.
 
 ## Run locally
 
@@ -240,6 +240,20 @@ Joined queries also support typed results, predicates, ordering and limits. A le
 Schema operations run outside GeoBasic Transaction blocks. SQLite, PostgreSQL and SQL Server apply migration changes and history atomically using native transactions. MySQL DDL can commit independently, so the migration journal records completed steps and blocks further migrations after failure until the schema is inspected and repaired. `SupportsTransactionalDdl` exposes this distinction.
 
 See the [portable schema and migration example](examples/database-schema.bas), which runs against any of the four drivers using the same source program.
+
+### Aggregates, grouped queries and subqueries
+
+`DBExpr` constructs immutable database expressions from column names, DBValue parameters and nested DBQuery objects. Compose comparisons with `And`, `Or`, `Not`, `Between`, `In`, `NotIn` and NULL tests. Group rows with `GroupBy` and project `COUNT`, `SUM`, `AVG`, `MIN` and `MAX`, including DISTINCT aggregates. Apply group predicates with Having.
+
+```basic
+Dim platforms = New DBExpr("platforms")
+Dim summary = New DBQuery("stations").GroupBy("region").ProjectAs("region", "Region").Aggregate("COUNT", "*", "Stations").Aggregate("AVG", "platforms", "MeanPlatforms").Having(platforms.Aggregate("COUNT").Compare(">", New DBValue(0)))
+Dim results = db.Select(summary)
+```
+
+The same expression API supports scalar subqueries, IN and EXISTS predicates, and correlated subqueries through qualified Outer references. Results can be mapped to typed classes, records, arrays or lists. Where filters composed from ordinary expressions are also available for transactional Update and Delete. Aggregates and subqueries are emitted as parameterised native SQL.
+
+See the [portable database analytics example](examples/database-analytics.bas) for grouped station results and scalar subqueries.
 
 See the [SQLite example](examples/database.bas), [portable database example](examples/database-portable.bas) and [database language specification](docs/language-specification.md#databases). The portable example reads the driver name and connection string on separate input lines and creates a demonstration table in a dedicated database. The adapters use [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/), [Npgsql](https://www.npgsql.org/), [MySqlConnector](https://mysqlconnector.net/) and [Microsoft.Data.SqlClient](https://learn.microsoft.com/en-us/sql/connect/ado-net/introduction-microsoft-data-sqlclient-namespace).
 
@@ -502,7 +516,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.19.0.vsix
+code --install-extension vscode-extension/geobasic-0.20.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

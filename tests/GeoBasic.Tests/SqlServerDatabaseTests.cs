@@ -36,7 +36,8 @@ internal static class SqlServerDatabaseTests
         var joined = new DatabaseQuery("stations").Alias("s").LeftJoin("areas", "a", "s.area_id", "a.id")
             .Where("a.name", "=", new DatabaseValue("North")).OrderBy("s.id", true).Limit(2, 1)
             .ProjectAs("s.code", "Code").ProjectAs("a.name", "Area");
-        string projection = DatabaseQuerySql.Projection(joined, name => "[" + name.Replace("]", "]]") + "]");
+        string projection = DatabaseQuerySql.Projection(joined, DatabaseSchemaProvider.SQLServer,
+            name => "[" + name.Replace("]", "]]") + "]", parameters);
         Equal("[s].[code] AS [Code], [a].[name] AS [Area]", projection);
         string joinedSql = Call<string>(db, "SelectSql", joined, projection, parameters);
         Equal("SELECT [s].[code] AS [Code], [a].[name] AS [Area] FROM [stations] AS [s] LEFT JOIN [areas] AS [a] ON [s].[area_id] = [a].[id] WHERE [a].[name] = @p0 ORDER BY [s].[id] DESC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY", joinedSql);
@@ -53,6 +54,26 @@ internal static class SqlServerDatabaseTests
         string joinedZero = Call<string>(db, "SelectSql", joined.Limit(0), "1", parameters);
         Equal("SELECT TOP (0) 1 AS [geobasic_row] FROM [stations] AS [s] LEFT JOIN [areas] AS [a] ON [s].[area_id] = [a].[id] WHERE [a].[name] = @p0", joinedZero);
         Equal($"SELECT CASE WHEN EXISTS ({joinedZero}) THEN 1 ELSE 0 END", Call<string>(db, "ExistsSql", joinedZero));
+
+        parameters.Clear();
+        var amount = DatabaseExpression.Column("amount");
+        var grouped = new DatabaseQuery("tickets").Project(["area"])
+            .Aggregate("COUNT", "*", "Rows")
+            .ProjectAs(amount.Aggregate("AVG", true), "Mean")
+            .GroupBy("area").Having(amount.Aggregate("SUM").Compare(">=", new DatabaseValue(8L)))
+            .OrderBy(amount.Aggregate("SUM"), true).Limit(3);
+        string groupedProjection = DatabaseQuerySql.Projection(grouped, DatabaseSchemaProvider.SQLServer,
+            name => "[" + name.Replace("]", "]]") + "]", parameters);
+        string groupedSql = Call<string>(db, "SelectSql", grouped, groupedProjection, parameters);
+        Equal("SELECT [area], COUNT_BIG(*) AS [Rows], (CAST(SUM(DISTINCT [amount]) AS FLOAT(53)) / NULLIF(COUNT_BIG(DISTINCT [amount]), 0)) AS [Mean] FROM [tickets] GROUP BY [area] HAVING (SUM([amount]) >= @p0) ORDER BY SUM([amount]) DESC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY", groupedSql);
+        Equal(8L, parameters[0].Value);
+        Equal(0L, parameters[1].Value);
+        Equal(3L, parameters[2].Value);
+
+        parameters.Clear();
+        var aggregate = new DatabaseQuery("tickets").Aggregate("SUM", "amount", "Total");
+        Equal("SELECT COUNT_BIG(*) AS [geobasic_row] FROM [tickets]",
+            Call<string>(db, "SelectSql", aggregate, "1", parameters));
 
         var data = new Dictionary<string, DatabaseValue> { ["name]"] = new("A") };
         string[] returning = ["id", "name]"];
@@ -128,6 +149,24 @@ internal static class SqlServerDatabaseTests
                 db.RollbackTransaction();
             db.ExecuteSql($"DROP TABLE {quoted}", new Dictionary<string, DatabaseValue>());
         }
+
+        TestDistinctAverage(db, table + "_average");
+    }
+
+    private static void TestDistinctAverage(IDatabaseConnection db, string table)
+    {
+        string quoted = "[" + table + "]";
+        var noParameters = new Dictionary<string, DatabaseValue>();
+        db.ExecuteSql($"CREATE TABLE {quoted} ([amount] BIGINT NOT NULL)", noParameters);
+        try
+        {
+            foreach (long amount in new long[] { 0, 9007199254740992, 9007199254740993, 9007199254740993 })
+                db.Insert(table, new Dictionary<string, DatabaseValue> { ["amount"] = new(amount) });
+            var row = db.Select(new DatabaseQuery(table).Aggregate("AVG", "amount", "Mean", distinct: true)).Single();
+            double expected = (double)(18014398509481985m / 3m);
+            Equal(true, Math.Abs((double)row.Values.Single().Value! - expected) <= 1.0);
+        }
+        finally { db.ExecuteSql($"DROP TABLE {quoted}", noParameters); }
     }
 
     private static T Call<T>(SqlServerDatabaseConnection db, string method, params object?[] arguments) =>

@@ -278,6 +278,9 @@ public static partial class Interpreter
                 case DatabaseQuery query:
                     return DescribeNativeMcpFields(name, type, query.Table,
                         DescribeValue("Table", "String", query.Table));
+                case DatabaseExpression expression:
+                    return DescribeNativeMcpFields(name, type, expression.Kind,
+                        DescribeValue("Kind", "String", expression.Kind));
                 case DatabaseColumn column:
                     return DescribeNativeMcpFields(name, type, $"{column.Name} As {column.Type}",
                         DescribeValue("Name", "String", column.Name),

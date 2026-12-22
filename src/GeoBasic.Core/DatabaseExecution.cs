@@ -17,6 +17,8 @@ public static partial class Interpreter
                         return nativeLifetime.Track(new BasicDatabase((string)arguments[0]!, (string)arguments[1]!));
                     case DatabaseBindings.QueryType:
                         return new DatabaseQuery((string)arguments[0]!);
+                    case DatabaseBindings.ExpressionType:
+                        return CreateDatabaseExpression(arguments[0], span);
                     case DatabaseBindings.ValueType:
                         return CreateDatabaseValue(arguments[0], span);
                     case DatabaseBindings.ColumnType:
@@ -74,9 +76,11 @@ public static partial class Interpreter
                     (BasicDatabase db, "SUPPORTSRETURNING") => db.SupportsReturning,
                     (BasicDatabase db, "SUPPORTSTRANSACTIONALDDL") => db.Connection is IDatabaseSchemaConnection { SupportsTransactionalDdl: true },
                     (BasicDatabase db, "SUPPORTSJOINEDQUERIES") => db.Connection.SupportsJoinedQueries,
+                    (BasicDatabase db, "SUPPORTSADVANCEDQUERIES") => db.Connection.SupportsAdvancedQueries,
                     (DatabaseQuery query, "TABLE") => query.Table,
                     (DatabaseValue value, "KIND") => value.Kind,
                     (DatabaseValue value, "ISNULL") => value.Kind == "Null",
+                    (DatabaseExpression expression, "KIND") => expression.Kind,
                     (DatabaseColumn column, "NAME") => column.Name,
                     (DatabaseColumn column, "TYPE") => column.Type,
                     (DatabaseColumn column, "NULLABLE") => column.Nullable,
@@ -120,12 +124,19 @@ public static partial class Interpreter
             {
                 return name.ToUpperInvariant() switch
                 {
+                    "WHERE" when args.Length == 1 => query.Where(RequireDatabaseExpression(args[0], span)),
                     "WHERE" => query.Where((string)args[0]!, (string)args[1]!,
                         args[2] as DatabaseValue ?? throw new BasicException(span, "Where requires a DBValue.")),
                     "WHERENULL" => query.WhereNull((string)args[0]!),
-                    "ORDERBY" => query.OrderBy((string)args[0]!, args.Length == 2 && (bool)args[1]!),
+                    "ORDERBY" when args[0] is string column => query.OrderBy(column, args.Length == 2 && (bool)args[1]!),
+                    "ORDERBY" => query.OrderBy(RequireDatabaseExpression(args[0], span), args.Length == 2 && (bool)args[1]!),
                     "PROJECT" => query.Project(DatabaseColumns(args[0], span)),
-                    "PROJECTAS" => query.ProjectAs((string)args[0]!, (string)args[1]!),
+                    "PROJECTAS" when args[0] is string column => query.ProjectAs(column, (string)args[1]!),
+                    "PROJECTAS" => query.ProjectAs(RequireDatabaseExpression(args[0], span), (string)args[1]!),
+                    "GROUPBY" when args[0] is string column => query.GroupBy(column),
+                    "GROUPBY" => query.GroupBy(DatabaseColumns(args[0], span)),
+                    "HAVING" => query.Having(RequireDatabaseExpression(args[0], span)),
+                    "AGGREGATE" => query.Aggregate((string)args[0]!, (string)args[1]!, (string)args[2]!, args.Length == 4 && (bool)args[3]!),
                     "ALIAS" => query.Alias((string)args[0]!),
                     "INNERJOIN" => query.InnerJoin((string)args[0]!, (string)args[1]!, (string)args[2]!, (string)args[3]!),
                     "LEFTJOIN" => query.LeftJoin((string)args[0]!, (string)args[1]!, (string)args[2]!, (string)args[3]!),
@@ -216,9 +227,9 @@ public static partial class Interpreter
                         .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
                     return ProjectSingleDatabaseRow(returned, target!, returnMap is { Count: > 0 } ? returnMap : null, span);
                 case "UPDATE":
-                    return connection.Update(RequireDatabaseWriteQuery(args[0], span), ReadDatabaseWriteValues(args[1], ReadDatabaseMap(args, 2, span), span));
+                    return connection.Update(RequireDatabaseWriteQuery(connection, args[0], span), ReadDatabaseWriteValues(args[1], ReadDatabaseMap(args, 2, span), span));
                 case "DELETE":
-                    return connection.Delete(RequireDatabaseWriteQuery(args[0], span));
+                    return connection.Delete(RequireDatabaseWriteQuery(connection, args[0], span));
                 case "QUERYSQL":
                     return ProjectDatabaseRows(connection.QuerySql((string)args[0]!, ReadSqlParameters(args, span)),
                         target ?? DatabaseBindings.RowsType, null, span);
@@ -247,14 +258,18 @@ public static partial class Interpreter
             var query = RequireDatabaseQuery(value, span);
             if (query.RequiresJoinedQuerySupport && !connection.SupportsJoinedQueries)
                 throw new BasicException(span, "The selected database driver does not support joined queries or aliases.");
+            if (query.RequiresAdvancedQuerySupport && !connection.SupportsAdvancedQueries)
+                throw new BasicException(span, "The selected database driver does not support advanced queries.");
             return query;
         }
 
-        private static DatabaseQuery RequireDatabaseWriteQuery(object? value, SourceSpan span)
+        private static DatabaseQuery RequireDatabaseWriteQuery(IDatabaseConnection connection, object? value, SourceSpan span)
         {
             var query = RequireDatabaseQuery(value, span);
-            if (query.RequiresJoinedQuerySupport)
-                throw new BasicException(span, "Update and Delete do not accept table aliases, joins or named projections.");
+            if (query.HasWriteIncompatibleShape)
+                throw new BasicException(span, "Update and Delete do not accept table aliases, joins, projections, grouping, ordering, limits or subqueries.");
+            if (query.RequiresAdvancedQuerySupport && !connection.SupportsAdvancedQueries)
+                throw new BasicException(span, "The selected database driver does not support advanced queries.");
             return query;
         }
 
