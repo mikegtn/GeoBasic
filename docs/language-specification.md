@@ -1,8 +1,10 @@
 # GeoBasic language specification
 
-**Language version 0.24**
+**Language version 0.25**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
+
+Version 0.25 introduces portable database operations, the SQLite driver, typed row mapping, database enlistment in Transaction blocks and nullable String values.
 
 ## 1. Source text
 
@@ -36,6 +38,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | Double | IEEE 754 binary64 floating point | 0.0 |
 | Boolean | Logical truth value | False |
 | String | Immutable Unicode text | Empty string |
+| String? | Nullable Unicode text | Nothing |
 | DateTime | Immutable UTC date and time, with 100 ns precision | 0001-01-01T00:00:00.0000000+00:00 |
 | Duration | Immutable signed interval, with 100 ns precision | Zero |
 | CsvTable | Reference to an immutable rectangular table of text fields | Nothing |
@@ -49,6 +52,9 @@ Every expression has a type determined before execution. The compiler resolves t
 | UIWindow | Reference to a backend-independent window and its control tree | Nothing |
 | UIElement | Reference to an abstract control or container | Nothing |
 | UIEvent | Reference to an event delivered by a UI backend | Nothing |
+| Database | Reference to a driver-managed database connection | Nothing |
+| DBQuery | Reference to an immutable database query | Nothing |
+| DBValue | Reference to an immutable database scalar, including SQL NULL | Nothing |
 | Any declared class | Reference to an instance of that class or a derived class | Nothing |
 | Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
@@ -62,7 +68,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement and UIEvent references and the nullable Integer? type. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery and DBValue references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -95,6 +101,8 @@ End Function
 `ArrayLen(array)` returns an Integer? containing the number of elements in an allocated array. An allocated array of length zero returns 0. An absent array reference returns Nothing, including a variable declared as an array without an allocation. For the same array, `.Len` and `.ArrayLen()` return the same nullable value. The original `.Length`, `Len(array)` and `array.Len()` remain strict Integer operations on allocated arrays.
 
 `Integer?` accepts an Integer or Nothing. It can be assigned to another Integer? variable, printed and compared for equality or inequality with Integer or Nothing. Use `ToInt`, `ToDbl` or `ToBool` to convert an available value explicitly. These conversions raise a runtime error for Nothing. `ToStr` returns the printed representation, including `Nothing`. Ordinary numeric operators still require a non-nullable numeric type.
+
+`String?` accepts String or Nothing. It defaults to Nothing and supports equality and inequality with String and Nothing. The empty String remains distinct from Nothing. Conversion from String to String? is implicit. Assignment to String and ordinary String operations require explicit conversion. `ToStr` returns the text or the printed representation `Nothing`. `ToInt`, `ToDbl` and `ToBool` convert available text and raise an error for Nothing. Both nullable scalar types are excluded by the Structure, Class and New generic constraints.
 
 ### Generic declarations and constructed types
 
@@ -374,9 +382,9 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is excluded. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion.
 
-Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Persistence across process failure and coordination of remote transactions are outside the scope of this version.
+Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
 The interpreter and bytecode virtual machine capture and restore state while preserving reference identity, and suspend verified CLR execution of transactional code so all updates obey the transaction boundary. Bytecode uses structured TransactionEnter and EndTransaction instructions. Debugger inspection within the block exposes provisional values, and buffered output becomes visible when the outer transaction commits.
 
@@ -766,7 +774,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.24. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.25. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -903,10 +911,10 @@ A requested substring length must be non-negative. Left and Right clamp length t
 
 | Routine | Accepted arguments | Result |
 |---|---|---|
-| ToInt | Integer, Double, Boolean, String or Enum | Integer |
-| ToDbl | Integer, Double, Boolean or String | Double |
-| ToBool | Integer, Double, Boolean or String | Boolean |
-| ToStr | Integer, Double, Boolean, String, Enum, DateTime or Duration | String |
+| ToInt | Integer, Integer?, Double, Boolean, String, String? or Enum | Integer |
+| ToDbl | Integer, Integer?, Double, Boolean, String or String? | Double |
+| ToBool | Integer, Integer?, Double, Boolean, String or String? | Boolean |
+| ToStr | Integer, Integer?, Double, Boolean, String, String?, Enum, DateTime or Duration | String |
 
 ToInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. ToDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. ToInt and ToDbl convert Boolean False to 0 and True to 1. ToBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. ToStr produces culture-independent number text, True or False, the original string, the qualified enum member, an ISO UTC date/time string or an invariant constant duration string. Unsupported conversions and out-of-range values are errors.
 
@@ -1122,7 +1130,7 @@ JsonDeserialize requires one explicit type argument. This may be a primitive typ
 |---|---|
 | Integer, Integer?, Double | Number, or null for an absent nullable Integer |
 | Boolean | Boolean |
-| String | String |
+| String, String? | String, or null for an absent nullable String |
 | DateTime, Duration | ISO UTC round-trip timestamp or invariant duration String |
 | Enum | String containing the declared member name |
 | JsonValue | Its existing JSON representation |
@@ -1313,6 +1321,63 @@ All graphical backends receive the same abstract window and control tree, includ
 
 The public C# `IUiBackend` interface receives immutable window and control snapshots and returns toolkit events. An embedding host registers a backend factory with `UiBackends.Register(name, factory)` before running GeoBasic code. A program can use any registered toolkit with the same XML descriptions, element model, data bindings and event handlers.
 
+### Databases
+
+The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The first supplied driver is SQLite. `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Opening an existing connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
+
+| Member | Type or signature | Behaviour |
+|---|---|---|
+| Driver | String | Registered driver name |
+| IsOpen | Boolean | Whether the connection is open |
+| SupportsTransactions | Boolean | Transaction capability of the open connection |
+| SupportsSavepoints | Boolean | Nested transaction capability |
+| SupportsReturning | Boolean | Capability to return inserted rows |
+| Open | () | Opens the connection |
+| Close | () | Closes the connection |
+| Tables | () → String[] | Names of tables |
+| Columns | (table As String) → String[] | Names of a table's columns |
+
+`DBValue` represents a database scalar. `New DBValue(value)` accepts Integer, Integer?, Double, Boolean, String, String?, DateTime, Duration, an Enum, an Integer[] containing bytes from 0 through 255, another DBValue or Nothing. Nothing produces a DBValue representing SQL NULL. The value is immutable, including binary contents. The read-only `Kind` property returns Null, Integer, Double, Boolean, String, DateTime, Duration or Blob. `IsNull` tests for SQL NULL. `ToInt()`, `ToDbl()`, `ToStr()`, `ToBool()`, `ToDateTime()`, `ToDuration()` and `ToBytes()` request an explicit scalar conversion. A NULL or incompatible value raises an exception when converted to a non-nullable destination. SQLite stores Boolean and enumeration values as integers and temporal values in text representation. Its returned DBValue kind reflects SQLite's actual storage class.
+
+`New DBQuery(table As String)` constructs an immutable table query. Every builder method returns a new query. Multiple predicates combine using logical AND. Identifiers are passed separately to the driver and values are bound as parameters.
+
+| Member | Signature | Behaviour |
+|---|---|---|
+| Table | String | Query's table name |
+| Where | (column As String, operation As String, value As DBValue) → DBQuery | Adds a comparison. Operators are `=`, `<>`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE` |
+| WhereNull | (column As String) → DBQuery | Filters for SQL NULL. Where with `=` or `<>` and a NULL value also tests for NULL or its absence |
+| OrderBy | (column As String [, descending As Boolean]) → DBQuery | Appends a sort key, ascending by default |
+| Project | (columns As String[]) → DBQuery | Selects named columns |
+| Limit | (count As Integer [, offset As Integer]) → DBQuery | Restricts the result to a non-negative count and offset |
+| AllRows | () → DBQuery | Explicitly authorises a write without a predicate |
+
+The portable operations below are synchronous. They operate on an open Database. A connection already executing an operation raises an exception on a concurrent or reentrant method call. Rows are materialised before being returned to GeoBasic and have no live reader. Count and Exists apply the query's filtering and limits. Update and Delete require at least one predicate or explicit AllRows, and reject projection, ordering and pagination.
+
+| Member | Arguments | Result |
+|---|---|---|
+| Select | query | List(Of Dictionary(Of String,DBValue)) |
+| Select(Of T) | query [, map] | T, an array or List of row values |
+| SelectOne(Of T) | query [, map] | T, requiring exactly one row |
+| Count | query | Integer |
+| Exists | query | Boolean |
+| Insert | table, values [, map] | Integer, affected rows |
+| InsertMany | table, array or List of values [, map] | Integer, affected rows |
+| InsertReturning(Of T) | table, values, columns [, map] | T, the single returned row |
+| Update | query, values [, map] | Integer, affected rows |
+| Delete | query | Integer, affected rows |
+
+The optional mapping is a `Dictionary(Of String,String)` from database column names to GeoBasic member names. A row can be a `Dictionary(Of String,DBValue)`, scalar, class or record. Scalar projections require exactly one column. Typed entity projections require each selected column to identify a writable public field or property, or a record field, through the map or by name. Matching is case-insensitive. A concrete class is constructed using its implicit or public parameterless constructor. Ordinary assignment and property setter semantics apply. Unselected fields retain their constructed defaults. SQL NULL maps to Nothing for String?, Integer? and binary Integer[] destinations. A non-nullable String field rejects SQL NULL. A DBValue destination preserves the database value directly.
+
+Insert and Update accept row dictionaries, concrete class instances or records. Without a map the public readable data members of an entity supply column names and values. A map explicitly selects and renames members. Nested entity and collection relationships require separate queries. InsertMany uses a database transaction or a nested savepoint to group the constituent inserts. InsertReturning requires driver support and a nonempty list of returned column names. The returned values can include a generated primary key.
+
+For driver-specific SQL and schema management, `ExecuteSql(sql As String [, parameters As Dictionary(Of String,DBValue)])` returns the affected row count. `QuerySql(sql [, parameters])` returns the ordinary list of row dictionaries. `QuerySql(Of T)(sql [, parameters])` returns a typed array or list. SQLite named parameters can be supplied using names such as `code` for `@code` in SQL. Raw SQL is intended for schema setup and driver-specific operations. These methods and schema inspection are only available outside Transaction blocks. Raw commands cannot manage SQLite transactions or savepoints directly or disable foreign key enforcement. SQLite requires single quotes for text literals and uses double quotes for identifiers, so misspelled columns raise errors.
+
+#### Transaction enlistment
+
+Open the database before entering the GeoBasic Transaction. A portable database operation lazily enlists its connection in the outermost active GeoBasic transaction. A driver must support transactions for enlistment and savepoints for nested database operations. Nested GeoBasic Transaction blocks create corresponding native savepoints when database work first requires them. An escaping exception rolls back the matching database transaction or savepoint and restores the GeoBasic state and buffered output. An inner rollback can be handled within the enclosing block. A successful outer block commits the database before publishing buffered output. A commit failure restores the language state and attempts native rollback. If the driver's transaction outcome cannot be confirmed, the runtime invalidates the connection and reports the uncertain outcome. An unexpected native rollback dooms the outer transaction even if its original exception was handled within the block.
+
+Only one open connection may be enlisted in an outer Transaction, including across nested blocks. Opening or closing databases, raw SQL, HTTP, MCP, ordinary file operations, live UI effects and asynchronous senders remain excluded inside transactions. Separate connections and database products are outside the atomicity guarantee.
+
 ## 11. Diagnostics and execution
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
@@ -1466,5 +1531,7 @@ Version 0.22 adds the GTK/GNOME and Qt/KDE backend names. The UI API and bytecod
 Version 0.23 adds menus, dialogs, grid layouts and collection controls. The extended UI methods and properties use the established native-object bytecode representation.
 
 Version 0.24 adds structured Transaction regions and two appended bytecode opcodes. Earlier compiled artifacts remain supported.
+
+Version 0.25 introduces the Database, DBQuery and DBValue native type names and nullable String?. Database operations use existing native construction, member and generic call bytecode. Earlier compiled artifacts remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

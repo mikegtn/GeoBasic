@@ -243,6 +243,126 @@ test('abstract UI elements, event properties, constructors and binding overloads
     assert.equal(ls.signatureAt(source, all, 10, 'window.NextEvent(').symbol.type, 'UIEvent');
 });
 
+test('database types and native CRUD methods have typed completion and signature help', () => {
+    const compiled = ls.parseDocument([
+        'Module Stations',
+        'Type Station',
+        '    Name As String?',
+        '    Platforms As Integer?',
+        'End Type',
+        'Function Connect() As Database',
+        'End Function',
+        'End Module'
+    ].join('\n'), path.resolve('Stations.blc'));
+    const source = ls.parseDocument([
+        'Import Stations',
+        'Class LocalStation',
+        '    Public Property Code As String',
+        'End Class',
+        'Dim db = New Database("SQLite", "Data Source=:memory:")',
+        'Dim other = Stations.Connect()',
+        'Dim query = New DBQuery("stations").Where("code", "=", New DBValue("BRI"))',
+        'Dim raw = db.Select(query)',
+        'Dim rows = db.Select(Of List(Of Stations.Station))(query)',
+        'Dim localRows = other.Select(Of LocalStation[])(query)',
+        'Dim station = db.SelectOne(Of Stations.Station)(query)',
+        'Dim names = db.QuerySql(Of String?[])("SELECT name FROM stations")',
+        'Dim rawSql = db.QuerySql("SELECT code FROM stations")',
+        'Dim generated = db.InsertReturning(Of Integer)("stations", station, New String[1])',
+        'Dim text = raw[0]["code"].ToStr()',
+        'Print station.Name'
+    ].join('\n'), entryPath);
+    const all = [source, compiled];
+    const line = 15;
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const signature = before => ls.signatureAt(source, all, line, before).symbol;
+
+    assert.ok(['Database', 'DBQuery', 'DBValue'].every(type => complete('Dim v As ').includes(type)));
+    assert.ok(['Open', 'Close', 'IsOpen', 'SupportsTransactions', 'SupportsSavepoints', 'SupportsReturning',
+        'Driver', 'Select', 'SelectOne', 'Count', 'Exists', 'Insert', 'InsertMany', 'InsertReturning', 'Update', 'Delete',
+        'QuerySql', 'ExecuteSql', 'Tables', 'Columns'].every(member => complete('db.').includes(member)));
+    assert.equal(hover('db.Driver').type, 'String');
+    assert.equal(hover('other.IsOpen').type, 'Boolean');
+    assert.ok(['Where', 'WhereNull', 'OrderBy', 'Project', 'Limit', 'AllRows', 'Table'].every(member =>
+        complete('query.').includes(member)));
+    assert.equal(hover('query.WhereNull("name").Table').type, 'String');
+    assert.equal(hover('raw').type, 'List(Of Dictionary(Of String,DBValue))');
+    assert.equal(hover('rawSql[0]["code"]').type, 'DBValue');
+    assert.ok(['Kind', 'IsNull', 'ToInt', 'ToDbl', 'ToStr', 'ToBool', 'ToDateTime', 'ToDuration', 'ToBytes'].every(member =>
+        complete('raw[0]["code"].').includes(member)));
+    assert.equal(hover('raw[0]["code"].IsNull').type, 'Boolean');
+    assert.equal(hover('raw[0]["code"].ToBytes()').type, 'Integer[]');
+    assert.equal(hover('text').type, 'String');
+    assert.equal(hover('rows[0].Name').type, 'String?');
+    assert.equal(hover('localRows[0].Code').type, 'String');
+    assert.equal(hover('station.Platforms').type, 'Integer?');
+    assert.equal(hover('names[0]').type, 'String?');
+    assert.equal(hover('generated').type, 'Integer');
+    assert.ok(complete('db.Select(Of Stations.').includes('Station'));
+    assert.ok(complete('rows[0].').includes('Platforms'));
+    assert.ok(complete('db.QuerySql(Of String?[])(').includes('query'));
+
+    assert.deepEqual(signature('New Database("SQLite", ').parameters, ['driver As String', 'source As String']);
+    assert.deepEqual(signature('New DBQuery(').parameters, ['table As String']);
+    assert.match(signature('New DBValue(').parameters[0], /String\?.*Nothing/);
+    assert.equal(signature('db.Select(').type, 'List(Of Dictionary(Of String,DBValue))');
+    assert.equal(signature('db.Select(Of LocalStation[])(').type, 'LocalStation[]');
+    assert.equal(signature('db.Select(Of LocalStation[])(query, ').parameters.at(-1), 'mapping As Dictionary(Of String,String)');
+    assert.equal(signature('db.SelectOne(Of Stations.Station)(').type, 'Stations.Station');
+    assert.equal(signature('db.InsertReturning(Of Integer)("stations", station, ').parameters[2], 'columns As String[]');
+    assert.equal(signature('db.QuerySql(Of String?[])("SQL", ').type, 'String?[]');
+    assert.equal(signature('db.QuerySql("SQL", ').parameters[1], 'parameters As Dictionary(Of String,DBValue)');
+    assert.equal(signature('db.ExecuteSql("SQL", ').type, 'Integer');
+    assert.equal(signature('query.OrderBy("code", ').parameters[1], 'descending As Boolean');
+    assert.equal(signature('query.Limit(5, ').parameters[1], 'offset As Integer');
+    assert.deepEqual(signature('raw[0]["code"].ToDateTime(').parameters, []);
+    assert.match(hover('Transaction').description, /database connection/i);
+});
+
+test('nullable String retains its type and offers only compatible routines and handlers', () => {
+    const source = ls.parseDocument([
+        'Function OptionalText() As String?',
+        '    Return Nothing',
+        'End Function',
+        'Function Identity(Of T)(value As T) As T',
+        '    Return value',
+        'End Function',
+        'Sub Handler(value As String?)',
+        'End Sub',
+        'Sub Required(value As String)',
+        'End Sub',
+        'Function Receiver(value As String?) As Integer',
+        '    Return 1',
+        'End Function',
+        'Dim requiredText As String',
+        'Dim optional = Identity(OptionalText())',
+        'Dim elements = New String?[2]',
+        'Dim list = New List(Of String?)()',
+        'Print optional'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 17;
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    assert.equal(hover('optional').type, 'String?');
+    assert.equal(hover('elements[0]').type, 'String?');
+    assert.equal(hover('list[0]').type, 'String?');
+    assert.ok(complete('optional.').includes('ToStr'));
+    assert.ok(!complete('optional.').includes('Len'));
+    assert.ok(complete('requiredText.').includes('Receiver'));
+    assert.ok(complete('Async(OptionalText() As ').includes('String?'));
+    assert.ok(complete('Async(OptionalText() As String?, ').includes('Handler'));
+    assert.ok(!complete('Async(OptionalText() As String?, ').includes('Required'));
+    assert.match(hover('String?').description, /Nothing/);
+    assert.equal(ls.expressionAt('Dim item As String?', 19), 'String?');
+    const grammar = require('../syntaxes/geobasic.tmLanguage.json');
+    const datatype = grammar.patterns.find(pattern => pattern.name === 'storage.type.geobasic');
+    assert.match(datatype.match, /Database\|DBValue\|DBQuery/);
+    assert.ok(datatype.match.includes('String'));
+    assert.ok(datatype.match.includes('\\?'));
+});
+
 test('HTTP overload signature help follows optional content types and request headers', () => {
     const source = ls.parseDocument([
         'Dim url As String',

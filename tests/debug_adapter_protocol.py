@@ -417,6 +417,74 @@ def transaction_termination(runtime, directory, source, program):
         adapter.close()
 
 
+def database_inspection(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert all(item["verified"] for item in adapter.breakpoints(source, [18, 27, 32, 35]))
+        adapter.request("configurationDone")
+        assert adapter.event("stopped")["reason"] == "breakpoint"
+        frame = adapter.stack()[0]
+        assert frame["line"] == 18 and "provisional" not in adapter.variables(frame), frame
+
+        adapter.resume("next")
+        assert adapter.event("stopped")["reason"] == "step"
+        frame = adapter.stack()[0]
+        assert frame["line"] == 19, frame
+        variables = adapter.variables(frame)
+        assert variables["provisional"]["type"] == "Station[]", variables
+        rows = adapter.request("variables", {
+            "variablesReference": variables["provisional"]["variablesReference"]
+        })["variables"]
+        assert len(rows) == 1 and rows[0]["type"] == "Station", rows
+        fields = {field["name"].lower(): field for field in adapter.request("variables", {
+            "variablesReference": rows[0]["variablesReference"]
+        })["variables"]}
+        assert fields["code"]["value"] == "BRI", fields
+        assert fields["label"]["type"] == "String?" and fields["label"]["value"] == "Nothing", fields
+        watch = adapter.request("evaluate", {"expression": "provisional[0].Label", "frameId": frame["id"]})
+        assert watch["type"] == "String?" and watch["result"] == "Nothing", watch
+
+        adapter.resume("next")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        assert frame["line"] == 20, frame
+        label = adapter.variables(frame)["label"]
+        assert label["type"] == "String?" and label["value"] == "Nothing", label
+
+        adapter.resume()
+        assert adapter.event("stopped")["reason"] == "breakpoint"
+        frame = adapter.stack()[0]
+        assert frame["line"] == 27, frame
+        variables = adapter.variables(frame)
+        assert "provisional" not in variables and "label" not in variables, variables
+        assert variables["afterrollback"]["type"] == "Station[]", variables
+        assert variables["afterrollback"]["value"] == "Station[0]", variables
+
+        adapter.resume()
+        assert adapter.event("stopped")["reason"] == "breakpoint"
+        frame = adapter.stack()[0]
+        assert frame["line"] == 32, frame
+        assert not any(item.get("event") == "output" and "committed" in item.get("body", {}).get("output", "")
+                       for item in adapter.pending)
+
+        adapter.resume()
+        assert adapter.event("stopped")["reason"] == "breakpoint"
+        frame = adapter.stack()[0]
+        assert frame["line"] == 35, frame
+        variables = adapter.variables(frame)
+        assert variables["committed"]["type"] == "Station[]" and variables["committed"]["value"] == "Station[1]", variables
+        watch = adapter.request("evaluate", {"expression": "committed[0].Code", "frameId": frame["id"]})
+        assert watch["result"] == "BTH", watch
+        watch = adapter.request("evaluate", {"expression": "committed[0].Label", "frameId": frame["id"]})
+        assert watch["type"] == "String?" and watch["result"] == "Bath", watch
+        adapter.resume()
+        output = adapter.completed()
+        assert "aborted\n0\ncommitted\nBTH\nBath\n" in output and "discarded" not in output, output
+    finally:
+        adapter.close()
+
+
 def ui_collection_inspection(runtime, directory, source, program):
     adapter = Client(runtime, directory)
     try:
@@ -853,6 +921,49 @@ End Transaction
         transaction_termination(runtime, directory, transaction_loop, transaction_loop)
         transaction_termination(runtime, directory, transaction_loop, compiled)
         print("PASS paused transaction termination discards buffered output in source and bytecode")
+        database = write(directory, "database.bas", """Class Station
+    Public Code As String
+    Public Label As String?
+End Class
+Dim db = New Database("SQLite", ":memory:")
+db.Open()
+db.ExecuteSql("CREATE TABLE stations (code TEXT, label TEXT)")
+Dim row = New Station()
+row.Code = "BRI"
+row.Label = Nothing
+Dim columns = New String[2]
+columns[0] = "code"
+columns[1] = "label"
+Dim query = New DBQuery("stations").Project(columns)
+Try
+    Transaction
+        db.Insert("stations", row)
+        Dim provisional = db.Select(Of Station[])(query)
+        Dim label As String? = provisional[0].Label
+        Print "discarded"
+        Throw "aborted"
+    End Transaction
+Catch err
+    Print err.Message
+End Try
+Dim afterRollback = db.Select(Of Station[])(query)
+Print afterRollback.Len()
+Transaction
+    row.Code = "BTH"
+    row.Label = "Bath"
+    db.Insert("stations", row)
+    Print "committed"
+End Transaction
+Dim committed = db.Select(Of Station[])(query)
+Print committed[0].Code
+Print committed[0].Label
+db.Close()
+""")
+        compiled = database.with_suffix(".blc")
+        compile_file(runtime, database, compiled)
+        database_inspection(runtime, directory, database, database)
+        database_inspection(runtime, directory, database, compiled)
+        print("PASS SQLite typed rows, nullable fields, stepping and transaction outcomes in source and bytecode")
         ui_program = write(directory, "ui-collections.bas", """Dim window = New UIWindow("Test", "Headless")
 window.LoadXml("<DataGrid Name=""table"" Columns=""Name|Miles""/>")
 Dim table = window.Find("table")

@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.24 adds nested transactions and buffered output to the language, alongside the Windows, Tk, GTK and Qt UI adapters.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.25 adds a portable database API, SQLite, typed row mapping, database participation in Transaction blocks and nullable String values.
 
 ## Run locally
 
@@ -180,6 +180,39 @@ Print bookings.Count
 The output is the error message, then 1 and 0. An inner transaction creates a savepoint, so its rollback can be handled inside the enclosing transaction. Its successful output remains buffered until the outer transaction succeeds.
 
 Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, Async, Wait and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
+
+## Databases
+
+`Database`, `DBQuery` and `DBValue` provide parameterised, driver-neutral CRUD. SQLite is included with the runtime. The same query and mapping API can be implemented by other drivers using GeoBasic's C# database adapter interfaces.
+
+```basic
+Class Station
+    Public Code As String
+    Public Name As String?
+End Class
+
+Dim db = New Database("SQLite", "Data Source=:memory:")
+db.Open()
+db.ExecuteSql("CREATE TABLE stations (code TEXT PRIMARY KEY, name TEXT)")
+
+Dim station = New Station()
+station.Code = "BRI"
+station.Name = "Bristol Temple Meads"
+Transaction
+    db.Insert("stations", station)
+End Transaction
+
+Dim query = New DBQuery("stations").Where("code", "=", New DBValue("BRI"))
+Dim rows = db.Select(Of Station[])(query)
+Print rows[0].Name
+db.Close()
+```
+
+`Select` can produce a list of dictionaries, typed arrays or lists. `SelectOne(Of T)` maps exactly one row to a scalar, record or concrete class. A column-to-member dictionary provides explicit mappings when names differ. Insert, Update, Delete, Count, Exists, InsertMany and InsertReturning support the same portable API. `String?` defaults to Nothing, allowing SQL NULL and JSON null to round-trip distinctly from an empty String.
+
+An outer Transaction can enlist one open database connection. Nested transactions use native savepoints, with database writes, GeoBasic state changes and buffered output committed or rolled back together. Raw SQL, schema operations and connection lifecycle calls are used outside Transaction blocks. Use `Data Source=stations.sqlite` for a persistent SQLite database.
+
+See the [database example](examples/database.bas) and the [database language specification](docs/language-specification.md#databases). The SQLite adapter uses [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/) with parameter binding and native transaction support.
 
 ## Generics and collections
 
@@ -434,7 +467,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.16.0.vsix
+code --install-extension vscode-extension/geobasic-0.17.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -468,6 +501,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
 - Backend-neutral UI windows, menus, dialogs, grid layouts, collection-bound ListBox, ComboBox and DataGrid, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
+- Portable database connections, parameterised CRUD, typed result mapping, SQLite and automatic native transaction enlistment.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

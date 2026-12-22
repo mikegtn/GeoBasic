@@ -10,9 +10,20 @@ public static partial class Interpreter
         {
             public TransactionSnapshot Snapshot { get; } = snapshot;
             public List<string> Output { get; } = [];
+            public string? DatabaseSavepoint { get; set; }
+        }
+
+        private sealed class DatabaseParticipant(BasicDatabase database, IDatabaseConnection connection)
+        {
+            public BasicDatabase Database { get; } = database;
+            public IDatabaseConnection Connection { get; } = connection;
+            public string? Failure { get; set; }
+            public bool CommitOutcomeUnknown { get; set; }
+            public int NextSavepoint { get; set; }
         }
 
         private readonly Stack<TransactionFrame> transactions = new();
+        private DatabaseParticipant? transactionDatabase;
         private bool InTransaction => transactions.Count > 0;
 
         private void RejectTransactionEffect(string operation, SourceSpan span)
@@ -42,10 +53,14 @@ public static partial class Interpreter
                     try { result = body(); }
                     catch (ReturnSignal signal) { earlyReturn = signal; }
                     CheckAsyncCancellation();
+                    CompleteDatabaseFrame(frame, outermost, span);
                 }
-                catch
+                catch (Exception original)
                 {
+                    var databaseFailure = RollbackDatabaseFrame(frame, outermost, original, span);
                     frame.Snapshot.Restore();
+                    if (databaseFailure is not null)
+                        throw databaseFailure;
                     throw;
                 }
                 finally
@@ -80,7 +95,10 @@ public static partial class Interpreter
             finally
             {
                 if (outermost)
+                {
+                    transactionDatabase = null;
                     nativeLifetime.LeaveTransaction();
+                }
             }
         }
     }

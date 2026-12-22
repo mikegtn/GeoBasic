@@ -272,6 +272,21 @@ public static partial class Interpreter
                     // Inspecting a remote reference must never perform MCP requests.
                     return DescribeNativeMcpFields(name, type, McpBindings.ServerType,
                         DescribeValue("Url", "String", server.Url), DescribeValue("IsClosed", "Boolean", server.IsClosed));
+                case BasicDatabase database:
+                    return DescribeNativeMcpFields(name, type, database.Driver,
+                        DescribeValue("Driver", "String", database.Driver), DescribeValue("IsOpen", "Boolean", database.IsOpen));
+                case DatabaseQuery query:
+                    return DescribeNativeMcpFields(name, type, query.Table,
+                        DescribeValue("Table", "String", query.Table));
+                case DatabaseValue databaseValue:
+                    return DescribeNativeMcpFields(name, type, databaseValue.Value switch
+                        {
+                            null => "NULL",
+                            byte[] bytes => $"Blob ({bytes.Length} bytes)",
+                            var scalar => Format(scalar)
+                        },
+                        DescribeValue("Kind", "String", databaseValue.Kind),
+                        DescribeValue("IsNull", "Boolean", databaseValue.Kind == "Null"));
                 case BasicMcpTool tool:
                     return DescribeNativeMcpFields(name, type, tool.Name,
                         DescribeValue("Name", "String", tool.Name), DescribeValue("Description", "String", tool.Description),

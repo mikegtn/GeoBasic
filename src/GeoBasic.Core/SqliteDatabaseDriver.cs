@@ -1,0 +1,421 @@
+using System.Data;
+using System.Globalization;
+using System.Text;
+using Microsoft.Data.Sqlite;
+using SQLitePCL;
+
+namespace GeoBasic.Core;
+
+internal sealed class SqliteDatabaseDriver : IDatabaseDriver
+{
+    public IDatabaseConnection Open(string source)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        // Recognize documented SQLite connection string keys. Plain paths and
+        // file URIs may themselves contain an equals sign.
+        var options = new SqliteConnectionStringBuilder();
+        int equals = source.IndexOf('=');
+        if (equals > 0 && options.ContainsKey(source[..equals].Trim()))
+            options.ConnectionString = source;
+        else
+            options.DataSource = source;
+        options.ForeignKeys = true;
+        options.Pooling = false;
+        if (options.DefaultTimeout <= 0)
+            options.DefaultTimeout = 30;
+        var connection = new SqliteConnection(options.ToString());
+        try
+        {
+            connection.Open();
+            // SQLite's legacy double-quoted string mode can silently convert a
+            // misspelled column into a string literal, including in WHERE clauses.
+            // Require strict identifier handling for generated and raw SQL.
+            foreach (int option in new[] { raw.SQLITE_DBCONFIG_DQS_DML, raw.SQLITE_DBCONFIG_DQS_DDL })
+            {
+                int result = raw.sqlite3_db_config(connection.Handle!, option, 0, out int enabled);
+                if (result != raw.SQLITE_OK || enabled != 0)
+                    throw new InvalidOperationException("Could not disable SQLite double-quoted string fallback.");
+            }
+            return new SqliteDatabaseConnection(connection);
+        }
+        catch
+        {
+            connection.Dispose();
+            throw;
+        }
+    }
+}
+
+internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : IDatabaseConnection
+{
+    private SqliteTransaction? transaction;
+    private bool disposed;
+
+    public bool SupportsTransactions => true;
+    public bool SupportsSavepoints => true;
+    public bool SupportsReturning => raw.sqlite3_libversion_number() >= 3035000;
+
+    public DatabaseTransactionState TransactionState
+    {
+        get
+        {
+            if (disposed || connection.State != ConnectionState.Open || connection.Handle is null)
+                return DatabaseTransactionState.Unknown;
+            return raw.sqlite3_get_autocommit(connection.Handle) == 0
+                ? DatabaseTransactionState.Active : DatabaseTransactionState.Inactive;
+        }
+    }
+
+    public void BeginTransaction()
+    {
+        if (TransactionState != DatabaseTransactionState.Inactive)
+            throw new InvalidOperationException("A SQLite transaction cannot begin in the current connection state.");
+        ClearCompletedTransaction();
+        transaction = connection.BeginTransaction(deferred: false);
+    }
+
+    public void CommitTransaction()
+    {
+        RequireTransaction().Commit();
+        ClearCompletedTransaction();
+    }
+
+    public void RollbackTransaction()
+    {
+        // SQLite can have rolled back itself after certain statement failures.
+        if (TransactionState == DatabaseTransactionState.Inactive)
+        {
+            ClearCompletedTransaction();
+            return;
+        }
+        RequireTransaction().Rollback();
+        ClearCompletedTransaction();
+    }
+
+    public void Savepoint(string name)
+    {
+        DatabaseQuery.ValidateIdentifier(name);
+        RequireTransaction().Save(name);
+    }
+
+    public void RollbackToSavepoint(string name)
+    {
+        DatabaseQuery.ValidateIdentifier(name);
+        RequireTransaction().Rollback(name);
+    }
+
+    public void ReleaseSavepoint(string name)
+    {
+        DatabaseQuery.ValidateIdentifier(name);
+        RequireTransaction().Release(name);
+    }
+
+    public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query)
+    {
+        var parameters = new List<DatabaseValue>();
+        string projection = query.Columns.Count == 0 ? "*" : JoinIdentifiers(query.Columns);
+        string sql = SelectSql(query, projection, parameters);
+        using var command = CreateCommand(sql, parameters);
+        return ReadRows(command);
+    }
+
+    public long Count(DatabaseQuery query)
+    {
+        var parameters = new List<DatabaseValue>();
+        string inner = SelectSql(query, "1", parameters);
+        using var command = CreateCommand($"SELECT COUNT(*) FROM ({inner})", parameters);
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    public bool Exists(DatabaseQuery query)
+    {
+        var parameters = new List<DatabaseValue>();
+        string inner = SelectSql(query, "1", parameters);
+        using var command = CreateCommand($"SELECT EXISTS({inner})", parameters);
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
+    }
+
+    public long Insert(string table, IReadOnlyDictionary<string, DatabaseValue> values)
+    {
+        var parameters = new List<DatabaseValue>();
+        using var command = CreateCommand(InsertSql(table, values, parameters), parameters);
+        return command.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<DatabaseRow> InsertReturning(string table, IReadOnlyDictionary<string, DatabaseValue> values,
+        IReadOnlyList<string> columns)
+    {
+        if (!SupportsReturning)
+            throw new InvalidOperationException("This SQLite library does not support INSERT RETURNING.");
+        if (columns.Count == 0)
+            throw new InvalidOperationException("InsertReturning requires at least one return column.");
+        var parameters = new List<DatabaseValue>();
+        string sql = InsertSql(table, values, parameters) + " RETURNING " + JoinIdentifiers(columns);
+        using var command = CreateCommand(sql, parameters);
+        return ReadRows(command);
+    }
+
+    public long Update(DatabaseQuery query, IReadOnlyDictionary<string, DatabaseValue> values)
+    {
+        ValidateWrite(query);
+        ValidateColumns(values);
+        if (values.Count == 0)
+            throw new InvalidOperationException("Update requires at least one value.");
+        var parameters = new List<DatabaseValue>();
+        string assignments = string.Join(", ", values.Select(entry => $"{Identifier(entry.Key)} = {Bind(parameters, entry.Value)}"));
+        var sql = new StringBuilder($"UPDATE {Identifier(query.Table)} SET {assignments}");
+        AppendPredicates(sql, query, parameters);
+        using var command = CreateCommand(sql.ToString(), parameters);
+        return command.ExecuteNonQuery();
+    }
+
+    public long Delete(DatabaseQuery query)
+    {
+        ValidateWrite(query);
+        var parameters = new List<DatabaseValue>();
+        var sql = new StringBuilder($"DELETE FROM {Identifier(query.Table)}");
+        AppendPredicates(sql, query, parameters);
+        using var command = CreateCommand(sql.ToString(), parameters);
+        return command.ExecuteNonQuery();
+    }
+
+    public IReadOnlyList<DatabaseRow> QuerySql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) =>
+        ExecuteRaw(sql, parameters, ReadRows);
+
+    public long ExecuteSql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) =>
+        ExecuteRaw(sql, parameters, command => Math.Max(0L, command.ExecuteNonQuery()));
+
+    public IReadOnlyList<string> Tables()
+    {
+        using var command = CreateCommand("""
+            SELECT name FROM sqlite_schema
+            WHERE type = 'table' AND lower(substr(name, 1, 7)) <> 'sqlite_'
+            ORDER BY name
+            """, []);
+        return ReadNames(command);
+    }
+
+    public IReadOnlyList<string> Columns(string table)
+    {
+        DatabaseQuery.ValidateIdentifier(table);
+        using var command = CreateCommand("""
+            SELECT name FROM pragma_table_xinfo(@p0)
+            WHERE hidden <> 1 ORDER BY cid
+            """, [new DatabaseValue(table)]);
+        return ReadNames(command);
+    }
+
+    private static string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters)
+    {
+        var sql = new StringBuilder($"SELECT {projection} FROM {Identifier(query.Table)}");
+        AppendPredicates(sql, query, parameters);
+        if (query.Orders.Count > 0)
+        {
+            sql.Append(" ORDER BY ");
+            sql.AppendJoin(", ", query.Orders.Select(order => Identifier(order.Column) +
+                (order.Descending ? " DESC" : " ASC")));
+        }
+        if (query.LimitCount is long limit)
+        {
+            sql.Append(" LIMIT ").Append(Bind(parameters, new DatabaseValue(limit)));
+            if (query.Offset > 0)
+                sql.Append(" OFFSET ").Append(Bind(parameters, new DatabaseValue(query.Offset)));
+        }
+        return sql.ToString();
+    }
+
+    private static string InsertSql(string table, IReadOnlyDictionary<string, DatabaseValue> values,
+        List<DatabaseValue> parameters)
+    {
+        ValidateColumns(values);
+        string quotedTable = Identifier(table);
+        if (values.Count == 0)
+            return $"INSERT INTO {quotedTable} DEFAULT VALUES";
+        return $"INSERT INTO {quotedTable} ({JoinIdentifiers(values.Keys)}) VALUES " +
+            $"({string.Join(", ", values.Values.Select(value => Bind(parameters, value)))})";
+    }
+
+    private static void AppendPredicates(StringBuilder sql, DatabaseQuery query, List<DatabaseValue> parameters)
+    {
+        if (query.Predicates.Count == 0)
+            return;
+        sql.Append(" WHERE ");
+        sql.AppendJoin(" AND ", query.Predicates.Select(predicate =>
+        {
+            string column = Identifier(predicate.Column);
+            return predicate.Operation is "IS NULL" or "IS NOT NULL"
+                ? $"{column} {predicate.Operation}"
+                : $"{column} {predicate.Operation} {Bind(parameters, predicate.Value)}";
+        }));
+    }
+
+    private static void ValidateWrite(DatabaseQuery query)
+    {
+        if (query.Predicates.Count == 0 && !query.AllowAllRows)
+            throw new InvalidOperationException("Update and Delete require a predicate or an explicit AllRows selection.");
+        if (query.Columns.Count != 0 || query.LimitCount.HasValue || query.Orders.Count != 0)
+            throw new InvalidOperationException("Update and Delete do not accept projection, ordering or pagination.");
+    }
+
+    private static void ValidateColumns(IReadOnlyDictionary<string, DatabaseValue> values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        if (values.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count() != values.Count)
+            throw new InvalidOperationException("Database writes cannot contain duplicate column names.");
+        foreach (var entry in values)
+        {
+            DatabaseQuery.ValidateIdentifier(entry.Key);
+            ArgumentNullException.ThrowIfNull(entry.Value);
+        }
+    }
+
+    private static string Identifier(string name)
+    {
+        DatabaseQuery.ValidateIdentifier(name);
+        return "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
+    }
+
+    private static string JoinIdentifiers(IEnumerable<string> names) =>
+        string.Join(", ", names.Select(Identifier));
+
+    private static string Bind(List<DatabaseValue> parameters, DatabaseValue value)
+    {
+        string name = ParameterName(parameters.Count);
+        parameters.Add(value);
+        return name;
+    }
+
+    private static string ParameterName(int index) => "@p" + index.ToString(CultureInfo.InvariantCulture);
+
+    private static object ParameterValue(DatabaseValue value) => value.Value switch
+    {
+        null => DBNull.Value,
+        bool boolean => boolean ? 1L : 0L,
+        DateTimeOffset date => date.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture),
+        TimeSpan duration => duration.ToString("c", CultureInfo.InvariantCulture),
+        object scalar => scalar
+    };
+
+    private SqliteCommand CreateCommand(string sql, IReadOnlyList<DatabaseValue> parameters)
+    {
+        var command = CreateCommand(sql);
+        try
+        {
+            for (int i = 0; i < parameters.Count; i++)
+                command.Parameters.AddWithValue(ParameterName(i), ParameterValue(parameters[i]));
+            return command;
+        }
+        catch
+        {
+            command.Dispose();
+            throw;
+        }
+    }
+
+    private SqliteCommand CreateCommand(string sql)
+    {
+        ObjectDisposedException.ThrowIf(disposed, this);
+        if (transaction is not null && TransactionState != DatabaseTransactionState.Active)
+            throw new InvalidOperationException("The SQLite transaction ended unexpectedly.");
+        var command = connection.CreateCommand();
+        command.CommandText = sql;
+        command.Transaction = transaction;
+        return command;
+    }
+
+    private static IReadOnlyList<DatabaseRow> ReadRows(SqliteCommand command)
+    {
+        using var reader = command.ExecuteReader();
+        var columns = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).ToArray();
+        var rows = new List<DatabaseRow>();
+        while (reader.Read())
+        {
+            var values = new DatabaseValue[columns.Length];
+            for (int i = 0; i < values.Length; i++)
+                values[i] = new DatabaseValue(reader.IsDBNull(i) ? null : reader.GetValue(i));
+            rows.Add(new DatabaseRow(columns, values));
+        }
+        return rows.AsReadOnly();
+    }
+
+    private static IReadOnlyList<string> ReadNames(SqliteCommand command)
+    {
+        using var reader = command.ExecuteReader();
+        var names = new List<string>();
+        while (reader.Read())
+            names.Add(reader.GetString(0));
+        return names.AsReadOnly();
+    }
+
+    // Raw SQL is a driver-specific escape hatch outside a GeoBasic Transaction.
+    // Authorize at prepare time to keep transaction control and connection-wide
+    // configuration changes in the adapter, avoiding brittle SQL text inspection.
+    private static readonly strdelegate_authorizer AuthorizeRaw = (_, operation, first, second, _, _) =>
+    {
+        if (operation is raw.SQLITE_TRANSACTION or raw.SQLITE_SAVEPOINT or raw.SQLITE_ATTACH or raw.SQLITE_DETACH)
+            return raw.SQLITE_DENY;
+        if (operation == raw.SQLITE_PRAGMA && second is not null &&
+            first?.ToLowerInvariant() is not ("table_info" or "table_xinfo" or "table_list" or "foreign_key_list" or
+                "index_list" or "index_info" or "index_xinfo"))
+            return raw.SQLITE_DENY;
+        if (operation == raw.SQLITE_FUNCTION && string.Equals(second, "load_extension", StringComparison.OrdinalIgnoreCase))
+            return raw.SQLITE_DENY;
+        return raw.SQLITE_OK;
+    };
+
+    private T ExecuteRaw<T>(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters, Func<SqliteCommand, T> execute)
+    {
+        if (TransactionState != DatabaseTransactionState.Inactive)
+            throw new InvalidOperationException("Raw SQL is only available outside a managed database transaction.");
+        ArgumentException.ThrowIfNullOrWhiteSpace(sql);
+        ArgumentNullException.ThrowIfNull(parameters);
+        var handle = connection.Handle!;
+        if (raw.sqlite3_set_authorizer(handle, AuthorizeRaw, null) != raw.SQLITE_OK)
+            throw new InvalidOperationException("Could not configure the SQLite raw SQL authorizer.");
+        try
+        {
+            using var command = CreateCommand(sql);
+            foreach (var entry in parameters)
+            {
+                ValidateParameterName(entry.Key);
+                command.Parameters.AddWithValue(entry.Key, ParameterValue(entry.Value));
+            }
+            return execute(command);
+        }
+        finally
+        {
+            raw.sqlite3_set_authorizer(handle, (strdelegate_authorizer)null!, null);
+        }
+    }
+
+    private static void ValidateParameterName(string name)
+    {
+        string bare = name.Length > 0 && name[0] is '@' or ':' or '$' ? name[1..] : name;
+        if (bare.Length == 0 || !(char.IsLetter(bare[0]) || bare[0] == '_') ||
+            bare.Any(character => !char.IsLetterOrDigit(character) && character != '_'))
+            throw new InvalidOperationException("Raw SQLite SQL requires named parameters.");
+    }
+
+    private SqliteTransaction RequireTransaction() =>
+        TransactionState == DatabaseTransactionState.Active && transaction is not null
+            ? transaction
+            : throw new InvalidOperationException("No active SQLite transaction.");
+
+    private void ClearCompletedTransaction()
+    {
+        var completed = transaction;
+        transaction = null;
+        // A native rollback may already have completed the provider transaction.
+        try { completed?.Dispose(); }
+        catch (SqliteException) when (TransactionState == DatabaseTransactionState.Inactive) { }
+        catch (InvalidOperationException) when (TransactionState == DatabaseTransactionState.Inactive) { }
+    }
+
+    public void Dispose()
+    {
+        if (disposed) return;
+        disposed = true;
+        try { transaction?.Dispose(); }
+        finally { connection.Dispose(); }
+    }
+}

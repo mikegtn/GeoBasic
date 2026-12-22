@@ -107,7 +107,7 @@ internal static class StandardLibrary
     }
 
     private static bool IsNumeric(string type) => type is "Integer" or "Double";
-    private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String" or "Integer?";
+    private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String" or "Integer?" or "String?";
 
     internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, TextReader input, CancellationToken cancellationToken = default)
     {

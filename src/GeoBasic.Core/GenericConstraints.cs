@@ -12,7 +12,8 @@ internal static class GenericConstraints
     {
         "Exception", "CsvTable", "JsonValue", "HttpResponse",
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType,
-        UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType
+        UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType,
+        DatabaseBindings.DatabaseType, DatabaseBindings.QueryType, DatabaseBindings.ValueType
     };
 
     public static void Validate(ProgramSyntax program, string argumentType, IReadOnlyList<string> requirements, SourceSpan span)
@@ -47,7 +48,7 @@ internal static class GenericConstraints
         FindClass(program, type) is not null || FindInterface(program, type) is not null || IsNativeGeneric(type);
 
     private static bool IsKnown(ProgramSyntax program, string type) =>
-        IsValue(program, type) || IsReference(program, type) || Names.Equals(type, "Integer?");
+        IsValue(program, type) || IsReference(program, type) || Names.Equals(type, "Integer?") || Names.Equals(type, "String?");
 
     private static bool IsNativeGeneric(string type) =>
         GenericTypeNames.TryParse(type, out var name, out _) &&

@@ -503,7 +503,7 @@ internal static class BytecodeCompiler
                         return (receiverRoutine.Name, receiverRoutine.IsBuiltin, call.Arguments.Count + 1);
                     }
                     RawReceiver(member.Receiver);
-                    Emit(OpCode.PrepareMethod, member.Span, member.Name, flag: member.Receiver is BaseExpr);
+                    Emit(OpCode.PrepareMethod, member.Span, call.BoundDatabaseMethodName ?? member.Name, flag: member.Receiver is BaseExpr);
                     foreach (var argument in call.Arguments)
                         Expression(argument);
                     return (null, false, call.Arguments.Count);

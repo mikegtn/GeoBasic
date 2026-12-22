@@ -20,6 +20,7 @@ public static class TypeChecker
     private const string DoubleType = "Double";
     private const string BooleanType = "Boolean";
     private const string StringType = "String";
+    private const string NullableStringType = "String?";
     private const string DateTimeType = "DateTime";
     private const string DurationType = "Duration";
     private const string CsvTableType = "CsvTable";
@@ -30,7 +31,7 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames, .. UiBindings.TypeNames];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -639,13 +640,13 @@ public static class TypeChecker
         private bool IsAssignable(string expected, string actual)
         {
             if (expected == actual || expected == DoubleType && actual == IntegerType ||
-                expected == NullableIntegerType && actual == IntegerType)
+                expected == NullableIntegerType && actual == IntegerType || expected == NullableStringType && actual == StringType)
                 return true;
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
-                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or NullableIntegerType ||
-                    McpBindings.IsType(expected) || UiBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
+                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or NullableIntegerType or NullableStringType ||
+                    McpBindings.IsType(expected) || UiBindings.IsType(expected) || DatabaseBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -945,7 +946,7 @@ public static class TypeChecker
 
                 // Preserve old bytecode encoding for existing inferred types.
                 // New closed generic and nullable types require their static identity.
-                declaration.InferredType = initializerType == NullableIntegerType || initializerType.Contains("(Of ", StringComparison.OrdinalIgnoreCase)
+                declaration.InferredType = initializerType is NullableIntegerType or NullableStringType || initializerType.Contains("(Of ", StringComparison.OrdinalIgnoreCase)
                     ? initializerType : null;
                 context.Scope.Declare(declaration.Name, initializerType, declaration.Span);
                 return;
@@ -1070,6 +1071,11 @@ public static class TypeChecker
             if (McpBindings.IsType(receiverType))
             {
                 McpMemberType(member, receiverType);
+                throw new BasicException(member.Span, $"{receiverType} property '{member.Name}' is read-only.");
+            }
+            if (DatabaseBindings.IsType(receiverType))
+            {
+                DatabaseMemberType(member, receiverType);
                 throw new BasicException(member.Span, $"{receiverType} property '{member.Name}' is read-only.");
             }
             if (UiBindings.IsType(receiverType))
@@ -1224,6 +1230,8 @@ public static class TypeChecker
                 return HttpResponseMemberType(member);
             if (McpBindings.IsType(receiverType))
                 return McpMemberType(member, receiverType);
+            if (DatabaseBindings.IsType(receiverType))
+                return DatabaseMemberType(member, receiverType);
             if (UiBindings.IsType(receiverType))
                 return UiMemberType(member, receiverType);
             if (TryPairType(receiverType, out var pairArguments))
@@ -1267,6 +1275,11 @@ public static class TypeChecker
 
         private static string ExceptionMemberType(MemberExpr member) => ExceptionPropertyType(member.Name) ??
             throw new BasicException(member.Span, $"Exception has no property named '{member.Name}'.");
+
+        private static string DatabaseMemberType(MemberExpr member, string receiverType) =>
+            DatabaseBindings.PropertyType(receiverType, member.Name) ?? (DatabaseBindings.HasMethod(receiverType, member.Name)
+                ? throw new BasicException(member.Span, $"Method '{member.Name}' must be called.")
+                : throw new BasicException(member.Span, $"{receiverType} has no property named '{member.Name}'."));
 
         private static string? HttpResponsePropertyType(string name) => name.ToUpperInvariant() switch
         {
@@ -1370,6 +1383,7 @@ public static class TypeChecker
         {
             call.ReceiverRoutine = null;
             call.BoundBuiltinName = null;
+            call.BoundDatabaseMethodName = null;
             RoutineDecl routine;
             switch (call.Callee)
             {
@@ -1441,6 +1455,18 @@ public static class TypeChecker
                         var result = CheckReceiverRoutine(call, member, receiverType, context);
                         if (result is not null)
                             return result;
+                    }
+                    if (DatabaseBindings.IsType(receiverType))
+                    {
+                        if (call.TypeArguments is { Count: > 1 })
+                            throw new BasicException(call.Span, $"'{member.Name}' expects at most one type argument.");
+                        string? target = call.TypeArguments is { Count: 1 } types ? ResolveType(types[0], call.Span) : null;
+                        string result = DatabaseBindings.CheckCall(receiverType, member.Name,
+                            call.Arguments.Select(argument => CheckValue(argument, context)).ToArray(), target,
+                            type => classes.ContainsKey(type) || records.ContainsKey(type), enums.ContainsKey, call.Span);
+                        if (target is not null)
+                            call.BoundDatabaseMethodName = GenericTypeNames.Format(member.Name, [target]);
+                        return result;
                     }
                     RejectGenericArguments(call);
                     if (UiBindings.IsType(receiverType))
@@ -1570,7 +1596,7 @@ public static class TypeChecker
 
         private void ValidateJsonMappedType(string type, SourceSpan span)
         {
-            if (type is StringType or IntegerType or NullableIntegerType or DoubleType or BooleanType or DateTimeType or
+            if (type is StringType or NullableStringType or IntegerType or NullableIntegerType or DoubleType or BooleanType or DateTimeType or
                 DurationType or JsonValueType or NothingType || classes.ContainsKey(type) || interfaces.ContainsKey(type) ||
                 records.ContainsKey(type) || enums.ContainsKey(type))
                 return;
@@ -1613,6 +1639,8 @@ public static class TypeChecker
                 return McpBindings.PropertyType(receiverType, name) is not null;
             if (UiBindings.IsType(receiverType))
                 return UiBindings.PropertyType(receiverType, name) is not null || UiBindings.HasMethod(receiverType, name);
+            if (DatabaseBindings.IsType(receiverType))
+                return DatabaseBindings.PropertyType(receiverType, name) is not null || DatabaseBindings.HasMethod(receiverType, name);
             if (TryPairType(receiverType, out _))
                 return NameIs(name, "Key") || NameIs(name, "Value");
             if (TryCollectionType(receiverType, out _, out _))
@@ -1674,6 +1702,9 @@ public static class TypeChecker
             if (UiBindings.CanonicalType(creation.TypeName) is { } uiType)
                 return UiBindings.CheckCreation(uiType,
                     creation.Arguments.Select(argument => CheckValue(argument, context)).ToArray(), creation.Span);
+            if (DatabaseBindings.CanonicalType(creation.TypeName) is { } databaseType)
+                return DatabaseBindings.CheckCreation(databaseType,
+                    creation.Arguments.Select(argument => CheckValue(argument, context)).ToArray(), enums.ContainsKey, creation.Span);
             if (TryPairType(creation.TypeName, out _) || NameIs(creation.TypeName, "KeyValuePair"))
                 throw new BasicException(creation.Span, "KeyValuePair cannot be constructed directly; it is produced by dictionary iteration.");
             if (NameIs(creation.TypeName, ExceptionType))

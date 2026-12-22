@@ -802,6 +802,8 @@ public static partial class Interpreter
                 return response.ReadMember(name, span);
             if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource)
                 return ReadMcpMember(receiver, name, span);
+            if (receiver is BasicDatabase or DatabaseValue or DatabaseQuery)
+                return ReadDatabaseMember(receiver, name, span);
             if (receiver is BasicUiWindow window)
                 return window.ReadMember(name, span);
             if (receiver is BasicUiElement element)
@@ -856,7 +858,7 @@ public static partial class Interpreter
                 var arguments = EvaluateArguments([member.Receiver, .. call.Arguments], scope);
                 return new PreparedCall(receiverRoutine.Name, receiverRoutine.IsBuiltin, null, arguments, call.Span);
             }
-            var prepared = PrepareMethod(ReadRawValue(member.Receiver, scope), member.Name,
+            var prepared = PrepareMethod(ReadRawValue(member.Receiver, scope), call.BoundDatabaseMethodName ?? member.Name,
                 member.Receiver is BaseExpr, scope, member.Span, member.Receiver.Span);
             return new PreparedCall(null, false, prepared, EvaluateArguments(call.Arguments, scope), call.Span);
         }
@@ -892,7 +894,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicUiWindow or BasicUiElement)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicUiWindow or BasicUiElement or BasicDatabase or DatabaseValue or DatabaseQuery)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -905,6 +907,9 @@ public static partial class Interpreter
             BasicHttpResponse response when prepared.Name.Equals("HeaderValues", StringComparison.OrdinalIgnoreCase) =>
                 response.HeaderValues((string)arguments[0]!, span),
             BasicMcpServer server => CallMcpMethod(server, prepared.Name, arguments, span),
+            BasicDatabase database => CallDatabaseMethod(database, prepared.Name, arguments, span),
+            DatabaseValue value => CallDatabaseValueMethod(value, prepared.Name, span),
+            DatabaseQuery query => CallDatabaseQueryMethod(query, prepared.Name, arguments, span),
             BasicUiWindow window => CallUiWindowMethod(window, prepared.Name, arguments, span),
             BasicUiElement element => CallUiElementMethod(element, prepared.Name, arguments, span),
             ObjectInstance instance => Invoke((RoutineDecl)prepared.Member!.Declaration, instance, arguments, span, prepared.Member.Owner),
@@ -960,6 +965,8 @@ public static partial class Interpreter
                 return CreateMcpServer(arguments, span);
             if (UiBindings.IsType(typeName))
                 return CreateUiInstance(typeName, arguments, span);
+            if (DatabaseBindings.IsType(typeName))
+                return CreateDatabaseInstance(typeName, arguments, span);
             if (GenericTypeNames.TryParse(typeName, out var definition, out var types))
             {
                 if (definition.Equals("List", StringComparison.OrdinalIgnoreCase))
@@ -1167,13 +1174,14 @@ public static partial class Interpreter
                 "DOUBLE" => "Double",
                 "BOOLEAN" => "Boolean",
                 "STRING" => "String",
+                "STRING?" => "String?",
                 "DATETIME" => "DateTime",
                 "DURATION" => "Duration",
                 "CSVTABLE" => "CsvTable",
                 "JSONVALUE" => "JsonValue",
                 "EXCEPTION" => "Exception",
                 "HTTPRESPONSE" => "HttpResponse",
-                _ => McpBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? typeName
+                _ => McpBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? DatabaseBindings.CanonicalType(typeName) ?? typeName
             };
         }
 
@@ -1441,6 +1449,9 @@ public static partial class Interpreter
         BasicErrorValue => "Exception",
         BasicHttpResponse => "HttpResponse",
         BasicMcpServer => McpBindings.ServerType,
+        BasicDatabase => DatabaseBindings.DatabaseType,
+        DatabaseValue => DatabaseBindings.ValueType,
+        DatabaseQuery => DatabaseBindings.QueryType,
         BasicMcpTool => McpBindings.ToolType,
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
@@ -1474,6 +1485,9 @@ public static partial class Interpreter
         BasicErrorValue error => error.Message,
         BasicHttpResponse => "HttpResponse",
         BasicMcpServer => McpBindings.ServerType,
+        BasicDatabase => DatabaseBindings.DatabaseType,
+        DatabaseValue databaseValue => databaseValue.Kind,
+        DatabaseQuery => DatabaseBindings.QueryType,
         BasicMcpTool => McpBindings.ToolType,
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,

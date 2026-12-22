@@ -110,40 +110,40 @@
     "name": "ToInt",
     "kind": "routine",
     "parameters": [
-      "value As Integer, Double, Boolean, String or Enum"
+      "value As Integer, Integer?, Double, Boolean, String, String? or Enum"
     ],
     "type": "Integer",
-    "description": "Explicitly converts a supported value to Integer.",
+    "description": "Explicitly converts a supported value to Integer. Raises an error when a nullable value is Nothing.",
     "category": "Explicit conversion"
   },
   {
     "name": "ToDbl",
     "kind": "routine",
     "parameters": [
-      "value As Integer, Double, Boolean or String"
+      "value As Integer, Integer?, Double, Boolean, String or String?"
     ],
     "type": "Double",
-    "description": "Explicitly converts a supported value to Double.",
+    "description": "Explicitly converts a supported value to Double. Raises an error when a nullable value is Nothing.",
     "category": "Explicit conversion"
   },
   {
     "name": "ToBool",
     "kind": "routine",
     "parameters": [
-      "value As Integer, Double, Boolean or String"
+      "value As Integer, Integer?, Double, Boolean, String or String?"
     ],
     "type": "Boolean",
-    "description": "Explicitly converts a supported value to Boolean.",
+    "description": "Explicitly converts a supported value to Boolean. Raises an error when a nullable value is Nothing.",
     "category": "Explicit conversion"
   },
   {
     "name": "ToStr",
     "kind": "routine",
     "parameters": [
-      "value As Integer, Double, Boolean, String, Enum, DateTime or Duration"
+      "value As Integer, Integer?, Double, Boolean, String, String?, Enum, DateTime or Duration"
     ],
     "type": "String",
-    "description": "Explicitly converts a supported value to String.",
+    "description": "Explicitly converts a supported value to String. A nullable value that is Nothing produces the text Nothing.",
     "category": "Explicit conversion"
   },
   {

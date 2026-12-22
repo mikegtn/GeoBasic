@@ -1,0 +1,483 @@
+using System.Globalization;
+
+namespace GeoBasic.Core;
+
+public static partial class Interpreter
+{
+    internal sealed partial class Execution
+    {
+        private object CreateDatabaseInstance(string type, object?[] arguments, SourceSpan span)
+        {
+            try
+            {
+                switch (DatabaseBindings.CanonicalType(type))
+                {
+                    case DatabaseBindings.DatabaseType:
+                        RejectTransactionEffect("creating Database", span);
+                        return nativeLifetime.Track(new BasicDatabase((string)arguments[0]!, (string)arguments[1]!));
+                    case DatabaseBindings.QueryType:
+                        return new DatabaseQuery((string)arguments[0]!);
+                    case DatabaseBindings.ValueType:
+                        return CreateDatabaseValue(arguments[0], span);
+                    default:
+                        throw new InvalidOperationException($"Unknown database type '{type}'.");
+                }
+            }
+            catch (Exception error) when (error is not BasicException and not OperationCanceledException)
+            {
+                throw new BasicException(span, error.Message);
+            }
+        }
+
+        private static DatabaseValue CreateDatabaseValue(object? value, SourceSpan span)
+        {
+            if (value is DatabaseValue databaseValue)
+                return databaseValue;
+            if (value is BasicEnum enumeration)
+                value = enumeration.NumericValue;
+            if (value is BasicArray array)
+            {
+                if (array.ElementType != "Integer")
+                    throw new BasicException(span, "Database blobs require an Integer[] array.");
+                var bytes = new byte[array.Length];
+                int index = 0;
+                foreach (var element in array.Values)
+                {
+                    if (element is not long number || number is < 0 or > 255)
+                        throw new BasicException(span, "Database blob elements must be integers from 0 to 255.");
+                    bytes[index++] = (byte)number;
+                }
+                value = bytes;
+            }
+            return new DatabaseValue(value);
+        }
+
+        private static object ReadDatabaseMember(object receiver, string name, SourceSpan span)
+        {
+            object? gate = (receiver as BasicDatabase)?.Gate;
+            if (gate is not null && !Monitor.TryEnter(gate))
+                throw new BasicException(span, "The database connection is busy on another thread.");
+            try
+            {
+                return (receiver, name.ToUpperInvariant()) switch
+                {
+                    (BasicDatabase db, "DRIVER") => db.Driver,
+                    (BasicDatabase db, "ISOPEN") => db.IsOpen,
+                    (BasicDatabase db, "SUPPORTSTRANSACTIONS") => db.SupportsTransactions,
+                    (BasicDatabase db, "SUPPORTSSAVEPOINTS") => db.SupportsSavepoints,
+                    (BasicDatabase db, "SUPPORTSRETURNING") => db.SupportsReturning,
+                    (DatabaseQuery query, "TABLE") => query.Table,
+                    (DatabaseValue value, "KIND") => value.Kind,
+                    (DatabaseValue value, "ISNULL") => value.Kind == "Null",
+                    _ => throw new BasicException(span, $"Unknown database property '{name}'.")
+                };
+            }
+            catch (Exception error) when (error is not BasicException and not OperationCanceledException)
+            {
+                throw new BasicException(span, error.Message);
+            }
+            finally
+            {
+                if (gate is not null) Monitor.Exit(gate);
+            }
+        }
+
+        private object? CallDatabaseValueMethod(DatabaseValue value, string name, SourceSpan span) =>
+            ConvertDatabaseValue(value, name.ToUpperInvariant() switch
+            {
+                "TOINT" => "Integer",
+                "TODBL" => "Double",
+                "TOSTR" => "String",
+                "TOBOOL" => "Boolean",
+                "TODATETIME" => "DateTime",
+                "TODURATION" => "Duration",
+                "TOBYTES" => "Integer[]",
+                _ => throw new BasicException(span, $"Unknown DBValue method '{name}'.")
+            }, span);
+
+        private static DatabaseQuery CallDatabaseQueryMethod(DatabaseQuery query, string name, object?[] args, SourceSpan span)
+        {
+            try
+            {
+                return name.ToUpperInvariant() switch
+                {
+                    "WHERE" => query.Where((string)args[0]!, (string)args[1]!,
+                        args[2] as DatabaseValue ?? throw new BasicException(span, "Where requires a DBValue.")),
+                    "WHERENULL" => query.WhereNull((string)args[0]!),
+                    "ORDERBY" => query.OrderBy((string)args[0]!, args.Length == 2 && (bool)args[1]!),
+                    "PROJECT" => query.Project(DatabaseColumns(args[0], span)),
+                    "LIMIT" => query.Limit((long)args[0]!, args.Length == 2 ? (long)args[1]! : 0L),
+                    "ALLROWS" => query.AllRows(),
+                    _ => throw new BasicException(span, $"Unknown DBQuery method '{name}'.")
+                };
+            }
+            catch (Exception error) when (error is not BasicException and not OperationCanceledException)
+            {
+                throw new BasicException(span, error.Message);
+            }
+        }
+
+        private object? CallDatabaseMethod(BasicDatabase db, string name, object?[] args, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            string? target = null;
+            if (GenericTypeNames.TryParse(name, out var definition, out var types))
+            {
+                name = definition;
+                target = CanonicalTypeName(types[0]);
+            }
+            var method = name.ToUpperInvariant();
+            bool portable = method is not ("OPEN" or "CLOSE" or "EXECUTESQL" or "QUERYSQL" or "TABLES" or "COLUMNS");
+            if (!portable)
+                RejectTransactionEffect("Database." + name, span);
+            if (Monitor.IsEntered(db.Gate) || !Monitor.TryEnter(db.Gate))
+                throw new BasicException(span, "The database connection is busy with another operation.");
+            try
+            {
+                if (portable)
+                    EnlistDatabase(db, span);
+                object? result = ExecuteDatabaseMethod(db, method, target, args, span);
+                if (portable)
+                    CheckDatabaseTransactionHealth(db, span);
+                CheckAsyncCancellation();
+                return result;
+            }
+            catch (Exception error)
+            {
+                if (portable)
+                    CheckDatabaseTransactionHealth(db, span);
+                if (error is BasicException or OperationCanceledException)
+                    throw;
+                throw new BasicException(span, $"Database.{name}: {error.Message}");
+            }
+            finally { Monitor.Exit(db.Gate); }
+        }
+
+        private object? ExecuteDatabaseMethod(BasicDatabase db, string method, string? target, object?[] args, SourceSpan span)
+        {
+            if (method == "OPEN") { db.Open(); return null; }
+            if (method == "CLOSE") { db.Close(); return null; }
+            var connection = db.Connection;
+            switch (method)
+            {
+                case "SELECT":
+                    return ProjectDatabaseRows(connection.Select(RequireDatabaseQuery(args[0], span)),
+                        target ?? DatabaseBindings.RowsType, ReadDatabaseMap(args, 1, span), span);
+                case "SELECTONE":
+                    return ProjectSingleDatabaseRow(connection.Select(RequireDatabaseQuery(args[0], span)),
+                        target!, ReadDatabaseMap(args, 1, span), span);
+                case "COUNT":
+                    return connection.Count(RequireDatabaseQuery(args[0], span));
+                case "EXISTS":
+                    return connection.Exists(RequireDatabaseQuery(args[0], span));
+                case "INSERT":
+                    return connection.Insert((string)args[0]!, ReadDatabaseWriteValues(args[1], ReadDatabaseMap(args, 2, span), span));
+                case "INSERTMANY":
+                    return InsertDatabaseRows(db, (string)args[0]!, args[1], ReadDatabaseMap(args, 2, span), span);
+                case "INSERTRETURNING":
+                    if (!connection.SupportsReturning)
+                        throw new BasicException(span, "This database driver does not support returning rows from an insert.");
+                    var columns = DatabaseColumns(args[2], span);
+                    var map = ReadDatabaseMap(args, 3, span);
+                    var returned = connection.InsertReturning((string)args[0]!, ReadDatabaseWriteValues(args[1], map, span), columns);
+                    var returnMap = target == DatabaseBindings.RowType || DatabaseBindings.IsScalarType(target!, enums.ContainsKey)
+                        ? null
+                        : map?.Where(pair => columns.Contains(pair.Key, StringComparer.OrdinalIgnoreCase))
+                        .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
+                    return ProjectSingleDatabaseRow(returned, target!, returnMap is { Count: > 0 } ? returnMap : null, span);
+                case "UPDATE":
+                    return connection.Update(RequireDatabaseQuery(args[0], span), ReadDatabaseWriteValues(args[1], ReadDatabaseMap(args, 2, span), span));
+                case "DELETE":
+                    return connection.Delete(RequireDatabaseQuery(args[0], span));
+                case "QUERYSQL":
+                    return ProjectDatabaseRows(connection.QuerySql((string)args[0]!, ReadSqlParameters(args, span)),
+                        target ?? DatabaseBindings.RowsType, null, span);
+                case "EXECUTESQL":
+                    return connection.ExecuteSql((string)args[0]!, ReadSqlParameters(args, span));
+                case "TABLES":
+                    return BasicArray.FromValues("String", connection.Tables(), span);
+                case "COLUMNS":
+                    return BasicArray.FromValues("String", connection.Columns((string)args[0]!), span);
+                default:
+                    throw new BasicException(span, $"Unknown database method '{method}'.");
+            }
+        }
+
+        private static DatabaseQuery RequireDatabaseQuery(object? value, SourceSpan span) =>
+            value as DatabaseQuery ?? throw new BasicException(span, "The database query is Nothing.");
+
+        private static IReadOnlyList<string> DatabaseColumns(object? value, SourceSpan span)
+        {
+            if (value is not BasicArray array || array.ElementType != "String")
+                throw new BasicException(span, "Database columns must be a String[] array.");
+            return array.Values.Select(element => element as string ??
+                throw new BasicException(span, "A database column cannot be Nothing.")).ToArray();
+        }
+
+        private static Dictionary<string, string>? ReadDatabaseMap(object?[] args, int index, SourceSpan span)
+        {
+            if (args.Length <= index)
+                return null;
+            if (args[index] is not BasicDictionary dictionary)
+                throw new BasicException(span, "The database mapping is Nothing.");
+            var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            var members = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in dictionary.Entries)
+            {
+                if (entry.Key is not string column || entry.Value.Value is not string member ||
+                    string.IsNullOrWhiteSpace(column) || string.IsNullOrWhiteSpace(member))
+                    throw new BasicException(span, "Database mappings require named columns and members.");
+                if (!map.TryAdd(column, member) || !members.Add(member))
+                    throw new BasicException(span, "A database mapping contains duplicate column or member names.");
+            }
+            return map;
+        }
+
+        private static IReadOnlyDictionary<string, DatabaseValue> ReadSqlParameters(object?[] args, SourceSpan span) =>
+            args.Length == 1 ? new Dictionary<string, DatabaseValue>() : ReadDatabaseDictionary(args[1], span);
+
+        private static IReadOnlyDictionary<string, DatabaseValue> ReadDatabaseDictionary(object? value, SourceSpan span)
+        {
+            if (value is not BasicDictionary dictionary)
+                throw new BasicException(span, "The database values dictionary is Nothing.");
+            var values = new Dictionary<string, DatabaseValue>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in dictionary.Entries)
+            {
+                if (entry.Key is not string name || entry.Value.Value is not DatabaseValue scalar)
+                    throw new BasicException(span, "Database dictionaries require named DBValue entries. Use New DBValue(Nothing) for SQL NULL.");
+                if (!values.TryAdd(name, scalar))
+                    throw new BasicException(span, $"Duplicate database column or parameter '{name}'.");
+            }
+            return values;
+        }
+
+        private IReadOnlyDictionary<string, DatabaseValue> ReadDatabaseWriteValues(object? value,
+            Dictionary<string, string>? map, SourceSpan span)
+        {
+            if (value is BasicDictionary)
+                return ReadDatabaseDictionary(value, span);
+
+            var members = new Dictionary<string, (string Type, Func<object?> Read)>(StringComparer.OrdinalIgnoreCase);
+            if (value is BasicRecord record)
+            {
+                foreach (var field in record.Fields)
+                    members.Add(field.Key, (field.Value.TypeName, () => field.Value.Value));
+            }
+            else if (value is ObjectInstance instance)
+            {
+                foreach (var member in JsonPublicMembers(classes[instance.TypeName]))
+                {
+                    string type = member is FieldDecl field ? field.TypeName : ((PropertyDecl)member).TypeName;
+                    members.Add(member.Name, (type, () => ReadMember(instance, member.Name, false, new Scope(), span, span)));
+                }
+            }
+            else
+                throw new BasicException(span, "Database writes require a row dictionary, a class instance or a record.");
+
+            var mapping = map ?? members.Keys.ToDictionary(name => name, name => name, StringComparer.OrdinalIgnoreCase);
+            var values = new Dictionary<string, DatabaseValue>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (column, member) in mapping)
+            {
+                if (!members.TryGetValue(member, out var binding))
+                    throw new BasicException(span, $"Database mapping refers to unknown public member '{member}'.");
+                if (!DatabaseBindings.IsScalarType(CanonicalTypeName(binding.Type), enums.ContainsKey))
+                    throw new BasicException(span, $"Database member '{member}' has unsupported type '{binding.Type}'. Supply a scalar mapping.");
+                values.Add(column, CreateDatabaseValue(binding.Read(), span));
+            }
+            return values;
+        }
+
+        private long InsertDatabaseRows(BasicDatabase db, string table, object? values, Dictionary<string, string>? map, SourceSpan span)
+        {
+            IEnumerable<object?> sequence = values switch
+            {
+                BasicArray array => array.Values,
+                BasicList list => list.Values,
+                _ => throw new BasicException(span, "InsertMany requires a non-null array or List.")
+            };
+            var rows = sequence.Select(value => ReadDatabaseWriteValues(value, map, span)).ToArray();
+            if (rows.Length == 0)
+                return 0L;
+            var connection = db.Connection;
+            if (!connection.SupportsTransactions || InTransaction && !connection.SupportsSavepoints)
+                throw new BasicException(span, "InsertMany requires atomic transaction support, including savepoints inside Transaction.");
+            bool nested = InTransaction;
+            string savepoint = "geobasic_batch_" + Guid.NewGuid().ToString("N");
+            bool started = false;
+            bool committing = false;
+            try
+            {
+                if (nested) connection.Savepoint(savepoint);
+                else connection.BeginTransaction();
+                started = true;
+                if (ReadDatabaseState(connection) != DatabaseTransactionState.Active)
+                    throw new InvalidOperationException("The database did not establish an active transaction.");
+                long affected = 0;
+                foreach (var row in rows)
+                {
+                    CheckAsyncCancellation();
+                    affected = checked(affected + connection.Insert(table, row));
+                }
+                CheckAsyncCancellation();
+                committing = true;
+                if (nested) connection.ReleaseSavepoint(savepoint);
+                else connection.CommitTransaction();
+                if (ReadDatabaseState(connection) != (nested ? DatabaseTransactionState.Active : DatabaseTransactionState.Inactive))
+                    throw new InvalidOperationException("The database did not confirm the expected state after InsertMany.");
+                return affected;
+            }
+            catch
+            {
+                try
+                {
+                    if (nested && (!started || committing) && transactionDatabase is not null)
+                        transactionDatabase.Failure = "InsertMany savepoint creation or release failed.";
+                    if (nested && started)
+                    {
+                        connection.RollbackToSavepoint(savepoint);
+                        connection.ReleaseSavepoint(savepoint);
+                    }
+                    else if (!nested)
+                    {
+                        if (committing && ReadDatabaseState(connection) != DatabaseTransactionState.Active)
+                            throw new InvalidOperationException("The database did not confirm its commit outcome.");
+                        connection.RollbackTransaction();
+                        if (ReadDatabaseState(connection) != DatabaseTransactionState.Inactive)
+                            throw new InvalidOperationException("The database did not confirm rollback.");
+                    }
+                }
+                catch (Exception rollbackError)
+                {
+                    if (nested && transactionDatabase is not null)
+                        transactionDatabase.Failure = $"InsertMany savepoint rollback failed: {rollbackError.Message}";
+                    else
+                        InvalidateDatabase(db);
+                    throw new BasicException(span, $"InsertMany rollback failed: {rollbackError.Message}");
+                }
+                throw;
+            }
+        }
+
+        private object ProjectDatabaseRows(IReadOnlyList<DatabaseRow> rows, string target,
+            Dictionary<string, string>? map, SourceSpan span)
+        {
+            string element = DatabaseBindings.SequenceElementType(target)!;
+            if (rows.Count > BasicArray.MaxLength)
+                throw new BasicException(span, "Database result exceeds the collection length limit.");
+            var values = rows.Select(row => ProjectDatabaseRow(row, element, map, span)).ToArray();
+            if (target.EndsWith("[]", StringComparison.Ordinal))
+                return BasicArray.FromValues(element, values, span);
+            var list = new BasicList(element);
+            foreach (var value in values)
+                list.Invoke("Add", [value], span);
+            return list;
+        }
+
+        private object? ProjectSingleDatabaseRow(IReadOnlyList<DatabaseRow> rows, string target,
+            Dictionary<string, string>? map, SourceSpan span)
+        {
+            if (rows.Count != 1)
+                throw new BasicException(span, $"Expected exactly one database row, but received {rows.Count}.");
+            return ProjectDatabaseRow(rows[0], target, map, span);
+        }
+
+        private object? ProjectDatabaseRow(DatabaseRow row, string target, Dictionary<string, string>? map, SourceSpan span)
+        {
+            if (row.Columns.Distinct(StringComparer.OrdinalIgnoreCase).Count() != row.Columns.Count)
+                throw new BasicException(span, "Database result has duplicate column names. Use distinct column aliases.");
+            if (target == DatabaseBindings.RowType)
+            {
+                if (map is not null)
+                    throw new BasicException(span, "A row dictionary cannot use a column-to-member mapping.");
+                var dictionary = new BasicDictionary("String", DatabaseBindings.ValueType);
+                for (int i = 0; i < row.Columns.Count; i++)
+                    dictionary.Set(row.Columns[i], row.Values[i], span);
+                return dictionary;
+            }
+            if (DatabaseBindings.IsScalarType(target, enums.ContainsKey))
+            {
+                if (map is not null || row.Columns.Count != 1)
+                    throw new BasicException(span, "A scalar database projection requires exactly one column and no mapping.");
+                return ConvertDatabaseValue(row.Values[0], target, span);
+            }
+
+            if (map is not null && map.Keys.Any(column => !row.Columns.Contains(column, StringComparer.OrdinalIgnoreCase)))
+                throw new BasicException(span, "Database mapping refers to a column missing from the result.");
+            var assigned = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            string MemberName(string column)
+            {
+                string member = map?.GetValueOrDefault(column) ?? column;
+                if (!assigned.Add(member))
+                    throw new BasicException(span, $"Multiple database columns refer to member '{member}'.");
+                return member;
+            }
+            if (records.TryGetValue(target, out var declaration))
+            {
+                var record = CreateRecord(declaration);
+                for (int i = 0; i < row.Columns.Count; i++)
+                {
+                    var name = MemberName(row.Columns[i]);
+                    if (!record.Fields.TryGetValue(name, out var field))
+                        throw new BasicException(span, $"Database column '{row.Columns[i]}' has no matching member '{name}' in '{target}'.");
+                    field.Assign(ConvertDatabaseValue(row.Values[i], CanonicalTypeName(field.TypeName), span));
+                }
+                return record;
+            }
+            var type = classes[target];
+            var constructor = FindConstructor(type);
+            if (type.IsAbstract || constructor is not null && (constructor.Access != Access.Public || constructor.Parameters.Count != 0))
+                throw new BasicException(span, $"Database projection requires a concrete class '{target}' with a public parameterless constructor.");
+            var writable = JsonPublicMembers(type).Where(member => member is not PropertyDecl { IsReadOnly: true })
+                .ToDictionary(member => member.Name, StringComparer.OrdinalIgnoreCase);
+            var pending = new List<(string Name, object? Value)>();
+            for (int i = 0; i < row.Columns.Count; i++)
+            {
+                string name = MemberName(row.Columns[i]);
+                if (!writable.TryGetValue(name, out var member))
+                    throw new BasicException(span, $"Database column '{row.Columns[i]}' has no matching writable public member '{name}' in '{target}'.");
+                string memberType = member is FieldDecl field ? field.TypeName : ((PropertyDecl)member).TypeName;
+                pending.Add((member.Name, ConvertDatabaseValue(row.Values[i], CanonicalTypeName(memberType), span)));
+            }
+            var instance = (ObjectInstance)CreateInstance(target, [], span);
+            foreach (var (name, value) in pending)
+                Store(MemberAddress(instance, name, false, new Scope(), span, span), value);
+            return instance;
+        }
+
+        private object? ConvertDatabaseValue(DatabaseValue value, string target, SourceSpan span)
+        {
+            if (target == DatabaseBindings.ValueType)
+                return value;
+            object? raw = value.Value;
+            if (raw is null && target is "String?" or "Integer?" or "Integer[]")
+                return null;
+            switch (target, raw)
+            {
+                case ("Integer" or "Integer?", long integer): return integer;
+                case ("Double", double number): return number;
+                case ("Double", long integer) when ExactlyRepresentableAsDouble(integer): return (double)integer;
+                case ("String" or "String?", string text): return text;
+                case ("Boolean", bool boolean): return boolean;
+                case ("Boolean", long integer) when integer is 0 or 1: return integer == 1;
+                case ("DateTime", DateTimeOffset date): return date;
+                case ("DateTime", string text) when DateTimeOffset.TryParseExact(text, "O", CultureInfo.InvariantCulture,
+                    DateTimeStyles.None, out var date): return date;
+                case ("Duration", TimeSpan duration): return duration;
+                case ("Duration", string text) when TimeSpan.TryParseExact(text, "c", CultureInfo.InvariantCulture, out var duration): return duration;
+                case ("Integer[]", byte[] bytes):
+                    return BasicArray.FromValues("Integer", bytes.Select(number => (object?)(long)number).ToArray(), span);
+                default:
+                    if (raw is long enumNumber && enums.TryGetValue(target, out var enumeration) &&
+                        enumeration.Members.FirstOrDefault(member => member.Value == enumNumber) is { } defined)
+                        return EnumValue(enumeration, defined);
+                    throw new BasicException(span, $"Cannot convert database value of kind '{value.Kind}' to '{target}'.");
+            }
+        }
+
+        private static bool ExactlyRepresentableAsDouble(long value)
+        {
+            try { return checked((long)(double)value) == value; }
+            catch (OverflowException) { return false; }
+        }
+    }
+}

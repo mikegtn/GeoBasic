@@ -599,6 +599,54 @@ async function transactionSmoke(extension) {
     }
 }
 
+async function databaseSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-database-'));
+    const program = path.join(directory, 'database.bas');
+    const compiled = path.join(directory, 'database.blc');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    const lines = [
+        'Class Station',
+        '    Public Code As String',
+        '    Public Name As String?',
+        'End Class',
+        'Dim db = New Database("SQLite", "Data Source=:memory:")',
+        'db.Open()',
+        'db.ExecuteSql("CREATE TABLE stations (code TEXT, name TEXT)")',
+        'Dim station = New Station()',
+        'station.Code = "BRI"',
+        'Transaction',
+        '    db.Insert("stations", station)',
+        'End Transaction',
+        'Dim query = New DBQuery("stations")',
+        'Dim rows = db.Select(Of Station[])(query)',
+        'Print rows[0].Code',
+        'Print rows[0].Name = Nothing',
+        'db.Close()'
+    ];
+    try {
+        await fs.writeFile(program, lines.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const completion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            new vscode.Position(14, 'Print rows[0].'.length));
+        assert.ok(completion.items.some(item => item.label === 'Code'));
+        assert.ok(completion.items.some(item => item.label === 'Name'));
+        const help = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri,
+            new vscode.Position(13, 'Dim rows = db.Sel'.length));
+        assert.ok(help.some(item => item.contents.some(content => String(content.value || content).includes('Select'))));
+        execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
+        for (const entry of [program, compiled]) {
+            const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+            assert.deepEqual(result.trim().split(/\r?\n/), ['BRI', 'True']);
+        }
+        console.log('GeoBasic VS Code SQLite completion, typed rows, transactions and bytecode integration passed');
+    } finally {
+        await fs.unlink(compiled).catch(() => {});
+        await fs.unlink(program).catch(() => {});
+        await fs.rmdir(directory).catch(() => {});
+    }
+}
+
 async function uiSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-ui-'));
     const program = path.join(directory, 'form.bas');
@@ -766,6 +814,7 @@ async function run() {
     console.log('GeoBasic VS Code typed JSON and compiled-module integration passed');
     await uiSmoke(extension);
     await transactionSmoke(extension);
+    await databaseSmoke(extension);
     await constrainedDispatchSmoke(extension);
     console.log('GeoBasic VS Code constrained generic interface and dispatch integration passed');
     await asyncSmoke(extension);

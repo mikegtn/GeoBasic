@@ -38,7 +38,7 @@ const keywords = {
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
     Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
-    Transaction: 'Begins an isolated block. GeoBasic-managed state and buffered Print output commit on successful completion, or roll back if an exception escapes. Nested blocks establish savepoints. HTTP, MCP, file operations and live UI effects are unavailable inside the block.',
+    Transaction: 'Begins an isolated block. GeoBasic-managed state and buffered Print output commit on successful completion, or roll back if an exception escapes. Structured CRUD operations may enlist one open database connection. Nested blocks establish savepoints. Raw SQL, database opening/closing, HTTP, MCP, file operations and live UI effects are unavailable inside the block.',
     Async: 'Schedules a Sub, Function or instance method on a worker and invokes the completion handler with the declared result type. Sender arguments are evaluated when scheduled. A Sub supplies Nothing.',
     Wait: 'Runs an asynchronous sender and pauses the scheduling execution until its typed completion handler returns. The default timeout is 60 seconds. Pass a Duration or a positive number of seconds to change it.',
     For: 'Begins a counted loop with an Integer iterator or a For Each collection loop.',
@@ -64,7 +64,7 @@ const keywords = {
     Let: 'Optional prefix for an assignment.',
     True: 'Boolean truth value.',
     False: 'Boolean false value.',
-    Nothing: 'Absent object, array, CsvTable, JsonValue or HttpResponse reference.',
+    Nothing: 'Absent reference or nullable scalar value, including Integer? and String?.',
     And: 'Short-circuit Boolean conjunction.',
     Or: 'Short-circuit Boolean disjunction.',
     Not: 'Boolean negation.',
@@ -100,7 +100,11 @@ const types = {
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
     UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox or DataGrid. Supports properties, child elements and data binding.',
     UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target, text, checked state and selected index.',
+    Database: 'Provider-independent database connection. Create with New Database(driver, source), then call Open to connect. Structured CRUD operations can participate in a Transaction; SQLite is the first supported driver.',
+    DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
+    DBQuery: 'Immutable database table selection with predicates, projection, ordering and pagination. Methods return a new query; update and delete require a predicate or explicit AllRows().',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',
+    'String?': 'Nullable String containing Unicode text (including an empty string) or Nothing. Defaults to Nothing; converts explicitly with ToStr, ToInt, ToDbl or ToBool.',
     List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
     Dictionary: 'Mutable collection of typed key-value pairs. Construct with New Dictionary(Of K,V)().',
     KeyValuePair: 'Immutable pair yielded by dictionary iteration, with read-only Key and Value properties.'
@@ -543,7 +547,7 @@ function typeOfExpression(expression, current, visited = new Set()) {
     const doc = current.doc;
     const expr = expression.trim();
     if (!expr || /^Nothing$/i.test(expr)) return { name: '', doc };
-    const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?)\s*(\(|\[)`).exec(expr);
+    const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?(?:\s*\?)?)\s*(\(|\[)`).exec(expr);
     if (allocation) {
         const written = cleanType(allocation[1]);
         if (allocation[2] === '[') return { name: written + '[]', doc };
@@ -611,7 +615,7 @@ function jsonCompatibleType(actual, current) {
         return jsonCompatibleType({ name: generic.args[0], doc }, current);
     if (sameName(generic.definition, 'Dictionary') && generic.args.length === 2)
         return sameName(generic.args[0], 'String') && jsonCompatibleType({ name: generic.args[1], doc }, current);
-    if (['integer', 'integer?', 'double', 'boolean', 'string', 'datetime', 'duration', 'jsonvalue'].includes(key(name)))
+    if (['integer', 'integer?', 'double', 'boolean', 'string', 'string?', 'datetime', 'duration', 'jsonvalue'].includes(key(name)))
         return true;
     if (current.parameters.some(parameter => sameName(parameter.name, name))) return true;
     return ['class', 'interface', 'type', 'enum'].includes(declaredType(name, doc, current.all)?.symbol.kind);
@@ -630,6 +634,7 @@ function typeMatches(actual, expected, current, builtin, expectedDoc = current.d
         });
     }
     if (sameName(actualName, 'Integer') && (sameName(expected, 'Double') || sameName(expected, 'Integer?'))) return true;
+    if (sameName(actualName, 'String') && sameName(expected, 'String?')) return true;
     const expectedIdentity = typeIdentity({ name: expected, doc: expectedDoc }, current);
     if (typeIdentity(actual, current) === expectedIdentity) return true;
     if (actualName.endsWith('[]') || expected.endsWith('[]')) return false;
@@ -681,9 +686,10 @@ function knownArgumentKind(actual, current) {
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
     if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
-        'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'uiwindow', 'uielement', 'uievent'].includes(name)) return 'reference';
+        'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'uiwindow', 'uielement', 'uievent',
+        'database', 'dbvalue', 'dbquery'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
-    if (name === 'integer?') return 'nullable';
+    if (name === 'integer?' || name === 'string?') return 'nullable';
 }
 
 function hasDefaultConstructor(actual, current, kind) {
@@ -962,6 +968,73 @@ function uiMembers(type) {
     }
 }
 
+const databaseRowType = 'Dictionary(Of String,DBValue)';
+const databaseRowsType = `List(Of ${databaseRowType})`;
+const databaseMapping = 'mapping As Dictionary(Of String,String)';
+const databaseScalar = 'value As Integer, Integer?, Double, Boolean, String, String?, DateTime, Duration, Enum, Integer[], DBValue or Nothing';
+
+function databaseMembers(type) {
+    const property = (name, valueType, description) => ({ name, kind: 'property', type: valueType, description });
+    const routine = (name, parameters, valueType, description, overloads) =>
+        ({ name, kind: 'routine', parameters, type: valueType, description, overloads });
+    const query = 'query As DBQuery';
+    const table = 'table As String';
+    const column = 'column As String';
+    const row = `values As ${databaseRowType} or Class or record`;
+    const rows = 'values As array or List of row dictionaries, classes or records';
+    const sql = 'sql As String';
+    const sqlParameters = `parameters As ${databaseRowType}`;
+    const projection = { type: 'T', typeParameters: ['T'] };
+
+    switch (key(type)) {
+        case 'database': return [
+            property('Driver', 'String', 'Name of the database driver selected when the connection was created.'),
+            property('IsOpen', 'Boolean', 'Whether the database connection is currently open.'),
+            property('SupportsTransactions', 'Boolean', 'Whether the connected driver supports transactions.'),
+            property('SupportsSavepoints', 'Boolean', 'Whether the connected driver supports nested transaction savepoints.'),
+            property('SupportsReturning', 'Boolean', 'Whether the connected driver can return values from an insert.'),
+            routine('Open', [], '', 'Opens the database connection. Call outside a Transaction.'),
+            routine('Close', [], '', 'Closes the database connection. Call outside a Transaction.'),
+            { ...routine('Select', [query], databaseRowsType,
+                'Returns detached row dictionaries. Use Select(Of T) to project rows into a typed array or List, with an optional column-to-member mapping.'),
+                explicitProjection: { ...projection, overloads: [[query, databaseMapping]] } },
+            { ...routine('SelectOne', [query], 'T', 'Returns a single row projected to the explicit type T.', [[query, databaseMapping]]), ...projection },
+            routine('Count', [query], 'Integer', 'Returns the number of matching rows.'),
+            routine('Exists', [query], 'Boolean', 'Tests whether the query returns a row.'),
+            routine('Insert', [table, row], 'Integer', 'Inserts a row and returns the affected row count.', [[table, row, databaseMapping]]),
+            routine('InsertMany', [table, rows], 'Integer', 'Inserts an array or List of rows and returns the affected row count.', [[table, rows, databaseMapping]]),
+            { ...routine('InsertReturning', [table, row, 'columns As String[]'], 'T',
+                'Inserts a row and projects the requested returning columns into the explicit type T. Requires driver support.',
+                [[table, row, 'columns As String[]', databaseMapping]]), ...projection },
+            routine('Update', [query, row], 'Integer', 'Updates matching rows and returns the affected row count. Supply a predicate or AllRows().',
+                [[query, row, databaseMapping]]),
+            routine('Delete', [query], 'Integer', 'Deletes matching rows and returns the affected row count. Supply a predicate or AllRows().'),
+            { ...routine('QuerySql', [sql], databaseRowsType,
+                'Runs provider-specific SQL and returns detached row dictionaries. Use QuerySql(Of T) for a typed array or List. Values are bound through the optional parameter dictionary. Call outside a Transaction.',
+                [[sql, sqlParameters]]), explicitProjection: projection },
+            routine('ExecuteSql', [sql], 'Integer', 'Executes provider-specific SQL using optional bound parameters. Call outside a Transaction.', [[sql, sqlParameters]]),
+            routine('Tables', [], 'String[]', 'Lists tables in the connected database. Call outside a Transaction.'),
+            routine('Columns', [table], 'String[]', 'Lists column names for a table. Call outside a Transaction.')
+        ];
+        case 'dbquery': return [
+            property('Table', 'String', 'Name of the selected table.'),
+            routine('Where', [column, 'operation As String', 'value As DBValue'], 'DBQuery', 'Returns a new query with an additional comparison predicate combined using AND.'),
+            routine('WhereNull', [column], 'DBQuery', 'Returns a new query with a database NULL predicate.'),
+            routine('OrderBy', [column], 'DBQuery', 'Returns a new query with an additional ordering column.', [[column, 'descending As Boolean']]),
+            routine('Project', ['columns As String[]'], 'DBQuery', 'Returns a new query selecting the specified columns.'),
+            routine('Limit', ['count As Integer'], 'DBQuery', 'Returns a new query with a row limit and optional offset.', [['count As Integer', 'offset As Integer']]),
+            routine('AllRows', [], 'DBQuery', 'Permits an update or delete of all rows when the query has no predicates.')
+        ];
+        case 'dbvalue': return [
+            property('Kind', 'String', 'Database value kind: Null, Integer, Double, String, Boolean, DateTime, Duration or Blob.'),
+            property('IsNull', 'Boolean', 'True when the value represents database NULL.'),
+            ...[['ToInt', 'Integer'], ['ToDbl', 'Double'], ['ToStr', 'String'], ['ToBool', 'Boolean'],
+                ['ToDateTime', 'DateTime'], ['ToDuration', 'Duration'], ['ToBytes', 'Integer[]']].map(([name, result]) =>
+                routine(name, [], result, `Converts the database value to ${result}. Raises an error for NULL or an incompatible value.`))
+        ];
+    }
+}
+
 function memberList(receiver, current) {
     if (!receiver) return [];
     if (receiver.module) return receiver.module.declarations.map(symbol => ({ ...symbol, declarationDocument: receiver.module }));
@@ -970,7 +1043,7 @@ function memberList(receiver, current) {
         { name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' },
         { name: 'Len', kind: 'property', type: 'Integer?', description: 'Number of elements, including zero for an allocated empty array or Nothing for an absent array.' }
     ] : collectionMembers(receiver.valueType?.name || '') || mcpMembers(receiver.valueType?.name || '') ||
-        uiMembers(receiver.valueType?.name || '') || (
+        uiMembers(receiver.valueType?.name || '') || databaseMembers(receiver.valueType?.name || '') || (
         sameName(receiver.valueType?.name || '', 'Exception') ? [
             { name: 'Message', kind: 'property', type: 'String', description: 'Read-only exception message.' },
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
@@ -1025,6 +1098,8 @@ function specializePart(symbol, part, current, visited) {
         const args = typeParameters(generic);
         if (symbol.kind === 'type' && ['list', 'dictionary'].includes(key(symbol.name)))
             return { ...symbol, name: formatGeneric(symbol.name, args), constructedType: formatGeneric(symbol.name, args) };
+        if (symbol.explicitProjection)
+            symbol = { ...symbol, ...symbol.explicitProjection, explicitProjection: undefined };
         if (symbol.typeParameters?.length !== args.length) return symbol;
         const bindings = new Map(symbol.typeParameters.map((parameter, index) => [key(parameter), { name: args[index], doc: current.doc }]));
         return applyTypeArguments(symbol, bindings, current);
@@ -1072,6 +1147,9 @@ function resolveChain(parts, current, visited = new Set()) {
 
 function expressionAt(line, column) {
     const code = expressionCode(line);
+    for (const match of codeLine(line).matchAll(/(?<![\p{L}\p{N}_])(?:Integer|String)\s*\?/giu)) {
+        if (column >= match.index && column <= match.index + match[0].length) return cleanType(match[0]);
+    }
     for (const match of code.matchAll(new RegExp(memberChain, 'gu'))) {
         if (column < match.index || column > match.index + match[0].length) continue;
         for (const part of match[0].matchAll(new RegExp(firstPart, 'gu'))) {
@@ -1165,6 +1243,8 @@ function completionSymbols(doc, all, line, before) {
 }
 
 function hoverSymbol(doc, all, line, expression) {
+    if (/^(?:Integer|String)\s*\?$/i.test(expression))
+        return library.find(symbol => sameName(symbol.name, cleanType(expression)));
     const current = context(doc, all, line);
     const result = resolveChain(chainParts(expression), current);
     if (!result) return;
@@ -1256,6 +1336,14 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIElement')) {
         symbol = { name: 'New UIElement', kind: 'routine', type: 'UIElement', parameters: ['kind As String'],
             overloads: [['kind As String', 'name As String']], description: types.UIElement };
+    } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue'].includes(key(symbol.name))) {
+        const constructors = {
+            database: ['driver As String', 'source As String'],
+            dbquery: ['table As String'],
+            dbvalue: [databaseScalar]
+        };
+        symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name,
+            parameters: constructors[key(symbol.name)], description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'type' && symbol.constraints?.some(constraint => sameName(constraint, 'New'))) {
         symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name, parameters: [], description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'class') {
