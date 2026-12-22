@@ -469,6 +469,7 @@ public static class DatabaseDrivers
         Factories["PostgreSQL"] = () => new PostgreSqlDatabaseDriver();
         Factories["MySQL"] = () => new MySqlDatabaseDriver();
         Factories["SQLServer"] = () => new SqlServerDatabaseDriver();
+        Factories["Spreadsheet"] = () => new SpreadsheetDatabaseDriver();
     }
 
     public static IReadOnlyList<string> Names => Factories.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -487,6 +488,7 @@ public static class DatabaseDrivers
         if (registered is not null) return registered;
         if (name.Equals("SQL Server", StringComparison.OrdinalIgnoreCase)) return "SQLServer";
         if (name.Equals("Postgres", StringComparison.OrdinalIgnoreCase)) return "PostgreSQL";
+        if (name.Equals("XLSX", StringComparison.OrdinalIgnoreCase) || name.Equals("ODS", StringComparison.OrdinalIgnoreCase)) return "Spreadsheet";
         throw new InvalidOperationException($"Database driver '{name}' is not registered.");
     }
 

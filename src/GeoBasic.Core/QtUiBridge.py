@@ -28,12 +28,17 @@ class Window(QWidget):
 
 
 class DataGrid(QTableWidget):
-    def __init__(self, parent, edit_cell):
+    def __init__(self, parent, edit_cell, record_action):
         super().__init__(parent)
         self.edit_cell = edit_cell
+        self.record_action = record_action
         self.cellDoubleClicked.connect(lambda row, column: self.edit_cell(row, column))
 
     def keyPressEvent(self, event):
+        if event.key() in (Qt.Key.Key_Insert, Qt.Key.Key_Delete):
+            if self.record_action('RowInsert' if event.key() == Qt.Key.Key_Insert else 'RowDelete'):
+                event.accept()
+                return
         if event.key() in (Qt.Key.Key_F2, Qt.Key.Key_Return, Qt.Key.Key_Enter):
             if self.edit_cell(self.currentRow(), self.currentColumn(), keyboard=True):
                 event.accept()
@@ -75,7 +80,11 @@ class QtBridge:
                 self.event('Change', ident, selectedIndex=value, selectionRevision=revision)
             else:
                 node['pending'].append(value)
-                self.event('Change', ident, **{field: value})
+                revision = node.get('grid_revision', 0)
+                values = {field: value}
+                if revision:
+                    values['gridRevision'] = revision
+                self.event('Change', ident, **values)
 
     def create_node(self, control, parent):
         ident, kind = control['id'], control['kind']
@@ -106,7 +115,8 @@ class QtBridge:
             widget.currentIndexChanged.connect(lambda index: self.input_change(ident, 'selectedIndex', index))
         elif kind == 'DataGrid':
             widget = DataGrid(parent, lambda row, column, keyboard=False:
-                              self.edit_grid_cell(ident, row, column, keyboard))
+                              self.edit_grid_cell(ident, row, column, keyboard),
+                              lambda action: self.grid_record_action(ident, action))
             widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
@@ -185,6 +195,22 @@ class QtBridge:
             widget.setCurrentCell(-1, -1)
         else:
             widget.selectRow(row)
+
+    def grid_record_action(self, ident, action):
+        node = self.nodes.get(ident)
+        if self.updating or self.closing or node is None or node['editor'] is not None or not node.get('record_actions'):
+            return False
+        widget = node['widget']
+        if not widget.isEnabled() or not widget.isVisible():
+            return False
+        if action == 'RowInsert':
+            self.event(action, ident, gridRevision=node['grid_revision'])
+            return True
+        row = self.table_selection(widget)
+        if row >= 0:
+            self.event(action, ident, rowIndex=row, gridRevision=node['grid_revision'])
+            return True
+        return False
 
     def edit_grid_cell(self, ident, row, column, keyboard=False):
         if self.updating or self.closing:
@@ -269,6 +295,7 @@ class QtBridge:
                             item.setToolTip('Double-click or press F2 to edit' if c in editable else '')
                 node['editable_columns'] = editable
             node['grid_revision'] = control.get('gridRevision', 0) or 0
+            node['record_actions'] = control.get('editableColumns') is not None
             getter = lambda: self.table_selection(widget)
             setter = lambda index: self.select_table_row(widget, index)
         else:
@@ -347,6 +374,11 @@ class QtBridge:
         widget.setMinimumSize(control['width'], control['height'])
         enabled = enabled and control['enabled']
         widget.setEnabled(enabled)
+
+        if kind in ('TextBox', 'CheckBox') and node.get('grid_revision', 0) != control.get('gridRevision', 0):
+            node['grid_revision'] = control.get('gridRevision', 0)
+            node['pending'].clear()
+            node['model'] = None
 
         if kind in ('Label', 'Button', 'CheckBox') and widget.text() != control['text']:
             widget.setText(control['text'])

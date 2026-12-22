@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.30**
+**Language version 0.31**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -15,6 +15,8 @@ Version 0.28 introduces DBExpr, composed predicates, aggregate expressions, grou
 Version 0.29 adds common table expressions, window functions, set operations and direct binding of database queries to UI collection controls.
 
 Version 0.30 adds editable DataGrid database bindings, typed cell validation, edit proposals and transactional cell updates across the four database drivers and native UI adapters.
+
+Version 0.31 adds database-bound editing forms, master-detail relationships, transactional record insertion and deletion, and a read-only XLSX and ODS spreadsheet driver.
 
 ## 1. Source text
 
@@ -397,7 +399,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit reads the existing committed UI snapshot, and DataGrid.CommitEdit writes to the enlisted database. Both methods may be called within a Transaction. Neither publishes changes to the native toolkit.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections do not support transaction enlistment.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -789,7 +791,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.28. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not and In are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.31. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not and In are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1221,7 +1223,7 @@ The transport and discovery model follow the [MCP C# SDK transport documentation
 
 ### Abstract user interfaces
 
-The UI library describes windows and controls independently from a native toolkit. `New UIWindow(title)` constructs a window using the default Native backend. `New UIWindow(title, backend)` selects a named registered backend. `New UIElement(kind)` and `New UIElement(kind, name)` create abstract controls. UIEvent values are returned by NextEvent and ProposeEdit. They cannot be constructed directly.
+The UI library describes windows and controls independently from a native toolkit. `New UIWindow(title)` constructs a window using the default Native backend. `New UIWindow(title, backend)` selects a named registered backend. `New UIElement(kind)` and `New UIElement(kind, name)` create abstract controls. UIEvent values are returned by NextEvent, ProposeEdit, ProposeInsert and ProposeDelete. They cannot be constructed directly.
 
 The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button, CheckBox, ListBox, ComboBox, DataGrid, MenuBar, Menu, MenuItem and Separator. Their properties use the same names in program code and in UI markup. Controls have reference identity and are attached to one parent container at a time. A window owns a root container. Find searches its element tree by name.
 
@@ -1253,6 +1255,8 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | SelectedText | String (read-only) |
 | Editable | Boolean (read-only) |
 | EditableColumns | String[] (read-only snapshot) |
+| FormDirty | Boolean (read-only) |
+| FormMode | String (read-only) |
 | Add | (UIElement) → Sub |
 | Remove | (UIElement) → Boolean |
 | Find | (String) → UIElement |
@@ -1263,6 +1267,15 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | BindEditableQuery | (Database, DBQuery, DBTable, String[] [, Duration or Number]) → Sub |
 | ProposeEdit | (Integer, Integer, String) → UIEvent |
 | CommitEdit | (UIEvent [, DBValue]) → Boolean |
+| BindDetail | (UIElement, String[], String[]) → Sub |
+| BindForm | (UIElement, Dictionary(Of String,String)) → Sub |
+| BeginInsert | (UIEvent) → Sub |
+| ReloadForm | () → Sub |
+| CommitForm | () → Boolean |
+| ProposeInsert | () → UIEvent |
+| ProposeDelete | (Integer) → UIEvent |
+| InsertRecord | (UIEvent, Dictionary(Of String,DBValue)) → Boolean |
+| DeleteRecord | (UIEvent) → Boolean |
 | Unbind | (String) → Boolean |
 
 | UIEvent member | Type |
@@ -1275,7 +1288,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | ColumnName, OldText | String (read-only) |
 | OldValue | DBValue (read-only) |
 
-The event kinds are Click, Change, CellEdit and Close. A Click event identifies a button or menu item. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. For other events, the cell indices are -1, the two cell-specific strings are empty and OldValue is Nothing. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
+The event kinds are Click, Change, CellEdit, RowInsert, RowDelete and Close. A Click event identifies a button or menu item. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. RowInsert describes a new-record proposal, and RowDelete describes a deletion proposal with the captured zero-based RowIndex. ColumnIndex is -1 for non-cell events, ColumnName and OldText are empty and OldValue is Nothing. RowIndex is -1 for events without a specified row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
 #### Markup and data binding
 
@@ -1348,6 +1361,36 @@ CommitEdit addresses the row by its captured primary key and verifies the actual
 
 Outside a GeoBasic Transaction, CommitEdit manages an atomic native database transaction. Inside a Transaction, it enlists the bound database and uses an operation savepoint so a failed edit can be rolled back independently if its exception is handled within the surrounding block. Multiple successful edits may be grouped into one Transaction and an exception escaping that block rolls them all back. CommitEdit never changes the committed UI snapshot or sends an update to the toolkit. The next successful window refresh or UI event pump observes committed database values. BindEditableQuery, NextEvent, Refresh and dialog calls remain excluded within Transaction blocks. ProposeEdit and CommitEdit may be called within a Transaction because they only read the existing snapshot or modify the enlisted database.
 
+#### Master-detail query bindings
+
+`BindDetail(master As UIElement, masterColumns As String[], detailColumns As String[])` adds a relationship to an existing database query binding. Master and detail require existing query-bound collection controls in the same UI tree, using the same open database connection. The arrays must be nonempty, of equal length and contain distinct column names. Master names are projected output labels. Detail names identify physical query columns, which may be qualified when the query uses aliases. The relationship adds equality predicates on the corresponding typed values from the selected master row to the detail's original query. Composite relationships use all the specified column pairs.
+
+If the master has no selected record or a relationship value is SQL NULL, the detail result is empty. A selection change invalidates related displays before the next refresh, and UI event handling and Refresh update the relationship. The original detail query, including its own filters, projections, ordering and limits, remains immutable. Compound queries cannot be detail targets. Relationships may be chained, but cycles are rejected.
+
+An editable detail must project each relationship column, and the column cannot be an identity field. Those projected fields become read-only for existing records. A RowInsert proposal captures and supplies the selected master's typed values as fixed foreign keys, even if the master selection changes before the insert commits. Supplying a conflicting value raises an exception. A related grid requires a current master selection and refreshed detail before proposing record or cell changes. Rebinding the detail removes its existing relationship. A replacement or detached master invalidates the relationship until it is explicitly bound again.
+
+#### Database record forms
+
+`BindForm(master As UIElement, fields As Dictionary(Of String,String))` binds a layout container to an editable DataGrid in its UI tree. Each dictionary key names a distinct descendant TextBox, CheckBox or Label and its value names a distinct projected output column in the DataGrid query. TextBox supports the ordinary typed text conversion rules for editable cells. CheckBox requires a non-nullable Boolean column and Label is a read-only display field. An existing ordinary binding to the control's corresponding Text or Checked property is replaced.
+
+FormMode has the value Empty when no record is available, Edit when displaying a selected record, or Insert when preparing a new record. FormDirty is True while editable control values differ from the loaded record, or while a new record is being prepared. A clean form follows the DataGrid's current selection and committed query results. A dirty form retains its original row or insertion proposal even when selection or underlying results change. A subsequent commit uses the captured row's complete primary key or the captured insertion context.
+
+`BeginInsert(proposal As UIEvent)` accepts a RowInsert proposal from the bound DataGrid. It presents the schema's declared defaults and blank fields for other values, and retains any fixed relationship fields. Nonidentity primary-key fields can be supplied during insertion. Identity fields, fixed relationship fields and Labels remain read-only. A form in edit mode can update only the editable output fields. Unmodified nullable and defaulted insert fields are omitted to allow the database to supply its value or SQL NULL. Required fields must be supplied and satisfy the declared type. An empty String field represents an empty String. To supply an explicit SQL NULL independently of text-entry conventions, use the typed InsertRecord or CommitEdit APIs.
+
+`CommitForm() As Boolean` validates the changed editable controls and atomically updates all changed fields on the selected record. In Insert mode it adds one new record. Changes are checked first using the portable DBColumn definition and subsequently by the native database. A multi-field update compares the entire captured projected row with the current row under a write-compatible lock, verifies the primary key, updates exactly one row and checks that the stored values match the proposed fields. A missing or changed record raises an exception. A validated update with no changed fields returns False. A successful insert or changed update returns True.
+
+CommitForm can be used inside an existing Transaction. Each record mutation uses an operation savepoint within an enlisted transaction or its own native transaction outside one. If validation or a database operation fails, the operation rolls back without publishing provisional UI data. The draft remains available for correction and retry. CommitForm leaves the form's draft and binding state intact, including when an enclosing Transaction subsequently rolls back. After a committed operation, Refresh the window and call `ReloadForm()` to accept the current committed record and release the draft. ReloadForm discards unsaved field changes and loads the selected row from the existing committed snapshot. BindForm, BeginInsert and ReloadForm perform UI state changes and are excluded inside a Transaction. `Unbind("Form")` detaches the editing form.
+
+#### Inserting and deleting records from a DataGrid
+
+In all four native toolkits, Insert in a focused editable DataGrid produces a RowInsert event. Delete produces a RowDelete event for the selected row. Programs can use `ProposeInsert() As UIEvent` and `ProposeDelete(rowIndex As Integer) As UIEvent` to create equivalent proposals, including in Headless execution or from a button handler. No database write occurs when a proposal is created. Incomplete or stale native edit coordinates are rejected. A recorded proposal is tied to its grid binding and original context; supplying one from an obsolete binding or a different grid raises an exception.
+
+`InsertRecord(proposal As UIEvent, values As Dictionary(Of String,DBValue)) As Boolean` accepts a RowInsert proposal and a dictionary keyed by projected output column labels. Eligible columns include nonidentity primary-key fields. Supplied values must match the DBColumn type and constraints, and each required field without a default must be supplied or already fixed by a master-detail relationship. Omitted identity, defaulted and nullable fields are generated by the database, take their database defaults or become SQL NULL. A successful record insertion returns True. For a known primary key, the driver verifies the inserted values through a locked read of the record. Where the key is generated, drivers with SupportsReturning use native inserted-row results to obtain the key and verify the stored values. Other drivers confirm the exact affected row count.
+
+`DeleteRecord(proposal As UIEvent) As Boolean` accepts a RowDelete proposal. The driver checks that the selected record's actual primary key and entire projected original row still match its captured values while holding a write-compatible lock. The delete must affect exactly one record, and the captured primary key must then be absent. A missing or changed record raises an exception, preserving its current database state. Native foreign-key constraints and configured actions such as Cascade or SetNull apply. A successful deletion returns True.
+
+InsertRecord and DeleteRecord participate in GeoBasic Transactions using the same native transaction and operation-savepoint mechanism as CommitForm and CommitEdit. Successful changes remain invisible to database query bindings until the next refresh of committed data. Program handlers can confirm deletions or reject any proposed operation by declining to invoke its committing method.
+
 #### Modal dialogs
 
 ShowDialog(kind, title [, message]) shows a native modal dialog attached to an open window and waits for its response. Kind is case-insensitive.
@@ -1387,7 +1430,7 @@ The public C# `IUiBackend` interface receives immutable window and control snaps
 
 ### Databases
 
-The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The supplied names are `SQLite`, `PostgreSQL`, `MySQL` and `SQLServer`. SQLite's `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Server drivers connect to an existing database using their respective ADO.NET connection strings. Opening an already open connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
+The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The supplied relational names are `SQLite`, `PostgreSQL`, `MySQL` and `SQLServer`. SQLite's `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Server drivers connect to an existing database using their respective ADO.NET connection strings. The read-only `Spreadsheet` driver opens a workbook snapshot. Opening an already open connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
 
 | Member | Type or signature | Behaviour |
 |---|---|---|
@@ -1536,7 +1579,7 @@ Dim southern = New DBQuery("stations").Where("region", "=", New DBValue("South")
 Dim codes = db.Select(Of String[])(western.Union(southern).OrderBy("Code").Limit(20))
 ```
 
-Count and Exists operate on the rows of the final combined result, respecting duplicate removal and pagination. Select and SelectOne use the ordinary typed result mapping. CTEs, window functions and set operations are read-only query shapes and cannot target Update or Delete. Values remain native SQL parameters throughout definitions, branches and nested queries. All four bundled drivers advertise SupportsAnalyticQueries. A custom driver must advertise the same capability before it receives these query shapes. The connected server must also support the native SQL operations. MySQL requires version 8.0.31 or later for Intersect and Except. See the [MySQL set operation documentation](https://dev.mysql.com/doc/refman/8.0/en/set-operations.html).
+Count and Exists operate on the rows of the final combined result, respecting duplicate removal and pagination. Select and SelectOne use the ordinary typed result mapping. CTEs, window functions and set operations are read-only query shapes and cannot target Update or Delete. Values remain native SQL parameters throughout definitions, branches and nested queries. The four relational drivers and Spreadsheet advertise SupportsAnalyticQueries. A custom driver must advertise the same capability before it receives these query shapes. The connected server must also support the native SQL operations. MySQL requires version 8.0.31 or later for Intersect and Except. See the [MySQL set operation documentation](https://dev.mysql.com/doc/refman/8.0/en/set-operations.html).
 
 The portable operations below are synchronous. They operate on an open Database. A connection already executing an operation raises an exception on a concurrent or reentrant method call. Rows are materialised before being returned to GeoBasic and have no live reader. Count and Exists apply the query's filtering and limits. Update and Delete require at least one predicate or explicit AllRows, and reject projection, ordering and pagination.
 
@@ -1564,6 +1607,33 @@ The server adapters accept named parameters using the `@name` convention. Raw se
 #### Driver portability
 
 The `Postgres` and `SQL Server` names also resolve to the PostgreSQL and SQLServer drivers respectively.
+
+#### Spreadsheet driver
+
+`New Database("Spreadsheet", source)` imports an XLSX or ODS workbook into a read-only materialised snapshot. The names XLSX and ODS also resolve to Spreadsheet. The source can be a file path such as `stations.ods`, or a connection string such as `Data Source=stations.xlsx;Header Row=2;Title Column=B`. Header Row is the physical one-based row containing column headings and defaults to 1. Title Column is an Excel-style column letter or one-based column number and defaults to A. These options apply to each worksheet. Close and reopen the connection to import later file changes.
+
+`Tables` returns generated table identifiers. `_Sheets` has Name, TableName and CellsTableName columns, mapping each original worksheet name to the corresponding worksheet and cell-address table. A worksheet table exposes `_Row`, its physical one-based row number, `_RowTitle`, its title from the configured title column, and a column for each imported header. Rows strictly below Header Row form the worksheet data. Blank physical rows are omitted, and missing cells produce SQL NULL. Header and sheet names are converted into valid identifiers by replacing sequences of invalid characters with underscores and prefixing names beginning with digits. Empty header values use their column letters. Colliding names receive numeric suffixes, and generated names do not collide with reserved metadata names. `_Sheets` and `Columns` expose the actual generated identifiers.
+
+Each worksheet has a corresponding address table, normally its data table name followed by `_Cells`. It exposes populated cells, including those in header rows and formula cells without cached values. The columns are as follows.
+
+| Column | Meaning |
+|---|---|
+| Address | Cell reference such as `B3` |
+| Row | Physical one-based row number |
+| Column | Excel-style column letters such as `B` or `AA` |
+| Value | Stored typed value, or SQL NULL |
+| Kind | Spreadsheet value kind |
+| Formula | Formula text where supplied by the workbook |
+| RowTitle | Original row title from the configured title column |
+| ColumnTitle | Original column title from Header Row |
+
+An absent cell has no individual address-table record. Query it through the worksheet row to obtain SQL NULL for that cell. Numeric, text and Boolean values are provided using portable database scalars. Spreadsheet Boolean values use integer storage, and date serial numbers in XLSX remain numeric. Explicit ISO date and time values are exposed as text. ODS dates and times use textual values. Formula cells expose cached values and formula text. A formula without a cached value has a SQL NULL Value and Kind of Null. The driver does not evaluate formulas or recalculate the workbook. It does not provide writes to workbook files.
+
+The imported workbook is bounded by the Excel grid dimensions, 500,000 populated or formula cells in total, and 1,998 observed columns per worksheet data table. Generated identifier bases are capped at 128 characters before collision disambiguation. Imported XML parts are limited to 64 MiB each and 128 MiB in total. The driver also limits original text to 32 million characters and derived titles to 64 million characters.
+
+Select, SelectOne, Count, Exists, typed mapping, joined queries, expression predicates, aggregation and analytic queries are supported. TableExists and Columns inspect the snapshot. Ordinary read-only UI query bindings can use Spreadsheet. The driver does not support CRUD operations, raw SQL, schema changes, migration or editable database UI bindings. SupportsTransactions, SupportsSavepoints, SupportsReturning and SupportsTransactionalDdl are False. Queries cannot enlist in a Transaction.
+
+#### Relational storage types
 
 Portable queries use unqualified table names visible through the selected database or default schema/search path. PostgreSQL and SQL Server resolve exact or uniquely case-insensitive column names through metadata, including names supplied by typed object mapping. MySQL table-name matching follows its server configuration. Column names in dictionary results retain their database spelling. Use consistent column names or typed mapping for portable results. The database's collation, NULL ordering, precision, isolation level and constraint behaviour apply to its query results. Specify OrderBy for deterministic ordering and pagination.
 
@@ -1796,5 +1866,7 @@ Version 0.28 introduces the DBExpr native type and extends the DBQuery API. And,
 Version 0.29 introduces the DBWindow native type, analytic DBQuery and DBExpr builders, and UIElement.BindQuery. The new types and operations use existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 Version 0.30 introduces editable DataGrid query bindings, cell edit events and validated transactional database updates. They use existing native object and member-call bytecode. Earlier compiled programs remain supported.
+
+Version 0.31 introduces database form and master-detail bindings, row insertion and deletion events and Spreadsheet driver registration. These operations use existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

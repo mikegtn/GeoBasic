@@ -55,6 +55,32 @@ internal static class DatabaseUiEditModelTests
             binding.ValidateRows(rows, default);
             Reject(() => binding.ValidateRows([rows[0], rows[0]], default), "Duplicate projected row keys.");
             var original = rows.Single();
+            Check(binding.OutputNames.SequenceEqual(new[] { "Area", "Id", "Flag", "Score", "Stamp", "Elapsed", "Payload", "Maybe" }),
+                "Projected labels are retained for record forms.");
+            Check(binding.IsInsertableOutput("Id") && !binding.IsEditableOutput("Id") && binding.IsEditableOutput("Flag"),
+                "Record inserts can populate natural keys and updates cannot modify them.");
+            Check(binding.SameKey(original, original, default), "A record compares its typed composite key.");
+            Check(binding.ColumnForOutput("flag", default).Type == "Boolean" &&
+                binding.ParseOutputValue("flag", "True", default).Value is true &&
+                binding.ReadOutputValue(original, "flag", default).Value is true,
+                "Record form values use the portable column type.");
+            var insert = binding.InsertValues(new Dictionary<string, DatabaseValue>
+            {
+                ["Area"] = new("East"), ["Id"] = new(2L), ["Flag"] = new(true), ["Score"] = new(1.5),
+                ["Stamp"] = new(start), ["Elapsed"] = new(TimeSpan.FromSeconds(12)), ["Payload"] = new(new byte[] { 1, 2 })
+            }, default);
+            Check(insert.Count == 7 && (string?)insert["area"].Value == "East" && !insert.ContainsKey("maybe"),
+                "Insertion maps aliases to physical columns and omits nullable values.");
+            Reject(() => binding.InsertValues(new Dictionary<string, DatabaseValue> { ["Flag"] = new(true) }, default),
+                "Missing required insert columns are rejected.");
+            Reject(() => binding.InsertValues(new Dictionary<string, DatabaseValue> { ["Flag"] = new(true), ["flag"] = new(false) }, default),
+                "Duplicate output labels are rejected regardless of case.");
+            Reject(() => binding.UpdateRecordValues(original, new Dictionary<string, DatabaseValue> { ["Area"] = new("East") }, default),
+                "Record updates cannot change a key.");
+            Check(binding.UpdateRecordValues(original, new Dictionary<string, DatabaseValue>
+            {
+                ["Flag"] = new(true), ["Score"] = new(8.5)
+            }, default).Keys.SequenceEqual(new[] { "score" }), "Record updates include only changed editable columns.");
             var edits = new (int Index, string Text, DatabaseValue Value)[]
             {
                 (2, "False", new(false)),
@@ -96,8 +122,76 @@ internal static class DatabaseUiEditModelTests
             binding.ValidateRows(db.Select(query), default);
             Check(binding.CreateEdit(db.Select(query).Single(), 2, "False", default).OldValue.Value is true,
                 "The native edit transaction can be rolled back.");
+
+            db.BeginTransaction();
+            try
+            {
+                var insertedKey = binding.InsertedKeyQuery(insert) ?? throw new InvalidOperationException("Explicit record key was not captured.");
+                var insertedQuery = binding.RecordRowQuery(insertedKey);
+                Check(db.Insert(table, insert) == 1, "Record insertion adds exactly one row.");
+                binding.VerifyStoredRecord(editor.SelectForEdit(insertedQuery), insert, original: null, default);
+                var newRecord = db.Select(query).Single(row => (string?)row.Values[0].Value == "East");
+                Check(!binding.SameKey(original, newRecord, default), "Record keys distinguish rows in an aliased projection.");
+                var changed = binding.UpdateRecordValues(newRecord, new Dictionary<string, DatabaseValue>
+                {
+                    ["Flag"] = new(false), ["Score"] = new(3.5)
+                }, default);
+                var keyQuery = binding.RecordKeyQuery(newRecord);
+                binding.VerifyOriginalRecord(newRecord, editor.SelectForEdit(insertedQuery), default);
+                Check(db.Update(keyQuery, changed) == 1, "Multi-field record update affects one row.");
+                var locked = editor.SelectForEdit(insertedQuery);
+                binding.VerifyStoredRecord(locked, changed, newRecord, default);
+                Reject(() => binding.VerifyOriginalRecord(newRecord, locked, default), "A stale projected record cannot be deleted or updated.");
+                var updated = db.Select(query).Single(row => (string?)row.Values[0].Value == "East");
+                binding.VerifyOriginalRecord(updated, locked, default);
+                Check(db.Delete(keyQuery) == 1 && editor.SelectForEdit(insertedQuery).Count == 0, "A record is deleted by its complete key.");
+            }
+            finally { db.RollbackTransaction(); }
+            Check(db.Select(query).Count == 1, "Record operations follow transaction rollback.");
         }
         finally { ((IDatabaseSchemaConnection)db).ApplySchema(new DropTableOperation(table)); }
+
+        VerifyGeneratedRecord(db, table + "_generated");
+    }
+
+    private static void VerifyGeneratedRecord(IDatabaseConnection db, string table)
+    {
+        var schema = new DatabaseTable(table)
+            .Column(new DatabaseColumn("id", "Integer").Identity())
+            .Column(new DatabaseColumn("label", "String").WithDefault(new DatabaseValue("Default label")))
+            .Column(new DatabaseColumn("note", "String?"))
+            .PrimaryKey(["id"]);
+        var schemaConnection = (IDatabaseSchemaConnection)db;
+        schemaConnection.ApplySchema(new CreateTableOperation(schema));
+        try
+        {
+            var query = new DatabaseQuery(table).ProjectAs("id", "Id").ProjectAs("label", "Label").ProjectAs("note", "Note");
+            var binding = new DatabaseUiEditBinding(query, schema, ["Label", "Note"], default);
+            var editor = binding.ValidateConnection(db, default);
+            Check(!binding.IsInsertableOutput("Id") && binding.IsInsertableOutput("Label"), "Generated identity fields remain read-only during insertion.");
+            Reject(() => binding.InsertValues(new Dictionary<string, DatabaseValue> { ["Id"] = new(1L) }, default),
+                "Generated primary keys cannot be supplied explicitly.");
+            var values = binding.InsertValues(new Dictionary<string, DatabaseValue>(), default);
+            Check(values.Count == 0 && binding.InsertedKeyQuery(values) is null, "Database defaults and generated keys are omitted.");
+            db.BeginTransaction();
+            try
+            {
+                if (db.SupportsReturning)
+                {
+                    var returned = db.InsertReturning(table, values, binding.PhysicalKeyColumns);
+                    Check(returned.Count == 1, "Generated record returns one primary key.");
+                    var locked = editor.SelectForEdit(binding.RecordRowQuery(binding.ReturnedKeyQuery(returned[0], default)));
+                    binding.VerifyStoredRecord(locked, values, original: null, default);
+                }
+                else Check(db.Insert(table, values) == 1, "Generated record insertion affects one row.");
+                var row = db.Select(query).Single();
+                Check((string?)binding.ReadOutputValue(row, "Label", default).Value == "Default label" &&
+                    binding.ReadOutputValue(row, "Note", default).Value is null, "Default and nullable fields are stored by the database.");
+            }
+            finally { db.RollbackTransaction(); }
+            Check(db.Select(query).Count == 0, "Generated record insertion rolls back.");
+        }
+        finally { schemaConnection.ApplySchema(new DropTableOperation(table)); }
     }
 
     private static void Check(bool value, string message)

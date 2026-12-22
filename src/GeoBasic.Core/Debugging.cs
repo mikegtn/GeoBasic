@@ -334,7 +334,7 @@ public static partial class Interpreter
                         UiBindings.ElementType, property => element.ReadMember(property, default),
                         ["Kind", "Name", "Text", "Enabled", "Visible", "Checked", "Width", "Height", "Orientation", "Row", "Column",
                             "RowSpan", "ColumnSpan", "Spacing", "Items", "Columns", "Data", "SelectedIndex", "SelectedText", "Children",
-                            "Editable", "EditableColumns"]);
+                            "Editable", "EditableColumns", "FormMode", "FormDirty"]);
                 case BasicUiEvent uiEvent:
                     return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
                         property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex",

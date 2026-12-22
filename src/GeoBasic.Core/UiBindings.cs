@@ -24,9 +24,9 @@ internal static class UiBindings
         },
         ElementType => property.ToUpperInvariant() switch
         {
-            "KIND" or "NAME" or "SELECTEDTEXT" => "String",
+            "KIND" or "NAME" or "SELECTEDTEXT" or "FORMMODE" => "String",
             "CHILDREN" => ElementType + "[]",
-            "EDITABLE" => "Boolean",
+            "EDITABLE" or "FORMDIRTY" => "Boolean",
             "EDITABLECOLUMNS" => "String[]",
             _ => BasicUiElement.PropertyType(property)
         },
@@ -51,7 +51,9 @@ internal static class UiBindings
         WindowType => name.ToUpperInvariant() is "ADD" or "FIND" or "LOADXML" or "LOADFILE" or "SHOW" or
             "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG",
         ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or
-            "BINDQUERY" or "BINDEDITABLEQUERY" or "PROPOSEEDIT" or "COMMITEDIT" or "UNBIND",
+            "BINDQUERY" or "BINDEDITABLEQUERY" or "PROPOSEEDIT" or "COMMITEDIT" or "UNBIND" or "BINDDETAIL" or
+            "BINDFORM" or "RELOADFORM" or "BEGININSERT" or "COMMITFORM" or "PROPOSEINSERT" or "PROPOSEDELETE" or
+            "INSERTRECORD" or "DELETERECORD",
         _ => false
     };
 
@@ -114,6 +116,19 @@ internal static class UiBindings
                     arguments.Length == 2 && arguments[1] != DatabaseBindings.ValueType)
                     throw new BasicException(span, "CommitEdit expects a UIEvent and an optional DBValue override.");
                 return "Boolean";
+            case "BINDDETAIL":
+                RequireArguments(member, arguments, span, ElementType, "String[]", "String[]");
+                return "Void";
+            case "BINDFORM":
+                RequireArguments(member, arguments, span, ElementType, GenericTypeNames.Format("Dictionary", ["String", "String"]));
+                return "Void";
+            case "BEGININSERT": RequireArguments(member, arguments, span, EventType); return "Void";
+            case "RELOADFORM": RequireArguments(member, arguments, span); return "Void";
+            case "COMMITFORM": RequireArguments(member, arguments, span); return "Boolean";
+            case "PROPOSEINSERT": RequireArguments(member, arguments, span); return EventType;
+            case "PROPOSEDELETE": RequireArguments(member, arguments, span, "Integer"); return EventType;
+            case "INSERTRECORD": RequireArguments(member, arguments, span, EventType, DatabaseBindings.RowType); return "Boolean";
+            case "DELETERECORD": RequireArguments(member, arguments, span, EventType); return "Boolean";
             case "BIND":
                 if (arguments.Length is < 2 or > 4 || !isClassReference(arguments[0]) || arguments[1] != "String" ||
                     arguments.Length == 3 && arguments[2] is not ("String" or "Boolean") ||

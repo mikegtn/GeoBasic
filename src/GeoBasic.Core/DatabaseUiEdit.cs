@@ -14,6 +14,8 @@ public interface IDatabaseUiEditConnection
     IReadOnlyList<DatabaseRow> SelectForEdit(DatabaseQuery query);
 }
 
+internal enum DatabaseRecordAction { Insert, Update, Delete }
+
 internal sealed class DatabaseUiEditBinding
 {
     private readonly DatabaseColumn[] columns;
@@ -73,6 +75,92 @@ internal sealed class DatabaseUiEditBinding
     internal DatabaseQuery Query { get; }
     internal DatabaseTable Schema { get; }
     internal IReadOnlyList<int> EditableColumns { get; }
+    internal IReadOnlyList<string> OutputNames => Array.AsReadOnly(headings);
+
+    internal string OutputName(int index) => headings[index];
+
+    private int OutputIndex(string output) => Array.FindIndex(headings, heading => heading.Equals(output, StringComparison.OrdinalIgnoreCase));
+
+    private int RequireOutputIndex(string output, SourceSpan span)
+    {
+        int index = OutputIndex(output);
+        if (index < 0)
+            throw new BasicException(span, $"Database output column '{output}' is not projected.");
+        return index;
+    }
+
+    internal DatabaseColumn ColumnForOutput(string output, SourceSpan span) => columns[RequireOutputIndex(output, span)];
+
+    internal bool IsEditableOutput(string output) => editable.Contains(OutputIndex(output));
+
+    internal bool IsInsertableOutput(string output)
+    {
+        int index = OutputIndex(output);
+        return index >= 0 && !columns[index].IsIdentity;
+    }
+
+    internal DatabaseValue ParseOutputValue(string output, string text, SourceSpan span) =>
+        Parse(ColumnForOutput(output, span), text, span);
+
+    internal DatabaseValue NormalizeOutputReadValue(string output, DatabaseValue value, SourceSpan span) =>
+        NormalizeRead(ColumnForOutput(output, span), value, span);
+
+    internal DatabaseValue ReadOutputValue(DatabaseRow row, string output, SourceSpan span)
+    {
+        ValidateColumns(row, span);
+        int index = RequireOutputIndex(output, span);
+        return NormalizeRead(columns[index], row.Values[index], span);
+    }
+
+    internal bool SameKey(DatabaseRow first, DatabaseRow second, SourceSpan span)
+    {
+        ValidateColumns(first, span);
+        ValidateColumns(second, span);
+        return keyIndices.All(index => ValuesEqual(NormalizeRead(columns[index], first.Values[index], span),
+            NormalizeRead(columns[index], second.Values[index], span)));
+    }
+
+    // Forms and insertion handlers name projected output labels. Resolve them
+    // to physical schema columns before acquiring database locks.
+    internal IReadOnlyDictionary<string, DatabaseValue> InsertValues(IReadOnlyDictionary<string, DatabaseValue> values, SourceSpan span)
+    {
+        var mapped = new Dictionary<string, DatabaseValue>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (output, value) in values)
+        {
+            var column = ColumnForOutput(output, span);
+            if (column.IsIdentity)
+                throw new BasicException(span, $"Identity column '{output}' cannot be supplied for database insertion.");
+            if (value is null || !mapped.TryAdd(column.Name, Normalize(column, value, fromDatabase: false, span)))
+                throw new BasicException(span, $"Invalid or duplicate database insert value for '{output}'.");
+        }
+        foreach (var column in Schema.Columns)
+        {
+            if (!column.IsIdentity && !column.Nullable && !column.HasDefault && !mapped.ContainsKey(column.Name))
+                throw new BasicException(span, $"A value is required for database column '{column.Name}'.");
+        }
+        return mapped;
+    }
+
+    internal IReadOnlyDictionary<string, DatabaseValue> UpdateRecordValues(DatabaseRow original,
+        IReadOnlyDictionary<string, DatabaseValue> values, SourceSpan span)
+    {
+        ValidateColumns(original, span);
+        var mapped = new Dictionary<string, DatabaseValue>(StringComparer.OrdinalIgnoreCase);
+        var selected = new HashSet<int>();
+        foreach (var (output, value) in values)
+        {
+            int index = RequireOutputIndex(output, span);
+            if (!editable.Contains(index))
+                throw new BasicException(span, $"Record field '{output}' is read-only.");
+            if (value is null || !selected.Add(index))
+                throw new BasicException(span, $"Invalid or duplicate database update value for '{output}'.");
+            var column = columns[index];
+            var proposed = Normalize(column, value, fromDatabase: false, span);
+            if (!ValuesEqual(NormalizeRead(column, original.Values[index], span), proposed))
+                mapped.Add(column.Name, proposed);
+        }
+        return mapped;
+    }
 
     internal IDatabaseUiEditConnection ValidateConnection(IDatabaseConnection connection, SourceSpan span)
     {
@@ -143,12 +231,82 @@ internal sealed class DatabaseUiEditBinding
             ? Parse(columns[edit.ColumnIndex], edit.Text, span)
             : Normalize(columns[edit.ColumnIndex], overrideValue, fromDatabase: false, span);
 
-    internal DatabaseQuery KeyQuery(DatabaseUiEdit edit)
+    internal DatabaseQuery KeyQuery(DatabaseUiEdit edit) => RecordKeyQuery(edit.Row);
+
+    internal DatabaseQuery RecordKeyQuery(DatabaseRow original)
     {
         var query = new DatabaseQuery(Query.Table);
         foreach (int index in keyIndices)
-            query = query.Where(columns[index].Name, "=", edit.Row.Values[index]);
+            query = query.Where(columns[index].Name, "=", original.Values[index]);
         return query;
+    }
+
+    internal IReadOnlyList<string> PhysicalKeyColumns => Array.AsReadOnly(keyIndices.Select(index => columns[index].Name).ToArray());
+
+    internal DatabaseQuery? InsertedKeyQuery(IReadOnlyDictionary<string, DatabaseValue> physicalValues)
+    {
+        var query = new DatabaseQuery(Query.Table);
+        foreach (int index in keyIndices)
+        {
+            var column = columns[index];
+            // A declared default describes the schema, but the database owns
+            // its execution. Only explicit values establish an inserted key.
+            if (!physicalValues.TryGetValue(column.Name, out var value)) return null;
+            query = query.Where(column.Name, "=", value);
+        }
+        return query;
+    }
+
+    internal DatabaseQuery ReturnedKeyQuery(DatabaseRow returned, SourceSpan span)
+    {
+        if (!returned.Columns.SequenceEqual(PhysicalKeyColumns, StringComparer.OrdinalIgnoreCase))
+            throw new BasicException(span, "The database did not return the inserted primary key.");
+        var query = new DatabaseQuery(Query.Table);
+        for (int i = 0; i < keyIndices.Length; i++)
+        {
+            var column = columns[keyIndices[i]];
+            NormalizeRead(column, returned.Values[i], span);
+            query = query.Where(column.Name, "=", returned.Values[i]);
+        }
+        return query;
+    }
+
+    internal DatabaseQuery RecordRowQuery(DatabaseQuery keyQuery) => keyQuery.Project(columns.Select(column => column.Name).ToArray());
+
+    private DatabaseValue[] ReadLockedRecord(IReadOnlyList<DatabaseRow> rows, SourceSpan span)
+    {
+        if (rows.Count != 1)
+            throw new BasicException(span, "The edited database record has been deleted or its primary key is no longer unique.");
+        var row = rows[0];
+        if (!row.Columns.SequenceEqual(columns.Select(column => column.Name), StringComparer.OrdinalIgnoreCase))
+            throw new BasicException(span, "The database did not return the expected locked record.");
+        return columns.Select((column, index) => NormalizeRead(column, row.Values[index], span)).ToArray();
+    }
+
+    internal void VerifyOriginalRecord(DatabaseRow original, IReadOnlyList<DatabaseRow> lockedRows, SourceSpan span)
+    {
+        ValidateColumns(original, span);
+        var stored = ReadLockedRecord(lockedRows, span);
+        for (int i = 0; i < columns.Length; i++)
+        {
+            if (!ValuesEqual(stored[i], NormalizeRead(columns[i], original.Values[i], span)))
+                throw new BasicException(span, "The database record changed after it was selected. Refresh and edit again.");
+        }
+    }
+
+    internal void VerifyStoredRecord(IReadOnlyList<DatabaseRow> lockedRows, IReadOnlyDictionary<string, DatabaseValue> proposed,
+        DatabaseRow? original, SourceSpan span)
+    {
+        var stored = ReadLockedRecord(lockedRows, span);
+        for (int i = 0; i < columns.Length; i++)
+        {
+            var column = columns[i];
+            if (original is not null && keyIndices.Contains(i) &&
+                !ValuesEqual(stored[i], NormalizeRead(column, original.Values[i], span)))
+                throw new BasicException(span, "The database did not preserve the record's primary key.");
+            if (proposed.TryGetValue(column.Name, out var value) && !ValuesEqual(stored[i], value))
+                throw new BasicException(span, $"The database did not preserve the proposed record value for '{column.Name}'.");
+        }
     }
 
     internal DatabaseQuery RowQuery(DatabaseUiEdit edit) => KeyQuery(edit).Project(

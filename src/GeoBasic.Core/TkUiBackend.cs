@@ -56,14 +56,16 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node = self.nodes[ident]
                     value = node['variable'].get()
                     node['pending'].append(value)
-                    self.event('Change', ident, text=value)
+                    revision = node['grid_revision']
+                    self.event('Change', ident, text=value, **({'gridRevision': revision} if revision else {}))
 
             def checkbox_change(self, ident):
                 if not self.updating and not self.closing and ident in self.nodes:
                     node = self.nodes[ident]
                     value = bool(node['variable'].get())
                     node['pending'].append(value)
-                    self.event('Change', ident, checked=value)
+                    revision = node['grid_revision']
+                    self.event('Change', ident, checked=value, **({'gridRevision': revision} if revision else {}))
 
             def selection_index(self, node):
                 widget, kind = node['widget'], node['kind']
@@ -132,6 +134,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['widget'].bind('<Double-Button-1>', lambda event: self.edit_grid_cell(ident, event))
                     node['widget'].bind('<F2>', lambda event: self.edit_grid_cell(ident))
                     node['widget'].bind('<Return>', lambda event: self.edit_grid_cell(ident))
+                    node['widget'].bind('<Insert>', lambda _: self.grid_record_action(ident, 'RowInsert'))
+                    node['widget'].bind('<Delete>', lambda _: self.grid_record_action(ident, 'RowDelete'))
                 else:
                     raise ValueError('Unknown Tk control kind: ' + kind)
                 if node['widget'] is not None:
@@ -199,6 +203,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                     count = len(rows)
                     node['editable_columns'] = tuple(column for column in (control.get('editableColumns') or ())
                                                      if 0 <= column < len(columns))
+                    node['record_actions'] = control.get('editableColumns') is not None
                     node['grid_revision'] = control.get('gridRevision', 0)
                 else:
                     data = tuple(control.get('items') or ())
@@ -263,6 +268,18 @@ internal sealed class TkUiBackend : PythonUiBackend
                     current = node['native_selection'] if kind == 'ComboBox' else self.selection_index(node)
                     if current != index:
                         self.write_selection(node, index)
+
+            def grid_record_action(self, ident, action):
+                node = self.nodes.get(ident)
+                if node is None or not node['enabled'] or not node.get('record_actions') or self.cell_editor is not None:
+                    return
+                if action == 'RowInsert':
+                    self.event(action, ident, gridRevision=node['grid_revision'])
+                    return 'break'
+                row = self.selection_index(node)
+                if row >= 0:
+                    self.event(action, ident, rowIndex=row, gridRevision=node['grid_revision'])
+                    return 'break'
 
             def edit_grid_cell(self, ident, event=None):
                 node = self.nodes.get(ident)
@@ -386,6 +403,10 @@ internal sealed class TkUiBackend : PythonUiBackend
                 frame.columnconfigure(0, minsize=width)
                 frame.rowconfigure(0, minsize=height)
                 if widget is not None:
+                    if kind in ('TextBox', 'CheckBox') and node['grid_revision'] != control.get('gridRevision', 0):
+                        node['grid_revision'] = control.get('gridRevision', 0)
+                        node['pending'].clear()
+                        node['model'] = None
                     if kind in ('ListBox', 'ComboBox', 'DataGrid'):
                         self.update_choices(node, control)
                     if kind == 'DataGrid' and self.cell_editor is not None and self.cell_editor[0] == ident and (

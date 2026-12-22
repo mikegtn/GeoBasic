@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.22.0.vsix
+code --install-extension .\geobasic-0.23.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -67,6 +67,8 @@ The editor supports immutable `DBColumn`, `DBTable` and `DBMigration` definition
 
 Analytic query builders have completion, contextual help and signature hints for common table expressions (`DBQuery.With`), set operations (`Union`, `UnionAll`, `Intersect`, `Except`), and window functions (`DBQuery.Window`, `DBExpr.Over` and `DBExpr.Window`). The native `DBWindow` type has fluent members for partitioning, ordering and row frames. Typed projections retain member completion, and the debugger exposes stored query and window definitions. Use `db.SupportsAnalyticQueries` to check the driver's support.
 
+The read-only Spreadsheet driver also accepts `.xlsx` and `.ods` files. Query worksheet tables using sanitised headers, `_Row` and `_RowTitle`, or the associated `_Cells` tables using `Address`, `Row`, `Column`, `Value`, `RowTitle` and `ColumnTitle`. The `_Sheets` table maps original sheet names to their query table names. Query results use the existing DBValue and typed object mapping APIs.
+
 ## Asynchronous routines
 
 Use the `async` snippet for `Async(Sender(arguments) As Integer?, Handler)`. Completion suggests sender routines and instance methods, with signature hints for their argument lists, result types and compatible completion handlers. The sender runs on a worker, and the completion handler receives the result on the scheduling execution thread. A Sub supplies Nothing to a compatible result type. Syntax, signature help and contextual help are available in source and compiled-module imports.
@@ -119,6 +121,24 @@ window.Refresh()
 Native editing supports double-clicking an editable cell or using F2 or Enter on a selected row. A confirmed edit produces a `CellEdit` event from `NextEvent` with the proposed `Text`, `RowIndex`, `ColumnIndex`, `ColumnName`, `OldText` and typed `OldValue`. `ProposeEdit` creates the equivalent event for programmatic editing. Check the event in your handler and call `CommitEdit` to store it.
 
 The runtime checks the primary key, types, nullability and string lengths, together with stale database values and provider constraints. The optional `DBValue` argument to `CommitEdit` supplies a typed value, including SQL NULL. Calls made in a Transaction participate in its commit and rollback. The native grid displays committed data, and the program can call Refresh after the outer transaction completes.
+
+### Database record forms and master-detail controls
+
+`BindDetail` connects query-bound controls using projected master column names and physical detail query column names. The detail query follows the selected master row, and an unselected master displays no detail rows. `BindForm` maps descendant control names to the editable DataGrid's projected output labels. A form tracks the selected record, keeps a modified draft pinned to its original record and exposes `FormMode` and `FormDirty` to the editor and debugger.
+
+```basic
+detail.BindDetail(master, Split("Id", ","), Split("route_id", ","))
+Dim fields = New Dictionary(Of String,String)()
+fields.Add("stationName", "Name")
+editor.BindForm(detail, fields)
+Transaction
+    editor.CommitForm()
+End Transaction
+window.Refresh()
+editor.ReloadForm()
+```
+
+Press Insert or Delete on an editable DataGrid to request a `RowInsert` or `RowDelete` event. Programmatic equivalents `ProposeInsert` and `ProposeDelete` return UIEvent values. `BeginInsert`, `CommitForm`, `InsertRecord` and `DeleteRecord` expose signatures and contextual help for validation, primary key and relationship protection, and transaction-aware persistence. User handlers explicitly confirm and apply proposals. Refresh committed data before discarding a saved draft with `ReloadForm`.
 
 ## Exceptions
 

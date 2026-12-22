@@ -62,6 +62,7 @@ internal sealed class Win32UiBackend : IUiBackend
         public int ColumnWidth { get; set; } = -1;
         public long GridRevision { get; set; }
         public int[] EditableColumns { get; set; } = [];
+        public bool RecordActions { get; set; }
         public bool Enabled { get; set; }
         public bool Visible { get; set; }
     }
@@ -260,11 +261,13 @@ internal sealed class Win32UiBackend : IUiBackend
                 if (byHandle.TryGetValue(lParam, out var control))
                 {
                     if (control.Kind == "TextBox" && notification == 0x0300) // EN_CHANGE
-                        events.Add(new UiBackendEvent("Change", control.Id, GetText(control.Handle)));
+                        events.Add(new UiBackendEvent("Change", control.Id, GetText(control.Handle),
+                            GridRevision: control.GridRevision == 0 ? null : control.GridRevision));
                     else if (notification == 0 && control.Kind == "Button") // BN_CLICKED
                         events.Add(new UiBackendEvent("Click", control.Id, GetText(control.Handle)));
                     else if (notification == 0 && control.Kind == "CheckBox")
-                        events.Add(new UiBackendEvent("Change", control.Id, Checked: SendMessageW(control.Handle, 0x00f0, 0, 0) == 1));
+                        events.Add(new UiBackendEvent("Change", control.Id, Checked: SendMessageW(control.Handle, 0x00f0, 0, 0) == 1,
+                            GridRevision: control.GridRevision == 0 ? null : control.GridRevision));
                     else if (notification == 1 && control.Kind is "ListBox" or "ComboBox") // LBN_SELCHANGE / CBN_SELCHANGE
                         CaptureSelection(control);
                 }
@@ -499,27 +502,29 @@ internal sealed class Win32UiBackend : IUiBackend
         var element = placement.Element;
         control.Enabled = placement.Enabled;
         control.Visible = placement.Visible;
+        bool inputReset = control.GridRevision != element.GridRevision && element.Kind is "TextBox" or "CheckBox";
+        control.GridRevision = element.GridRevision;
         if (element.Kind == "DataGrid")
         {
             control.EditableColumns = (element.EditableColumns ?? [])
                 .Where(index => index >= 0 && index < (element.Columns?.Count ?? 0)).ToArray();
-            control.GridRevision = element.GridRevision;
+            control.RecordActions = element.EditableColumns is not null;
             if (cellEditor?.Id == control.Id &&
                 (!control.Enabled || !control.Visible || control.EditableColumns.Length == 0))
                 CloseCellEditor();
         }
-        if (!IsSelectionControl(element.Kind) && control.LastText != element.Text)
+        if (!IsSelectionControl(element.Kind) && (control.LastText != element.Text || inputReset))
         {
             // Do not overwrite more recent native input when the interpreter
             // acknowledges an earlier queued change event.
             bool acknowledgement = control.Kind == "TextBox" && deliveredText.TryRemove(control.Id, out var input) && input == element.Text;
-            if (!acknowledgement) SetWindowTextW(control.Handle, element.Text);
+            if (!acknowledgement || inputReset) SetWindowTextW(control.Handle, element.Text);
             control.LastText = element.Text;
         }
-        if (element.Kind == "CheckBox" && control.LastCheck != element.Checked)
+        if (element.Kind == "CheckBox" && (control.LastCheck != element.Checked || inputReset))
         {
             bool acknowledgement = deliveredCheck.TryRemove(control.Id, out bool input) && input == element.Checked;
-            if (!acknowledgement) SendMessageW(control.Handle, 0x00f1, element.Checked ? 1 : 0, 0); // BM_SETCHECK
+            if (!acknowledgement || inputReset) SendMessageW(control.Handle, 0x00f1, element.Checked ? 1 : 0, 0); // BM_SETCHECK
             control.LastCheck = element.Checked;
         }
         if (IsSelectionControl(element.Kind)) ApplySelectionControl(control, placement);
@@ -679,14 +684,25 @@ internal sealed class Win32UiBackend : IUiBackend
             if (message.WParam == 0x0d) { SubmitCellEdit(); return true; }
             if (message.WParam == 0x1b) { CloseCellEditor(); return true; }
         }
-        if ((message.WParam == 0x71 || message.WParam == 0x0d) &&
-            byHandle.TryGetValue(message.Window, out var grid) && grid.Kind == "DataGrid" &&
-            grid.EditableColumns.Length > 0 && grid.Enabled && grid.Visible)
+        if (byHandle.TryGetValue(message.Window, out var grid) && grid.Kind == "DataGrid" &&
+            grid.Enabled && grid.Visible)
         {
+            if (grid.RecordActions && cellEditor is null && message.WParam == 0x2d) // Insert
+            {
+                events.Add(new UiBackendEvent("RowInsert", grid.Id, GridRevision: grid.GridRevision));
+                return true;
+            }
             int row = ReadSelection(grid);
-            if (row < 0) return false;
-            StartCellEdit(grid, row, grid.EditableColumns[0]);
-            return true;
+            if (grid.RecordActions && cellEditor is null && message.WParam == 0x2e && row >= 0) // Delete
+            {
+                events.Add(new UiBackendEvent("RowDelete", grid.Id, RowIndex: row, GridRevision: grid.GridRevision));
+                return true;
+            }
+            if ((message.WParam == 0x71 || message.WParam == 0x0d) && grid.EditableColumns.Length > 0 && row >= 0)
+            {
+                StartCellEdit(grid, row, grid.EditableColumns[0]);
+                return true;
+            }
         }
         return false;
     }

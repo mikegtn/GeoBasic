@@ -693,7 +693,7 @@ async function editableDatabaseSmoke(extension) {
         'values.Add("code", New DBValue("BRI"))',
         'values.Add("platforms", New DBValue(3))',
         'db.Insert("stations", values)',
-        'Dim query = New DBQuery("stations").ProjectAs("code", "Code").ProjectAs("platforms", "Platforms")',
+        'Dim query = New DBQuery("stations").ProjectAs("code", "Code").ProjectAs("platforms", "Platforms").OrderBy("code")',
         'Dim window = New UIWindow("Stations", "Headless")',
         'Dim grid = New UIElement("DataGrid", "stations")',
         'window.Add(grid)',
@@ -719,6 +719,34 @@ async function editableDatabaseSmoke(extension) {
         'End Try',
         'window.Refresh()',
         'Print CsvCell(grid.Data, 0, 1)',
+        'Dim form = New UIElement("StackPanel", "form")',
+        'Dim input = New UIElement("TextBox", "platforms")',
+        'form.Add(input)',
+        'window.Add(form)',
+        'Dim fields = New Dictionary(Of String,String)()',
+        'fields.Add("platforms", "Platforms")',
+        'grid.SelectedIndex = 0',
+        'form.BindForm(grid, fields)',
+        'window.Refresh()',
+        'Print form.FormMode',
+        'input.Text = "7"',
+        'Print form.FormDirty',
+        'Transaction',
+        '    Print form.CommitForm()',
+        'End Transaction',
+        'window.Refresh()',
+        'form.ReloadForm()',
+        'Print input.Text',
+        'Dim addition = grid.ProposeInsert()',
+        'values["code"] = New DBValue("BTH")',
+        'values["platforms"] = New DBValue(2)',
+        'Print grid.InsertRecord(addition, values)',
+        'window.Refresh()',
+        'Print CsvRows(grid.Data)',
+        'Dim deletion = grid.ProposeDelete(1)',
+        'Print grid.DeleteRecord(deletion)',
+        'window.Refresh()',
+        'Print CsvRows(grid.Data)',
         'window.Close()',
         'db.Close()'
     ];
@@ -733,7 +761,8 @@ async function editableDatabaseSmoke(extension) {
         };
         const completion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
             at('Print grid.Editable', 'grid.'));
-        for (const member of ['Editable', 'EditableColumns', 'BindEditableQuery', 'ProposeEdit', 'CommitEdit']) {
+        for (const member of ['Editable', 'EditableColumns', 'BindEditableQuery', 'ProposeEdit', 'CommitEdit',
+            'ProposeInsert', 'ProposeDelete', 'InsertRecord', 'DeleteRecord', 'BindForm', 'BindDetail']) {
             assert.ok(completion.items.some(item => item.label === member), member);
         }
         const editCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
@@ -750,12 +779,19 @@ async function editableDatabaseSmoke(extension) {
         const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri,
             at('Print edit.OldValue', 'OldV'));
         assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('DBValue'))));
+        const formBinding = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at('form.BindForm', 'grid, '));
+        assert.ok(formBinding.signatures.some(signature => signature.label.includes('fields As Dictionary(Of String,String)')));
+        const formCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            at('Print form.FormMode', 'form.'));
+        assert.ok(formCompletion.items.some(item => item.label === 'FormDirty'));
         execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
         for (const entry of [program, compiled]) {
             const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
-            assert.deepEqual(result.trim().split(/\r?\n/), ['True', 'Platforms', '3', 'True', '5', 'rollback', '5']);
+            assert.deepEqual(result.trim().split(/\r?\n/), ['True', 'Platforms', '3', 'True', '5', 'rollback', '5',
+                'Edit', 'True', 'True', '7', 'True', '2', 'True', '1']);
         }
-        console.log('GeoBasic VS Code editable database grid editor, transaction and bytecode integration passed');
+        console.log('GeoBasic VS Code database forms, record operations, transaction and bytecode integration passed');
     } finally {
         await fs.unlink(compiled).catch(() => {});
         await fs.unlink(program).catch(() => {});

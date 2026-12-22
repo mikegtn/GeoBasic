@@ -28,7 +28,26 @@ def changes(events):
     return [event for event in events if event['kind'] == 'CellEdit']
 
 
-def common_checks(bridge, events, pump, start_keyboard, start_click, select_column, submit, read_cell):
+def form_revision_checks(bridge, events, pump, edit_text, read_text):
+    field = control(3, 'TextBox', gridRevision=201)
+    field['text'] = 'Committed'
+    form = control(1, 'StackPanel')
+    form['children'] = [field]
+    window = dict(title='GeoBasic record form', width=440, height=240, root=form)
+    bridge.apply(window, show=True)
+    pump()
+    events.clear()
+    edit_text('stale draft')
+    assert events[-1] == dict(type='event', kind='Change', elementId=3, text='stale draft', gridRevision=201)
+    field['gridRevision'] = 202
+    bridge.apply(window)
+    pump()
+    assert read_text() == 'Committed'
+    edit_text('new draft')
+    assert events[-1] == dict(type='event', kind='Change', elementId=3, text='new draft', gridRevision=202)
+
+
+def common_checks(bridge, events, pump, start_keyboard, start_click, select_column, submit, read_cell, row_key):
     rows = [['1', 'Bath', '2'], ['2', 'Bristol', '13']]
     bridge.apply(snapshot(rows), show=True)
     pump()
@@ -90,6 +109,14 @@ def common_checks(bridge, events, pump, start_keyboard, start_click, select_colu
 
     bridge.apply(snapshot(fresh_rows, revision=11))
     pump()
+    events.clear()
+    row_key('RowInsert')
+    row_key('RowDelete')
+    actions = [event for event in events if event['kind'] in ('RowInsert', 'RowDelete')]
+    assert actions == [dict(type='event', kind='RowInsert', elementId=2, gridRevision=11),
+                       dict(type='event', kind='RowDelete', elementId=2, rowIndex=0, gridRevision=11)]
+    assert read_cell(0, 1) == 'External'
+    events.clear()
     start_click(0, 1)
     assert bridge.nodes[2]['editor'] is not None
     bridge.apply(snapshot(rows, present=False))
@@ -140,9 +167,20 @@ def check_qt():
         bridge.nodes[2]['editor'].findChild(QComboBox).setCurrentIndex(index)
         pump()
 
+    def row_key(action):
+        widget().setCurrentCell(0, 0)
+        QTest.keyClick(widget(), Qt.Key.Key_Insert if action == 'RowInsert' else Qt.Key.Key_Delete)
+        pump()
+
     try:
         common_checks(bridge, events, pump, start_keyboard, start_click, select_column, submit,
-                      lambda row, column: widget().item(row, column).text())
+                      lambda row, column: widget().item(row, column).text(), row_key)
+        def edit_text(value):
+            field = bridge.nodes[3]['widget']
+            field.setText(value)
+            field.textEdited.emit(value)
+            pump()
+        form_revision_checks(bridge, events, pump, edit_text, lambda: bridge.nodes[3]['widget'].text())
     finally:
         bridge.close()
         pump()
@@ -218,8 +256,19 @@ def check_gtk():
         choice.set_selected(index)
         pump()
 
+    def row_key(action):
+        view().get_model().set_selected(0)
+        keys = next(key for key in controllers(view(), Gtk.EventControllerKey)
+                    if key.get_propagation_phase() == Gtk.PropagationPhase.CAPTURE)
+        keys.emit('key-pressed', Gdk.KEY_Insert if action == 'RowInsert' else Gdk.KEY_Delete, 0, Gdk.ModifierType(0))
+        pump()
+
     try:
-        common_checks(bridge, events, pump, start_keyboard, start_click, select_column, submit, read_cell)
+        common_checks(bridge, events, pump, start_keyboard, start_click, select_column, submit, read_cell, row_key)
+        def edit_text(value):
+            bridge.nodes[3]['widget'].set_text(value)
+            pump()
+        form_revision_checks(bridge, events, pump, edit_text, lambda: bridge.nodes[3]['widget'].get_text())
     finally:
         bridge.close()
         pump()

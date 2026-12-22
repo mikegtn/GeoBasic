@@ -286,6 +286,41 @@ test('editable database grids expose proposal types, metadata and transaction-aw
     assert.match(signature('grid.CommitEdit(').description, /Transaction/);
 });
 
+test('database forms, master-detail relationships and record proposals expose typed editor help', () => {
+    const source = ls.parseDocument([
+        'Dim master = New UIElement("DataGrid")',
+        'Dim detail = New UIElement("DataGrid")',
+        'Dim form = New UIElement("StackPanel")',
+        'Dim fields = New Dictionary(Of String,String)()',
+        'detail.BindDetail(master, Split("Key", ","), Split("parent_id", ","))',
+        'form.BindForm(detail, fields)',
+        'Dim add = detail.ProposeInsert()',
+        'Dim remove = detail.ProposeDelete(0)',
+        'form.BeginInsert(add)',
+        'Dim saved = form.CommitForm()',
+        'Dim deleted = detail.DeleteRecord(remove)',
+        'Print form.FormMode'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 11;
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const signature = before => ls.signatureAt(source, all, line, before).symbol;
+    assert.ok(['BindForm', 'FormMode', 'FormDirty', 'BeginInsert', 'ReloadForm', 'CommitForm'].every(member => complete('form.').includes(member)));
+    assert.ok(['BindDetail', 'ProposeInsert', 'ProposeDelete', 'InsertRecord', 'DeleteRecord'].every(member => complete('detail.').includes(member)));
+    assert.equal(hover('add').type, 'UIEvent');
+    assert.equal(hover('remove').type, 'UIEvent');
+    assert.equal(hover('saved').type, 'Boolean');
+    assert.equal(hover('deleted').type, 'Boolean');
+    assert.equal(hover('form.FormDirty').type, 'Boolean');
+    assert.equal(hover('form.FormMode').type, 'String');
+    assert.match(hover('add.Kind').description, /RowInsert/);
+    assert.deepEqual(signature('detail.BindDetail(master, ').parameters, ['master As UIElement', 'masterColumns As String[]', 'detailColumns As String[]']);
+    assert.equal(signature('form.BindForm(detail, ').parameters[1], 'fields As Dictionary(Of String,String)');
+    assert.equal(signature('detail.InsertRecord(add, ').parameters[1], 'values As Dictionary(Of String,DBValue)');
+    assert.match(signature('form.CommitForm(').description, /Transaction/);
+});
+
 test('database types and native CRUD methods have typed completion and signature help', () => {
     const compiled = ls.parseDocument([
         'Module Stations',

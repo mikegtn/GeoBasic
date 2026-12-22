@@ -249,13 +249,89 @@ End Try
 
 EDITABLE_EXPECTED = ["True", "Station", "True", "Bath Spa", "rollback", "2", "True", "4", "True", "False"]
 
+RECORD_PROGRAM = """
+Dim backend = ReadLine()
+Dim db = New Database("SQLite", ":memory:")
+db.Open()
+Dim parentSchema = New DBTable("regions").Column("id", "Integer").Column("label", "String").PrimaryKey("id")
+Dim childSchema = New DBTable("stations").Column("id", "Integer").Column("region", "Integer").Column("name", "String").PrimaryKey("id").ForeignKey("region", "regions", "id")
+db.CreateTable(parentSchema)
+db.CreateTable(childSchema)
+Dim parent = New Dictionary(Of String,DBValue)()
+parent.Add("id", New DBValue(1))
+parent.Add("label", New DBValue("West"))
+db.Insert("regions", parent)
+parent["id"] = New DBValue(2)
+parent["label"] = New DBValue("East")
+db.Insert("regions", parent)
+Dim row = New Dictionary(Of String,DBValue)()
+row.Add("id", New DBValue(1))
+row.Add("region", New DBValue(1))
+row.Add("name", New DBValue("Bath"))
+db.Insert("stations", row)
+row["id"] = New DBValue(2)
+row["region"] = New DBValue(2)
+row["name"] = New DBValue("London")
+db.Insert("stations", row)
+Dim window = New UIWindow("Regions and stations", backend)
+window.LoadXml("<Window><DataGrid Name=""master""/><DataGrid Name=""detail""/><StackPanel Name=""form""><TextBox Name=""key""/><TextBox Name=""name""/></StackPanel></Window>")
+Dim master = window.Find("master")
+Dim detail = window.Find("detail")
+Dim form = window.Find("form")
+Dim keyField = window.Find("key")
+Dim nameField = window.Find("name")
+master.BindQuery(db, New DBQuery("regions").ProjectAs("id", "Key").ProjectAs("label", "Region").OrderBy("id"))
+detail.BindEditableQuery(db, New DBQuery("stations").ProjectAs("id", "Key").ProjectAs("region", "Region").ProjectAs("name", "Name").OrderBy("id"), childSchema, Split("Name", ","))
+detail.BindDetail(master, Split("Key", ","), Split("region", ","))
+Dim fields = New Dictionary(Of String,String)()
+fields.Add("key", "Key")
+fields.Add("name", "Name")
+form.BindForm(detail, fields)
+Try
+    window.Show()
+    Print CsvRows(detail.Data)
+    master.SelectedIndex = 0
+    window.Refresh()
+    detail.SelectedIndex = 0
+    window.Refresh()
+    Print nameField.Text
+    nameField.Text = "Bath Spa"
+    Transaction
+        Print form.CommitForm()
+    End Transaction
+    window.Refresh()
+    form.ReloadForm()
+    Print nameField.Text
+    form.BeginInsert(detail.ProposeInsert())
+    keyField.Text = "3"
+    nameField.Text = "Bristol"
+    Print form.CommitForm()
+    window.Refresh()
+    form.ReloadForm()
+    Print CsvRows(detail.Data)
+    Transaction
+        Print detail.DeleteRecord(detail.ProposeDelete(0))
+    End Transaction
+    window.Refresh()
+    Print CsvCell(detail.Data, 0, 2)
+    master.SelectedIndex = 1
+    window.Refresh()
+    Print CsvCell(detail.Data, 0, 2)
+Finally
+    window.Close()
+    db.Close()
+End Try
+"""
+
+RECORD_EXPECTED = ["0", "Bath", "True", "Bath Spa", "True", "2", "True", "Bristol", "London"]
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
-    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "both", "all"], default="both")
+    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "both", "all"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
@@ -267,6 +343,7 @@ def main():
         "rich": ("ui-controls.xml", RICH_PROGRAM, RICH_EXPECTED),
         "database": ("ui-controls.xml", DATABASE_PROGRAM, DATABASE_EXPECTED),
         "editable": ("ui-controls.xml", EDITABLE_PROGRAM, EDITABLE_EXPECTED),
+        "records": ("ui-controls.xml", RECORD_PROGRAM, RECORD_EXPECTED),
     }
     if args.form == "all":
         selected_forms = forms

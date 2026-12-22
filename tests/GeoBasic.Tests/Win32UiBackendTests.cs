@@ -83,6 +83,18 @@ internal static class Win32UiBackendTests
         Require(backend.NextEvent(TimeSpan.FromMilliseconds(100), default) is null, "Programmatic refresh generated a native event.");
 
         VerifyGridEdits(backend, window, owner, tableHandle, root, bar, grid, list, combo, data);
+        var formInput = Control(9, "TextBox", "Committed") with { GridRevision = 201 };
+        void ApplyField(UiControlSnapshot field) => backend.Update(window with { Root = root with { Children = [field] } });
+        ApplyField(formInput);
+        nint fieldHandle = Child(owner, "EDIT");
+        Require(SetWindowTextW(fieldHandle, "stale draft"), "Could not type into form input.");
+        ApplyField(formInput with { GridRevision = 202 });
+        Require(ReadText(fieldHandle) == "Committed", "A previous form generation retained stale native text.");
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "Change", ElementId: 9, Text: "stale draft", GridRevision: 201 }, "Form input lost its original revision.");
+        Require(SetWindowTextW(fieldHandle, "new draft"), "Could not type into the new form generation.");
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "Change", ElementId: 9, Text: "new draft", GridRevision: 202 }, "Form input lost the new revision.");
 
         Require(RespondToDialog(backend, "Confirm", "Confirm selection?", 6) == "Yes", "Unexpected confirmation response.");
         Require(RespondToDialog(backend, "Message", "Selection saved", 1) == "OK", "Unexpected message response.");
@@ -156,6 +168,13 @@ internal static class Win32UiBackendTests
         Require(backend.NextEvent(TimeSpan.FromMilliseconds(200), default) is null, "Cancelled edit emitted an event.");
         Require(FindWindowW("GeoBasic.CellEditor", "Edit data grid cell") == 0, "Cancelled editor did not close.");
         Require(ReadCell(tableHandle, 0, 1) == "Bristol", "Cancelled edit changed the committed cell.");
+        PostMessageW(tableHandle, 0x0100, 0x2d, 0); // Insert
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "RowInsert", ElementId: 8, GridRevision: 124 }, "Insert key did not propose a new record.");
+        PostMessageW(tableHandle, 0x0100, 0x2e, 0); // Delete
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "RowDelete", ElementId: 8, RowIndex: 0, GridRevision: 124 }, "Delete key did not propose the selected record.");
+        Require(ReadCell(tableHandle, 0, 1) == "Bristol", "Unconfirmed deletion changed the native grid.");
     }
 
     private static nint FindEditor()

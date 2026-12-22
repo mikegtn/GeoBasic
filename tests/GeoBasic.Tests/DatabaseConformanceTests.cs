@@ -34,10 +34,13 @@ internal static class DatabaseConformanceTests
         DatabaseAnalyticQueryTests.RunSqlite();
         UiDatabaseBindingTests.RunSqlite();
         UiEditableDatabaseTests.RunSqlite();
+        UiDatabaseRecordTests.RunSqlite();
+        SpreadsheetDatabaseTests.Run();
         DatabaseUiEditModelTests.RunSqlite();
         DatabaseSchemaTests.RunSqlite();
         DatabaseSchemaDialectTests.Run();
-        Console.WriteLine("PASS SQLite (source and bytecode, CRUD, analytical queries, editable UI binding, schema and migrations)");
+        Console.WriteLine("PASS SQLite (source and bytecode, CRUD, analytical queries, database forms and record editing, schema and migrations)");
+        Console.WriteLine("PASS Spreadsheet (XLSX and ODS, source and bytecode, read-only queries)");
         var directory = Directory.CreateTempSubdirectory("geobasic-db-conformance-");
         try
         {
@@ -55,13 +58,14 @@ internal static class DatabaseConformanceTests
                 DatabaseAnalyticQueryTests.Run(driver, source);
                 UiDatabaseBindingTests.Run(driver, source);
                 UiEditableDatabaseTests.Run(driver, source);
+                UiDatabaseRecordTests.Run(driver, source);
                 DatabaseUiEditModelTests.Run(driver, source);
                 DatabaseSchemaTests.Run(driver, source);
                 DatabaseSchemaDialectTests.RunProvider(driver, source);
                 if (driver == "PostgreSQL") PostgreSqlDatabaseTests.Run(source);
                 if (driver == "MySQL") MySqlDatabaseTests.Run(source);
                 if (driver == "SQLServer") SqlServerDatabaseTests.Run(source);
-                Console.WriteLine($"PASS {driver} (source and bytecode, CRUD, analytical queries, editable UI binding, schema and migrations)");
+                Console.WriteLine($"PASS {driver} (source and bytecode, CRUD, analytical queries, database forms and record editing, schema and migrations)");
             }
         }
         finally { directory.Delete(recursive: true); }

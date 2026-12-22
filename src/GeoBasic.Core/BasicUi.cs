@@ -16,6 +16,8 @@ internal interface IUiBindingContext
         DatabaseUiEditBinding? editing = null, IDatabaseConnection? expectedConnection = null);
     bool CommitDatabaseUiEdit(BasicDatabase database, IDatabaseConnection expectedConnection, DatabaseUiEdit edit,
         DatabaseValue? overrideValue, SourceSpan span);
+    bool CommitDatabaseUiRecord(BasicDatabase database, IDatabaseConnection expectedConnection, DatabaseUiEditBinding binding,
+        DatabaseRow? originalRow, DatabaseRecordAction action, IReadOnlyDictionary<string, DatabaseValue> values, SourceSpan span);
 }
 
 internal sealed partial class BasicUiElement
@@ -99,6 +101,8 @@ internal sealed partial class BasicUiElement
                 "DATA" => data,
                 "EDITABLE" => IsEditableGrid,
                 "EDITABLECOLUMNS" => BasicArray.FromValues("String", EditableGridHeadings, span),
+                "FORMDIRTY" => IsFormDirty,
+                "FORMMODE" => FormMode,
                 "CHILDREN" => BasicArray.FromValues("UIElement", children.Cast<object?>().ToArray(), span),
                 _ => throw new BasicException(span, $"UIElement has no property '{name}'.")
             };
@@ -172,11 +176,15 @@ internal sealed partial class BasicUiElement
                 case "SPACING" when value is long newSpacing && IsLayoutContainer:
                     spacing = Dimension(newSpacing, span); break;
                 case "ITEMS" when Kind is "ListBox" or "ComboBox":
+                    if (refresh && queryBinding is not null && (HasDetailConsumers() || queryBinding.Detail is not null))
+                        throw new BasicException(span, "Unbind the related database collection before assigning Items.");
                     items = ReadStrings(value, span);
                     if (selectedIndex >= items.Length) selectedIndex = -1;
                     break;
                 case "COLUMNS" when Kind == "DataGrid":
                     if (refresh && IsEditableGrid) throw new BasicException(span, "Unbind the editable DataGrid before assigning Columns.");
+                    if (refresh && queryBinding is not null && (HasDetailConsumers() || queryBinding.Detail is not null))
+                        throw new BasicException(span, "Unbind the related DataGrid before assigning Columns.");
                     var newColumns = ReadStrings(value, span);
                     ValidateGridColumns(newColumns, data, span);
                     columns = newColumns;
@@ -184,6 +192,8 @@ internal sealed partial class BasicUiElement
                     break;
                 case "DATA" when Kind == "DataGrid" && (value is null || value is CsvTable):
                     if (refresh && IsEditableGrid) throw new BasicException(span, "Unbind the editable DataGrid before assigning Data.");
+                    if (refresh && queryBinding is not null && (HasDetailConsumers() || queryBinding.Detail is not null))
+                        throw new BasicException(span, "Unbind the related DataGrid before assigning Data.");
                     var newData = (CsvTable?)value;
                     ValidateGridData(columns, newData, span);
                     data = newData;
@@ -192,7 +202,11 @@ internal sealed partial class BasicUiElement
                     break;
                 case "SELECTEDINDEX" when value is long newIndex && IsSelectionControl:
                     if (newIndex < -1) throw new BasicException(span, "SelectedIndex must be -1 or non-negative.");
-                    selectedIndex = newIndex >= SelectionCount ? -1 : (int)newIndex;
+                    int selection = newIndex >= SelectionCount ? -1 : (int)newIndex;
+                    if (selection == selectedIndex) return;
+                    selectedIndex = selection;
+                    InvalidateDetailConsumers();
+                    TreeRoot().RefreshRecordForms(span);
                     break;
                 default:
                     throw new BasicException(span, $"Cannot set UIElement property '{name}' to that value.");
@@ -352,8 +366,11 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            if (BoundFormField() is { } field && (property.Equals("Enabled", StringComparison.OrdinalIgnoreCase) ||
+                property.Equals(field.Control.Kind == "CheckBox" ? "Checked" : "Text", StringComparison.OrdinalIgnoreCase)))
+                throw new BasicException(span, "Unbind the database form before binding this field property.");
             SetMember(property, initial, span, refresh: false);
-            UnbindDatabaseProperty(property);
+            if (UnbindDatabaseProperty(property)) TreeRoot().RefreshRecordForms(span);
             bindings[property] = new UiBinding(this, property, target, member, twoWay);
             owner = Owner;
         }
@@ -368,7 +385,7 @@ internal sealed partial class BasicUiElement
         lock (TreeGate)
         {
             SetMember("Data", initial, span, refresh: false);
-            UnbindDatabaseProperty("Data");
+            if (UnbindDatabaseProperty("Data")) TreeRoot().RefreshRecordForms(span);
             bindings["Data"] = new UiBinding(this, "Data", target, member, false, ProjectRows: true);
             owner = Owner;
         }
@@ -393,7 +410,7 @@ internal sealed partial class BasicUiElement
         lock (TreeGate)
         {
             SetMember("Items", initial, span, refresh: false);
-            UnbindDatabaseProperty("Items");
+            if (UnbindDatabaseProperty("Items")) TreeRoot().RefreshRecordForms(span);
             bindings["Items"] = new UiBinding(this, "Items", target, member, false, DisplayMember: displayMember);
             owner = Owner;
         }
@@ -413,9 +430,22 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
-            bool wasEditable = IsEditableGrid;
-            removed = bindings.Remove(property) | UnbindDatabaseProperty(property);
-            owner = wasEditable && !IsEditableGrid ? Owner : null;
+            if (property.Equals("Form", StringComparison.OrdinalIgnoreCase) && recordForm is not null)
+            {
+                RestoreFormControls();
+                removed = true;
+                owner = Owner;
+            }
+            else
+            {
+                removed = bindings.Remove(property) | UnbindDatabaseProperty(property);
+                owner = removed ? Owner : null;
+                if (removed)
+                {
+                    InvalidateDetailConsumers();
+                    TreeRoot().RefreshRecordForms(span);
+                }
+            }
         }
         owner?.PushSnapshot(span);
         return removed;
@@ -426,14 +456,20 @@ internal sealed partial class BasicUiElement
         lock (TreeGate) return Descendants().SelectMany(element => element.bindings.Values).ToArray();
     }
 
-    internal void ApplyInput(string property, object value, IUiBindingContext context, SourceSpan span)
+    internal bool ApplyInput(string property, object value, IUiBindingContext context, SourceSpan span,
+        bool validateFieldRevision = false, long? revision = null)
     {
-        SetMember(property, value, span, refresh: false);
         UiBinding? binding;
-        lock (TreeGate) bindings.TryGetValue(property, out binding);
+        lock (TreeGate)
+        {
+            if (validateFieldRevision && !AcceptFieldInput(revision, span)) return false;
+            SetMember(property, value, span, refresh: false);
+            bindings.TryGetValue(property, out binding);
+        }
         if (binding is { TwoWay: true })
             context.WriteBinding(binding.Target, binding.Member,
                 property.Equals("SelectedIndex", StringComparison.OrdinalIgnoreCase) ? ReadMember(property, span) : value, span);
+        return true;
     }
 
     internal void AcknowledgeSelection(long revision)
@@ -457,10 +493,13 @@ internal sealed partial class BasicUiElement
 }
 
 internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1,
-    int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null)
+    int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null,
+    DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null)
 {
     internal BasicUiElement? Target => target;
     internal DatabaseUiEdit? DatabaseEdit => edit;
+    internal DatabaseUiRecordProposal? DatabaseRecord => recordProposal;
+    internal object? BindingToken => bindingToken;
     internal object? ReadMember(string name, SourceSpan span) => name.ToUpperInvariant() switch
     {
         "KIND" => kind,
@@ -638,6 +677,11 @@ internal sealed partial class BasicUiWindow : IDisposable
                 : context.ReadBinding(binding.Target, binding.Member, span);
             binding.Element.SetMember(binding.Property, value, span, refresh: false);
         }
+        // A bound SelectedIndex may have changed while restoring the ordinary
+        // object bindings. Resolve any newly selected master before the UI
+        // snapshot and load clean forms from the resulting detail rows.
+        RefreshDatabaseQueries(context, span, force: false, skipBusy: skipBusyQueries, detailOnly: true);
+        Root.RefreshForms(span);
     }
 
     internal string ShowDialog(string kind, string title, string message, CancellationToken cancellation, SourceSpan span)
@@ -689,7 +733,7 @@ internal sealed partial class BasicUiWindow : IDisposable
             IUiBackend? current;
             lock (backendGate) current = backend;
             if (current is null) return null;
-            if (RefreshDatabaseQueries(context, span, force: false, skipBusy: true))
+            if (RefreshDatabaseQueries(context, span, force: false, skipBusy: true) | Root.RefreshForms(span))
                 PushSnapshot(span);
             UiBackendEvent? item = null;
             var remaining = timeout - watch.Elapsed;
@@ -720,8 +764,34 @@ internal sealed partial class BasicUiWindow : IDisposable
                     Refresh(context, span, skipBusyQueries: true);
                     return proposed;
                 }
-                if (item.Text is not null && target.Kind == "TextBox") target.ApplyInput("Text", item.Text, context, span);
-                if (item.Checked.HasValue && target.Kind == "CheckBox") target.ApplyInput("Checked", item.Checked.Value, context, span);
+                if (item.Kind.Equals("RowInsert", StringComparison.OrdinalIgnoreCase) ||
+                    item.Kind.Equals("RowDelete", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (item.GridRevision is not long revision)
+                        throw new BasicException(span, "The UI backend returned an incomplete DataGrid record proposal.");
+                    BasicUiEvent proposed;
+                    if (item.Kind.Equals("RowInsert", StringComparison.OrdinalIgnoreCase))
+                        proposed = target.ProposeInsert(span, revision);
+                    else
+                    {
+                        if (item.RowIndex is not int deleteRow)
+                            throw new BasicException(span, "The UI backend returned an incomplete DataGrid delete proposal.");
+                        proposed = target.ProposeDelete(deleteRow, span, revision);
+                    }
+                    Refresh(context, span, skipBusyQueries: true);
+                    return proposed;
+                }
+                bool staleField = item.Text is not null && target.Kind == "TextBox"
+                    ? !target.ApplyInput("Text", item.Text, context, span, validateFieldRevision: true, item.GridRevision)
+                    : item.Checked.HasValue && target.Kind == "CheckBox" &&
+                        !target.ApplyInput("Checked", item.Checked.Value, context, span, validateFieldRevision: true, item.GridRevision);
+                if (staleField)
+                {
+                    // A queued native change can refer to a previous record
+                    // after a form refresh. It cannot edit the newer draft.
+                    if (watch.Elapsed >= timeout) return null;
+                    continue;
+                }
                 if (item.SelectedIndex.HasValue && target.IsSelectionControl)
                 {
                     if (item.SelectionRevision.HasValue) target.AcknowledgeSelection(item.SelectionRevision.Value);

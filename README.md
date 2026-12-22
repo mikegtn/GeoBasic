@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.30 adds editable DataGrid bindings with validation and transactional persistence for SQLite, PostgreSQL, MySQL and SQL Server across the four UI toolkits.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.31 adds database-bound editing forms, master-detail relationships and transactional record insertion and deletion across SQLite, PostgreSQL, MySQL and SQL Server, together with a read-only spreadsheet driver for XLSX and ODS files.
 
 ## Run locally
 
@@ -183,7 +183,7 @@ Transactions support local variables, classes, records, arrays, typed lists and 
 
 ## Databases
 
-`Database`, `DBQuery` and `DBValue` provide parameterised, driver-neutral CRUD. The runtime includes SQLite, PostgreSQL, MySQL and SQL Server drivers. Select the driver and its connection string when constructing a Database. The query, mapping and transaction API is shared across all four.
+`Database`, `DBQuery` and `DBValue` provide parameterised, driver-neutral CRUD. The relational drivers support SQLite, PostgreSQL, MySQL and SQL Server. Select the driver and its connection string when constructing a Database. The query, mapping and transaction API is shared across all four. The Spreadsheet driver also supports read-only queries against workbook snapshots.
 
 ```basic
 Class Station
@@ -218,6 +218,7 @@ An outer Transaction can enlist one open database connection. Nested transaction
 | PostgreSQL | `Host=localhost;Database=stations;Username=app;Password=...` |
 | MySQL | `Server=localhost;Database=stations;User ID=app;Password=...` |
 | SQLServer | `Server=localhost;Database=stations;User ID=app;Password=...;Encrypt=True` |
+| Spreadsheet | `Data Source=stations.xlsx;Header Row=1;Title Column=A` |
 
 The application supplies its own connection string and credentials. Portable schema creation, migration steps, queries and typed mapping code work across the four drivers. MySQL managed transactions require InnoDB tables. MySQL reports `SupportsReturning = False`; the other drivers support native inserted-row results subject to their database capabilities.
 
@@ -276,7 +277,7 @@ Dim south = New DBQuery("stations").Where("region", "=", New DBValue("South")).P
 Dim stationCodes = db.Select(Of String[])(west.Union(south).OrderBy("Code"))
 ```
 
-All four bundled drivers expose `SupportsAnalyticQueries`. These query builders also work in compiled GeoBasic and participate in native database transactions. MySQL 8.0.31 or later is required for Intersect and Except. The [language specification](docs/language-specification.md#common-table-expressions) describes the supported expressions and scope rules.
+All four relational drivers expose `SupportsAnalyticQueries`. These query builders also work in compiled GeoBasic and participate in native database transactions. MySQL 8.0.31 or later is required for Intersect and Except. The [language specification](docs/language-specification.md#common-table-expressions) describes the supported expressions and scope rules.
 
 The [database dashboard example](examples/database-dashboard.bas) combines a grouped CTE, regional ranking and a DataGrid query binding. Supply the database driver, connection string and UI backend on three input lines. Run this Headless example to display the recalculated regional totals after a committed insert.
 
@@ -285,6 +286,24 @@ The [database dashboard example](examples/database-dashboard.bas) combines a gro
 ```
 
 Choose Native, Windows, Tk, GTK or Qt to open the interactive dashboard. Use a dedicated sample database when specifying a persistent connection string. The example creates and retains its `dashboard_observations` table.
+
+### Spreadsheet queries
+
+Open an Excel `.xlsx` or OpenDocument `.ods` workbook using `New Database("Spreadsheet", "stations.xlsx")`. The driver creates a read-only snapshot of the workbook. `XLSX` and `ODS` are alternative driver names. The optional connection string `Data Source=stations.xlsx;Header Row=2;Title Column=B` uses row 2 for column headers and column B for row titles throughout the workbook. Row 1 and column A are the defaults.
+
+`db.Tables()` lists the generated table names. The `_Sheets` table maps original sheet names to their data and cell-address table names. The data table follows the header line and presents rows below it, using generated identifiers from the headers. `_Row` contains the physical row number and `_RowTitle` contains the row title. The corresponding `_Cells` table exposes individual populated cells by address, row, column letter and title, together with their values, types and formula text.
+
+```basic
+Dim workbook = New Database("Spreadsheet", "stations.xlsx")
+workbook.Open()
+Dim sheets = workbook.Select(New DBQuery("_Sheets"))
+' A sheet named Stations exposes Stations and Stations_Cells.
+Dim cell = New DBQuery("Stations_Cells").Where("Address", "=", New DBValue("B3"))
+Print workbook.SelectOne(Of String)(cell.Project(Split("Value", ",")))
+workbook.Close()
+```
+
+Portable selection, filtering, joins and analytical queries work on the snapshot. Cached formula results are imported and GeoBasic performs no spreadsheet calculation. Write operations, migrations, raw SQL and Transactions are unavailable for Spreadsheet connections. Close and reopen the connection to see changes to the source file.
 
 See the [SQLite example](examples/database.bas), [portable database example](examples/database-portable.bas) and [database language specification](docs/language-specification.md#databases). The portable example reads the driver name and connection string on separate input lines and creates a demonstration table in a dedicated database. The adapters use [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/), [Npgsql](https://www.npgsql.org/), [MySqlConnector](https://mysqlconnector.net/) and [Microsoft.Data.SqlClient](https://learn.microsoft.com/en-us/sql/connect/ado-net/introduction-microsoft-data-sqlclient-namespace).
 
@@ -568,6 +587,45 @@ Run the [editable station grid example](examples/database-editable-grid.bas) usi
 
 Choose Windows, Tk, GTK or Qt for the interactive editor. The example creates and retains its `editable_stations` table.
 
+### Database forms and master-detail relationships
+
+Bind a detail collection to the selection in another database-bound collection. `BindDetail` takes the master control, projected master column names and physical detail query columns. Composite relationships use corresponding column names in arrays. The controls must share a UI tree and database connection.
+
+```basic
+master.BindQuery(db, routes)
+detail.BindEditableQuery(db, stations, stationsSchema, Split("Station,Platforms", ","))
+detail.BindDetail(master, Split("Id", ","), Split("route_id", ","))
+
+Dim fields = New Dictionary(Of String,String)()
+fields.Add("station_id", "Id")
+fields.Add("station_name", "Station")
+fields.Add("platforms", "Platforms")
+editor.BindForm(detail, fields)
+```
+
+The detail query follows the selected master. A related insertion automatically receives the captured master key as its foreign key. Relationship fields are protected from editing. A form binds named TextBox, CheckBox and Label controls to projected fields in an editable DataGrid. Clean forms follow selection and refresh automatically. A dirty draft retains its original record if the selection changes, and concurrent database changes are checked when the form commits.
+
+Use `FormMode` (Empty, Edit or Insert) and `FormDirty` to interrogate the form's state. `CommitForm()` validates and writes the draft atomically. It can participate in a larger Transaction. After a successful transaction, call `window.Refresh()` and `editor.ReloadForm()` to accept the committed state. `ReloadForm()` also discards an unwanted draft and loads the currently selected record.
+
+On an editable DataGrid, Insert opens a RowInsert proposal and Delete proposes deletion of the selected row. Applications can also use `ProposeInsert()` and `ProposeDelete(rowIndex)` from a button handler. `BeginInsert` places a form into insert mode for the captured proposal. A program can supply a dictionary of `DBValue` fields directly to `InsertRecord` or use `DeleteRecord` with the deletion proposal. Confirm destructive actions in the event handler and commit them only when accepted.
+
+```basic
+Dim insertion = detail.ProposeInsert()
+editor.BeginInsert(insertion)
+' The user completes the form and the Save handler commits it.
+Transaction
+    editor.CommitForm()
+End Transaction
+window.Refresh()
+editor.ReloadForm()
+```
+
+The [master-detail station editor](examples/database-master-detail.bas) demonstrates related routes and stations, transactional updates, form insertion and deletion. The Headless form demonstrates rollback of a draft followed by a successful save, a related insert, a delete and a master selection change. Use a dedicated sample database; the two example tables are retained.
+
+```powershell
+@('SQLite', 'Data Source=:memory:', 'Headless') | dotnet run --project src/GeoBasic.Cli -- run examples/database-master-detail.bas
+```
+
 The Python adapters use `python` on Windows and `python3` on other platforms by default. Set `GEOBASIC_PYTHON` to select another executable. `GEOBASIC_GTK_PYTHON` and `GEOBASIC_QT_PYTHON` override that setting for their respective toolkits, allowing each to use a separate Python environment.
 
 Embedding hosts can integrate further toolkits through the public C# `IUiBackend` adapter interface and `UiBackends.Register` factory registry.
@@ -596,7 +654,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.22.0.vsix
+code --install-extension vscode-extension/geobasic-0.23.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

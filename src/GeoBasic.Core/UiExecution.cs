@@ -50,7 +50,8 @@ public static partial class Interpreter
         {
             CheckAsyncCancellation();
             string member = name.ToUpperInvariant();
-            if (InTransaction && member is not ("FIND" or "PROPOSEEDIT" or "COMMITEDIT"))
+            if (InTransaction && member is not ("FIND" or "PROPOSEEDIT" or "COMMITEDIT" or "PROPOSEINSERT" or
+                "PROPOSEDELETE" or "INSERTRECORD" or "DELETERECORD" or "COMMITFORM"))
                 RejectTransactionEffect("UIElement." + name, span);
             switch (member)
             {
@@ -86,10 +87,34 @@ public static partial class Interpreter
                     if (arguments[0] is not BasicUiEvent edit || arguments.Length == 2 && arguments[1] is not DatabaseValue)
                         throw new BasicException(span, "CommitEdit requires a UIEvent and an optional existing DBValue.");
                     return element.CommitEdit(edit, arguments.Length == 2 ? (DatabaseValue)arguments[1]! : null, this, span);
+                case "BINDDETAIL":
+                    if (arguments[0] is not BasicUiElement parent)
+                        throw new BasicException(span, "BindDetail requires an existing master UIElement.");
+                    element.BindDetail(parent, DatabaseColumns(arguments[1], span).ToArray(),
+                        DatabaseColumns(arguments[2], span).ToArray(), this, span);
+                    return null;
+                case "BINDFORM":
+                    if (arguments[0] is not BasicUiElement grid)
+                        throw new BasicException(span, "BindForm requires an existing editable DataGrid.");
+                    element.BindForm(grid, ReadDatabaseMap(arguments, 1, span)!, this, span);
+                    return null;
+                case "RELOADFORM": element.ReloadForm(span); return null;
+                case "BEGININSERT":
+                    element.BeginInsert(RequireRecordEvent(arguments[0], span), span);
+                    return null;
+                case "COMMITFORM": return element.CommitForm(this, span);
+                case "PROPOSEINSERT": return element.ProposeInsert(span);
+                case "PROPOSEDELETE": return element.ProposeDelete((long)arguments[0]!, span);
+                case "INSERTRECORD":
+                    return element.InsertRecord(RequireRecordEvent(arguments[0], span), ReadDatabaseDictionary(arguments[1], span), this, span);
+                case "DELETERECORD": return element.DeleteRecord(RequireRecordEvent(arguments[0], span), this, span);
                 case "UNBIND": return element.Unbind((string)arguments[0]!, span);
                 default: throw new BasicException(span, $"UIElement has no method '{name}'.");
             }
         }
+
+        private static BasicUiEvent RequireRecordEvent(object? value, SourceSpan span) => value as BasicUiEvent ??
+            throw new BasicException(span, "A record operation requires an existing UIEvent proposal.");
 
         private static TimeSpan UiEventTimeout(object?[] arguments, SourceSpan span)
         {
@@ -265,6 +290,11 @@ public static partial class Interpreter
         bool IUiBindingContext.CommitDatabaseUiEdit(BasicDatabase database, IDatabaseConnection expectedConnection,
             DatabaseUiEdit edit, DatabaseValue? overrideValue, SourceSpan span) =>
             CommitDatabaseUiEdit(database, expectedConnection, edit, overrideValue, span);
+
+        bool IUiBindingContext.CommitDatabaseUiRecord(BasicDatabase database, IDatabaseConnection expectedConnection,
+            DatabaseUiEditBinding binding, DatabaseRow? originalRow, DatabaseRecordAction action,
+            IReadOnlyDictionary<string, DatabaseValue> values, SourceSpan span) =>
+            CommitDatabaseUiRecord(database, expectedConnection, binding, originalRow, action, values, span);
 
         void IUiBindingContext.WriteBinding(object target, string member, object? value, SourceSpan span)
         {

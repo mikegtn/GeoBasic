@@ -91,6 +91,19 @@ class TkUiBridgeTest(unittest.TestCase):
         self.assertEqual(data_frame.grid_info()['column'], 1)
         self.assertEqual(self.messages, [])
 
+    def test_form_input_revision_resets_pending_draft(self):
+        field = element(21, 'TextBox', text='Committed', gridRevision=201)
+        self.snapshot['root']['children'] = [field]
+        self.apply()
+        self.bridge.nodes[21]['variable'].set('stale draft')
+        field['gridRevision'] = 202
+        self.apply()
+        self.assertEqual(self.widget(21).get(), 'Committed')
+        self.bridge.nodes[21]['variable'].set('new draft')
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='Change', elementId=21, text='stale draft', gridRevision=201),
+            dict(type='event', kind='Change', elementId=21, text='new draft', gridRevision=202)])
+
     def test_selection_pending_and_programmatic_refresh(self):
         listbox = self.widget(11)
         listbox.selection_set(0)
@@ -304,6 +317,12 @@ class TkUiBridgeTest(unittest.TestCase):
         buttons['Cancel'].invoke()
         self.assertIsNone(self.bridge.cell_editor)
         self.assertEqual(self.messages, [])
+        self.assertEqual(tree.item('0', 'values'), ('2', 'Bristol', '10'))
+        self.bridge.grid_record_action(13, 'RowInsert')
+        self.bridge.grid_record_action(13, 'RowDelete')
+        self.assertEqual(self.messages, [
+            dict(type='event', kind='RowInsert', elementId=13, gridRevision=19),
+            dict(type='event', kind='RowDelete', elementId=13, rowIndex=0, gridRevision=19)])
         self.assertEqual(tree.item('0', 'values'), ('2', 'Bristol', '10'))
 
 

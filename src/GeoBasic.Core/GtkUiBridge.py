@@ -47,7 +47,11 @@ class GtkBridge:
                 self.event('Change', ident, selectedIndex=value, selectionRevision=revision)
             else:
                 node['pending'].append(value)
-                self.event('Change', ident, **{field: value})
+                revision = node.get('grid_revision', 0)
+                values = {field: value}
+                if revision:
+                    values['gridRevision'] = revision
+                self.event('Change', ident, **values)
 
     def create_node(self, control):
         ident, kind = control['id'], control['kind']
@@ -161,12 +165,25 @@ class GtkBridge:
             setter(value)
 
     def grid_key(self, ident, key):
-        if key not in (self.gdk.KEY_F2, self.gdk.KEY_Return, self.gdk.KEY_KP_Enter):
-            return False
         node = self.nodes.get(ident)
         if node is None:
             return False
         row = self.selection_index(node['input'].get_model().get_selected())
+        if key in (self.gdk.KEY_Insert, self.gdk.KEY_Delete):
+            if self.updating or self.closing or node['editor'] is not None or not node.get('record_actions'):
+                return False
+            view = node['input']
+            if not view.is_sensitive() or not view.get_mapped():
+                return False
+            if key == self.gdk.KEY_Insert:
+                self.event('RowInsert', ident, gridRevision=node['grid_revision'])
+                return True
+            if row >= 0:
+                self.event('RowDelete', ident, rowIndex=row, gridRevision=node['grid_revision'])
+                return True
+            return False
+        if key not in (self.gdk.KEY_F2, self.gdk.KEY_Return, self.gdk.KEY_KP_Enter):
+            return False
         return self.edit_grid_cell(ident, row, node['focus_column'], keyboard=True)
 
     def edit_grid_cell(self, ident, row, column, keyboard=False):
@@ -294,6 +311,7 @@ class GtkBridge:
                 for i, title in enumerate(columns):
                     view.append_column(self.grid_column(control['id'], title, i))
             node['grid_revision'] = control.get('gridRevision', 0) or 0
+            node['record_actions'] = control.get('editableColumns') is not None
             if data != node['data']:
                 model = selection.get_model()
                 model.splice(0, model.get_n_items(), [json.dumps(row, ensure_ascii=False) for row in rows])
@@ -425,6 +443,11 @@ class GtkBridge:
         widget.set_margin_bottom(margin)
         widget.set_margin_start(margin)
         widget.set_margin_end(margin)
+
+        if kind in ('TextBox', 'CheckBox') and node.get('grid_revision', 0) != control.get('gridRevision', 0):
+            node['grid_revision'] = control.get('gridRevision', 0)
+            node['pending'].clear()
+            node['model'] = None
 
         if kind in ('Panel', 'StackPanel'):
             orientation = self.gtk.Orientation

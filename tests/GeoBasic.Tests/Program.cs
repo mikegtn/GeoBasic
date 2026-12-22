@@ -1629,6 +1629,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("analytic database query model validation", DatabaseAnalyticModelTests.Run),
     ("database backed UI query binding", UiDatabaseBindingTests.RunSqlite),
     ("editable database UI query binding", UiEditableDatabaseTests.RunSqlite),
+    ("database UI record forms and master-detail relationships", UiDatabaseRecordTests.RunSqlite),
+    ("XLSX and ODS spreadsheet query driver", SpreadsheetDatabaseTests.Run),
     ("editable database model and provider type mapping", DatabaseUiEditModelTests.RunSqlite),
     ("database expression model and validation", DatabaseExpressionModelTests.Run),
     ("database expression language and compiled modules", DatabaseExpressionLanguageTests.Run),
