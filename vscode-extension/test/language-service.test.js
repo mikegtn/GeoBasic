@@ -320,6 +320,58 @@ test('database types and native CRUD methods have typed completion and signature
     assert.match(hover('Transaction').description, /database connection/i);
 });
 
+test('portable schema, migration and joined-query contexts resolve native types', () => {
+    const source = ls.parseDocument([
+        'Type StationInfo',
+        '    StationName As String',
+        '    RegionName As String?',
+        'End Type',
+        'Dim db = New Database("SQLite", "Data Source=:memory:")',
+        'Dim id = New DBColumn("id", "Integer").Identity()',
+        'Dim region = New DBColumn("region", "String", True, 120)',
+        'Dim table = New DBTable("stations").Column(id).Column(region).PrimaryKey("id")',
+        'Dim migration = New DBMigration(1, "Stations").CreateTable(table)',
+        'Dim query = New DBQuery("stations").Alias("s").LeftJoin("regions", "r", "s.region", "r.name").ProjectAs("s.name", "StationName").ProjectAs("r.name", "RegionName")',
+        'Dim result = db.Select(Of StationInfo[])(query)',
+        'Dim current = db.SchemaVersion()',
+        'Dim applied = db.Migrate(migration)',
+        'Print result[0].StationName'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 13;
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const signature = before => ls.signatureAt(source, all, line, before).symbol;
+
+    assert.ok(['DBColumn', 'DBTable', 'DBMigration'].every(type => complete('Dim v As ').includes(type)));
+    assert.ok(['SupportsTransactionalDdl', 'CreateTable', 'AddColumn', 'CreateIndex', 'DropTable', 'DropColumn',
+        'RenameTable', 'RenameColumn', 'TableExists', 'SchemaVersion', 'Migrate'].every(member => complete('db.').includes(member)));
+    assert.ok(['Identity', 'WithDefault', 'Nullable', 'Length', 'HasDefault', 'IsIdentity'].every(member => complete('id.').includes(member)));
+    assert.ok(['Column', 'Columns', 'PrimaryKey', 'Unique', 'ForeignKey'].every(member => complete('table.').includes(member)));
+    assert.ok(['CreateTable', 'RenameColumn', 'AddColumn', 'CreateIndex', 'Version', 'StepCount'].every(member => complete('migration.').includes(member)));
+    assert.ok(['Alias', 'InnerJoin', 'LeftJoin', 'ProjectAs'].every(member => complete('query.').includes(member)));
+
+    assert.equal(hover('id').type, 'DBColumn');
+    assert.equal(hover('id.Type').type, 'String');
+    assert.equal(hover('region.Length').type, 'Integer?');
+    assert.equal(hover('table.Columns[0].Name').type, 'String');
+    assert.equal(hover('migration.StepCount').type, 'Integer');
+    assert.equal(hover('query').type, 'DBQuery');
+    assert.equal(hover('result[0].RegionName').type, 'String?');
+    assert.equal(hover('current').type, 'Integer');
+    assert.equal(hover('applied').type, 'Boolean');
+
+    assert.equal(signature('New DBColumn("region", "String", True, ').parameters[3], 'length As Integer');
+    assert.deepEqual(signature('New DBMigration(').parameters, ['version As Integer', 'name As String']);
+    assert.equal(signature('table.Column(id').type, 'DBTable');
+    assert.equal(signature('query.LeftJoin("regions", "r", "s.region", ').parameters[3], 'rightColumn As String');
+    assert.equal(signature('migration.AddColumn("stations", ').parameters[1], 'column As DBColumn');
+    assert.equal(signature('db.Migrate(').type, 'Boolean');
+    assert.equal(signature('db.CreateTable(').type, '');
+    const datatype = require('../syntaxes/geobasic.tmLanguage.json').patterns.find(pattern => pattern.name === 'storage.type.geobasic');
+    assert.match(datatype.match, /DBColumn\|DBTable\|DBMigration/);
+});
+
 test('nullable String retains its type and offers only compatible routines and handlers', () => {
     const source = ls.parseDocument([
         'Function OptionalText() As String?',

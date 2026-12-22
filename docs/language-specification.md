@@ -1,12 +1,14 @@
 # GeoBasic language specification
 
-**Language version 0.26**
+**Language version 0.27**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
 Version 0.25 introduces portable database operations, the SQLite driver, typed row mapping, database enlistment in Transaction blocks and nullable String values.
 
 Version 0.26 adds PostgreSQL, MySQL and SQL Server database drivers through the same native types and transactional boundary.
+
+Version 0.27 adds DBColumn, DBTable and DBMigration definitions, portable schema operations, native foreign-key constraints and joined DBQuery projections.
 
 ## 1. Source text
 
@@ -57,6 +59,9 @@ Every expression has a type determined before execution. The compiler resolves t
 | Database | Reference to a driver-managed database connection | Nothing |
 | DBQuery | Reference to an immutable database query | Nothing |
 | DBValue | Reference to an immutable database scalar, including SQL NULL | Nothing |
+| DBColumn | Reference to an immutable portable column definition | Nothing |
+| DBTable | Reference to an immutable portable table and relationship definition | Nothing |
+| DBMigration | Reference to an immutable ordered schema migration | Nothing |
 | Any declared class | Reference to an instance of that class or a derived class | Nothing |
 | Any declared interface | Reference to an object implementing that interface | Nothing |
 | Any declared Type | Record value with named fields | Each field's default |
@@ -70,7 +75,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery and DBValue references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -776,7 +781,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.26. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.27. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. The Type keyword is also recognised contextually as a member name after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1334,6 +1339,8 @@ The native `Database` type represents an explicitly opened connection to a datab
 | SupportsTransactions | Boolean | Transaction capability of the open connection |
 | SupportsSavepoints | Boolean | Nested transaction capability |
 | SupportsReturning | Boolean | Capability to return inserted rows |
+| SupportsTransactionalDdl | Boolean | Capability to commit or roll back schema operations atomically |
+| SupportsJoinedQueries | Boolean | Capability to execute aliased and joined query shapes |
 | Open | () | Opens the connection |
 | Close | () | Closes the connection |
 | Tables | () → String[] | Names of tables |
@@ -1352,6 +1359,14 @@ The native `Database` type represents an explicitly opened connection to a datab
 | Project | (columns As String[]) → DBQuery | Selects named columns |
 | Limit | (count As Integer [, offset As Integer]) → DBQuery | Restricts the result to a non-negative count and offset |
 | AllRows | () → DBQuery | Explicitly authorises a write without a predicate |
+| Alias | (alias As String) → DBQuery | Identifies the base table for qualified references |
+| InnerJoin | (table As String, alias As String, leftColumn As String, rightColumn As String) → DBQuery | Adds rows whose join columns match |
+| LeftJoin | (table As String, alias As String, leftColumn As String, rightColumn As String) → DBQuery | Includes unmatched left-side rows with SQL NULL right-side columns |
+| ProjectAs | (column As String, alias As String) → DBQuery | Appends a projection with an explicit output column name |
+
+A joined query requires a base alias before the first join. Aliases are unique case-insensitively and cannot contain a period. The left and right join columns are qualified names such as `s.operator_id` and `o.id`, with the left alias already present and the right alias identifying the new table. Joins combine in the order supplied and may join the same physical table multiple times using different aliases. Joined comparisons, sorts and projections use qualified names. `Project` replaces the projection and uses the physical column names as result labels. `ProjectAs` appends a qualified or single-table named projection. Joined Select and SelectOne require explicit projected columns, with distinct output names. Count and Exists can omit projections and respect predicates and limits. Join and alias queries support reads only. A custom adapter must implement the extended query shape and advertise SupportsJoinedQueries before it receives these reads.
+
+Output names determine dictionary keys and typed mapping targets. In a LeftJoin, columns on an unmatched right-hand row produce SQL NULL, so a typed destination needs an appropriate nullable type. The ordinary column-to-member mapping remains available for joined results. Joined queries participate in native database transactions, including MySQL's requirement for transactional tables on each side of the join.
 
 The portable operations below are synchronous. They operate on an open Database. A connection already executing an operation raises an exception on a concurrent or reentrant method call. Rows are materialised before being returned to GeoBasic and have no live reader. Count and Exists apply the query's filtering and limits. Update and Delete require at least one predicate or explicit AllRows, and reject projection, ordering and pagination.
 
@@ -1395,6 +1410,48 @@ Portable queries use unqualified table names visible through the selected databa
 Nullable fields accept SQL NULL in each driver. The native storage type determines DBValue.Kind for raw queries. Numeric conversion checks the supported range and precision. PostgreSQL and MySQL temporal columns generally support microsecond precision. PostgreSQL intervals with calendar months or years cannot represent a fixed GeoBasic Duration. MySQL TIME has a finite signed range of approximately 839 hours. Use the types in the table to preserve portable mapped values. SQL Server's invariant duration text supports the full GeoBasic signed interval range.
 
 `SupportsReturning` is true for SQLite versions with RETURNING, PostgreSQL and SQL Server. SQL Server uses OUTPUT INSERTED and inherits its restrictions, including tables with enabled insert triggers. MySQL reports false because it lacks general INSERT RETURNING support. Code that requires portable inserts can use explicit keys and ordinary Insert. Native identity and sequence allocation may leave gaps after rollback.
+
+#### Schema definitions and relationships
+
+`New DBColumn(name As String, type As String [, nullable As Boolean [, length As Integer]])` defines a portable column. Type names are Integer, Integer?, Double, Boolean, String, String?, DateTime, Duration and Blob (Integer[] is an alias for Blob). The nullable variants imply nullable SQL columns. Other definitions default to non-nullable unless nullable is True. String lengths default to 255 and accept values from 1 to 4000. Native index size, precision and storage constraints still apply. Portable schema identifiers have a maximum length of 63 UTF-8 bytes.
+
+DBColumn has read-only properties Name, Type, Nullable, Length (Integer?, Nothing for non-String columns), HasDefault and IsIdentity. `WithDefault(value As DBValue)` returns a definition with a compatible literal default. SQL NULL defaults require nullable columns. `Identity()` defines a non-nullable Integer column with native generated values and requires it to be the table's sole primary-key column. Identity columns cannot have explicit defaults. All builder operations return new immutable definitions.
+
+`New DBTable(name As String)` constructs a table definition with properties Name and Columns (DBColumn[]). Its builders return DBTable.
+
+| Builder | Arguments | Behaviour |
+|---|---|---|
+| Column | DBColumn or name, type [, nullable [, length]] | Adds a uniquely named column |
+| PrimaryKey | column or String[] | Defines a single or composite non-nullable primary key |
+| Unique | column or String[] | Defines a unique constraint |
+| ForeignKey | columns, referencedTable, referencedColumns [, onDelete] | Defines a native relationship with matching key arity |
+
+ForeignKey accepts a String or String[] for the local and referenced column names. The referenced table's matching columns must form a valid candidate key according to the database. The deletion actions are NoAction (default), Cascade and SetNull. Restrict is accepted as a spelling of NoAction. SetNull requires nullable local columns. Define parent tables before dependent tables. Foreign keys support single and composite keys and self-references. Foreign-key changes on existing tables and schema differencing are outside this version's portable API.
+
+The Database methods below execute individual portable schema changes. They require an open connection outside a GeoBasic Transaction. Definitions can be created inside Transaction because they are immutable language values. SQL is generated and identifiers and defaults are quoted according to the driver's dialect.
+
+| Method | Arguments | Behaviour |
+|---|---|---|
+| CreateTable | table As DBTable | Creates a table and its native constraints |
+| AddColumn | table As String, column As DBColumn | Adds a nullable column or non-nullable column with a default |
+| CreateIndex | table As String, name As String, column or String[] [, unique As Boolean] | Creates an index |
+| RenameTable | table As String, newName As String | Renames an existing table |
+| RenameColumn | table As String, column As String, newName As String | Renames an existing column |
+| DropColumn | table As String, column As String | Drops a column, subject to native dependency constraints |
+| DropTable | table As String | Drops a table, subject to native dependency constraints |
+| TableExists | table As String | Returns Boolean metadata for a visible table |
+
+Schema operations act on the selected database and its visible schema. The native database checks dependencies, constraints and permissions. The adapters preserve existing data when adding or renaming columns. The optional C# `IDatabaseSchemaConnection` contract enables additional providers to implement portable schema changes and migration locking.
+
+#### Versioned migrations
+
+`New DBMigration(version As Integer, name As String)` creates an immutable ordered migration with a positive version and a nonempty name. Every schema change method above, except TableExists, is also a builder on DBMigration and returns a new definition with the operation appended. The Version, Name and StepCount properties are read-only.
+
+`db.Migrate(migration)` applies a nonempty migration in the order defined and returns True. New version numbers must increase, and an identical previously applied version returns False. Each migration has a deterministic SHA-256 fingerprint of its definition, including column attributes and ordered changes. Reusing an applied version with a changed definition raises an error. `db.SchemaVersion()` returns the highest applied version, or zero when the database has no migration history. These methods execute outside Transaction blocks and serialise schema operations and migrations using native database or session locks.
+
+The reserved table `__geobasic_migrations` records version, name, fingerprint, status and confirmed operation counts. On SQLite, PostgreSQL and SQL Server, the schema operations and journal changes use one native database transaction. A failed migration rolls back its changes and its journal record, so a corrected definition can be attempted. MySQL schema changes can implicitly commit even when the affected tables use InnoDB. Its journal records pending status before the first change and the confirmed count after each change. An incomplete migration blocks subsequent migration attempts and SchemaVersion. A database administrator must inspect the recorded progress and actual schema, restore the previous schema and remove the failed journal record, or finish the intended changes and reconcile the record before migrations continue. A lost connection or uncertain outcome is reported rather than automatically replaying schema changes. SupportsTransactionalDdl indicates whether the driver can guarantee atomic DDL.
+
+The schema APIs concern schema objects in an existing database. Database provisioning, automatic schema differencing, arbitrary constraint rewrites, and provider-specific data migration scripts remain outside the portable operation set.
 
 #### Transaction enlistment
 
@@ -1561,5 +1618,7 @@ Version 0.24 adds structured Transaction regions and two appended bytecode opcod
 Version 0.25 introduces the Database, DBQuery and DBValue native type names and nullable String?. Database operations use existing native construction, member and generic call bytecode. Earlier compiled artifacts remain supported.
 
 Version 0.26 registers PostgreSQL, MySQL and SQLServer adapters without changing the source grammar or bytecode format. Existing database calls and compiled programs use the selected driver at runtime.
+
+Version 0.27 introduces DBColumn, DBTable and DBMigration native types and DBQuery join builders. Native calls and immutable definitions use existing bytecode instructions. The Type keyword can appear as a member name after a dot. Earlier compiled programs remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

@@ -19,6 +19,12 @@ public static partial class Interpreter
                         return new DatabaseQuery((string)arguments[0]!);
                     case DatabaseBindings.ValueType:
                         return CreateDatabaseValue(arguments[0], span);
+                    case DatabaseBindings.ColumnType:
+                        return CreateDatabaseColumn(arguments);
+                    case DatabaseBindings.TableType:
+                        return new DatabaseTable((string)arguments[0]!);
+                    case DatabaseBindings.MigrationType:
+                        return new DatabaseMigration((long)arguments[0]!, (string)arguments[1]!);
                     default:
                         throw new InvalidOperationException($"Unknown database type '{type}'.");
                 }
@@ -52,7 +58,7 @@ public static partial class Interpreter
             return new DatabaseValue(value);
         }
 
-        private static object ReadDatabaseMember(object receiver, string name, SourceSpan span)
+        private static object? ReadDatabaseMember(object receiver, string name, SourceSpan span)
         {
             object? gate = (receiver as BasicDatabase)?.Gate;
             if (gate is not null && !Monitor.TryEnter(gate))
@@ -66,9 +72,22 @@ public static partial class Interpreter
                     (BasicDatabase db, "SUPPORTSTRANSACTIONS") => db.SupportsTransactions,
                     (BasicDatabase db, "SUPPORTSSAVEPOINTS") => db.SupportsSavepoints,
                     (BasicDatabase db, "SUPPORTSRETURNING") => db.SupportsReturning,
+                    (BasicDatabase db, "SUPPORTSTRANSACTIONALDDL") => db.Connection is IDatabaseSchemaConnection { SupportsTransactionalDdl: true },
+                    (BasicDatabase db, "SUPPORTSJOINEDQUERIES") => db.Connection.SupportsJoinedQueries,
                     (DatabaseQuery query, "TABLE") => query.Table,
                     (DatabaseValue value, "KIND") => value.Kind,
                     (DatabaseValue value, "ISNULL") => value.Kind == "Null",
+                    (DatabaseColumn column, "NAME") => column.Name,
+                    (DatabaseColumn column, "TYPE") => column.Type,
+                    (DatabaseColumn column, "NULLABLE") => column.Nullable,
+                    (DatabaseColumn column, "LENGTH") => column.Length,
+                    (DatabaseColumn column, "HASDEFAULT") => column.HasDefault,
+                    (DatabaseColumn column, "ISIDENTITY") => column.IsIdentity,
+                    (DatabaseTable table, "NAME") => table.Name,
+                    (DatabaseTable table, "COLUMNS") => BasicArray.FromValues(DatabaseBindings.ColumnType, table.Columns, span),
+                    (DatabaseMigration migration, "VERSION") => migration.Version,
+                    (DatabaseMigration migration, "NAME") => migration.Name,
+                    (DatabaseMigration migration, "STEPCOUNT") => (long)migration.Operations.Count,
                     _ => throw new BasicException(span, $"Unknown database property '{name}'.")
                 };
             }
@@ -106,6 +125,10 @@ public static partial class Interpreter
                     "WHERENULL" => query.WhereNull((string)args[0]!),
                     "ORDERBY" => query.OrderBy((string)args[0]!, args.Length == 2 && (bool)args[1]!),
                     "PROJECT" => query.Project(DatabaseColumns(args[0], span)),
+                    "PROJECTAS" => query.ProjectAs((string)args[0]!, (string)args[1]!),
+                    "ALIAS" => query.Alias((string)args[0]!),
+                    "INNERJOIN" => query.InnerJoin((string)args[0]!, (string)args[1]!, (string)args[2]!, (string)args[3]!),
+                    "LEFTJOIN" => query.LeftJoin((string)args[0]!, (string)args[1]!, (string)args[2]!, (string)args[3]!),
                     "LIMIT" => query.Limit((long)args[0]!, args.Length == 2 ? (long)args[1]! : 0L),
                     "ALLROWS" => query.AllRows(),
                     _ => throw new BasicException(span, $"Unknown DBQuery method '{name}'.")
@@ -127,7 +150,9 @@ public static partial class Interpreter
                 target = CanonicalTypeName(types[0]);
             }
             var method = name.ToUpperInvariant();
-            bool portable = method is not ("OPEN" or "CLOSE" or "EXECUTESQL" or "QUERYSQL" or "TABLES" or "COLUMNS");
+            bool portable = !DatabaseBindings.IsSchemaOperation(method) &&
+                method is not ("OPEN" or "CLOSE" or "EXECUTESQL" or "QUERYSQL" or "TABLES" or "COLUMNS" or
+                    "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS");
             if (!portable)
                 RejectTransactionEffect("Database." + name, span);
             if (Monitor.IsEntered(db.Gate) || !Monitor.TryEnter(db.Gate))
@@ -157,19 +182,24 @@ public static partial class Interpreter
         {
             if (method == "OPEN") { db.Open(); return null; }
             if (method == "CLOSE") { db.Close(); return null; }
+            if (DatabaseBindings.IsSchemaOperation(method))
+            {
+                ApplyDatabaseSchema(db, BuildSchemaOperation(method, args, span), span);
+                return null;
+            }
             var connection = db.Connection;
             switch (method)
             {
                 case "SELECT":
-                    return ProjectDatabaseRows(connection.Select(RequireDatabaseQuery(args[0], span)),
+                    return ProjectDatabaseRows(connection.Select(RequireDatabaseReadQuery(connection, args[0], span)),
                         target ?? DatabaseBindings.RowsType, ReadDatabaseMap(args, 1, span), span);
                 case "SELECTONE":
-                    return ProjectSingleDatabaseRow(connection.Select(RequireDatabaseQuery(args[0], span)),
+                    return ProjectSingleDatabaseRow(connection.Select(RequireDatabaseReadQuery(connection, args[0], span)),
                         target!, ReadDatabaseMap(args, 1, span), span);
                 case "COUNT":
-                    return connection.Count(RequireDatabaseQuery(args[0], span));
+                    return connection.Count(RequireDatabaseReadQuery(connection, args[0], span));
                 case "EXISTS":
-                    return connection.Exists(RequireDatabaseQuery(args[0], span));
+                    return connection.Exists(RequireDatabaseReadQuery(connection, args[0], span));
                 case "INSERT":
                     return connection.Insert((string)args[0]!, ReadDatabaseWriteValues(args[1], ReadDatabaseMap(args, 2, span), span));
                 case "INSERTMANY":
@@ -186,9 +216,9 @@ public static partial class Interpreter
                         .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.OrdinalIgnoreCase);
                     return ProjectSingleDatabaseRow(returned, target!, returnMap is { Count: > 0 } ? returnMap : null, span);
                 case "UPDATE":
-                    return connection.Update(RequireDatabaseQuery(args[0], span), ReadDatabaseWriteValues(args[1], ReadDatabaseMap(args, 2, span), span));
+                    return connection.Update(RequireDatabaseWriteQuery(args[0], span), ReadDatabaseWriteValues(args[1], ReadDatabaseMap(args, 2, span), span));
                 case "DELETE":
-                    return connection.Delete(RequireDatabaseQuery(args[0], span));
+                    return connection.Delete(RequireDatabaseWriteQuery(args[0], span));
                 case "QUERYSQL":
                     return ProjectDatabaseRows(connection.QuerySql((string)args[0]!, ReadSqlParameters(args, span)),
                         target ?? DatabaseBindings.RowsType, null, span);
@@ -198,6 +228,12 @@ public static partial class Interpreter
                     return BasicArray.FromValues("String", connection.Tables(), span);
                 case "COLUMNS":
                     return BasicArray.FromValues("String", connection.Columns((string)args[0]!), span);
+                case "MIGRATE":
+                    return MigrateDatabase(db, RequireSchemaValue<DatabaseMigration>(args[0], span), span);
+                case "SCHEMAVERSION":
+                    return DatabaseSchemaVersion(db, span);
+                case "TABLEEXISTS":
+                    return DatabaseTableExists(connection, (string)args[0]!);
                 default:
                     throw new BasicException(span, $"Unknown database method '{method}'.");
             }
@@ -205,6 +241,22 @@ public static partial class Interpreter
 
         private static DatabaseQuery RequireDatabaseQuery(object? value, SourceSpan span) =>
             value as DatabaseQuery ?? throw new BasicException(span, "The database query is Nothing.");
+
+        private static DatabaseQuery RequireDatabaseReadQuery(IDatabaseConnection connection, object? value, SourceSpan span)
+        {
+            var query = RequireDatabaseQuery(value, span);
+            if (query.RequiresJoinedQuerySupport && !connection.SupportsJoinedQueries)
+                throw new BasicException(span, "The selected database driver does not support joined queries or aliases.");
+            return query;
+        }
+
+        private static DatabaseQuery RequireDatabaseWriteQuery(object? value, SourceSpan span)
+        {
+            var query = RequireDatabaseQuery(value, span);
+            if (query.RequiresJoinedQuerySupport)
+                throw new BasicException(span, "Update and Delete do not accept table aliases, joins or named projections.");
+            return query;
+        }
 
         private static IReadOnlyList<string> DatabaseColumns(object? value, SourceSpan span)
         {

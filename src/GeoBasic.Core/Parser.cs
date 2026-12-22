@@ -876,7 +876,9 @@ public sealed class Parser
         {
             if (Match("."))
             {
-                Token member = expression is BaseExpr && At("New") ? Take() : Identifier();
+                // TYPE remains reserved in declarations, but is a contextual
+                // member name for native schema column descriptors after a dot.
+                Token member = (expression is BaseExpr && At("New")) || At("Type") ? Take() : Identifier();
                 expression = new MemberExpr(expression, member.Text, member.Span);
             }
             else if (At("("))

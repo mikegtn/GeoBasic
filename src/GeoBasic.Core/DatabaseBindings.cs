@@ -5,10 +5,13 @@ internal static class DatabaseBindings
     internal const string DatabaseType = "Database";
     internal const string ValueType = "DBValue";
     internal const string QueryType = "DBQuery";
+    internal const string ColumnType = "DBColumn";
+    internal const string TableType = "DBTable";
+    internal const string MigrationType = "DBMigration";
     internal const string RowType = "Dictionary(Of String,DBValue)";
     internal const string RowsType = "List(Of Dictionary(Of String,DBValue))";
     internal const string MapType = "Dictionary(Of String,String)";
-    internal static readonly string[] TypeNames = [DatabaseType, ValueType, QueryType];
+    internal static readonly string[] TypeNames = [DatabaseType, ValueType, QueryType, ColumnType, TableType, MigrationType];
 
     internal static string? CanonicalType(string name) =>
         TypeNames.FirstOrDefault(type => type.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -18,10 +21,17 @@ internal static class DatabaseBindings
     internal static string? PropertyType(string type, string name) => (type, name.ToUpperInvariant()) switch
     {
         (DatabaseType, "DRIVER") => "String",
-        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING") => "Boolean",
+        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING" or "SUPPORTSTRANSACTIONALDDL" or "SUPPORTSJOINEDQUERIES") => "Boolean",
         (ValueType, "KIND") => "String",
         (ValueType, "ISNULL") => "Boolean",
         (QueryType, "TABLE") => "String",
+        (ColumnType, "NAME" or "TYPE") => "String",
+        (ColumnType, "NULLABLE" or "HASDEFAULT" or "ISIDENTITY") => "Boolean",
+        (ColumnType, "LENGTH") => "Integer?",
+        (TableType, "NAME") => "String",
+        (TableType, "COLUMNS") => "DBColumn[]",
+        (MigrationType, "NAME") => "String",
+        (MigrationType, "VERSION" or "STEPCOUNT") => "Integer",
         _ => null
     };
 
@@ -29,9 +39,13 @@ internal static class DatabaseBindings
     {
         (DatabaseType, "OPEN" or "CLOSE" or "SELECT" or "SELECTONE" or "COUNT" or "EXISTS" or
             "INSERT" or "INSERTMANY" or "INSERTRETURNING" or "UPDATE" or "DELETE" or
-            "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS") => true,
-        (QueryType, "WHERE" or "WHERENULL" or "ORDERBY" or "PROJECT" or "LIMIT" or "ALLROWS") => true,
+            "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS" or "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS") => true,
+        (DatabaseType or MigrationType, _) when IsSchemaOperation(name) => true,
+        (QueryType, "WHERE" or "WHERENULL" or "ORDERBY" or "PROJECT" or "LIMIT" or "ALLROWS" or
+            "ALIAS" or "INNERJOIN" or "LEFTJOIN" or "PROJECTAS") => true,
         (ValueType, "TOINT" or "TODBL" or "TOSTR" or "TOBOOL" or "TODATETIME" or "TODURATION" or "TOBYTES") => true,
+        (ColumnType, "WITHDEFAULT" or "IDENTITY") => true,
+        (TableType, "COLUMN" or "PRIMARYKEY" or "UNIQUE" or "FOREIGNKEY") => true,
         _ => false
     };
 
@@ -47,7 +61,14 @@ internal static class DatabaseBindings
                 Require(type, arguments, span, "String", "String");
                 break;
             case QueryType:
+            case TableType:
                 Require(type, arguments, span, "String");
+                break;
+            case ColumnType:
+                CheckColumnArguments(type, arguments, span);
+                break;
+            case MigrationType:
+                Require(type, arguments, span, "Integer", "String");
                 break;
             case ValueType:
                 if (arguments.Count != 1 || !IsScalarType(arguments[0], isEnum))
@@ -99,8 +120,47 @@ internal static class DatabaseBindings
                     else Require(name, arguments, span, "Integer", "Integer");
                     break;
                 case "ALLROWS": Require(name, arguments, span); break;
+                case "ALIAS": Require(name, arguments, span, "String"); break;
+                case "INNERJOIN":
+                case "LEFTJOIN": Require(name, arguments, span, "String", "String", "String", "String"); break;
+                case "PROJECTAS": Require(name, arguments, span, "String", "String"); break;
             }
             return QueryType;
+        }
+
+        if (type == ColumnType)
+        {
+            if (method == "WITHDEFAULT") Require(name, arguments, span, ValueType);
+            else Require(name, arguments, span);
+            return ColumnType;
+        }
+
+        if (type == TableType)
+        {
+            switch (method)
+            {
+                case "COLUMN":
+                    if (arguments.Count == 1) Require(name, arguments, span, ColumnType);
+                    else CheckColumnArguments(name, arguments, span);
+                    break;
+                case "PRIMARYKEY":
+                case "UNIQUE":
+                    Require(name, arguments, span, ColumnNameType(arguments, 0));
+                    break;
+                case "FOREIGNKEY":
+                    string columns = ColumnNameType(arguments, 0);
+                    string references = ColumnNameType(arguments, 2);
+                    if (arguments.Count == 3) Require(name, arguments, span, columns, "String", references);
+                    else Require(name, arguments, span, columns, "String", references, "String");
+                    break;
+            }
+            return TableType;
+        }
+
+        if (IsSchemaOperation(name))
+        {
+            CheckSchemaArguments(name, arguments, span);
+            return type == MigrationType ? MigrationType : "Void";
         }
 
         switch (method)
@@ -153,6 +213,15 @@ internal static class DatabaseBindings
             case "COLUMNS":
                 Require(name, arguments, span, "String");
                 return "String[]";
+            case "MIGRATE":
+                Require(name, arguments, span, MigrationType);
+                return "Boolean";
+            case "SCHEMAVERSION":
+                Require(name, arguments, span);
+                return "Integer";
+            case "TABLEEXISTS":
+                Require(name, arguments, span, "String");
+                return "Boolean";
             default: throw new InvalidOperationException($"Unknown database method '{name}'.");
         }
     }
@@ -163,6 +232,40 @@ internal static class DatabaseBindings
             return type[..^2];
         return GenericTypeNames.TryParse(type, out var name, out var arguments) &&
             name.Equals("List", StringComparison.OrdinalIgnoreCase) && arguments.Count == 1 ? arguments[0] : null;
+    }
+
+    internal static bool IsSchemaOperation(string name) => name.ToUpperInvariant() is
+        "CREATETABLE" or "ADDCOLUMN" or "CREATEINDEX" or "DROPTABLE" or "DROPCOLUMN" or "RENAMETABLE" or "RENAMECOLUMN";
+
+    private static string ColumnNameType(IReadOnlyList<string> arguments, int index) =>
+        arguments.Count > index && arguments[index] == "String" ? "String" : "String[]";
+
+    private static void CheckColumnArguments(string name, IReadOnlyList<string> arguments, SourceSpan span)
+    {
+        switch (arguments.Count)
+        {
+            case 2: Require(name, arguments, span, "String", "String"); break;
+            case 3: Require(name, arguments, span, "String", "String", "Boolean"); break;
+            default: Require(name, arguments, span, "String", "String", "Boolean", "Integer"); break;
+        }
+    }
+
+    private static void CheckSchemaArguments(string name, IReadOnlyList<string> arguments, SourceSpan span)
+    {
+        switch (name.ToUpperInvariant())
+        {
+            case "CREATETABLE": Require(name, arguments, span, TableType); break;
+            case "ADDCOLUMN": Require(name, arguments, span, "String", ColumnType); break;
+            case "CREATEINDEX":
+                string columns = ColumnNameType(arguments, 2);
+                if (arguments.Count == 3) Require(name, arguments, span, "String", "String", columns);
+                else Require(name, arguments, span, "String", "String", columns, "Boolean");
+                break;
+            case "DROPTABLE": Require(name, arguments, span, "String"); break;
+            case "DROPCOLUMN":
+            case "RENAMETABLE": Require(name, arguments, span, "String", "String"); break;
+            case "RENAMECOLUMN": Require(name, arguments, span, "String", "String", "String"); break;
+        }
     }
 
     private static string CheckProjection(string target, bool multiple, Func<string, bool> isEntity,

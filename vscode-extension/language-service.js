@@ -38,7 +38,7 @@ const keywords = {
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
     Throw: 'Raises a String or Exception value. A bare Throw in a Catch block rethrows the caught exception.',
-    Transaction: 'Begins an isolated block. GeoBasic-managed state and buffered Print output commit on successful completion, or roll back if an exception escapes. Structured CRUD operations may enlist one open database connection. Nested blocks establish savepoints. Raw SQL, database opening/closing, HTTP, MCP, file operations and live UI effects are unavailable inside the block.',
+    Transaction: 'Begins an isolated block. GeoBasic-managed state and buffered Print output commit on successful completion, or roll back if an exception escapes. Structured CRUD operations may enlist one open database connection. Nested blocks establish savepoints. Raw SQL, schema changes, migrations, database opening/closing, HTTP, MCP, file operations and live UI effects are unavailable inside the block.',
     Async: 'Schedules a Sub, Function or instance method on a worker and invokes the completion handler with the declared result type. Sender arguments are evaluated when scheduled. A Sub supplies Nothing.',
     Wait: 'Runs an asynchronous sender and pauses the scheduling execution until its typed completion handler returns. The default timeout is 60 seconds. Pass a Duration or a positive number of seconds to change it.',
     For: 'Begins a counted loop with an Integer iterator or a For Each collection loop.',
@@ -102,7 +102,10 @@ const types = {
     UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target, text, checked state and selected index.',
     Database: 'Provider-independent database connection. Select SQLite, PostgreSQL, MySQL or SQLServer in New Database(driver, source), then call Open. Structured CRUD operations can participate in a Transaction. Check SupportsReturning before InsertReturning.',
     DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
-    DBQuery: 'Immutable database table selection with predicates, projection, ordering and pagination. Methods return a new query; update and delete require a predicate or explicit AllRows().',
+    DBQuery: 'Immutable database table selection with predicates, projections, inner and left joins, ordering and pagination. Methods return a new query. Joined queries use explicit projections for Select and are read-only.',
+    DBColumn: 'Immutable database column definition. Specify a portable data type, nullability and optional length. WithDefault and Identity return a new definition.',
+    DBTable: 'Immutable table schema definition. Add columns, primary keys, unique constraints and foreign keys before creating the table or adding it to a migration.',
+    DBMigration: 'Immutable versioned sequence of portable database schema operations. Apply it using Database.Migrate outside a Transaction.',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',
     'String?': 'Nullable String containing Unicode text (including an empty string) or Nothing. Defaults to Nothing; converts explicitly with ToStr, ToInt, ToDbl or ToBool.',
     List: 'Mutable, ordered and typed collection. Construct with New List(Of T)().',
@@ -687,7 +690,7 @@ function knownArgumentKind(actual, current) {
     const name = key(genericType(actual.name).definition);
     if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'uiwindow', 'uielement', 'uievent',
-        'database', 'dbvalue', 'dbquery'].includes(name)) return 'reference';
+        'database', 'dbvalue', 'dbquery', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
     if (name === 'integer?' || name === 'string?') return 'nullable';
 }
@@ -985,6 +988,26 @@ function databaseMembers(type) {
     const sql = 'sql As String';
     const sqlParameters = `parameters As ${databaseRowType}`;
     const projection = { type: 'T', typeParameters: ['T'] };
+    const columnNames = 'columns As String[]';
+    const schemaColumn = 'column As DBColumn';
+    const schemaTable = 'table As DBTable';
+    const columnArguments = ['name As String', 'type As String'];
+    const optionalNullable = [...columnArguments, 'nullable As Boolean'];
+    const optionalLength = [...optionalNullable, 'length As Integer'];
+    const schemaOperations = valueType => {
+        const action = valueType ? 'Adds the operation to a new migration.' : 'Applies the operation outside a Transaction.';
+        return [
+            routine('CreateTable', [schemaTable], valueType, `Creates a table with its defined constraints. ${action}`),
+            routine('AddColumn', [table, schemaColumn], valueType, `Adds a column to a table. ${action}`),
+            routine('CreateIndex', [table, 'name As String', columnNames], valueType, `Creates an index with optional uniqueness. ${action}`,
+                [[table, 'name As String', columnNames, 'unique As Boolean'], [table, 'name As String', column],
+                    [table, 'name As String', column, 'unique As Boolean']]),
+            routine('DropTable', [table], valueType, `Drops a table. ${action}`),
+            routine('DropColumn', [table, column], valueType, `Drops a column from a table. ${action}`),
+            routine('RenameTable', [table, 'newName As String'], valueType, `Renames a table. ${action}`),
+            routine('RenameColumn', [table, column, 'newName As String'], valueType, `Renames a column. ${action}`)
+        ];
+    };
 
     switch (key(type)) {
         case 'database': return [
@@ -993,6 +1016,8 @@ function databaseMembers(type) {
             property('SupportsTransactions', 'Boolean', 'Whether the connected driver supports transactions.'),
             property('SupportsSavepoints', 'Boolean', 'Whether the connected driver supports nested transaction savepoints.'),
             property('SupportsReturning', 'Boolean', 'Whether the connected driver can return values from an insert.'),
+            property('SupportsTransactionalDdl', 'Boolean', 'Whether the connected driver supports transactional schema changes for migrations.'),
+            property('SupportsJoinedQueries', 'Boolean', 'Whether the connected driver supports aliases, joined queries and named projections.'),
             routine('Open', [], '', 'Opens the database connection. Call outside a Transaction.'),
             routine('Close', [], '', 'Closes the database connection. Call outside a Transaction.'),
             { ...routine('Select', [query], databaseRowsType,
@@ -1014,14 +1039,24 @@ function databaseMembers(type) {
                 [[sql, sqlParameters]]), explicitProjection: projection },
             routine('ExecuteSql', [sql], 'Integer', 'Executes provider-specific SQL using optional bound parameters. Call outside a Transaction.', [[sql, sqlParameters]]),
             routine('Tables', [], 'String[]', 'Lists tables in the connected database. Call outside a Transaction.'),
-            routine('Columns', [table], 'String[]', 'Lists column names for a table. Call outside a Transaction.')
+            routine('Columns', [table], 'String[]', 'Lists column names for a table. Call outside a Transaction.'),
+            routine('TableExists', [table], 'Boolean', 'Checks whether a table exists in the connected database. Call outside a Transaction.'),
+            routine('SchemaVersion', [], 'Integer', 'Returns the latest applied migration version, or zero for an unmigrated database. Call outside a Transaction.'),
+            routine('Migrate', ['migration As DBMigration'], 'Boolean', 'Applies a versioned schema migration. Returns False for an already applied matching migration. Call outside a Transaction.'),
+            ...schemaOperations('')
         ];
         case 'dbquery': return [
             property('Table', 'String', 'Name of the selected table.'),
+            routine('Alias', ['alias As String'], 'DBQuery', 'Returns a new query with an alias for its base table.'),
+            routine('InnerJoin', [table, 'alias As String', 'leftColumn As String', 'rightColumn As String'], 'DBQuery',
+                'Returns a new query with an inner equality join. Use qualified column names such as s.id and p.station_id.'),
+            routine('LeftJoin', [table, 'alias As String', 'leftColumn As String', 'rightColumn As String'], 'DBQuery',
+                'Returns a new query with a left equality join. Unmatched columns on the right have database NULL values.'),
             routine('Where', [column, 'operation As String', 'value As DBValue'], 'DBQuery', 'Returns a new query with an additional comparison predicate combined using AND.'),
             routine('WhereNull', [column], 'DBQuery', 'Returns a new query with a database NULL predicate.'),
             routine('OrderBy', [column], 'DBQuery', 'Returns a new query with an additional ordering column.', [[column, 'descending As Boolean']]),
             routine('Project', ['columns As String[]'], 'DBQuery', 'Returns a new query selecting the specified columns.'),
+            routine('ProjectAs', [column, 'alias As String'], 'DBQuery', 'Appends a projected column with a result alias. Use explicit projections for joined selections.'),
             routine('Limit', ['count As Integer'], 'DBQuery', 'Returns a new query with a row limit and optional offset.', [['count As Integer', 'offset As Integer']]),
             routine('AllRows', [], 'DBQuery', 'Permits an update or delete of all rows when the query has no predicates.')
         ];
@@ -1031,6 +1066,35 @@ function databaseMembers(type) {
             ...[['ToInt', 'Integer'], ['ToDbl', 'Double'], ['ToStr', 'String'], ['ToBool', 'Boolean'],
                 ['ToDateTime', 'DateTime'], ['ToDuration', 'Duration'], ['ToBytes', 'Integer[]']].map(([name, result]) =>
                 routine(name, [], result, `Converts the database value to ${result}. Raises an error for NULL or an incompatible value.`))
+        ];
+        case 'dbcolumn': return [
+            property('Name', 'String', 'Column identifier.'),
+            property('Type', 'String', 'Portable database column type.'),
+            property('Nullable', 'Boolean', 'Whether the column accepts database NULL.'),
+            property('Length', 'Integer?', 'Optional declared text length.'),
+            property('HasDefault', 'Boolean', 'Whether a default value is defined.'),
+            property('IsIdentity', 'Boolean', 'Whether values are generated by the database identity mechanism.'),
+            routine('WithDefault', ['value As DBValue'], 'DBColumn', 'Returns a column definition with the specified default value.'),
+            routine('Identity', [], 'DBColumn', 'Returns an integer identity column definition.')
+        ];
+        case 'dbtable': return [
+            property('Name', 'String', 'Name of the planned table.'),
+            property('Columns', 'DBColumn[]', 'Detached array of column definitions.'),
+            routine('Column', [schemaColumn], 'DBTable', 'Returns a table definition with an additional column.',
+                [columnArguments, optionalNullable, optionalLength]),
+            routine('PrimaryKey', [column], 'DBTable', 'Returns a table definition with a primary key.', [[columnNames]]),
+            routine('Unique', [column], 'DBTable', 'Returns a table definition with a unique constraint.', [[columnNames]]),
+            routine('ForeignKey', [column, 'referencesTable As String', 'referencesColumn As String'], 'DBTable',
+                'Returns a table definition with a foreign key. The optional onDelete action is NoAction, Cascade or SetNull.',
+                [[column, 'referencesTable As String', 'referencesColumn As String', 'onDelete As String'],
+                    [columnNames, 'referencesTable As String', 'referencesColumns As String[]'],
+                    [columnNames, 'referencesTable As String', 'referencesColumns As String[]', 'onDelete As String']])
+        ];
+        case 'dbmigration': return [
+            property('Version', 'Integer', 'Ordered migration version.'),
+            property('Name', 'String', 'Migration description.'),
+            property('StepCount', 'Integer', 'Number of operations in the migration.'),
+            ...schemaOperations('DBMigration')
         ];
     }
 }
@@ -1336,14 +1400,19 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIElement')) {
         symbol = { name: 'New UIElement', kind: 'routine', type: 'UIElement', parameters: ['kind As String'],
             overloads: [['kind As String', 'name As String']], description: types.UIElement };
-    } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue'].includes(key(symbol.name))) {
+    } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue', 'dbcolumn', 'dbtable', 'dbmigration'].includes(key(symbol.name))) {
         const constructors = {
             database: ['driver As String', 'source As String'],
             dbquery: ['table As String'],
-            dbvalue: [databaseScalar]
+            dbvalue: [databaseScalar],
+            dbcolumn: ['name As String', 'type As String'],
+            dbtable: ['name As String'],
+            dbmigration: ['version As Integer', 'name As String']
         };
+        const overloads = sameName(symbol.name, 'DBColumn') ?
+            [['name As String', 'type As String', 'nullable As Boolean'], ['name As String', 'type As String', 'nullable As Boolean', 'length As Integer']] : undefined;
         symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name,
-            parameters: constructors[key(symbol.name)], description: symbol.description };
+            parameters: constructors[key(symbol.name)], overloads, description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'type' && symbol.constraints?.some(constraint => sameName(constraint, 'New'))) {
         symbol = { name: 'New ' + symbol.name, kind: 'routine', type: symbol.name, parameters: [], description: symbol.description };
     } else if (call.constructor && symbol?.kind === 'class') {

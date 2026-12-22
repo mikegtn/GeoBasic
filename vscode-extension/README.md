@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.18.0.vsix
+code --install-extension .\geobasic-0.19.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -60,6 +60,8 @@ Next entry
 Completion and signature hints cover `Database`, `DBQuery` and `DBValue`, including their constructors, connection capabilities, query builders and CRUD methods. Explicit result types such as `db.Select(Of Station[])(query)` and `db.Select(Of List(Of Station))(query)` provide typed member completion for projected rows, including classes declared in compiled modules. An untyped Select returns a list of row dictionaries. `String?` is recognised in declarations, type arguments and completion, and supports explicit conversions.
 
 The bundled SQLite, PostgreSQL, MySQL and SQL Server drivers work with source and compiled programs. Select `SQLite`, `PostgreSQL`, `MySQL` or `SQLServer` when constructing a Database. Debugging can inspect typed rows and database scalar metadata, including SQL NULL and provisional values within Transaction blocks. Debugger inspection uses stored values and leaves database queries to the program. Check SupportsReturning for native inserted-row results.
+
+The editor supports immutable `DBColumn`, `DBTable` and `DBMigration` definitions, schema operations and the `DBQuery.Alias`, `InnerJoin`, `LeftJoin` and `ProjectAs` builders. Their constructors, fluent return types, signatures and contextual documentation are available in source and compiled-module imports. The debugger can inspect stored schema definitions and migration metadata.
 
 ## Asynchronous routines
 

@@ -38,6 +38,9 @@ public sealed class DatabaseValue
 
 public sealed record DatabasePredicate(string Column, string Operation, DatabaseValue Value);
 public sealed record DatabaseOrder(string Column, bool Descending);
+public sealed record DatabaseProjection(string Column, string? OutputAlias);
+public enum DatabaseJoinKind { Inner, Left }
+public sealed record DatabaseJoin(DatabaseJoinKind Kind, string Table, string Alias, string LeftColumn, string RightColumn);
 
 /// <summary>Immutable, provider-neutral table selection. Predicates are combined with AND.</summary>
 public sealed record DatabaseQuery
@@ -48,9 +51,15 @@ public sealed record DatabaseQuery
         Table = table;
     }
 
-    public string Table { get; }
+    public string Table { get; private init; }
+    public string? BaseAlias { get; private init; }
+    public IReadOnlyList<DatabaseJoin> Joins { get; private init; } = Array.Empty<DatabaseJoin>();
     public IReadOnlyList<DatabasePredicate> Predicates { get; private init; } = Array.Empty<DatabasePredicate>();
     public IReadOnlyList<string> Columns { get; private init; } = Array.Empty<string>();
+    public IReadOnlyList<DatabaseProjection> Projections { get; private init; } = Array.Empty<DatabaseProjection>();
+    /// <summary>True when the query uses table aliases, joins or explicit result aliases.</summary>
+    public bool RequiresJoinedQuerySupport => BaseAlias is not null || Joins.Count > 0 ||
+        Projections.Any(projection => projection.OutputAlias is not null);
     public IReadOnlyList<DatabaseOrder> Orders { get; private init; } = Array.Empty<DatabaseOrder>();
     public long? LimitCount { get; private init; }
     public long Offset { get; private init; }
@@ -58,7 +67,7 @@ public sealed record DatabaseQuery
 
     public DatabaseQuery Where(string column, string operation, DatabaseValue value)
     {
-        ValidateIdentifier(column);
+        Reference(column);
         ArgumentNullException.ThrowIfNull(operation);
         ArgumentNullException.ThrowIfNull(value);
         string normalized = operation.Trim().ToUpperInvariant();
@@ -82,18 +91,194 @@ public sealed record DatabaseQuery
 
     public DatabaseQuery OrderBy(string column, bool descending = false)
     {
-        ValidateIdentifier(column);
+        Reference(column);
         return this with { Orders = Append(Orders, new DatabaseOrder(column, descending)) };
     }
 
     public DatabaseQuery Project(IReadOnlyList<string> columns)
     {
         ArgumentNullException.ThrowIfNull(columns);
-        foreach (string column in columns)
-            ValidateIdentifier(column);
-        if (columns.Distinct(StringComparer.OrdinalIgnoreCase).Count() != columns.Count)
-            throw new InvalidOperationException("A database projection cannot contain duplicate column names.");
-        return this with { Columns = Array.AsReadOnly(columns.ToArray()) };
+        return WithProjections(columns.Select(column => new DatabaseProjection(column, null)).ToArray());
+    }
+
+    public DatabaseQuery ProjectAs(string column, string alias)
+    {
+        ValidateIdentifier(alias);
+        return WithProjections(Projections.Append(new DatabaseProjection(column, alias)).ToArray());
+    }
+
+    public DatabaseQuery Alias(string alias)
+    {
+        ValidateAlias(alias);
+        if (BaseAlias is not null)
+            throw new InvalidOperationException("The base table already has an alias.");
+        var result = this with { BaseAlias = alias };
+        result.ValidateReferences();
+        return result;
+    }
+
+    public DatabaseQuery InnerJoin(string table, string alias, string leftColumn, string rightColumn) =>
+        Join(DatabaseJoinKind.Inner, table, alias, leftColumn, rightColumn);
+
+    public DatabaseQuery LeftJoin(string table, string alias, string leftColumn, string rightColumn) =>
+        Join(DatabaseJoinKind.Left, table, alias, leftColumn, rightColumn);
+
+    private DatabaseQuery Join(DatabaseJoinKind kind, string table, string alias, string leftColumn, string rightColumn)
+    {
+        ValidateIdentifier(table);
+        ValidateAlias(alias);
+        if (BaseAlias is null)
+            throw new InvalidOperationException("Assign the base table an Alias before adding a join.");
+        if (Aliases().Contains(alias, StringComparer.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Database query alias '{alias}' is already in use.");
+
+        var left = QualifiedReference(leftColumn);
+        ResolveAlias(left.Alias);
+        var right = QualifiedReference(rightColumn);
+        if (!right.Alias.Equals(alias, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("The right join column must refer to the newly joined table alias.");
+
+        var result = this with { Joins = Append(Joins, new DatabaseJoin(kind, table, alias, leftColumn, rightColumn)) };
+        result.ValidateReferences();
+        return result;
+    }
+
+    private DatabaseQuery WithProjections(IReadOnlyList<DatabaseProjection> projections)
+    {
+        ValidateProjectionNames(projections);
+        return this with
+        {
+            Columns = Array.AsReadOnly(projections.Select(projection => projection.Column).ToArray()),
+            Projections = Array.AsReadOnly(projections.ToArray())
+        };
+    }
+
+    private void ValidateProjectionNames(IReadOnlyList<DatabaseProjection> projections)
+    {
+        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var projection in projections)
+        {
+            var reference = Reference(projection.Column);
+            string name = projection.OutputAlias ?? reference.Name;
+            if (!names.Add(name))
+                throw new InvalidOperationException("A database projection cannot contain duplicate column names. Use ProjectAs with distinct result aliases.");
+        }
+    }
+
+    private void ValidateReferences()
+    {
+        foreach (var predicate in Predicates)
+            Reference(predicate.Column);
+        foreach (var order in Orders)
+            Reference(order.Column);
+        ValidateProjectionNames(Projections);
+    }
+
+    private static void ValidateAlias(string alias)
+    {
+        ValidateIdentifier(alias);
+        if (alias.Contains('.'))
+            throw new InvalidOperationException("Database table aliases cannot contain a period.");
+    }
+
+    private IEnumerable<string> Aliases() =>
+        BaseAlias is null ? [] : new[] { BaseAlias }.Concat(Joins.Select(join => join.Alias));
+
+    private string ResolveAlias(string alias) => Aliases().FirstOrDefault(candidate => candidate.Equals(alias, StringComparison.OrdinalIgnoreCase)) ??
+        throw new InvalidOperationException($"Database query alias '{alias}' was not found.");
+
+    private static (string Alias, string Name) QualifiedReference(string column)
+    {
+        ValidateIdentifier(column);
+        int separator = column.IndexOf('.');
+        if (separator <= 0 || separator == column.Length - 1)
+            throw new InvalidOperationException("Join columns require a qualified alias.column reference.");
+        string alias = column[..separator];
+        string name = column[(separator + 1)..];
+        ValidateAlias(alias);
+        ValidateIdentifier(name);
+        return (alias, name);
+    }
+
+    internal (string? Alias, string Name) Reference(string column)
+    {
+        ValidateIdentifier(column);
+        if (BaseAlias is null)
+            return (null, column);
+        if (column.Contains('.'))
+        {
+            var reference = QualifiedReference(column);
+            return (ResolveAlias(reference.Alias), reference.Name);
+        }
+        if (Joins.Count > 0)
+            throw new InvalidOperationException("Joined queries require qualified alias.column references.");
+        return (BaseAlias, column);
+    }
+
+    // Resolve table and column names before emitting SQL. Each joined table is
+    // verified by the provider, including tables on the optional side of a join.
+    internal DatabaseQuery Resolve(Func<string, string> resolveTable, Action<string> verifyTable,
+        Func<string, IReadOnlyList<string>>? getColumns)
+    {
+        string table = resolveTable(Table);
+        verifyTable(table);
+        var joins = Joins.Select(join =>
+        {
+            string joinedTable = resolveTable(join.Table);
+            verifyTable(joinedTable);
+            return join with { Table = joinedTable };
+        }).ToArray();
+        if (getColumns is null && BaseAlias is null && table == Table)
+            return this;
+
+        var aliases = joins.ToDictionary(join => join.Alias, join => join.Table, StringComparer.OrdinalIgnoreCase);
+        if (BaseAlias is not null)
+            aliases.Add(BaseAlias, table);
+        var knownColumns = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+
+        string ResolveColumn(string column)
+        {
+            var reference = Reference(column);
+            string source = reference.Alias is null ? table : aliases[reference.Alias];
+            string name = reference.Name;
+            if (getColumns is not null)
+            {
+                if (!knownColumns.TryGetValue(source, out var columns))
+                {
+                    columns = getColumns(source);
+                    knownColumns.Add(source, columns);
+                }
+                name = ResolveIdentifier(name, columns);
+            }
+            return reference.Alias is null ? name : reference.Alias + "." + name;
+        }
+
+        var result = this with
+        {
+            Table = table,
+            Joins = Array.AsReadOnly(joins.Select(join => join with
+            {
+                LeftColumn = ResolveColumn(join.LeftColumn),
+                RightColumn = ResolveColumn(join.RightColumn)
+            }).ToArray()),
+            Predicates = Array.AsReadOnly(Predicates.Select(predicate => predicate with { Column = ResolveColumn(predicate.Column) }).ToArray()),
+            Orders = Array.AsReadOnly(Orders.Select(order => order with { Column = ResolveColumn(order.Column) }).ToArray())
+        };
+        return result.WithProjections(Projections.Select(projection => projection with { Column = ResolveColumn(projection.Column) }).ToArray());
+    }
+
+    internal static string ResolveIdentifier(string name, IReadOnlyList<string> available)
+    {
+        ValidateIdentifier(name);
+        if (available.Contains(name, StringComparer.Ordinal))
+            return name;
+        var matches = available.Where(candidate => candidate.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
+        return matches.Length switch
+        {
+            1 => matches[0],
+            0 => throw new InvalidOperationException($"Database identifier '{name}' was not found."),
+            _ => throw new InvalidOperationException($"Database identifier '{name}' is ambiguous.")
+        };
     }
 
     public DatabaseQuery Limit(long count, long offset = 0)
@@ -159,6 +344,8 @@ public interface IDatabaseConnection : IDisposable
     bool SupportsTransactions { get; }
     bool SupportsSavepoints { get; }
     bool SupportsReturning { get; }
+    /// <summary>Opt in when the adapter handles the extended read-query shape represented by DatabaseQuery.</summary>
+    bool SupportsJoinedQueries => false;
     DatabaseTransactionState TransactionState { get; }
 
     void BeginTransaction();

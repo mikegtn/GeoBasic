@@ -84,6 +84,25 @@ internal sealed class SqlServerDatabaseConnection : AdoDatabaseConnection
 
     protected override bool ResolveColumnNames => true;
 
+    protected override DatabaseSchemaProvider SchemaProvider => DatabaseSchemaProvider.SQLServer;
+
+    protected override DatabaseSchemaStatement RenderResolvedSchemaOperation(DatabaseSchemaOperation operation)
+    {
+        if (operation is not DropColumnOperation drop)
+            return base.RenderResolvedSchemaOperation(operation);
+
+        // An inline DEFAULT is a separate, often system-named SQL Server
+        // constraint. Drop it together with its column in one ALTER statement.
+        using var command = CreateCommand("""
+            SELECT d.name FROM sys.default_constraints AS d
+            JOIN sys.columns AS c ON c.object_id = d.parent_object_id AND c.column_id = d.parent_column_id
+            WHERE d.parent_object_id = OBJECT_ID(QUOTENAME(@p0), N'U') AND c.name = @p1
+            """, [new DatabaseValue(drop.Table), new DatabaseValue(drop.Column)]);
+        var defaults = ReadNames(command);
+        return defaults.Count == 0 ? base.RenderResolvedSchemaOperation(operation) :
+            new($"ALTER TABLE {QuoteIdentifier(drop.Table)} DROP CONSTRAINT {QuoteIdentifier(defaults.Single())}, COLUMN {QuoteIdentifier(drop.Column)}");
+    }
+
     protected override string ResolveTable(string table) => ResolveName(table, Tables());
 
     protected override void EnsureRawState()
@@ -211,7 +230,7 @@ internal sealed class SqlServerDatabaseConnection : AdoDatabaseConnection
         bool counting = projection == "1";
         string select = query.LimitCount == 0 ? "SELECT TOP (0) " : "SELECT ";
         string columns = counting ? "1 AS [geobasic_row]" : projection;
-        var sql = new StringBuilder($"{select}{columns} FROM {QuoteIdentifier(query.Table)}");
+        var sql = new StringBuilder($"{select}{columns} FROM {DatabaseQuerySql.From(query, QuoteIdentifier)}");
         AppendPredicates(sql, query, parameters);
 
         if (query.LimitCount > 0 || query.Orders.Count > 0 && !counting)
@@ -220,7 +239,7 @@ internal sealed class SqlServerDatabaseConnection : AdoDatabaseConnection
             if (query.Orders.Count == 0)
                 sql.Append("(SELECT NULL)");
             else
-                sql.AppendJoin(", ", query.Orders.Select(order => QuoteIdentifier(order.Column) +
+                sql.AppendJoin(", ", query.Orders.Select(order => DatabaseQuerySql.Column(query, order.Column, QuoteIdentifier) +
                     (order.Descending ? " DESC" : " ASC")));
         }
         if (query.LimitCount is long limit && limit > 0)

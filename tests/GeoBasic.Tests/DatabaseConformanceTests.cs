@@ -29,7 +29,10 @@ internal static class DatabaseConformanceTests
     internal static void RunConfigured()
     {
         RunSqlite();
-        Console.WriteLine("PASS SQLite (source and bytecode)");
+        DatabaseJoinTests.RunSqlite();
+        DatabaseSchemaTests.RunSqlite();
+        DatabaseSchemaDialectTests.Run();
+        Console.WriteLine("PASS SQLite (source and bytecode, CRUD, joins, schema and migrations)");
         var directory = Directory.CreateTempSubdirectory("geobasic-db-conformance-");
         try
         {
@@ -42,10 +45,13 @@ internal static class DatabaseConformanceTests
                     continue;
                 }
                 Run(driver, source, directory.FullName);
+                DatabaseJoinTests.Run(driver, source);
+                DatabaseSchemaTests.Run(driver, source);
+                DatabaseSchemaDialectTests.RunProvider(driver, source);
                 if (driver == "PostgreSQL") PostgreSqlDatabaseTests.Run(source);
                 if (driver == "MySQL") MySqlDatabaseTests.Run(source);
                 if (driver == "SQLServer") SqlServerDatabaseTests.Run(source);
-                Console.WriteLine($"PASS {driver} (source and bytecode)");
+                Console.WriteLine($"PASS {driver} (source and bytecode, CRUD, joins, schema and migrations)");
             }
         }
         finally { directory.Delete(recursive: true); }

@@ -32,6 +32,28 @@ internal static class SqlServerDatabaseTests
         Equal(0L, parameters[0].Value);
         Equal(1L, parameters[1].Value);
 
+        parameters.Clear();
+        var joined = new DatabaseQuery("stations").Alias("s").LeftJoin("areas", "a", "s.area_id", "a.id")
+            .Where("a.name", "=", new DatabaseValue("North")).OrderBy("s.id", true).Limit(2, 1)
+            .ProjectAs("s.code", "Code").ProjectAs("a.name", "Area");
+        string projection = DatabaseQuerySql.Projection(joined, name => "[" + name.Replace("]", "]]") + "]");
+        Equal("[s].[code] AS [Code], [a].[name] AS [Area]", projection);
+        string joinedSql = Call<string>(db, "SelectSql", joined, projection, parameters);
+        Equal("SELECT [s].[code] AS [Code], [a].[name] AS [Area] FROM [stations] AS [s] LEFT JOIN [areas] AS [a] ON [s].[area_id] = [a].[id] WHERE [a].[name] = @p0 ORDER BY [s].[id] DESC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY", joinedSql);
+        Equal("North", parameters[0].Value);
+        Equal(1L, parameters[1].Value);
+        Equal(2L, parameters[2].Value);
+
+        parameters.Clear();
+        string joinedCount = Call<string>(db, "SelectSql", joined, "1", parameters);
+        Equal("SELECT 1 AS [geobasic_row] FROM [stations] AS [s] LEFT JOIN [areas] AS [a] ON [s].[area_id] = [a].[id] WHERE [a].[name] = @p0 ORDER BY [s].[id] DESC OFFSET @p1 ROWS FETCH NEXT @p2 ROWS ONLY", joinedCount);
+        Equal($"SELECT COUNT_BIG(*) FROM ({joinedCount}) AS [geobasic_count]", Call<string>(db, "CountSql", joinedCount));
+
+        parameters.Clear();
+        string joinedZero = Call<string>(db, "SelectSql", joined.Limit(0), "1", parameters);
+        Equal("SELECT TOP (0) 1 AS [geobasic_row] FROM [stations] AS [s] LEFT JOIN [areas] AS [a] ON [s].[area_id] = [a].[id] WHERE [a].[name] = @p0", joinedZero);
+        Equal($"SELECT CASE WHEN EXISTS ({joinedZero}) THEN 1 ELSE 0 END", Call<string>(db, "ExistsSql", joinedZero));
+
         var data = new Dictionary<string, DatabaseValue> { ["name]"] = new("A") };
         string[] returning = ["id", "name]"];
         parameters.Clear();

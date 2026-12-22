@@ -7,7 +7,7 @@ internal static class DatabaseProviderTests
         string driverName = "RegressionDriver" + Guid.NewGuid().ToString("N");
         var connections = new List<TestConnection>();
         DatabaseDrivers.Register(driverName, () => new TestDriver(connections));
-        const string expected = "True\nTrue\nFalse\nTrue\n1\nkept\nFalse\nTrue\n1\n1\nTrue\n0\noriginal\nFalse\nTrue\n";
+        const string expected = "True\nTrue\nFalse\nTrue\n1\nkept\nTrue\nTrue\nTrue\nTrue\nTrue\nTrue\nFalse\nTrue\n1\n1\nTrue\n0\noriginal\nFalse\nTrue\n";
         string source = $$"""
             Dim values = New Dictionary(Of String,DBValue)()
             values.Add("name", New DBValue("kept"))
@@ -27,6 +27,38 @@ internal static class DatabaseProviderTests
             End Try
             Print direct.Insert("items", values)
             Print direct.Select(Of String?[])(query)[0]
+            Dim aliased = query.Alias("i")
+            Dim joined = aliased.InnerJoin("items", "j", "i.name", "j.name").ProjectAs("i.name", "JoinedName")
+            Try
+                direct.Select(joined)
+            Catch err
+                Print InStr(err.Message, "does not support joined queries") > 0
+            End Try
+            Try
+                direct.SelectOne(Of String?)(query.ProjectAs("name", "renamed"))
+            Catch err
+                Print InStr(err.Message, "does not support joined queries") > 0
+            End Try
+            Try
+                direct.Count(aliased)
+            Catch err
+                Print InStr(err.Message, "does not support joined queries") > 0
+            End Try
+            Try
+                direct.Exists(joined)
+            Catch err
+                Print InStr(err.Message, "does not support joined queries") > 0
+            End Try
+            Try
+                direct.Delete(joined.AllRows())
+            Catch err
+                Print InStr(err.Message, "do not accept table aliases") > 0
+            End Try
+            Try
+                direct.Update(aliased.AllRows(), values)
+            Catch err
+                Print InStr(err.Message, "do not accept table aliases") > 0
+            End Try
             direct.Close()
 
             Dim outerOnly = New Database("{{driverName}}", "no savepoints")
@@ -90,6 +122,8 @@ internal static class DatabaseProviderTests
                 var direct = connections[0];
                 Check(direct.BeginCalls == 0 && direct.InsertCalls == 1 && direct.RowCount == 1 && direct.Disposed,
                     "A driver without transactions must reject the operation before writing and support portable CRUD outside the block.");
+                Check(!((IDatabaseConnection)direct).SupportsJoinedQueries && direct.SelectCalls == 1,
+                    "A driver without join support must reject extended query shapes before dispatch.");
 
                 var outerOnly = connections[1];
                 Check(outerOnly.BeginCalls == 1 && outerOnly.CommitCalls == 1 && outerOnly.SavepointCalls == 0 &&
@@ -134,6 +168,7 @@ internal static class DatabaseProviderTests
         public int RollbackCalls { get; private set; }
         public int SavepointCalls { get; private set; }
         public int InsertCalls { get; private set; }
+        public int SelectCalls { get; private set; }
         public int RowCount => rows.Count;
         public bool Disposed { get; private set; }
 
@@ -179,6 +214,7 @@ internal static class DatabaseProviderTests
 
         public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query)
         {
+            SelectCalls++;
             Check(query.Table == "items", "The portable query must retain its table name.");
             return rows.ToArray();
         }

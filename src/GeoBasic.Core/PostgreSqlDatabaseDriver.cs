@@ -47,6 +47,31 @@ internal sealed class PostgreSqlDatabaseConnection(NpgsqlConnection connection, 
     private long operationSavepoint;
     private bool poisoned;
 
+    protected override DatabaseSchemaProvider SchemaProvider => DatabaseSchemaProvider.PostgreSQL;
+
+    public override bool TableExists(string table)
+    {
+        DatabaseSchemaNames.Validate(table);
+        if (!table.Equals("__geobasic_migrations", StringComparison.OrdinalIgnoreCase))
+            return base.TableExists(table);
+        using var command = CreateCommand("SELECT c.relname, c.relkind::text, c.relpersistence::text " + VisibleRelations +
+            " AND lower(c.relname) = lower(@p0)", [new DatabaseValue(table)]);
+        return ExecuteCommand(command, current =>
+        {
+            using var reader = current.ExecuteReader();
+            var matches = new List<(string Name, string Kind, string Persistence)>();
+            while (reader.Read())
+                matches.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            if (matches.Count == 0)
+                return false;
+            // A temporary or foreign relation can shadow the durable table in
+            // search_path. Journal state must only live in the permanent table.
+            if (matches.Count != 1 || matches[0].Kind != "r" || matches[0].Persistence != "p")
+                throw new InvalidOperationException("The migration journal must be a visible permanent PostgreSQL table.");
+            return true;
+        });
+    }
+
     protected override bool ResolveColumnNames => true;
 
     protected override string QuoteIdentifier(string name)

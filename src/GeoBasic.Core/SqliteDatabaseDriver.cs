@@ -46,7 +46,7 @@ internal sealed class SqliteDatabaseDriver : IDatabaseDriver
     }
 }
 
-internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : IDatabaseConnection
+internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : IDatabaseConnection, IDatabaseSchemaConnection
 {
     private SqliteTransaction? transaction;
     private bool disposed;
@@ -54,6 +54,44 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     public bool SupportsTransactions => true;
     public bool SupportsSavepoints => true;
     public bool SupportsReturning => raw.sqlite3_libversion_number() >= 3035000;
+    public bool SupportsJoinedQueries => true;
+    public bool SupportsTransactionalDdl => true;
+
+    public bool TableExists(string table)
+    {
+        DatabaseSchemaNames.Validate(table);
+        if (table.Equals("__geobasic_migrations", StringComparison.OrdinalIgnoreCase))
+        {
+            using var shadow = CreateCommand("SELECT name FROM sqlite_temp_schema WHERE name = @p0 COLLATE NOCASE AND type IN ('table', 'view')",
+                [new DatabaseValue(table)]);
+            if (shadow.ExecuteScalar() is not null)
+                throw new InvalidOperationException("A temporary SQLite object cannot shadow the migration journal.");
+        }
+        using var command = CreateCommand("SELECT name FROM sqlite_schema WHERE name = @p0 COLLATE NOCASE AND type = 'table'",
+            [new DatabaseValue(table)]);
+        return command.ExecuteScalar() is not null;
+    }
+
+    public void ValidateSchema(DatabaseSchemaOperation operation) => DatabaseSchemaDialect.Render(DatabaseSchemaProvider.SQLite, operation);
+
+    public void ApplySchema(DatabaseSchemaOperation operation)
+    {
+        var statement = DatabaseSchemaDialect.Render(DatabaseSchemaProvider.SQLite, operation);
+        if (TransactionState == DatabaseTransactionState.Unknown)
+            throw new InvalidOperationException("Schema changes cannot run in the current database transaction state.");
+        using var command = CreateCommand(statement.Sql, statement.Parameters);
+        command.ExecuteNonQuery();
+    }
+
+    public void AcquireMigrationLock()
+    {
+        if (TransactionState != DatabaseTransactionState.Inactive)
+            throw new InvalidOperationException("A migration requires an inactive SQLite connection.");
+        // BEGIN IMMEDIATE is the database-wide writer lock; the migration
+        // coordinator begins before inspecting or creating journal state.
+    }
+
+    public void ReleaseMigrationLock() { }
 
     public DatabaseTransactionState TransactionState
     {
@@ -113,7 +151,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
     public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query)
     {
         var parameters = new List<DatabaseValue>();
-        string projection = query.Columns.Count == 0 ? "*" : JoinIdentifiers(query.Columns);
+        string projection = DatabaseQuerySql.Projection(query, Identifier);
         string sql = SelectSql(query, projection, parameters);
         using var command = CreateCommand(sql, parameters);
         return ReadRows(command);
@@ -207,12 +245,12 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
 
     private static string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters)
     {
-        var sql = new StringBuilder($"SELECT {projection} FROM {Identifier(query.Table)}");
+        var sql = new StringBuilder($"SELECT {projection} FROM {DatabaseQuerySql.From(query, Identifier)}");
         AppendPredicates(sql, query, parameters);
         if (query.Orders.Count > 0)
         {
             sql.Append(" ORDER BY ");
-            sql.AppendJoin(", ", query.Orders.Select(order => Identifier(order.Column) +
+            sql.AppendJoin(", ", query.Orders.Select(order => DatabaseQuerySql.Column(query, order.Column, Identifier) +
                 (order.Descending ? " DESC" : " ASC")));
         }
         if (query.LimitCount is long limit)
@@ -242,7 +280,7 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
         sql.Append(" WHERE ");
         sql.AppendJoin(" AND ", query.Predicates.Select(predicate =>
         {
-            string column = Identifier(predicate.Column);
+            string column = DatabaseQuerySql.Column(query, predicate.Column, Identifier);
             return predicate.Operation is "IS NULL" or "IS NOT NULL"
                 ? $"{column} {predicate.Operation}"
                 : $"{column} {predicate.Operation} {Bind(parameters, predicate.Value)}";
@@ -251,6 +289,8 @@ internal sealed class SqliteDatabaseConnection(SqliteConnection connection) : ID
 
     private static void ValidateWrite(DatabaseQuery query)
     {
+        if (query.RequiresJoinedQuerySupport)
+            throw new InvalidOperationException("Update and Delete do not accept table aliases, joins or named projections.");
         if (query.Predicates.Count == 0 && !query.AllowAllRows)
             throw new InvalidOperationException("Update and Delete require a predicate or an explicit AllRows selection.");
         if (query.Columns.Count != 0 || query.LimitCount.HasValue || query.Orders.Count != 0)

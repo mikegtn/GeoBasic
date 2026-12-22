@@ -63,6 +63,7 @@ internal sealed class MySqlDatabaseConnection : AdoDatabaseConnection
 
     public override bool SupportsReturning => false;
     protected override string DefaultValuesSql => "() VALUES ()";
+    protected override DatabaseSchemaProvider SchemaProvider => DatabaseSchemaProvider.MySQL;
 
     protected override string QuoteIdentifier(string name)
     {
@@ -103,6 +104,35 @@ internal sealed class MySqlDatabaseConnection : AdoDatabaseConnection
             AND TABLE_TYPE = 'BASE TABLE' ORDER BY TABLE_NAME
             """);
         return ReadNames(command);
+    }
+
+    public override bool TableExists(string table)
+    {
+        DatabaseSchemaNames.Validate(table);
+        using var metadata = CreateCommand($"SELECT ENGINE FROM information_schema.TABLES WHERE {MatchingTable} AND TABLE_TYPE = 'BASE TABLE'",
+            [new DatabaseValue(table)]);
+        var engines = ReadNames(metadata);
+        if (!table.Equals("__geobasic_migrations", StringComparison.OrdinalIgnoreCase))
+            return engines.Count > 0;
+        // SHOW CREATE reads the actual table selected by the session, while
+        // information_schema only reports persistent tables. Check both so
+        // a temporary shadow cannot hide or impersonate the journal.
+        try
+        {
+            using var definition = CreateCommand($"SHOW CREATE TABLE {QuoteIdentifier(table)}");
+            bool ordinaryTable = ExecuteCommand(definition, command =>
+            {
+                using var reader = command.ExecuteReader();
+                return reader.Read() && reader.GetString(1).StartsWith("CREATE TABLE ", StringComparison.OrdinalIgnoreCase);
+            });
+            if (!ordinaryTable || engines.Count != 1 || !string.Equals(engines[0], "InnoDB", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("The migration journal must be a permanent MySQL InnoDB table.");
+            return true;
+        }
+        catch (MySqlException error) when (error.Number == 1146 && engines.Count == 0)
+        {
+            return false;
+        }
     }
 
     public override IReadOnlyList<string> Columns(string table)

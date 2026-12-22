@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.26 extends the portable database API with PostgreSQL, MySQL and SQL Server drivers.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.27 adds portable database schema definitions, migrations, relationships and joined queries for SQLite, PostgreSQL, MySQL and SQL Server.
 
 ## Run locally
 
@@ -219,7 +219,27 @@ An outer Transaction can enlist one open database connection. Nested transaction
 | MySQL | `Server=localhost;Database=stations;User ID=app;Password=...` |
 | SQLServer | `Server=localhost;Database=stations;User ID=app;Password=...;Encrypt=True` |
 
-The application supplies its own connection string and credentials. Server-side schema creation remains database-specific, while ordinary `DBQuery` and typed mapping code is identical for compatible schemas. MySQL managed transactions require InnoDB tables. MySQL reports `SupportsReturning = False`; the other drivers support native inserted-row results subject to their database capabilities.
+The application supplies its own connection string and credentials. Portable schema creation, migration steps, queries and typed mapping code work across the four drivers. MySQL managed transactions require InnoDB tables. MySQL reports `SupportsReturning = False`; the other drivers support native inserted-row results subject to their database capabilities.
+
+### Schema, migrations and joins
+
+Build immutable schema definitions with `DBColumn` and `DBTable`. Primary and unique keys, generated integer identities, column defaults and foreign keys become native database constraints. Apply an ordered migration using `DBMigration` and `db.Migrate`. A matching applied migration is skipped, while an altered or incomplete migration is rejected.
+
+```basic
+Dim operators = New DBTable("operators").Column("id", "Integer").Column("name", "String").PrimaryKey("id")
+Dim stations = New DBTable("stations").Column("code", "String").Column("operator_id", "Integer?").PrimaryKey("code").ForeignKey("operator_id", "operators", "id", "SetNull")
+Dim initial = New DBMigration(1, "railway schema").CreateTable(operators).CreateTable(stations)
+db.Migrate(initial)
+
+Dim query = New DBQuery("stations").Alias("s").LeftJoin("operators", "o", "s.operator_id", "o.id").ProjectAs("s.code", "Code").ProjectAs("o.name", "OperatorName")
+Dim rows = db.Select(query)
+```
+
+Joined queries also support typed results, predicates, ordering and limits. A left join can produce SQL NULL for an unmatched relationship, which maps to `String?` or `Integer?` as appropriate. Use `ProjectAs` to identify each member in the result.
+
+Schema operations run outside GeoBasic Transaction blocks. SQLite, PostgreSQL and SQL Server apply migration changes and history atomically using native transactions. MySQL DDL can commit independently, so the migration journal records completed steps and blocks further migrations after failure until the schema is inspected and repaired. `SupportsTransactionalDdl` exposes this distinction.
+
+See the [portable schema and migration example](examples/database-schema.bas), which runs against any of the four drivers using the same source program.
 
 See the [SQLite example](examples/database.bas), [portable database example](examples/database-portable.bas) and [database language specification](docs/language-specification.md#databases). The portable example reads the driver name and connection string on separate input lines and creates a demonstration table in a dedicated database. The adapters use [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/), [Npgsql](https://www.npgsql.org/), [MySqlConnector](https://mysqlconnector.net/) and [Microsoft.Data.SqlClient](https://learn.microsoft.com/en-us/sql/connect/ado-net/introduction-microsoft-data-sqlclient-namespace).
 
@@ -482,7 +502,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.18.0.vsix
+code --install-extension vscode-extension/geobasic-0.19.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

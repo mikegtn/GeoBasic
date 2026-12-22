@@ -13,7 +13,8 @@ internal static class GenericConstraints
         "Exception", "CsvTable", "JsonValue", "HttpResponse",
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType,
         UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType,
-        DatabaseBindings.DatabaseType, DatabaseBindings.QueryType, DatabaseBindings.ValueType
+        DatabaseBindings.DatabaseType, DatabaseBindings.QueryType, DatabaseBindings.ValueType,
+        DatabaseBindings.ColumnType, DatabaseBindings.TableType, DatabaseBindings.MigrationType
     };
 
     public static void Validate(ProgramSyntax program, string argumentType, IReadOnlyList<string> requirements, SourceSpan span)

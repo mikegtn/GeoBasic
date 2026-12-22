@@ -278,6 +278,23 @@ public static partial class Interpreter
                 case DatabaseQuery query:
                     return DescribeNativeMcpFields(name, type, query.Table,
                         DescribeValue("Table", "String", query.Table));
+                case DatabaseColumn column:
+                    return DescribeNativeMcpFields(name, type, $"{column.Name} As {column.Type}",
+                        DescribeValue("Name", "String", column.Name),
+                        DescribeValue("Type", "String", column.Type),
+                        DescribeValue("Nullable", "Boolean", column.Nullable),
+                        DescribeValue("Length", "Integer?", column.Length),
+                        DescribeValue("HasDefault", "Boolean", column.HasDefault),
+                        DescribeValue("IsIdentity", "Boolean", column.IsIdentity));
+                case DatabaseTable table:
+                    return DescribeNativeMcpFields(name, type, table.Name,
+                        DescribeValue("Name", "String", table.Name),
+                        DescribeValue("Columns", "DBColumn[]", BasicArray.FromValues(DatabaseBindings.ColumnType, table.Columns, default)));
+                case DatabaseMigration migration:
+                    return DescribeNativeMcpFields(name, type, $"{migration.Version}: {migration.Name}",
+                        DescribeValue("Version", "Integer", migration.Version),
+                        DescribeValue("Name", "String", migration.Name),
+                        DescribeValue("StepCount", "Integer", (long)migration.Operations.Count));
                 case DatabaseValue databaseValue:
                     return DescribeNativeMcpFields(name, type, databaseValue.Value switch
                         {

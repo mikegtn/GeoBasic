@@ -7,16 +7,18 @@ namespace GeoBasic.Core;
 
 // Shared server-provider CRUD, parameters and materialisation. Dialect and
 // native transaction-state handling remain the responsibility of each adapter.
-internal abstract class AdoDatabaseConnection(DbConnection connection, int commandTimeout = 30) : IDatabaseConnection
+internal abstract class AdoDatabaseConnection(DbConnection connection, int commandTimeout = 30) : IDatabaseConnection, IDatabaseSchemaConnection
 {
     protected DbConnection Connection { get; } = connection;
     protected DbTransaction? Transaction { get; set; }
     protected bool IsDisposed { get; private set; }
+    private bool migrationLockHeld;
     internal bool IsConnectionOpen => !IsDisposed && Connection.State == ConnectionState.Open;
 
     public virtual bool SupportsTransactions => true;
     public virtual bool SupportsSavepoints => true;
     public virtual bool SupportsReturning => true;
+    public bool SupportsJoinedQueries => true;
     public virtual DatabaseTransactionState TransactionState =>
         IsDisposed || Connection.State != ConnectionState.Open ? DatabaseTransactionState.Unknown :
         Transaction?.Connection is not null ? DatabaseTransactionState.Active : DatabaseTransactionState.Inactive;
@@ -62,6 +64,159 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     protected virtual void VerifyPortableTable(string table) { }
     protected virtual string DefaultValuesSql => "DEFAULT VALUES";
 
+    protected abstract DatabaseSchemaProvider SchemaProvider { get; }
+    public bool SupportsTransactionalDdl => SchemaProvider != DatabaseSchemaProvider.MySQL;
+
+    public virtual bool TableExists(string table)
+    {
+        DatabaseSchemaNames.Validate(table);
+        var names = Tables();
+        if (names.Contains(table, StringComparer.Ordinal))
+            return true;
+        int matches = names.Count(name => name.Equals(table, StringComparison.OrdinalIgnoreCase));
+        return matches switch
+        {
+            0 => false,
+            1 => true,
+            _ => throw new InvalidOperationException($"Database table name '{table}' is ambiguous.")
+        };
+    }
+
+    public void ValidateSchema(DatabaseSchemaOperation operation) => DatabaseSchemaDialect.Render(SchemaProvider, operation);
+
+    public void ApplySchema(DatabaseSchemaOperation operation)
+    {
+        ValidateSchema(operation);
+        var state = TransactionState;
+        if (state == DatabaseTransactionState.Unknown || state == DatabaseTransactionState.Active && !SupportsTransactionalDdl)
+            throw new InvalidOperationException("Schema changes cannot run in the current database transaction state.");
+        if (state == DatabaseTransactionState.Inactive)
+            EnsureRawState();
+        try
+        {
+            var statement = RenderResolvedSchemaOperation(ResolveSchemaOperation(operation));
+            using var command = CreateCommand(statement.Sql, statement.Parameters);
+            ExecuteCommand(command, current => current.ExecuteNonQuery());
+        }
+        finally
+        {
+            if (state == DatabaseTransactionState.Inactive)
+                EnsureRawState();
+        }
+    }
+
+    protected virtual DatabaseSchemaStatement RenderResolvedSchemaOperation(DatabaseSchemaOperation operation) =>
+        DatabaseSchemaDialect.Render(SchemaProvider, operation);
+
+    private DatabaseSchemaOperation ResolveSchemaOperation(DatabaseSchemaOperation operation)
+    {
+        string Column(string table, string name) => ResolveColumnNames ? ResolveName(name, Columns(table)) : name;
+        return operation switch
+        {
+            CreateTableOperation create => new CreateTableOperation(ResolveForeignKeys(create.Table)),
+            AddColumnOperation add => new AddColumnOperation(ResolveTable(add.Table), add.Column),
+            DropTableOperation drop => new DropTableOperation(ResolveTable(drop.Table)),
+            DropColumnOperation drop => new DropColumnOperation(ResolveTable(drop.Table), Column(drop.Table, drop.Column)),
+            RenameTableOperation rename => new RenameTableOperation(ResolveTable(rename.Table), rename.NewName),
+            RenameColumnOperation rename => new RenameColumnOperation(ResolveTable(rename.Table), Column(rename.Table, rename.Column), rename.NewName),
+            CreateIndexOperation index => new CreateIndexOperation(ResolveTable(index.Table), index.Name,
+                index.Columns.Select(name => Column(index.Table, name)).ToArray(), index.Unique),
+            _ => throw new InvalidOperationException("Unknown database schema operation.")
+        };
+    }
+
+    private DatabaseTable ResolveForeignKeys(DatabaseTable table)
+    {
+        if (!ResolveColumnNames || table.ForeignKeys.Count == 0)
+            return table;
+        var resolved = new DatabaseTable(table.Name);
+        foreach (var column in table.Columns) resolved = resolved.Column(column);
+        if (table.PrimaryKeyColumns.Count > 0) resolved = resolved.PrimaryKey(table.PrimaryKeyColumns);
+        foreach (var unique in table.UniqueConstraints) resolved = resolved.Unique(unique);
+        foreach (var foreign in table.ForeignKeys)
+        {
+            bool self = foreign.Table.Equals(table.Name, StringComparison.OrdinalIgnoreCase);
+            string referencedTable = self ? table.Name : ResolveTable(foreign.Table);
+            var references = self ? foreign.References :
+                foreign.References.Select(name => ResolveName(name, Columns(referencedTable))).ToArray();
+            resolved = resolved.ForeignKey(foreign.Columns, referencedTable, references, foreign.OnDelete);
+        }
+        return resolved;
+    }
+
+    public void AcquireMigrationLock()
+    {
+        if (migrationLockHeld)
+            throw new InvalidOperationException("This connection already holds a migration lock.");
+        EnsureRawState();
+        object? result;
+        try
+        {
+            using var command = CreateCommand(SchemaProvider switch
+            {
+                DatabaseSchemaProvider.PostgreSQL => "SELECT pg_catalog.pg_advisory_lock(783752701268613)",
+                DatabaseSchemaProvider.MySQL => "SELECT GET_LOCK(CONCAT('geobasic:', LEFT(SHA2(LOWER(DATABASE()), 256), 48)), 30)",
+                DatabaseSchemaProvider.SQLServer => "DECLARE @result int; EXEC @result = sys.sp_getapplock @Resource = N'GeoBasic:migrations:v1', @LockMode = 'Exclusive', @LockOwner = 'Session', @LockTimeout = 30000; SELECT @result",
+                _ => throw new InvalidOperationException("This driver does not support migration locking.")
+            });
+            // pg_advisory_lock returns PostgreSQL's void type. Drain the
+            // result without asking the provider to materialise a void value.
+            result = SchemaProvider == DatabaseSchemaProvider.PostgreSQL ? command.ExecuteNonQuery() : command.ExecuteScalar();
+        }
+        catch
+        {
+            // The server may have acquired a session lock before the command
+            // timed out. Closing the session is the reliable release in that case.
+            Connection.Close();
+            throw;
+        }
+        bool acquired = SchemaProvider switch
+        {
+            DatabaseSchemaProvider.PostgreSQL => true,
+            DatabaseSchemaProvider.MySQL => result is not null and not DBNull && Convert.ToInt32(result, CultureInfo.InvariantCulture) == 1,
+            DatabaseSchemaProvider.SQLServer => result is not null and not DBNull && Convert.ToInt32(result, CultureInfo.InvariantCulture) >= 0,
+            _ => false
+        };
+        if (!acquired)
+            throw new InvalidOperationException("Could not acquire the database migration lock.");
+        migrationLockHeld = true;
+    }
+
+    public void ReleaseMigrationLock()
+    {
+        if (!migrationLockHeld)
+            return;
+        migrationLockHeld = false;
+        if (Connection.State != ConnectionState.Open)
+            return;
+        try
+        {
+            EnsureRawState();
+            using var command = CreateCommand(SchemaProvider switch
+            {
+                DatabaseSchemaProvider.PostgreSQL => "SELECT pg_catalog.pg_advisory_unlock(783752701268613)",
+                DatabaseSchemaProvider.MySQL => "SELECT RELEASE_LOCK(CONCAT('geobasic:', LEFT(SHA2(LOWER(DATABASE()), 256), 48)))",
+                DatabaseSchemaProvider.SQLServer => "DECLARE @result int; EXEC @result = sys.sp_releaseapplock @Resource = N'GeoBasic:migrations:v1', @LockOwner = 'Session'; SELECT @result",
+                _ => throw new InvalidOperationException("This driver does not support migration locking.")
+            });
+            object? result = command.ExecuteScalar();
+            bool released = SchemaProvider switch
+            {
+                DatabaseSchemaProvider.PostgreSQL => result is true,
+                DatabaseSchemaProvider.MySQL => result is not null and not DBNull && Convert.ToInt32(result, CultureInfo.InvariantCulture) == 1,
+                DatabaseSchemaProvider.SQLServer => result is not null and not DBNull && Convert.ToInt32(result, CultureInfo.InvariantCulture) >= 0,
+                _ => false
+            };
+            if (!released)
+                throw new InvalidOperationException("The database migration lock could not be released.");
+        }
+        catch
+        {
+            Connection.Close();
+            throw;
+        }
+    }
+
     public abstract IReadOnlyList<string> Tables();
     public abstract IReadOnlyList<string> Columns(string table);
 
@@ -69,7 +224,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
     {
         query = ResolveQuery(query);
         var parameters = new List<DatabaseValue>();
-        string projection = query.Columns.Count == 0 ? "*" : JoinIdentifiers(query.Columns);
+        string projection = DatabaseQuerySql.Projection(query, QuoteIdentifier);
         using var command = CreateCommand(SelectSql(query, projection, parameters), parameters);
         return ExecuteCommand(command, ReadRows);
     }
@@ -147,12 +302,12 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
 
     protected virtual string SelectSql(DatabaseQuery query, string projection, List<DatabaseValue> parameters)
     {
-        var sql = new StringBuilder($"SELECT {projection} FROM {QuoteIdentifier(query.Table)}");
+        var sql = new StringBuilder($"SELECT {projection} FROM {DatabaseQuerySql.From(query, QuoteIdentifier)}");
         AppendPredicates(sql, query, parameters);
         if (query.Orders.Count > 0)
         {
             sql.Append(" ORDER BY ");
-            sql.AppendJoin(", ", query.Orders.Select(order => QuoteIdentifier(order.Column) + (order.Descending ? " DESC" : " ASC")));
+            sql.AppendJoin(", ", query.Orders.Select(order => DatabaseQuerySql.Column(query, order.Column, QuoteIdentifier) + (order.Descending ? " DESC" : " ASC")));
         }
         if (query.LimitCount is long limit)
         {
@@ -179,7 +334,7 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         sql.Append(" WHERE ");
         sql.AppendJoin(" AND ", query.Predicates.Select(predicate =>
         {
-            string column = QuoteIdentifier(predicate.Column);
+            string column = DatabaseQuerySql.Column(query, predicate.Column, QuoteIdentifier);
             return predicate.Operation is "IS NULL" or "IS NOT NULL" ? $"{column} {predicate.Operation}" :
                 $"{column} {predicate.Operation} {Bind(parameters, predicate.Value)}";
         }));
@@ -208,34 +363,16 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
 
     private static void ValidateWrite(DatabaseQuery query)
     {
+        if (query.RequiresJoinedQuerySupport)
+            throw new InvalidOperationException("Update and Delete do not accept table aliases, joins or named projections.");
         if (query.Predicates.Count == 0 && !query.AllowAllRows)
             throw new InvalidOperationException("Update and Delete require a predicate or an explicit AllRows selection.");
         if (query.Columns.Count != 0 || query.LimitCount.HasValue || query.Orders.Count != 0)
             throw new InvalidOperationException("Update and Delete do not accept projection, ordering or pagination.");
     }
 
-    private DatabaseQuery ResolveQuery(DatabaseQuery query)
-    {
-        string table = ResolveTable(query.Table);
-        VerifyPortableTable(table);
-        if (table == query.Table && !ResolveColumnNames)
-            return query;
-        var references = query.Columns.Concat(query.Predicates.Select(predicate => predicate.Column))
-            .Concat(query.Orders.Select(order => order.Column)).Distinct(StringComparer.Ordinal).ToArray();
-        var resolved = ResolveNames(table, references);
-        var names = references.Zip(resolved).ToDictionary(pair => pair.First, pair => pair.Second, StringComparer.Ordinal);
-        var result = new DatabaseQuery(table);
-        foreach (var predicate in query.Predicates)
-        {
-            string operation = predicate.Operation switch { "IS NULL" => "=", "IS NOT NULL" => "<>", _ => predicate.Operation };
-            result = result.Where(names[predicate.Column], operation, predicate.Value);
-        }
-        foreach (var order in query.Orders)
-            result = result.OrderBy(names[order.Column], order.Descending);
-        if (query.Columns.Count > 0) result = result.Project(query.Columns.Select(column => names[column]).ToArray());
-        if (query.LimitCount is long count) result = result.Limit(count, query.Offset);
-        return query.AllowAllRows ? result.AllRows() : result;
-    }
+    private DatabaseQuery ResolveQuery(DatabaseQuery query) =>
+        query.Resolve(ResolveTable, VerifyPortableTable, ResolveColumnNames ? Columns : null);
 
     private IReadOnlyDictionary<string, DatabaseValue> ResolveWriteValues(string table, IReadOnlyDictionary<string, DatabaseValue> values)
     {
@@ -254,18 +391,8 @@ internal abstract class AdoDatabaseConnection(DbConnection connection, int comma
         return names.Select(name => ResolveName(name, columns)).ToArray();
     }
 
-    protected static string ResolveName(string name, IReadOnlyList<string> available)
-    {
-        DatabaseQuery.ValidateIdentifier(name);
-        if (available.Contains(name, StringComparer.Ordinal)) return name;
-        var matches = available.Where(candidate => candidate.Equals(name, StringComparison.OrdinalIgnoreCase)).ToArray();
-        return matches.Length switch
-        {
-            1 => matches[0],
-            0 => throw new InvalidOperationException($"Database identifier '{name}' was not found."),
-            _ => throw new InvalidOperationException($"Database identifier '{name}' is ambiguous.")
-        };
-    }
+    protected static string ResolveName(string name, IReadOnlyList<string> available) =>
+        DatabaseQuery.ResolveIdentifier(name, available);
 
     private static string ParameterName(int index) => "@p" + index.ToString(CultureInfo.InvariantCulture);
 
