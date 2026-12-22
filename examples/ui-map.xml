@@ -1,0 +1,21 @@
+<Window Title="GeoBasic map" Width="850" Height="575">
+  <StackPanel Spacing="8">
+    <StackPanel Orientation="Horizontal" Spacing="6">
+      <Button Name="zoomIn" Text="Zoom +"/>
+      <Button Name="zoomOut" Text="Zoom -"/>
+      <Button Name="west" Text="West"/>
+      <Button Name="east" Text="East"/>
+      <Button Name="north" Text="North"/>
+      <Button Name="south" Text="South"/>
+      <Button Name="fit" Text="Fit"/>
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" Spacing="6">
+      <Button Name="stations" Text="Toggle stations"/>
+      <Button Name="osm" Text="Toggle OSM"/>
+      <Button Name="export" Text="Export Leaflet"/>
+      <Button Name="close" Text="Close"/>
+    </StackPanel>
+    <Canvas Name="drawing" Width="800" Height="420"/>
+    <Label Name="status" Text="Select a station or route on the schematic map."/>
+  </StackPanel>
+</Window>

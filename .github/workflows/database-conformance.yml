@@ -87,3 +87,5 @@ jobs:
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --api-conformance
       - name: Verify portable canvas and secret dialog semantics
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --ui-canvas-conformance
+      - name: Verify optional Map module, geospatial rendering and browser export
+        run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --map-conformance

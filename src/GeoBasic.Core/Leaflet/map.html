@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="strict-origin-when-cross-origin">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: https: http:; base-uri 'none'; form-action 'none'">
+  <title>GeoBasic map</title>
+  <style>@@LEAFLET_CSS@@</style>
+  <style>
+    html, body { height: 100%; margin: 0; }
+    body { font: 15px/1.45 system-ui, sans-serif; color: #192c3a; background: #e8edf0; }
+    main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 20rem); height: 100%; }
+    #map { min-height: 0; background: #e8edf0; }
+    #map .leaflet-map-pane { z-index: 0; }
+    aside { display: flex; flex-direction: column; min-height: 0; overflow: auto; background: #fff; border-left: 1px solid #d9e1e5; padding: 1.2rem; }
+    h1 { margin: 0 0 1.2rem; font-size: 1.25rem; }
+    h2 { margin: 0 0 .6rem; font-size: 1rem; }
+    section + section { border-top: 1px solid #d9e1e5; padding-top: 1rem; margin-top: 1rem; }
+    label { display: flex; align-items: center; gap: .55rem; min-height: 2rem; overflow-wrap: anywhere; }
+    label input { accent-color: #176885; flex: none; }
+    .swatch { width: .9rem; height: .9rem; border: 2px solid; border-radius: .2rem; flex: none; }
+    button { font: inherit; border-radius: .3rem; padding: .4rem .7rem; border: 1px solid #b6c4cc; background: #fff; color: #192c3a; cursor: pointer; }
+    button:hover { background: #edf4f7; }
+    button:focus-visible, input:focus-visible { outline: 2px solid #176885; outline-offset: 2px; }
+    #fit { margin-top: .85rem; }
+    #clear { margin-top: .4rem; }
+    #properties { margin: .5rem 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 13px/1.5 ui-monospace, monospace; }
+    #selection-name, #position, #basemap-status { overflow-wrap: anywhere; }
+    #position, #basemap-status, #selection-name { font-size: .85rem; color: #425b69; }
+    #position { margin-top: auto; padding-top: 1rem; }
+    [hidden] { display: none !important; }
+    @media (max-width: 650px) {
+      main { grid-template-columns: 1fr; grid-template-rows: minmax(50%, 1fr) minmax(0, auto); }
+      aside { max-height: 35vh; border-left: 0; border-top: 1px solid #d9e1e5; padding: .8rem 1rem; }
+      h1 { margin-bottom: .6rem; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <div id="map" aria-label="Interactive map"></div>
+    <aside aria-label="Map controls">
+      <h1>GeoBasic map</h1>
+      <section aria-labelledby="layers-heading">
+        <h2 id="layers-heading">Layers</h2>
+        <div id="layers"></div>
+        <p id="basemap-status" role="status" hidden></p>
+        <button id="fit" type="button">Fit visible features</button>
+      </section>
+      <section aria-labelledby="selection-heading">
+        <h2 id="selection-heading">Selection</h2>
+        <div id="selection-name" aria-live="polite">Select a feature on the map.</div>
+        <pre id="properties" hidden></pre>
+        <button id="clear" type="button" hidden>Clear selection</button>
+      </section>
+      <div id="position" aria-label="Map centre and zoom"></div>
+    </aside>
+  </main>
+  <pre id="leaflet-license" hidden>@@LICENSE@@</pre>
+  <script>@@LEAFLET_JS@@</script>
+  <script type="application/json" id="geobasic-state">@@STATE@@</script>
+  <script>@@MAP_JS@@</script>
+</body>
+</html>

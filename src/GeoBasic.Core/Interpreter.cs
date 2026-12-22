@@ -612,6 +612,7 @@ public static partial class Interpreter
 
         private sealed record SetterAddress(ObjectInstance Instance, BoundMember Member, SourceSpan Span);
         private sealed record DictionaryAddress(BasicDictionary Dictionary, object Key, SourceSpan Span);
+        private sealed record MapPropertyAddress(object Receiver, string Property, SourceSpan Span);
         private sealed record UiPropertyAddress(object Receiver, string Property, SourceSpan Span);
 
         private object MemberAddress(object? receiver, string name, bool baseAccess, Scope scope,
@@ -619,6 +620,8 @@ public static partial class Interpreter
         {
             if (receiver is BasicRecord record)
                 return record.Fields[name];
+            if (receiver is BasicMapView or BasicMapLayer)
+                return new MapPropertyAddress(receiver, name, span);
             if (receiver is BasicUiWindow or BasicUiElement)
                 return new UiPropertyAddress(receiver, name, span);
 
@@ -645,6 +648,12 @@ public static partial class Interpreter
             if (address is DictionaryAddress indexed)
             {
                 indexed.Dictionary.Set(indexed.Key, value, indexed.Span);
+                return;
+            }
+
+            if (address is MapPropertyAddress map)
+            {
+                WriteMapMember(map.Receiver, map.Property, value, map.Span);
                 return;
             }
 
@@ -829,6 +838,8 @@ public static partial class Interpreter
                 return uiEvent.ReadMember(name, span);
             if (receiver is BasicUiCanvas canvas)
                 return canvas.ReadMember(name, span);
+            if (receiver is BasicMapView or BasicMapLayer)
+                return ReadMapMember(receiver, name, span);
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
@@ -912,6 +923,7 @@ public static partial class Interpreter
                 TrackInferenceStream(stream);
                 return stream;
             }
+            if (result is BasicMapView map) nativeLifetime.Track(map.Canvas);
             // A synchronous library operation may have been blocked when its worker was cancelled.
             CheckAsyncCancellation();
             return result;
@@ -922,7 +934,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicInferenceConversation or BasicInferenceStream or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicInferenceConversation or BasicInferenceStream or BasicMapView or BasicMapLayer or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -945,6 +957,7 @@ public static partial class Interpreter
             BasicUiWindow window => CallUiWindowMethod(window, prepared.Name, arguments, span),
             BasicUiElement element => CallUiElementMethod(element, prepared.Name, arguments, span),
             BasicUiCanvas canvas => CallUiCanvasMethod(canvas, prepared.Name, arguments, span),
+            BasicMapView or BasicMapLayer => CallMapMethod(prepared.Receiver, prepared.Name, arguments, span),
             ObjectInstance instance => Invoke((RoutineDecl)prepared.Member!.Declaration, instance, arguments, span, prepared.Member.Owner),
             _ => throw new InvalidOperationException("Unresolved method receiver.")
         };
@@ -1221,7 +1234,7 @@ public static partial class Interpreter
                 "JSONVALUE" => "JsonValue",
                 "EXCEPTION" => "Exception",
                 "HTTPRESPONSE" => "HttpResponse",
-                _ => McpBindings.CanonicalType(typeName) ?? InferenceBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? DatabaseBindings.CanonicalType(typeName) ?? typeName
+                _ => McpBindings.CanonicalType(typeName) ?? InferenceBindings.CanonicalType(typeName) ?? MapBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? DatabaseBindings.CanonicalType(typeName) ?? typeName
             };
         }
 
@@ -1508,6 +1521,8 @@ public static partial class Interpreter
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,
         BasicUiCanvas => UiBindings.CanvasType,
+        BasicMapView => MapBindings.ViewType,
+        BasicMapLayer => MapBindings.LayerType,
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
@@ -1552,6 +1567,8 @@ public static partial class Interpreter
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,
         BasicUiCanvas => UiBindings.CanvasType,
+        BasicMapView => MapBindings.ViewType,
+        BasicMapLayer => MapBindings.LayerType,
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

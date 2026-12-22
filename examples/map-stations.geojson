@@ -1,0 +1,9 @@
+{
+  "type": "FeatureCollection",
+  "features": [
+    { "type": "Feature", "properties": { "name": "Bristol Temple Meads" }, "geometry": { "type": "Point", "coordinates": [-2.5807, 51.4491] } },
+    { "type": "Feature", "properties": { "name": "Bath Spa" }, "geometry": { "type": "Point", "coordinates": [-2.3564, 51.3777] } },
+    { "type": "Feature", "properties": { "name": "Bradford-on-Avon" }, "geometry": { "type": "Point", "coordinates": [-2.2523, 51.3447] } },
+    { "type": "Feature", "properties": { "name": "Westbury" }, "geometry": { "type": "Point", "coordinates": [-2.1991, 51.2662] } }
+  ]
+}

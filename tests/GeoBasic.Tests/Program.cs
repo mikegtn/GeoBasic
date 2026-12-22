@@ -41,6 +41,16 @@ if (args is ["--ui-canvas-conformance"])
     return 0;
 }
 
+if (args is ["--map-conformance"])
+{
+    MapLanguageTests.Run();
+    MapGeometryTests.Run();
+    MapTilesTests.Run();
+    MapLeafletTests.Run();
+    Console.WriteLine("PASS portable Map module (source, bytecode, geometry, tiles and Leaflet)");
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1725,6 +1735,10 @@ var integrationTests = new (string Name, Action Run)[]
     ("Rich UI menus, layouts, collection binding, selection and dialogs", UiTests.RichControls),
     ("toolkit-neutral canvas raster, transforms, image loading and saving", UiCanvasTests.Run),
     ("canvas controls, coordinates, secret dialogs and input masks", UiCanvasSecretTests.Run),
+    ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
+    ("Map geometry, projections and rendering", MapGeometryTests.Run),
+    ("Map tiled basemaps and caching", MapTilesTests.Run),
+    ("Map portable Leaflet export", MapLeafletTests.Run),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>

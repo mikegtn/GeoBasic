@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.38**
+**Language version 0.39**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -27,6 +27,8 @@ Version 0.34 introduces the optional Math module with numerical, statistical and
 Version 0.37 extends Inference with native live streams, portable persistent conversation history, schema-validated structured output and model discovery.
 
 Version 0.38 introduces the toolkit-neutral UICanvas drawing and image surface, logical canvas click coordinates, and masked secret, password and verification-code dialogs.
+
+Version 0.39 introduces the optional Map module with geographic layers, coordinate transformations, native rendering and interactive Leaflet export.
 
 ## 1. Source text
 
@@ -776,7 +778,7 @@ Only explicitly imported modules are visible as qualifiers in each source unit. 
 
 ### Qualified references
 
-If no matching local file exists, named imports of Math or Inference load the corresponding bundled native module. Each source unit must explicitly import the module whose qualified routines it calls. A local module of the same name takes precedence according to the ordinary file resolution rules. An ordinary entry program with the same filename stem as a bundled module can import that bundled module by name. Quoted imports always resolve a file.
+If no matching local file exists, named imports of Math, Inference or Map load the corresponding bundled native module. Each source unit must explicitly import the module whose qualified routines it calls. A local module of the same name takes precedence according to the ordinary file resolution rules. An ordinary entry program with the same filename stem as a bundled module can import that bundled module by name. Quoted imports always resolve a file.
 
 Module and declaration names are case-insensitive. A module creates a separate namespace for its type and routine names, so different modules can declare similarly named classes or functions.
 
@@ -804,7 +806,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.38. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.39. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1659,6 +1661,79 @@ All graphical backends receive the same abstract window and control tree, includ
 
 The public C# `IUiBackend` interface receives immutable window and control snapshots and returns toolkit events. An embedding host registers a backend factory with `UiBackends.Register(name, factory)` before running GeoBasic code. A program can use any registered toolkit with the same XML descriptions, element model, data bindings and event handlers.
 
+### Optional Map module
+
+`Import Map` enables geographic visualisation in source and compiled programs. MapView and MapLayer are native reference types, initially Nothing when declared without an initializer. Create them through the module and MapView methods. MapView uses an existing UICanvas or creates a canvas for display on any supported UI toolkit.
+
+| Module routine | Arguments | Result |
+| --- | --- | --- |
+| Map.Create | width, height As Integer | MapView |
+| Map.Attach | canvas As UICanvas | MapView |
+| Map.Project | x, y As Number, source, target As String | Double[] |
+
+Coordinates are x/y (longitude/latitude or easting/northing). CRS names include EPSG:4326 (WGS84), EPSG:3857 (Web Mercator), EPSG:27700 (British National Grid) and EPSG:32601–32660 / EPSG:32701–32760 (WGS84 UTM north and south). British National Grid uses a Helmert datum transformation, adequate for general visualisation. Applications requiring survey-grade accuracy should use authoritative grid-shift transformations. See the [Ordnance Survey guide to coordinate systems in Great Britain](https://www.ordnancesurvey.co.uk/documents/resources/guide-coordinate-systems-great-britain.pdf). Map.Project returns two elements in the target CRS. Geographic coordinates use decimal degrees and projected coordinates use metres.
+
+| MapView property | Type |
+| --- | --- |
+| Canvas | UICanvas |
+| Longitude, Latitude, Zoom | Double |
+| Projection, Basemap, Attribution | String |
+| Background | String (read/write) |
+| LayerCount | Integer |
+| Layers | MapLayer[] |
+| Selection | JsonValue (Nothing when no feature is selected) |
+
+| MapView method | Arguments | Result |
+| --- | --- | --- |
+| AddGeoJson | name As String, data As JsonValue [, sourceCrs As String] | MapLayer |
+| LoadGeoJson | name, path As String [, sourceCrs As String] | MapLayer |
+| Layer | name As String | MapLayer |
+| RemoveLayer | name As String | Boolean |
+| MoveLayer | name As String, index As Integer | Void |
+| SetProjection | crs As String | Void |
+| SetView | longitude, latitude, zoom As Number | Void |
+| FitLayers | () | Void |
+| FitBounds | west, south, east, north As Number | Void |
+| Pan | dx, dy As Number | Void |
+| ZoomBy | delta As Number [, x, y As Number] | Void |
+| CoordinateToScreen | longitude, latitude As Number | Double[] |
+| ScreenToCoordinate | x, y As Number | Double[] |
+| SetBasemap | name As String | Void |
+| SetTileBasemap | template, attribution As String [, userAgent As String] | Void |
+| SetBackground | colour As String | Void |
+| Render | () | Void |
+| Select | x, y As Number [, tolerance As Number] | JsonValue |
+| ClearSelection | () | Void |
+| LeafletHtml | () | String |
+| SaveLeaflet | path As String | Void |
+
+Layers accept GeoJSON features, collections and bare geometries, including points, lines, polygons with holes, multi-geometries and geometry collections. GeoJSON inputs default to WGS84 according to RFC 7946. The optional sourceCrs argument explicitly identifies a projected input. Coordinates are normalised to geographic WGS84 when loaded. MapLayer.GeoJson exposes the normalised feature data. Layer names are case-insensitively unique within a map and layer order is zero-based, bottom to top. A map supports up to 64 layers, each with a maximum input of 16 MiB, 100,000 features and one million coordinate positions. Layer returns Nothing when the name is absent. Invisible layers are excluded from normal display and hit testing.
+
+View centre, bounds, and coordinate conversion always use geographic longitude and latitude. Screen coordinates are logical raster pixels from the top-left. Pan uses pixel displacement, as when dragging the map. Zoom is in the range 0 to 22. Positive zoom deltas increase magnification. FitLayers uses visible layers, and FitBounds accepts west greater than east for regions crossing the antimeridian. The optional ZoomBy anchor holds the geographic position beneath that pixel. Select tests visible features from the uppermost layer down and returns a JSON object with the layer name, zero-based feature index and feature. It returns Nothing for a miss. Render paints the map into its canvas. Call UIWindow.Refresh after rendering to update a displayed Canvas control. UIEvent.X and UIEvent.Y provide logical click coordinates, and UIEvent.CanvasRevision identifies the displayed frame.
+
+| MapLayer property | Type |
+| --- | --- |
+| Name, Fill, Stroke | String |
+| Visible | Boolean (read/write) |
+| Opacity | Double (read/write, 0 to 1) |
+| StrokeWidth, PointRadius | Double |
+| FeatureCount | Integer |
+| GeoJson | JsonValue |
+
+| MapLayer method | Arguments | Result |
+| --- | --- | --- |
+| SetStyle | fill, stroke As String, width, radius As Number | Void |
+| SetFeatureStyle | index As Integer, fill, stroke As String, width, radius As Number | Void |
+| ClearFeatureStyle | index As Integer | Void |
+
+Colours use the UICanvas rules, including #RRGGBB and #AARRGGBB. Stroke widths and point radii use logical pixels. Feature overrides remain in effect until cleared.
+
+SetBasemap accepts None or OSM. The default is None, allowing completely offline vector maps. OSM uses the public OpenStreetMap raster tile service with visible-tile requests, attribution and a bounded cache. SetTileBasemap selects a custom HTTP(S) or local XYZ tile template containing {z}, {x} and {y} with appropriate attribution. Unavailable tiles leave the background visible. Raster basemaps require EPSG:3857. For public OSM tiles, see the [OSMF tile usage policy](https://operations.osmfoundation.org/policies/tiles/).
+
+LeafletHtml and SaveLeaflet create a self-contained HTML snapshot with the pinned Leaflet browser renderer, layers, styles, view and selection. The browser uses Web Mercator, supports panning, zooming, layer controls and selection and can render vector layers offline. An export opened directly from a file shows vector features and attribution; serve the document over HTTP(S) to enable public OSM tiles with a valid browser referrer. Native local tile paths are omitted from exported HTML. Custom browser tile URLs must be suitable for public HTTP(S) access and contain no credentials, query parameters or fragments. The browser maintains its own interactive state. A subsequent native embedded web-view bridge will allow two-way communication with a running GeoBasic program.
+
+Map.Project, map property reads, Layer, CoordinateToScreen, ScreenToCoordinate and LeafletHtml may be called inside Transaction blocks. Native map creation, mutations, rendering and file operations are excluded from transactions.
+
 ### Databases
 
 The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The supplied relational names are `SQLite`, `PostgreSQL`, `MySQL` and `SQLServer`. SQLite's `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Server drivers connect to an existing database using their respective ADO.NET connection strings. The `Spreadsheet` driver opens or creates an XLSX or ODS workbook and presents a materialised editable snapshot. Opening an already open connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
@@ -2182,3 +2257,5 @@ Version 0.37 introduces InferenceConversation and InferenceStream as native refe
 Version 0.38 introduces UICanvas, Canvas controls, optional canvas coordinates on UIEvent and masked secret dialogs through existing native object and member-call bytecode.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
+
+Version 0.39 provides MapView and MapLayer through existing native object/member bytecode and adds Map to bundled module linking. Compiled modules may return these types without requiring their original source files.

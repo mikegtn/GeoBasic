@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.38 adds a portable drawing canvas and masked secret-input dialogs across its four graphical toolkits.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.39 adds an optional geographic Map module with native canvas rendering and interactive Leaflet export.
 
 ## Run locally
 
@@ -832,6 +832,30 @@ Run `tests/ui_cell_editor_conformance.py --backend GTK` or `--backend Qt` with t
 
 On Windows, the executable language test suite accepts `--native-win32` to exercise native menus and controls, selection events, modal dialog results and cancellation.
 
+## Maps
+
+`Import Map` enables a geographic map model that runs on any of the four UI toolkits. Create a new canvas or attach an existing UICanvas, then add named GeoJSON layers.
+
+```basic
+Import Map
+
+Dim view = Map.Create(800, 420)
+Dim stations = view.LoadGeoJson("Stations", "examples/map-stations.geojson")
+stations.SetStyle("#FFFFFF", "#24547D", 3, 7)
+view.FitLayers()
+view.Render()
+view.Canvas.Save("stations.png")
+view.SaveLeaflet("stations.html")
+```
+
+- Load points, lines, polygons and multi-geometries, style individual features and control visibility, opacity and layer order.
+- Project between WGS84, Web Mercator, British National Grid and WGS84 UTM coordinate systems.
+- Fit bounds, pan, zoom and select features using logical canvas coordinates.
+- Enable OpenStreetMap with `view.SetBasemap("OSM")` or use an attributed XYZ tile provider. Vector-only rendering works offline.
+- Export interactive Leaflet HTML with embedded JavaScript and CSS. Serve the file over HTTP(S) to enable public OSM basemaps. An embedded, two-way browser view is a subsequent development step.
+
+Run `examples/map-viewer.bas` from the repository root and enter Windows, Tk, GTK or Qt when prompted. This example uses a schematic route and station points, and includes layer visibility, zoom, pan, selection and browser export.
+
 ## Visual Studio Code
 
 The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members, Async sender/handler references, analytic database queries and UI query bindings participate in completion, signature hints and hover help.
@@ -844,7 +868,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.30.0.vsix
+code --install-extension vscode-extension/geobasic-0.31.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

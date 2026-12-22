@@ -462,7 +462,7 @@ test('spreadsheet creation, formatting and array formulas expose member help', (
 test('optional native modules require an import and expose typed signatures', () => {
     const bare = ls.parseDocument('Print Math.Mean(', entryPath);
     assert.ok(!ls.completionSymbols(bare, [bare], 0, '').some(item => item.name === 'Math'));
-    assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ')), ['Math', 'Inference']);
+    assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ')), ['Math', 'Inference', 'Map']);
     const doc = ls.parseDocument('Import Math\nImport Inference\nDim result = Math.LinearRegression(x, y)\nDim text = Inference.Query("OpenAI", "model", "token", "hi")', entryPath);
     const symbols = ls.completionSymbols(doc, [doc], 3, 'Math.');
     assert.ok(symbols.some(item => item.name === 'NormalQuantile'));
@@ -500,6 +500,52 @@ test('Inference M37 streams, conversations, models and JSON schemas expose typed
     const structured = ls.signatureAt(source, all, line, 'conversation.AskJson(').symbol;
     assert.deepEqual(structured.parameters, ['prompt As String', 'schema As JsonValue']);
     assert.equal(structured.type, 'JsonValue');
+});
+
+test('Map optional module, view and layer members provide typed completion and contextual help', () => {
+    const bare = ls.parseDocument('Print Map.Project(', entryPath);
+    assert.ok(!names(ls.completionSymbols(bare, [bare], 0, 'Print ')).includes('Map'));
+    assert.ok(!ls.signatureAt(bare, [bare], 0, 'Map.Project('));
+    const source = ls.parseDocument([
+        'Import Map',
+        'Dim view = Map.Create(640, 480)',
+        'Dim canvas = view.Canvas',
+        'Dim attached = Map.Attach(canvas)',
+        'Dim layer = view.AddGeoJson("Stations", ParseJson("{}"))',
+        'Dim another = view.LoadGeoJson("Lines", "lines.geojson", "EPSG:27700")',
+        'Dim picked = view.Select(320, 240)',
+        'Dim html = view.LeafletHtml()',
+        'Dim coords = Map.Project(-2.5, 51, "EPSG:4326", "EPSG:3857")',
+        'Dim ordered = view.Layers',
+        'Print view.Layer("Stations").Name'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 10;
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const hover = expression => ls.hoverSymbol(source, all, line, expression);
+    const signature = expression => ls.signatureAt(source, all, line, expression);
+    assert.deepEqual(complete('Map.'), ['Create', 'Attach', 'Project']);
+    for (const [expression, type] of Object.entries({ view: 'MapView', attached: 'MapView', canvas: 'UICanvas', layer: 'MapLayer',
+        another: 'MapLayer', picked: 'JsonValue', html: 'String', coords: 'Double[]', ordered: 'MapLayer[]',
+        'view.Layer("Stations").Name': 'String', 'ordered[0].GeoJson': 'JsonValue' }))
+        assert.equal(hover(expression).type, type, expression);
+    for (const method of ['LayerCount', 'Canvas', 'Selection', 'SetProjection', 'SetTileBasemap', 'FitBounds', 'Render', 'SaveLeaflet']) {
+        assert.ok(complete('view.').includes(method), method);
+        assert.ok(hover('view.' + method).description, method);
+    }
+    for (const method of ['Visible', 'Opacity', 'FeatureCount', 'SetStyle', 'SetFeatureStyle', 'ClearFeatureStyle']) {
+        assert.ok(complete('ordered[0].').includes(method), method);
+        assert.ok(hover('layer.' + method).description, method);
+    }
+    assert.deepEqual(signature('Map.Project(').symbol.parameters, ['x As Number', 'y As Number', 'sourceCRS As String', 'targetCRS As String']);
+    assert.deepEqual(signature('view.AddGeoJson("Stations", parsed, ').symbol.parameters, ['name As String', 'geoJson As JsonValue', 'sourceCRS As String']);
+    assert.deepEqual(signature('view.ZoomBy(1, ').symbol.parameters, ['delta As Number', 'x As Number', 'y As Number']);
+    assert.deepEqual(signature('view.Select(320, 240, ').symbol.parameters, ['x As Number', 'y As Number', 'tolerance As Number']);
+    assert.deepEqual(signature('layer.SetFeatureStyle(').symbol.parameters, ['index As Integer', 'fill As String', 'stroke As String', 'strokeWidth As Number', 'pointRadius As Number']);
+    const grammar = require('../syntaxes/geobasic.tmLanguage.json');
+    const datatype = grammar.patterns.find(pattern => pattern.name === 'storage.type.geobasic');
+    assert.match(datatype.match, /MapView\|MapLayer/);
+    assert.ok(grammar.patterns.some(pattern => pattern.match?.includes('(Create|Attach|Project)')));
 });
 
 test('portable schema, migration and joined-query contexts resolve native types', () => {

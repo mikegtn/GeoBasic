@@ -58,7 +58,8 @@ internal static class StandardLibrary
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" ||
             StructuredFileLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
-            OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name);
+            (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
+            (OptionalLibraryModules.IsMapRoutine(name) && MapLibrary.IsExternalOperation(name));
     }
 
     // Typed JSON calls require the current execution's declarations and are bound
@@ -83,6 +84,8 @@ internal static class StandardLibrary
             return MathLibrary.CheckCall(name, argumentTypes, span);
         if (OptionalLibraryModules.IsInferenceRoutine(name))
             return InferenceLibrary.CheckCall(name, argumentTypes, span);
+        if (OptionalLibraryModules.IsMapRoutine(name))
+            return MapLibrary.CheckCall(name, argumentTypes, span);
 
         var signature = Signatures[name];
 
@@ -130,6 +133,8 @@ internal static class StandardLibrary
                 return MathLibrary.Invoke(name, arguments, span, cancellationToken);
             if (OptionalLibraryModules.IsInferenceRoutine(name))
                 return InferenceLibrary.Invoke(name, arguments, span, cancellationToken);
+            if (OptionalLibraryModules.IsMapRoutine(name))
+                return MapLibrary.Invoke(name, arguments, span);
 
             return name.ToUpperInvariant() switch
             {

@@ -59,7 +59,13 @@ for (const [suffix, parameters] of [['', prefix], ['At', endpoint]]) {
 
 const modules = {
     math: { name: 'Math', fileName: '<GeoBasic>/Math.bas', declarations: math, imports: [], scopes: [], variables: [] },
-    inference: { name: 'Inference', fileName: '<GeoBasic>/Inference.bas', declarations: inference, imports: [], scopes: [], variables: [] }
+    inference: { name: 'Inference', fileName: '<GeoBasic>/Inference.bas', declarations: inference, imports: [], scopes: [], variables: [] },
+    map: { name: 'Map', fileName: '<GeoBasic>/Map.bas', declarations: [
+        routine('Create', ['width As Integer', 'height As Integer'], 'MapView', 'Creates a map with its own UICanvas drawing surface.'),
+        routine('Attach', ['canvas As UICanvas'], 'MapView', 'Creates a map using an existing toolkit-neutral UICanvas.'),
+        routine('Project', ['x As Number', 'y As Number', 'sourceCRS As String', 'targetCRS As String'], 'Double[]',
+            'Transforms a longitude/latitude or easting/northing coordinate pair. Supports WGS84 (EPSG:4326), Web Mercator (EPSG:3857), British National Grid (EPSG:27700) and WGS84 UTM (EPSG:32601–32660, 32701–32760).')
+    ], imports: [], scopes: [], variables: [] }
 };
 
 function bundledModule(name) {

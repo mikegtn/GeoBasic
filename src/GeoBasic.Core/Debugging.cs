@@ -357,6 +357,12 @@ public static partial class Interpreter
                 case BasicUiCanvas canvas:
                     return DescribeUiFields(name, type, UiBindings.CanvasType, UiBindings.CanvasType,
                         property => canvas.ReadMember(property, default), ["Width", "Height", "Revision"]);
+                case BasicMapView map:
+                    return DescribeMapFields(name, type, map, MapBindings.ViewType,
+                        ["Canvas", "Longitude", "Latitude", "Zoom", "Projection", "Basemap", "Attribution", "Background", "LayerCount", "Layers", "Selection"]);
+                case BasicMapLayer layer:
+                    return DescribeMapFields(name, type, layer, MapBindings.LayerType,
+                        ["Name", "Visible", "Opacity", "FeatureCount", "Fill", "Stroke", "StrokeWidth", "PointRadius", "GeoJson"]);
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:
@@ -381,6 +387,11 @@ public static partial class Interpreter
             Func<string, object?> read, string[] properties) =>
             new(name, type, value, properties.Length, ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
                 index => DescribeValue(properties[index], UiBindings.PropertyType(modelType, properties[index])!, read(properties[index]))));
+
+        private static DebugVariable DescribeMapFields(string name, string type, object map, string modelType, string[] properties) =>
+            new(name, type, modelType, properties.Length, ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
+                index => DescribeValue(properties[index], MapBindings.PropertyType(modelType, properties[index])!,
+                    ReadMapMember(map, properties[index], default))));
 
         // Another running execution may change a shared collection. Use one stable
         // snapshot for each page instead of reading a live size and then indexing it.

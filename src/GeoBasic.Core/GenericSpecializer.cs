@@ -7,7 +7,7 @@ internal sealed class GenericSpecializer
     private const int MaxTypeNameLength = 8192;
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly string[] BuiltinTypes =
-        ["Integer", "Double", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Integer?", "List", "Dictionary", "KeyValuePair", ApiType.Name, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
+        ["Integer", "Double", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Integer?", "List", "Dictionary", "KeyValuePair", ApiType.Name, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. MapBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
     private static readonly IReadOnlyDictionary<string, string> Empty = new Dictionary<string, string>(Names);
 
     private readonly ProgramSyntax program;

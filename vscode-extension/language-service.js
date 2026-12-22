@@ -104,6 +104,8 @@ const types = {
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
     UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox, DataGrid or Canvas. Supports properties, child elements and data binding.',
     UICanvas: 'Toolkit-neutral raster drawing surface for pictures, graphs and maps. Draw shapes, text and other canvases, load or save images, transform coordinates and attach it to a Canvas element.',
+    MapView: 'Geographic map created by Map.Create or Map.Attach from Import Map. Draws multiple GeoJSON layers and optional raster basemaps on a UICanvas. Supports projection, navigation, feature selection and standalone Leaflet HTML export.',
+    MapLayer: 'A named feature layer of a MapView, returned by AddGeoJson, LoadGeoJson or Layer. Supports visibility, opacity, layer-wide styles and individual feature styles.',
     UIEvent: 'Read-only event returned by UIWindow.NextEvent or UIElement.ProposeEdit. CellEdit events describe a proposed database cell change, including its original value and projected column.',
     Database: 'Provider-independent database connection. Select SQLite, PostgreSQL, MySQL, SQLServer or Spreadsheet in New Database(driver, source), then call Open. Spreadsheet supports XLSX/ODS creation, queries, cell and row writes, formatting, shared and array formulas and transactions.',
     DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
@@ -990,6 +992,69 @@ function mcpMembers(type) {
     }
 }
 
+function mapMembers(type) {
+    const property = (name, type, description) => ({ name, kind: 'property', type, description });
+    const routine = (name, parameters, type, description, overloads = []) => ({ name, kind: 'routine', parameters, type, description, overloads });
+    const coordinate = ['longitude As Number', 'latitude As Number'];
+    const pixel = ['x As Number', 'y As Number'];
+    const style = ['fill As String', 'stroke As String', 'strokeWidth As Number', 'pointRadius As Number'];
+    const layerName = 'name As String';
+    const geoJson = [layerName, 'geoJson As JsonValue'];
+    const file = [layerName, 'path As String'];
+    const tiles = ['urlTemplate As String', 'attribution As String'];
+    const zoom = 'delta As Number';
+    switch (key(type)) {
+        case 'mapview': return [
+            property('Canvas', 'UICanvas', 'Read-only toolkit-neutral drawing surface. Assign it to a Canvas UI element and call the window’s Refresh after rendering.'),
+            property('Longitude', 'Double', 'Read-only WGS84 longitude of the current viewport centre.'),
+            property('Latitude', 'Double', 'Read-only WGS84 latitude of the current viewport centre.'),
+            property('Zoom', 'Double', 'Read-only current zoom level.'),
+            property('Projection', 'String', 'Read-only display coordinate reference system.'),
+            property('Background', 'String', 'Map canvas background colour.'),
+            property('Basemap', 'String', 'Read-only basemap kind: None, OSM or XYZ.'),
+            property('Attribution', 'String', 'Read-only basemap credit.'),
+            property('LayerCount', 'Integer', 'Read-only number of feature layers.'),
+            property('Layers', 'MapLayer[]', 'Read-only snapshot of the ordered feature layer references.'),
+            property('Selection', 'JsonValue', 'Read-only selected feature information, or Nothing when there is no selection.'),
+            routine('AddGeoJson', geoJson, 'MapLayer', 'Adds a named feature layer from a parsed GeoJSON value. Input coordinates default to WGS84 longitude/latitude.', [[...geoJson, 'sourceCRS As String']]),
+            routine('LoadGeoJson', file, 'MapLayer', 'Loads GeoJSON from a file. Supply the optional source coordinate reference system for projected coordinates.', [[...file, 'sourceCRS As String']]),
+            routine('Layer', [layerName], 'MapLayer', 'Returns the layer with the given name, or Nothing if absent.'),
+            routine('RemoveLayer', [layerName], 'Boolean', 'Removes a named feature layer, returning whether it existed.'),
+            routine('MoveLayer', [layerName, 'index As Integer'], '', 'Moves a layer to the given zero-based drawing-order index.'),
+            routine('SetProjection', ['projection As String'], '', 'Changes the display projection. Supports EPSG:4326, EPSG:3857, EPSG:27700 and WGS84 UTM zones.'),
+            routine('SetBasemap', ['basemap As String'], '', 'Selects an OpenStreetMap or empty basemap. Tiles use Web Mercator.'),
+            routine('SetTileBasemap', tiles, '', 'Sets a custom XYZ tile URL or local path template containing {z}, {x} and {y}, with the required credit and optional native HTTP User-Agent.', [[...tiles, 'userAgent As String']]),
+            routine('SetBackground', ['colour As String'], '', 'Sets the map background colour.'),
+            routine('SetView', [...coordinate, 'zoom As Number'], '', 'Centres the map on a WGS84 longitude and latitude at the given zoom level.'),
+            routine('FitLayers', [], '', 'Adjusts the viewport to the visible feature layers.'),
+            routine('FitBounds', ['west As Number', 'south As Number', 'east As Number', 'north As Number'], '', 'Fits the map to a WGS84 geographic bounding box.'),
+            routine('Pan', ['deltaX As Number', 'deltaY As Number'], '', 'Pans the map by canvas pixel offsets.'),
+            routine('ZoomBy', [zoom], '', 'Changes zoom by a relative amount. An optional canvas pixel coordinate anchors the zoom.', [[zoom, ...pixel]]),
+            routine('CoordinateToScreen', coordinate, 'Double[]', 'Converts WGS84 longitude and latitude to canvas x and y pixels.'),
+            routine('ScreenToCoordinate', pixel, 'Double[]', 'Converts canvas x and y pixels to WGS84 longitude and latitude.'),
+            routine('Select', pixel, 'JsonValue', 'Selects the topmost matching visible feature at a canvas pixel coordinate. The optional tolerance is measured in pixels.', [[...pixel, 'tolerance As Number']]),
+            routine('ClearSelection', [], '', 'Clears the currently selected feature.'),
+            routine('Render', [], '', 'Renders the layers, styling, basemap and selection into the UICanvas.'),
+            routine('LeafletHtml', [], 'String', 'Returns a standalone interactive Leaflet HTML map, including the vector data, styles, visibility, viewport and selected feature.'),
+            routine('SaveLeaflet', ['path As String'], '', 'Saves the standalone interactive Leaflet HTML map. Public OpenStreetMap tiles require serving the page over HTTP(S).')
+        ];
+        case 'maplayer': return [
+            property('Name', 'String', 'Read-only feature layer name.'),
+            property('Visible', 'Boolean', 'Whether the layer is displayed.'),
+            property('Opacity', 'Double', 'Overall layer opacity between zero and one.'),
+            property('FeatureCount', 'Integer', 'Read-only number of features in the layer.'),
+            property('GeoJson', 'JsonValue', 'Read-only GeoJSON feature collection.'),
+            property('Fill', 'String', 'Read-only layer-wide fill colour.'),
+            property('Stroke', 'String', 'Read-only layer-wide stroke colour.'),
+            property('StrokeWidth', 'Double', 'Read-only layer-wide stroke width in pixels.'),
+            property('PointRadius', 'Double', 'Read-only layer-wide point radius in pixels.'),
+            routine('SetStyle', style, '', 'Changes the layer-wide fill, stroke, stroke width and point radius.'),
+            routine('SetFeatureStyle', ['index As Integer', ...style], '', 'Overrides the style of the feature at a zero-based ordinal.'),
+            routine('ClearFeatureStyle', ['index As Integer'], '', 'Removes the feature’s individual style override.')
+        ];
+    }
+}
+
 function uiMembers(type) {
     const property = (name, valueType, description) => ({ name, kind: 'property', type: valueType, description });
     const routine = (name, parameters, valueType, description, overloads) =>
@@ -1314,7 +1379,7 @@ function memberList(receiver, current) {
         { name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' },
         { name: 'Len', kind: 'property', type: 'Integer?', description: 'Number of elements, including zero for an allocated empty array or Nothing for an absent array.' }
     ] : collectionMembers(receiver.valueType?.name || '') || inferenceMembers(receiver.valueType?.name || '') || mcpMembers(receiver.valueType?.name || '') ||
-        uiMembers(receiver.valueType?.name || '') || databaseMembers(receiver.valueType?.name || '') || (
+        uiMembers(receiver.valueType?.name || '') || mapMembers(receiver.valueType?.name || '') || databaseMembers(receiver.valueType?.name || '') || (
         sameName(receiver.valueType?.name || '', 'Exception') ? [
             { name: 'Message', kind: 'property', type: 'String', description: 'Read-only exception message.' },
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },

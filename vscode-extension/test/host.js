@@ -920,6 +920,109 @@ async function canvasSmoke(extension) {
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
 }
 
+async function mapDebuggerSmoke(doc, directory, program, compiled) {
+    const breakpoint = new vscode.SourceBreakpoint(new vscode.Location(doc.uri, new vscode.Position(9, 0)));
+    vscode.debug.addBreakpoints([breakpoint]);
+    try {
+        for (const entry of [program, compiled]) {
+            let session, timer, resolveStop, resolveExit;
+            const stop = new Promise(resolve => { resolveStop = resolve; });
+            const exit = new Promise(resolve => { resolveExit = resolve; });
+            const tracker = vscode.debug.registerDebugAdapterTrackerFactory('geobasic', {
+                createDebugAdapterTracker(debugSession) {
+                    session = debugSession;
+                    return {
+                        onDidSendMessage(message) {
+                            if (message.type === 'event' && message.event === 'stopped') resolveStop(message.body);
+                        },
+                        onExit() { resolveExit(); }
+                    };
+                }
+            });
+            try {
+                assert.ok(await vscode.debug.startDebugging(undefined, {
+                    type: 'geobasic', request: 'launch', name: 'GeoBasic map debugger smoke',
+                    program: entry, cwd: directory, stopOnEntry: false
+                }));
+                const hit = await Promise.race([stop, new Promise((_, reject) => {
+                    timer = setTimeout(() => reject(new Error('Timed out waiting for map breakpoint')), 15000);
+                })]);
+                assert.equal(hit.reason, 'breakpoint');
+                const stack = await session.customRequest('stackTrace', { threadId: hit.threadId });
+                assert.equal(stack.stackFrames[0].line, 10);
+                const scopes = await session.customRequest('scopes', { frameId: stack.stackFrames[0].id });
+                const variables = await session.customRequest('variables', { variablesReference: scopes.scopes[0].variablesReference });
+                const view = variables.variables.find(variable => variable.name === 'view');
+                const layer = variables.variables.find(variable => variable.name === 'layer');
+                assert.equal(view.type, 'MapView');
+                assert.equal(layer.type, 'MapLayer');
+                const viewFields = await session.customRequest('variables', { variablesReference: view.variablesReference });
+                const layerFields = await session.customRequest('variables', { variablesReference: layer.variablesReference });
+                assert.ok(viewFields.variables.some(field => field.name === 'LayerCount' && field.value === '1'));
+                assert.ok(layerFields.variables.some(field => field.name === 'FeatureCount' && field.value === '1'));
+            } finally {
+                clearTimeout(timer);
+                if (session) {
+                    await vscode.debug.stopDebugging(session).catch(() => {});
+                    let timeout;
+                    await Promise.race([exit, new Promise(resolve => { timeout = setTimeout(resolve, 5000); })]);
+                    clearTimeout(timeout);
+                }
+                tracker.dispose();
+            }
+        }
+    } finally { vscode.debug.removeBreakpoints([breakpoint]); }
+}
+
+async function mapSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-map-'));
+    const program = path.join(directory, 'main.bas');
+    const compiled = path.join(directory, 'main.blc');
+    const html = path.join(directory, 'map.html');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    const lines = [
+        'Import Map',
+        'Dim view = Map.Create(640, 480)',
+        'Dim projected = Map.Project(0, 0, "EPSG:4326", "EPSG:3857")',
+        'Dim layer = view.AddGeoJson("Stations", ParseJson("{""type"":""Point"",""coordinates"":[-2.58,51.45]}"))',
+        'layer.SetStyle("#FF8040", "#102030", 2, 8)',
+        'view.SetView(-2.58, 51.45, 12)',
+        'Dim picked = view.Select(320, 240)',
+        'view.Render()',
+        'view.SaveLeaflet("map.html")',
+        'Print layer.FeatureCount',
+        'Print picked <> Nothing',
+        'Print view.Canvas.Width'
+    ];
+    try {
+        await fs.writeFile(program, lines.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, fragment) => new vscode.Position(line, lines[line].indexOf(fragment) + fragment.length);
+        const imports = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(0, 'Import '));
+        assert.ok(imports.items.some(item => item.label === 'Map'));
+        const module = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(1, 'Map.'));
+        assert.ok(module.items.some(item => item.label === 'Create'));
+        const projection = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(2, 'Map.Project('));
+        assert.ok(projection.signatures.some(signature => signature.label.includes('targetCRS As String')));
+        const layers = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(9, 'layer.'));
+        assert.ok(layers.items.some(item => item.label === 'FeatureCount' && item.kind === vscode.CompletionItemKind.Property));
+        assert.ok(layers.items.some(item => item.label === 'SetFeatureStyle' && item.kind === vscode.CompletionItemKind.Function));
+        const selection = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(6, 'view.Select('));
+        assert.ok(selection.signatures.some(signature => signature.label.includes('tolerance As Number')));
+        const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(8, 'view.SaveL'));
+        assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('Leaflet'))));
+        execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
+        for (const entry of [program, compiled]) {
+            const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+            assert.deepEqual(result.trim().split(/\r?\n/), ['1', 'True', '640']);
+            assert.match(await fs.readFile(html, 'utf8'), /Leaflet 1\.9\.4/);
+        }
+        await mapDebuggerSmoke(doc, directory, program, compiled);
+        console.log('GeoBasic VS Code Map completion, signatures, Leaflet export and source/bytecode debugger integration passed');
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+}
+
 async function uiSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-ui-'));
     const program = path.join(directory, 'form.bas');
@@ -1088,6 +1191,7 @@ async function run() {
     console.log('GeoBasic VS Code typed JSON and compiled-module integration passed');
     await uiSmoke(extension);
     await canvasSmoke(extension);
+    await mapSmoke(extension);
     await transactionSmoke(extension);
     await databaseSmoke(extension);
     await editableDatabaseSmoke(extension);

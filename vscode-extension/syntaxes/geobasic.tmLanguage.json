@@ -81,7 +81,14 @@
     },
     {
       "name": "storage.type.geobasic",
-      "match": "\\b(?i:Integer|String)\\s*\\?|\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|HttpResponse|API|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|UIWindow|UIElement|UIEvent|UICanvas|Database|DBValue|DBQuery|DBExpr|DBWindow|DBColumn|DBTable|DBMigration|Exception|List|Dictionary|KeyValuePair|Of|Structure)\\b"
+      "match": "\\b(?i:Integer|String)\\s*\\?|\\b(?i:Dim|Class|Sub|Function|Property|Get|Set|Type|Enum|Interface|Module|Import|Print|Integer|Double|Boolean|String|DateTime|Duration|CsvTable|JsonValue|HttpResponse|API|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|UIWindow|UIElement|UIEvent|UICanvas|MapView|MapLayer|Database|DBValue|DBQuery|DBExpr|DBWindow|DBColumn|DBTable|DBMigration|Exception|List|Dictionary|KeyValuePair|Of|Structure)\\b"
+    },
+    {
+      "match": "\\b(?i:(Map))\\s*\\.\\s*(?i:(Create|Attach|Project))\\b(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "support.module.geobasic" },
+        "2": { "name": "support.function.builtin.geobasic" }
+      }
     },
     {
       "name": "support.function.builtin.geobasic",

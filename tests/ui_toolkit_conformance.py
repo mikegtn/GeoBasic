@@ -399,6 +399,58 @@ End Try
 CANVAS_EXPECTED = ["#FFFF0000", "#FF0000FF", "120", "60", "True", "60"]
 
 
+MAP_PROGRAM = """
+Import Map
+Dim window = New UIWindow("Map conformance", ReadLine())
+window.LoadFile("ui-map.xml")
+Dim drawing = window.Find("drawing")
+Dim created = Map.Create(160, 80)
+Dim surface = created.Canvas
+Dim view = Map.Attach(surface)
+drawing.Canvas = surface
+view.SetBaseMap("None")
+view.Background = "#FFFFFF"
+view.SetView(0, 0, 4)
+Dim layer = view.AddGeoJson("stations", ParseJson("{""type"":""Feature"",""geometry"":{""type"":""Point"",""coordinates"":[0,0]},""properties"":{""name"":""Central""}}"))
+layer.SetStyle("#FF0000", "#FF0000", 1, 8)
+view.Render()
+Try
+    window.Show()
+    Print drawing.Canvas.GetPixel(80, 40)
+    Dim logical = view.CoordinateToScreen(0, 0)
+    Print ToInt(logical[0])
+    Print ToInt(logical[1])
+    Dim hit = view.Select(logical[0], logical[1])
+    Print hit.JsonGet("layer").JsonString()
+    Print hit.JsonGet("feature").JsonGet("properties").JsonGet("name").JsonString()
+    view.ClearSelection()
+    view.Pan(20, 0)
+    view.Render()
+    window.Refresh()
+    Print surface.GetPixel(80, 40)
+    logical = view.CoordinateToScreen(0, 0)
+    Print surface.GetPixel(ToInt(logical[0]), ToInt(logical[1]))
+    hit = view.Select(logical[0], logical[1])
+    Print hit.JsonGet("layer").JsonString()
+    view.ClearSelection()
+    layer.Visible = False
+    view.Render()
+    window.Refresh()
+    Print surface.GetPixel(ToInt(logical[0]), ToInt(logical[1]))
+    Print view.Select(logical[0], logical[1]) = Nothing
+    Print window.IsOpen
+Finally
+    window.Close()
+End Try
+Print window.IsOpen
+"""
+
+MAP_EXPECTED = [
+    "#FFFF0000", "80", "40", "stations", "Central",
+    "#FFFFFFFF", "#FFFF0000", "stations", "#FFFFFFFF", "True", "True", "False",
+]
+
+
 def create_workbook(path):
     with zipfile.ZipFile(path, "w") as workbook:
         if path.suffix == ".xlsx":
@@ -418,7 +470,7 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
-    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "spreadsheet", "canvas", "both", "all"], default="both")
+    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "spreadsheet", "canvas", "map", "both", "all"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
@@ -433,6 +485,7 @@ def main():
         "records": ("ui-controls.xml", RECORD_PROGRAM, RECORD_EXPECTED),
         "spreadsheet": ("ui-controls.xml", SPREADSHEET_PROGRAM, SPREADSHEET_EXPECTED),
         "canvas": ("ui-canvas.xml", CANVAS_PROGRAM, CANVAS_EXPECTED),
+        "map": ("ui-map.xml", MAP_PROGRAM, MAP_EXPECTED),
     }
     if args.form == "all":
         selected_forms = forms
