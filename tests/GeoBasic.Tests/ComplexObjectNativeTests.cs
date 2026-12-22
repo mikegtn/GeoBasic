@@ -518,7 +518,13 @@ internal static class ComplexObjectNativeTests
         if (!RuntimeFeature.IsDynamicCodeSupported || !RuntimeFeature.IsDynamicCodeCompiled)
             return;
 
-        var syntax = Parser.Parse(PolymorphicLoops);
+        // Passing an object array from the surrounding VM deliberately exercises
+        // the compatible NativeBlock path: these references cannot be replaced
+        // by the isolated direct CLR class representation.
+        var fallbackSource = PolymorphicLoops.ReplaceLineEndings("\n")
+            .Replace("Function Work() As Integer\n    Dim items = New Counter[4]", "Function Work(items As Counter[]) As Integer")
+            .Replace("Print Work()", "Print Work(New Counter[4])");
+        var syntax = Parser.Parse(fallbackSource);
         TypeChecker.Check(syntax);
         var program = BytecodeCompiler.Compile(syntax);
         using var output = new StringWriter();

@@ -87,6 +87,8 @@ public static partial class Interpreter
             private bool attempted;
             private PreparedNativeBlock? complex;
             private bool attemptedComplex;
+            private ClrClassRoutine? directClass;
+            private bool attemptedDirectClass;
 
             internal PrimitiveRoutine? GetPrimitive()
             {
@@ -113,6 +115,18 @@ public static partial class Interpreter
             }
 
             internal void DisableComplex() => complex = null;
+
+            internal ClrClassRoutine? GetDirectClass(Execution execution)
+            {
+                if (!attemptedDirectClass)
+                {
+                    attemptedDirectClass = true;
+                    if (Body is not null)
+                        directClass = ClrClassCompiler.TryCompile(Routine, execution.classes,
+                            (owner, method) => execution.compiledBodies.ContainsKey(BytecodeKeys.Routine(owner, method)));
+                }
+                return directClass;
+            }
         }
 
         private readonly Dictionary<RoutineDecl, BoundRoutineCall> routineCallTargets =
@@ -220,7 +234,8 @@ public static partial class Interpreter
                         nativeSuppressionDepth++;
                         suppressNative = true;
                     }
-                    else if (TryRunNativeRoutine(target, arguments, out var result))
+                    else if (TryRunDirectClassRoutine(target, arguments, out var result) ||
+                        TryRunNativeRoutine(target, arguments, out result))
                         return result;
                 }
 
@@ -255,6 +270,25 @@ public static partial class Interpreter
                     nativeSuppressionDepth--;
                 routineDepth--;
             }
+        }
+
+        private bool TryRunDirectClassRoutine(BoundRoutineCall target, ReadOnlySpan<VmValue> arguments,
+            out VmValue result)
+        {
+            result = default;
+            // The generated call chain does not revisit the VM's stack guard.
+            // Let a deeply nested ordinary activation retain the existing path.
+            const int maxDirectEntryDepth = 64;
+            if (routineDepth > maxDirectEntryDepth ||
+                !System.Runtime.CompilerServices.RuntimeHelpers.TryEnsureSufficientExecutionStack() ||
+                target.GetDirectClass(this) is not { } direct ||
+                direct.MaximumNestedDepth > MaxRoutineDepth - routineDepth)
+                return false;
+
+            // The entry already owns its ordinary routine frame. The plan's
+            // bound covers every further constructor and virtual call in the
+            // closed, non-recursive object graph.
+            return direct.TryInvoke(arguments, out result);
         }
     }
 }

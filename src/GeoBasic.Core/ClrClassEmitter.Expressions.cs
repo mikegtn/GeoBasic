@@ -1,0 +1,326 @@
+using System.Reflection.Emit;
+
+namespace GeoBasic.Core;
+
+internal sealed partial class ClrClassEmitter
+{
+    private Type? EmitExpression(Expr expression)
+    {
+        switch (expression)
+        {
+            case LiteralExpr { Value: long integer }:
+                il.Emit(OpCodes.Ldc_I8, integer);
+                return typeof(long);
+            case LiteralExpr { Value: bool flag }:
+                il.Emit(flag ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+                return typeof(bool);
+            case LiteralExpr { Value: double number }:
+                il.Emit(OpCodes.Ldc_R8, number);
+                return typeof(double);
+            case LiteralExpr { Value: string value }:
+                il.Emit(OpCodes.Ldstr, value);
+                return typeof(string);
+            case LiteralExpr { Value: null }:
+                il.Emit(OpCodes.Ldnull);
+                return null;
+            case NameExpr { Name: var name } when name.Equals("Me", StringComparison.OrdinalIgnoreCase):
+                if (owner is null)
+                    throw new ClrClassUnsupportedException();
+                il.Emit(OpCodes.Ldarg_0);
+                return plan.ResolveType(owner.Name);
+            case BaseExpr:
+                if (owner?.BaseTypeName is not { } baseType)
+                    throw new ClrClassUnsupportedException();
+                il.Emit(OpCodes.Ldarg_0);
+                return plan.ResolveType(baseType);
+            case NameExpr name:
+                var local = Find(name.Name);
+                il.Emit(OpCodes.Ldloc, local);
+                return local.LocalType;
+            case MemberExpr member:
+                return EmitMember(member);
+            case IndexExpr index:
+                var element = EmitIndexAddress(index);
+                il.Emit(OpCodes.Ldelem, element);
+                return element;
+            case CallExpr call:
+                return EmitCall(call);
+            case NewExpr creation:
+                EmitArguments(creation.Arguments, plan.ResolveConstructorDeclaration(creation.TypeName)?.Parameters ?? []);
+                LoadContext();
+                il.Emit(OpCodes.Newobj, plan.ResolveConstructor(creation.TypeName));
+                return plan.ResolveType(creation.TypeName);
+            case NewArrayExpr array:
+                return EmitNewArray(array);
+            case CastExpr { IsTry: true } cast:
+                if (!IsReference(EmitExpression(cast.Value)))
+                    throw new ClrClassUnsupportedException();
+                var target = plan.ResolveType(cast.TypeName);
+                if (!IsReference(target))
+                    throw new ClrClassUnsupportedException();
+                il.Emit(OpCodes.Isinst, target);
+                return target;
+            case UnaryExpr unary:
+                return EmitUnary(unary);
+            case BinaryExpr binary:
+                return EmitBinary(binary);
+            default:
+                throw new ClrClassUnsupportedException();
+        }
+    }
+
+    private Type EmitNewArray(NewArrayExpr array)
+    {
+        var element = plan.ResolveType(array.ElementType);
+        // CLR String[] defaults to null rather than GeoBasic's empty string.
+        if (element == typeof(string))
+            throw new ClrClassUnsupportedException();
+        LoadContext();
+        Require(EmitExpression(array.Length), typeof(long));
+        il.Emit(OpCodes.Ldc_I4, plan.Location(array.Span));
+        il.Emit(OpCodes.Call, ContextMethod("CheckArrayLength"));
+        il.Emit(OpCodes.Newarr, element);
+        return element.MakeArrayType();
+    }
+
+    private Type EmitMember(MemberExpr member)
+    {
+        var type = EmitMemberReceiver(member.Receiver);
+        if (type.IsArray && member.Name.Equals("Length", StringComparison.OrdinalIgnoreCase) && !member.IsNullableArrayLength)
+        {
+            il.Emit(OpCodes.Ldlen);
+            il.Emit(OpCodes.Conv_I8);
+            return typeof(long);
+        }
+        var field = plan.Field(member);
+        il.Emit(OpCodes.Ldfld, field);
+        return field.FieldType;
+    }
+
+    private Type EmitMemberReceiver(Expr receiver)
+    {
+        var type = EmitExpression(receiver);
+        if (type is null || !IsReference(type) || type == typeof(string))
+            throw new ClrClassUnsupportedException();
+        bool isThis = receiver is BaseExpr || receiver is NameExpr name && name.Name.Equals("Me", StringComparison.OrdinalIgnoreCase);
+        if (!isThis)
+            CheckNotNull("NullMember", receiver.Span);
+        return type;
+    }
+
+    private void CheckNotNull(string fault, SourceSpan span)
+    {
+        var nonnull = il.DefineLabel();
+        il.Emit(OpCodes.Dup);
+        il.Emit(OpCodes.Brtrue, nonnull);
+        il.Emit(OpCodes.Pop);
+        EmitExplicitFault(fault, span);
+        il.MarkLabel(nonnull);
+    }
+
+    private void EmitExplicitFault(string method, SourceSpan span)
+    {
+        MarkFault(span);
+        LoadContext();
+        il.Emit(OpCodes.Ldc_I4, plan.Location(span));
+        il.Emit(OpCodes.Call, ContextMethod(method));
+        il.Emit(OpCodes.Throw);
+    }
+
+    private Type EmitIndexAddress(IndexExpr expression)
+    {
+        var array = EmitExpression(expression.Receiver);
+        if (array is null || !array.IsArray)
+            throw new ClrClassUnsupportedException();
+        // Capture and null-check the array before evaluating the subscript.
+        CheckNotNull("NullIndex", expression.Receiver.Span);
+        var captured = il.DeclareLocal(array);
+        il.Emit(OpCodes.Stloc, captured);
+        var index = IntegerTemporary(expression.Index);
+        il.Emit(OpCodes.Ldloc, captured);
+        LoadContext();
+        il.Emit(OpCodes.Ldloc, captured);
+        il.Emit(OpCodes.Ldloc, index);
+        il.Emit(OpCodes.Ldc_I4, plan.Location(expression.Span));
+        il.Emit(OpCodes.Call, ContextMethod("CheckArrayIndex"));
+        return array.GetElementType()!;
+    }
+
+    private Type EmitCall(CallExpr call)
+    {
+        if (call.Callee is not MemberExpr member || call.ReceiverRoutine is not null ||
+            call.BoundBuiltinName is not null || call.TypeArguments is { Count: > 0 })
+            throw new ClrClassUnsupportedException();
+        EmitMemberReceiver(member.Receiver);
+        var staticType = member.Receiver is BaseExpr ? owner?.BaseTypeName : member.Receiver.CheckedType;
+        if (staticType is null)
+            throw new ClrClassUnsupportedException();
+        var declaration = plan.ResolveMethodDeclaration(staticType, member.Name);
+        EmitArguments(call.Arguments, declaration.Parameters);
+        LoadContext();
+        il.Emit(member.Receiver is BaseExpr || declaration.VirtualKind == VirtualKind.None ? OpCodes.Call : OpCodes.Callvirt,
+            plan.Method(call));
+        return declaration.ReturnType is null ? typeof(void) : plan.ResolveType(declaration.ReturnType);
+    }
+
+    private void EmitArguments(IReadOnlyList<Expr> arguments, IReadOnlyList<Parameter> parameters)
+    {
+        if (arguments.Count != parameters.Count)
+            throw new ClrClassUnsupportedException();
+        for (int i = 0; i < arguments.Count; i++)
+            ConvertValue(EmitExpression(arguments[i]), plan.ResolveType(parameters[i].TypeName));
+    }
+
+    private Type EmitUnary(UnaryExpr unary)
+    {
+        var operand = EmitExpression(unary.Operand);
+        switch (unary.Operator.ToUpperInvariant())
+        {
+            case "+" when IsNumber(operand):
+                return operand!;
+            case "-" when operand == typeof(double):
+                il.Emit(OpCodes.Neg);
+                return operand;
+            case "-" when operand == typeof(long):
+                var value = il.DeclareLocal(typeof(long));
+                il.Emit(OpCodes.Stloc, value);
+                il.Emit(OpCodes.Ldc_I8, 0L);
+                il.Emit(OpCodes.Ldloc, value);
+                MarkFault(unary.Span);
+                il.Emit(OpCodes.Sub_Ovf);
+                return operand;
+            case "NOT" when operand == typeof(bool):
+                InvertBoolean();
+                return operand;
+            default:
+                throw new ClrClassUnsupportedException();
+        }
+    }
+
+    private Type EmitBinary(BinaryExpr binary)
+    {
+        string operation = binary.Operator.ToUpperInvariant();
+        if (operation is "AND" or "OR")
+        {
+            Require(EmitExpression(binary.Left), typeof(bool));
+            var shortCircuit = il.DefineLabel();
+            var done = il.DefineLabel();
+            bool isOr = operation == "OR";
+            il.Emit(isOr ? OpCodes.Brtrue : OpCodes.Brfalse, shortCircuit);
+            Require(EmitExpression(binary.Right), typeof(bool));
+            il.Emit(OpCodes.Br, done);
+            il.MarkLabel(shortCircuit);
+            il.Emit(isOr ? OpCodes.Ldc_I4_1 : OpCodes.Ldc_I4_0);
+            il.MarkLabel(done);
+            return typeof(bool);
+        }
+        var left = EmitExpression(binary.Left);
+        var right = EmitExpression(binary.Right);
+        if (IsNumber(left) && IsNumber(right))
+            return EmitNumericBinary(binary, operation, left!, right!);
+        if (left == typeof(string) && right == typeof(string))
+            return EmitStringBinary(operation);
+        if ((left == typeof(bool) && right == typeof(bool) || IsReference(left) && IsReference(right)) &&
+            operation is "=" or "<>")
+        {
+            il.Emit(OpCodes.Ceq);
+            if (operation == "<>")
+                InvertBoolean();
+            return typeof(bool);
+        }
+        throw new ClrClassUnsupportedException();
+    }
+
+    private Type EmitNumericBinary(BinaryExpr binary, string operation, Type left, Type right)
+    {
+        bool floating = left == typeof(double) || right == typeof(double) || operation == "/";
+        if (floating)
+        {
+            if (right == typeof(long))
+                il.Emit(OpCodes.Conv_R8);
+            if (left == typeof(long))
+            {
+                var converted = il.DeclareLocal(typeof(double));
+                il.Emit(OpCodes.Stloc, converted);
+                il.Emit(OpCodes.Conv_R8);
+                il.Emit(OpCodes.Ldloc, converted);
+            }
+        }
+        var result = floating ? typeof(double) : typeof(long);
+        switch (operation)
+        {
+            case "=": il.Emit(OpCodes.Ceq); return typeof(bool);
+            case "<>": il.Emit(OpCodes.Ceq); InvertBoolean(); return typeof(bool);
+            case "<": il.Emit(OpCodes.Clt); return typeof(bool);
+            case ">": il.Emit(OpCodes.Cgt); return typeof(bool);
+            case "<=": il.Emit(floating ? OpCodes.Cgt_Un : OpCodes.Cgt); InvertBoolean(); return typeof(bool);
+            case ">=": il.Emit(floating ? OpCodes.Clt_Un : OpCodes.Clt); InvertBoolean(); return typeof(bool);
+            case "+": case "-": case "*":
+                if (!floating)
+                    MarkFault(binary.Span);
+                il.Emit((operation, floating) switch
+                {
+                    ("+", false) => OpCodes.Add_Ovf,
+                    ("-", false) => OpCodes.Sub_Ovf,
+                    ("*", false) => OpCodes.Mul_Ovf,
+                    ("+", true) => OpCodes.Add,
+                    ("-", true) => OpCodes.Sub,
+                    _ => OpCodes.Mul
+                });
+                return result;
+            case "\\" when !floating:
+                MarkFault(binary.Span);
+                il.Emit(OpCodes.Div);
+                return result;
+            case "MOD" when !floating:
+                // A known nonzero divisor other than -1 cannot fault.
+                if (binary.Right is LiteralExpr { Value: long literal } && literal != 0 && literal != -1)
+                    il.Emit(OpCodes.Rem);
+                else
+                {
+                    MarkFault(binary.Span);
+                    il.Emit(OpCodes.Call, ContextMethod(nameof(ClrClassFaultContext.Remainder)));
+                }
+                return result;
+            case "/":
+                MarkFault(binary.Span);
+                il.Emit(OpCodes.Call, ContextMethod(nameof(ClrClassFaultContext.Divide)));
+                return result;
+            default:
+                throw new ClrClassUnsupportedException();
+        }
+    }
+
+    private Type EmitStringBinary(string operation)
+    {
+        if (operation == "&")
+        {
+            il.Emit(OpCodes.Call, typeof(string).GetMethod(nameof(string.Concat), [typeof(string), typeof(string)])!);
+            return typeof(string);
+        }
+        if (operation is "=" or "<>")
+        {
+            il.Emit(OpCodes.Call, typeof(string).GetMethod(nameof(string.Equals), [typeof(string), typeof(string)])!);
+            if (operation == "<>")
+                InvertBoolean();
+            return typeof(bool);
+        }
+        il.Emit(OpCodes.Call, typeof(string).GetMethod(nameof(string.CompareOrdinal), [typeof(string), typeof(string)])!);
+        il.Emit(OpCodes.Ldc_I4_0);
+        switch (operation)
+        {
+            case "<": il.Emit(OpCodes.Clt); break;
+            case ">": il.Emit(OpCodes.Cgt); break;
+            case "<=": il.Emit(OpCodes.Cgt); InvertBoolean(); break;
+            case ">=": il.Emit(OpCodes.Clt); InvertBoolean(); break;
+            default: throw new ClrClassUnsupportedException();
+        }
+        return typeof(bool);
+    }
+
+    private void InvertBoolean()
+    {
+        il.Emit(OpCodes.Ldc_I4_0);
+        il.Emit(OpCodes.Ceq);
+    }
+}
