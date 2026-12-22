@@ -1,0 +1,85 @@
+name: Database conformance
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/database-conformance.yml'
+      - 'src/GeoBasic.Core/**'
+      - 'tests/GeoBasic.Tests/**'
+      - 'GeoBasic.sln'
+  pull_request:
+    paths:
+      - '.github/workflows/database-conformance.yml'
+      - 'src/GeoBasic.Core/**'
+      - 'tests/GeoBasic.Tests/**'
+      - 'GeoBasic.sln'
+
+permissions:
+  contents: read
+
+jobs:
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      # Disposable databases and credentials on the job's private runner.
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: geobasic
+          POSTGRES_PASSWORD: GeoBasicCi26!Pass
+          POSTGRES_DB: geobasic_tests
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U geobasic -d geobasic_tests"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: GeoBasicCi26!Root
+          MYSQL_USER: geobasic
+          MYSQL_PASSWORD: GeoBasicCi26!Pass
+          MYSQL_DATABASE: geobasic_tests
+        ports:
+          - 3306:3306
+        options: >-
+          --health-cmd "mysql -h 127.0.0.1 -u geobasic -p'GeoBasicCi26!Pass' -D geobasic_tests -e 'SELECT 1'"
+          --health-start-period 15s
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 30
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: 'Y'
+          MSSQL_PID: Developer
+          MSSQL_SA_PASSWORD: GeoBasicCi26!Pass
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -P 'GeoBasicCi26!Pass' -C -b -Q 'SELECT 1'"
+          --health-start-period 30s
+          --health-interval 10s
+          --health-timeout 10s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Create SQL Server test database
+        run: |
+          docker exec "${{ job.services.sqlserver.id }}" /opt/mssql-tools18/bin/sqlcmd \
+            -S localhost -U sa -P 'GeoBasicCi26!Pass' -C -b -Q 'CREATE DATABASE geobasic_tests'
+      - name: Verify identical source and bytecode on all four databases
+        env:
+          GEOBASIC_POSTGRESQL_CONNECTION: 'Host=127.0.0.1;Port=5432;Database=geobasic_tests;Username=geobasic;Password=GeoBasicCi26!Pass;SSL Mode=Disable'
+          GEOBASIC_MYSQL_CONNECTION: 'Server=127.0.0.1;Port=3306;Database=geobasic_tests;User ID=geobasic;Password=GeoBasicCi26!Pass;SSL Mode=None;Allow Public Key Retrieval=True'
+          GEOBASIC_SQLSERVER_CONNECTION: 'Server=127.0.0.1,1433;Database=geobasic_tests;User ID=sa;Password=GeoBasicCi26!Pass;Encrypt=True;TrustServerCertificate=True'
+        run: dotnet run --project tests/GeoBasic.Tests -c Release -- --database-conformance

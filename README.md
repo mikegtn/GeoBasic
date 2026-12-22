@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.25 adds a portable database API, SQLite, typed row mapping, database participation in Transaction blocks and nullable String values.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.26 extends the portable database API with PostgreSQL, MySQL and SQL Server drivers.
 
 ## Run locally
 
@@ -183,7 +183,7 @@ Transactions support local variables, classes, records, arrays, typed lists and 
 
 ## Databases
 
-`Database`, `DBQuery` and `DBValue` provide parameterised, driver-neutral CRUD. SQLite is included with the runtime. The same query and mapping API can be implemented by other drivers using GeoBasic's C# database adapter interfaces.
+`Database`, `DBQuery` and `DBValue` provide parameterised, driver-neutral CRUD. The runtime includes SQLite, PostgreSQL, MySQL and SQL Server drivers. Select the driver and its connection string when constructing a Database. The query, mapping and transaction API is shared across all four.
 
 ```basic
 Class Station
@@ -212,7 +212,22 @@ db.Close()
 
 An outer Transaction can enlist one open database connection. Nested transactions use native savepoints, with database writes, GeoBasic state changes and buffered output committed or rolled back together. Raw SQL, schema operations and connection lifecycle calls are used outside Transaction blocks. Use `Data Source=stations.sqlite` for a persistent SQLite database.
 
-See the [database example](examples/database.bas) and the [database language specification](docs/language-specification.md#databases). The SQLite adapter uses [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/) with parameter binding and native transaction support.
+| Driver | Example connection string |
+|---|---|
+| SQLite | `Data Source=stations.sqlite` |
+| PostgreSQL | `Host=localhost;Database=stations;Username=app;Password=...` |
+| MySQL | `Server=localhost;Database=stations;User ID=app;Password=...` |
+| SQLServer | `Server=localhost;Database=stations;User ID=app;Password=...;Encrypt=True` |
+
+The application supplies its own connection string and credentials. Server-side schema creation remains database-specific, while ordinary `DBQuery` and typed mapping code is identical for compatible schemas. MySQL managed transactions require InnoDB tables. MySQL reports `SupportsReturning = False`; the other drivers support native inserted-row results subject to their database capabilities.
+
+See the [SQLite example](examples/database.bas), [portable database example](examples/database-portable.bas) and [database language specification](docs/language-specification.md#databases). The portable example reads the driver name and connection string on separate input lines and creates a demonstration table in a dedicated database. The adapters use [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/), [Npgsql](https://www.npgsql.org/), [MySqlConnector](https://mysqlconnector.net/) and [Microsoft.Data.SqlClient](https://learn.microsoft.com/en-us/sql/connect/ado-net/introduction-microsoft-data-sqlclient-namespace).
+
+Run the shared conformance suite against SQLite and any configured server databases. Supply disposable test databases using `GEOBASIC_POSTGRESQL_CONNECTION`, `GEOBASIC_MYSQL_CONNECTION` and `GEOBASIC_SQLSERVER_CONNECTION` in the environment and allow the test account to create and drop fixture tables. The test runs the same source and bytecode program for each configured driver. Unconfigured servers are reported as skipped. The repository's database conformance workflow provisions all three server databases in service containers.
+
+```powershell
+dotnet run --project tests/GeoBasic.Tests -c Release -- --database-conformance
+```
 
 ## Generics and collections
 
@@ -467,7 +482,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.17.0.vsix
+code --install-extension vscode-extension/geobasic-0.18.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -501,7 +516,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON tool results.
 - Backend-neutral UI windows, menus, dialogs, grid layouts, collection-bound ListBox, ComboBox and DataGrid, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
-- Portable database connections, parameterised CRUD, typed result mapping, SQLite and automatic native transaction enlistment.
+- Portable database connections, parameterised CRUD, typed result mapping, SQLite, PostgreSQL, MySQL, SQL Server and automatic native transaction enlistment.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.

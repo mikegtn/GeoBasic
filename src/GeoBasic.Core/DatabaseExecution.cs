@@ -302,7 +302,7 @@ public static partial class Interpreter
             if (!connection.SupportsTransactions || InTransaction && !connection.SupportsSavepoints)
                 throw new BasicException(span, "InsertMany requires atomic transaction support, including savepoints inside Transaction.");
             bool nested = InTransaction;
-            string savepoint = "geobasic_batch_" + Guid.NewGuid().ToString("N");
+            string savepoint = "geobasic_batch_" + Guid.NewGuid().ToString("N")[..16];
             bool started = false;
             bool committing = false;
             try
@@ -326,7 +326,7 @@ public static partial class Interpreter
                     throw new InvalidOperationException("The database did not confirm the expected state after InsertMany.");
                 return affected;
             }
-            catch
+            catch (Exception error)
             {
                 try
                 {
@@ -339,7 +339,9 @@ public static partial class Interpreter
                     }
                     else if (!nested)
                     {
-                        if (committing && ReadDatabaseState(connection) != DatabaseTransactionState.Active)
+                        var state = ReadDatabaseState(connection);
+                        if (committing && state != DatabaseTransactionState.Active &&
+                            !(error is DatabaseCommitRolledBackException && state == DatabaseTransactionState.Inactive))
                             throw new InvalidOperationException("The database did not confirm its commit outcome.");
                         connection.RollbackTransaction();
                         if (ReadDatabaseState(connection) != DatabaseTransactionState.Inactive)

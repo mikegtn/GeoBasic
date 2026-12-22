@@ -12,6 +12,12 @@ if (args is ["--native-win32"])
     return 0;
 }
 
+if (args is ["--database-conformance"])
+{
+    DatabaseConformanceTests.RunConfigured();
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1616,6 +1622,9 @@ var integrationTests = new (string Name, Action Run)[]
     ("transaction isolation while an abandoned Wait sender is active", TransactionTests.AbandonedWaitIsolation),
     ("nullable String values across execution modes", NullableStringTests.Run),
     ("SQLite database driver primitive operations", SqliteDriverTests.Run),
+    ("shared database conformance on SQLite", DatabaseConformanceTests.RunSqlite),
+    ("server database registration and raw SQL boundaries", DatabaseConformanceTests.RegistrationAndRawSql),
+    ("SQL Server dialect and parameter binding", SqlServerDatabaseTests.Dialect),
     ("database CRUD and typed object mapping", DatabaseTests.CrudAndMapping),
     ("database and language transaction parity", DatabaseTests.TransactionParity),
     ("database commit failures and automatic rollback", DatabaseTests.CommitAndAutomaticRollback),

@@ -139,6 +139,10 @@ public enum DatabaseTransactionState
     Unknown
 }
 
+/// <summary>A failed commit for which the provider confirmed a native rollback.</summary>
+public sealed class DatabaseCommitRolledBackException(string message, Exception? innerException = null)
+    : Exception(message, innerException);
+
 /// <summary>A factory for a database-provider connection.</summary>
 public interface IDatabaseDriver
 {
@@ -187,6 +191,9 @@ public static class DatabaseDrivers
     static DatabaseDrivers()
     {
         Factories["SQLite"] = () => new SqliteDatabaseDriver();
+        Factories["PostgreSQL"] = () => new PostgreSqlDatabaseDriver();
+        Factories["MySQL"] = () => new MySqlDatabaseDriver();
+        Factories["SQLServer"] = () => new SqlServerDatabaseDriver();
     }
 
     public static IReadOnlyList<string> Names => Factories.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray();
@@ -199,9 +206,14 @@ public static class DatabaseDrivers
             throw new ArgumentException($"A database driver named '{name}' is already registered.", nameof(name));
     }
 
-    internal static string Resolve(string name) =>
-        Factories.Keys.FirstOrDefault(candidate => candidate.Equals(name, StringComparison.OrdinalIgnoreCase)) ??
+    internal static string Resolve(string name)
+    {
+        var registered = Factories.Keys.FirstOrDefault(candidate => candidate.Equals(name, StringComparison.OrdinalIgnoreCase));
+        if (registered is not null) return registered;
+        if (name.Equals("SQL Server", StringComparison.OrdinalIgnoreCase)) return "SQLServer";
+        if (name.Equals("Postgres", StringComparison.OrdinalIgnoreCase)) return "PostgreSQL";
         throw new InvalidOperationException($"Database driver '{name}' is not registered.");
+    }
 
     internal static IDatabaseConnection Open(string name, string source) =>
         Factories[Resolve(name)]().Open(source);

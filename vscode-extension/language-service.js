@@ -100,7 +100,7 @@ const types = {
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
     UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox or DataGrid. Supports properties, child elements and data binding.',
     UIEvent: 'Read-only event returned by UIWindow.NextEvent, including event kind, target, text, checked state and selected index.',
-    Database: 'Provider-independent database connection. Create with New Database(driver, source), then call Open to connect. Structured CRUD operations can participate in a Transaction; SQLite is the first supported driver.',
+    Database: 'Provider-independent database connection. Select SQLite, PostgreSQL, MySQL or SQLServer in New Database(driver, source), then call Open. Structured CRUD operations can participate in a Transaction. Check SupportsReturning before InsertReturning.',
     DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
     DBQuery: 'Immutable database table selection with predicates, projection, ordering and pagination. Methods return a new query; update and delete require a predicate or explicit AllRows().',
     'Integer?': 'Nullable Integer containing a whole number or Nothing.',

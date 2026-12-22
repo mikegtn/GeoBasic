@@ -4,13 +4,17 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.25.0</Version>
+    <Version>0.26.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <InternalsVisibleTo Include="GeoBasic.Tests" />
     <PackageReference Include="ModelContextProtocol.Core" Version="2.5.0" />
     <PackageReference Include="Microsoft.Data.Sqlite" Version="10.0.16" />
+    <PackageReference Include="Npgsql" Version="11.0.0" />
+    <PackageReference Include="MySqlConnector" Version="3.0.0" />
+    <PackageReference Include="Microsoft.Data.SqlClient" Version="8.0.0" />
+    <PackageReference Include="Microsoft.Bcl.Cryptography" Version="10.0.16" />
     <EmbeddedResource Include="GtkUiBridge.py" LogicalName="GeoBasic.Core.GtkUiBridge.py" />
     <EmbeddedResource Include="QtUiBridge.py" LogicalName="GeoBasic.Core.QtUiBridge.py" />
   </ItemGroup>

@@ -11,7 +11,7 @@ Console.OutputEncoding = Encoding.UTF8;
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine("""
-        GeoBasic 0.25.0
+        GeoBasic 0.26.0
 
         Usage:
           geobasic run <file.bas|file.blc>    Check and execute a BASIC program

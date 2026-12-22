@@ -113,7 +113,9 @@ public static partial class Interpreter
             }
             catch (Exception error)
             {
-                participant.CommitOutcomeUnknown = ReadDatabaseState(participant.Connection) != DatabaseTransactionState.Active;
+                var state = ReadDatabaseState(participant.Connection);
+                participant.CommitOutcomeUnknown = state != DatabaseTransactionState.Active &&
+                    !(error is DatabaseCommitRolledBackException && state == DatabaseTransactionState.Inactive);
                 throw new BasicException(span, $"Database commit failed: {error.Message}");
             }
         }

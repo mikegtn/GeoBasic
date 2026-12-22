@@ -1,10 +1,12 @@
 # GeoBasic language specification
 
-**Language version 0.25**
+**Language version 0.26**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
 Version 0.25 introduces portable database operations, the SQLite driver, typed row mapping, database enlistment in Transaction blocks and nullable String values.
+
+Version 0.26 adds PostgreSQL, MySQL and SQL Server database drivers through the same native types and transactional boundary.
 
 ## 1. Source text
 
@@ -774,7 +776,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.25. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
+The following EBNF describes version 0.26. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1323,7 +1325,7 @@ The public C# `IUiBackend` interface receives immutable window and control snaps
 
 ### Databases
 
-The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The first supplied driver is SQLite. `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Opening an existing connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
+The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The supplied names are `SQLite`, `PostgreSQL`, `MySQL` and `SQLServer`. SQLite's `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Server drivers connect to an existing database using their respective ADO.NET connection strings. Opening an already open connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
 
 | Member | Type or signature | Behaviour |
 |---|---|---|
@@ -1372,11 +1374,35 @@ Insert and Update accept row dictionaries, concrete class instances or records. 
 
 For driver-specific SQL and schema management, `ExecuteSql(sql As String [, parameters As Dictionary(Of String,DBValue)])` returns the affected row count. `QuerySql(sql [, parameters])` returns the ordinary list of row dictionaries. `QuerySql(Of T)(sql [, parameters])` returns a typed array or list. SQLite named parameters can be supplied using names such as `code` for `@code` in SQL. Raw SQL is intended for schema setup and driver-specific operations. These methods and schema inspection are only available outside Transaction blocks. Raw commands cannot manage SQLite transactions or savepoints directly or disable foreign key enforcement. SQLite requires single quotes for text literals and uses double quotes for identifiers, so misspelled columns raise errors.
 
+The server adapters accept named parameters using the `@name` convention. Raw server SQL accepts individual schema, data and inspection statements. Use ordinary quoted literals and identifiers, and bind values containing backslashes using parameters. Session and transaction control, executable comments and multiple semicolon-separated statements are excluded. The adapters also check native session state around raw execution. Database-specific DDL remains available within these rules.
+
+#### Driver portability
+
+The `Postgres` and `SQL Server` names also resolve to the PostgreSQL and SQLServer drivers respectively.
+
+Portable queries use unqualified table names visible through the selected database or default schema/search path. PostgreSQL and SQL Server resolve exact or uniquely case-insensitive column names through metadata, including names supplied by typed object mapping. MySQL table-name matching follows its server configuration. Column names in dictionary results retain their database spelling. Use consistent column names or typed mapping for portable results. The database's collation, NULL ordering, precision, isolation level and constraint behaviour apply to its query results. Specify OrderBy for deterministic ordering and pagination.
+
+| GeoBasic type | SQLite | PostgreSQL | MySQL | SQL Server |
+|---|---|---|---|---|
+| Integer, Integer?, Enum | INTEGER | BIGINT | BIGINT | BIGINT |
+| Double | REAL | DOUBLE PRECISION | DOUBLE | FLOAT(53) |
+| String, String? | TEXT | TEXT or VARCHAR | VARCHAR or TEXT | NVARCHAR |
+| Boolean | INTEGER (0 or 1) | BOOLEAN | BOOLEAN | BIT |
+| DateTime | UTC text | TIMESTAMP WITH TIME ZONE | DATETIME(6) or TIMESTAMP(6) in UTC | DATETIMEOFFSET(7) |
+| Duration | invariant text | INTERVAL | TIME(6) | invariant NVARCHAR text |
+| Integer[] (bytes) | BLOB | BYTEA | BLOB | VARBINARY |
+
+Nullable fields accept SQL NULL in each driver. The native storage type determines DBValue.Kind for raw queries. Numeric conversion checks the supported range and precision. PostgreSQL and MySQL temporal columns generally support microsecond precision. PostgreSQL intervals with calendar months or years cannot represent a fixed GeoBasic Duration. MySQL TIME has a finite signed range of approximately 839 hours. Use the types in the table to preserve portable mapped values. SQL Server's invariant duration text supports the full GeoBasic signed interval range.
+
+`SupportsReturning` is true for SQLite versions with RETURNING, PostgreSQL and SQL Server. SQL Server uses OUTPUT INSERTED and inherits its restrictions, including tables with enabled insert triggers. MySQL reports false because it lacks general INSERT RETURNING support. Code that requires portable inserts can use explicit keys and ordinary Insert. Native identity and sequence allocation may leave gaps after rollback.
+
 #### Transaction enlistment
 
 Open the database before entering the GeoBasic Transaction. A portable database operation lazily enlists its connection in the outermost active GeoBasic transaction. A driver must support transactions for enlistment and savepoints for nested database operations. Nested GeoBasic Transaction blocks create corresponding native savepoints when database work first requires them. An escaping exception rolls back the matching database transaction or savepoint and restores the GeoBasic state and buffered output. An inner rollback can be handled within the enclosing block. A successful outer block commits the database before publishing buffered output. A commit failure restores the language state and attempts native rollback. If the driver's transaction outcome cannot be confirmed, the runtime invalidates the connection and reports the uncertain outcome. An unexpected native rollback dooms the outer transaction even if its original exception was handled within the block.
 
 Only one open connection may be enlisted in an outer Transaction, including across nested blocks. Opening or closing databases, raw SQL, HTTP, MCP, ordinary file operations, live UI effects and asynchronous senders remain excluded inside transactions. Separate connections and database products are outside the atomicity guarantee.
+
+PostgreSQL recovers a failed statement using an internal savepoint so a caught, recoverable database exception can leave its enclosing transaction usable. MySQL validates that managed operations target ordinary InnoDB tables, checks for native rollback and rejects nontransactional or temporary tables during a managed transaction. SQL Server uses native savepoints and checks native transaction state before committing. Successful inner scopes leave their SQL Server savepoints available until the outer transaction ends. Database triggers, functions and other server-side effects must themselves participate in the target database transaction for rollback to cover those effects. The public driver contract distinguishes a confirmed rollback on commit failure from an uncertain commit outcome. A confirmed rollback allows the connection to be reused, while an uncertain outcome invalidates it.
 
 ## 11. Diagnostics and execution
 
@@ -1533,5 +1559,7 @@ Version 0.23 adds menus, dialogs, grid layouts and collection controls. The exte
 Version 0.24 adds structured Transaction regions and two appended bytecode opcodes. Earlier compiled artifacts remain supported.
 
 Version 0.25 introduces the Database, DBQuery and DBValue native type names and nullable String?. Database operations use existing native construction, member and generic call bytecode. Earlier compiled artifacts remain supported.
+
+Version 0.26 registers PostgreSQL, MySQL and SQLServer adapters without changing the source grammar or bytecode format. Existing database calls and compiled programs use the selected driver at runtime.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
