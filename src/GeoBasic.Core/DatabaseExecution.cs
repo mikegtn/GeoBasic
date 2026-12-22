@@ -80,6 +80,7 @@ public static partial class Interpreter
                     (BasicDatabase db, "SUPPORTSJOINEDQUERIES") => db.Connection.SupportsJoinedQueries,
                     (BasicDatabase db, "SUPPORTSADVANCEDQUERIES") => db.Connection.SupportsAdvancedQueries,
                     (BasicDatabase db, "SUPPORTSANALYTICQUERIES") => db.Connection.SupportsAnalyticQueries,
+                    (BasicDatabase db, "SUPPORTSFORMULAEVALUATION") => db.Connection is ISpreadsheetDatabaseConnection,
                     (DatabaseQuery query, "TABLE") => query.Table,
                     (DatabaseValue value, "KIND") => value.Kind,
                     (DatabaseValue value, "ISNULL") => value.Kind == "Null",
@@ -261,6 +262,11 @@ public static partial class Interpreter
                     return DatabaseSchemaVersion(db, span);
                 case "TABLEEXISTS":
                     return DatabaseTableExists(connection, (string)args[0]!);
+                case "RECALCULATE":
+                    if (connection is not ISpreadsheetDatabaseConnection spreadsheet)
+                        throw new BasicException(span, "The connected database does not support spreadsheet formula evaluation.");
+                    spreadsheet.Recalculate();
+                    return null;
                 default:
                     throw new BasicException(span, $"Unknown database method '{method}'.");
             }

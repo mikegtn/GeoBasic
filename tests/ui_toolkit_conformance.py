@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import zipfile
 
 
 PROGRAM = """
@@ -325,13 +326,66 @@ End Try
 
 RECORD_EXPECTED = ["0", "Bath", "True", "Bath Spa", "True", "2", "True", "Bristol", "London"]
 
+SPREADSHEET_PROGRAM = """
+Dim backend = ReadLine()
+Dim db = New Database("Spreadsheet", ReadLine())
+db.Open()
+Dim window = New UIWindow("Workbook form", backend)
+window.LoadXml("<Window><DataGrid Name=""grid""/><StackPanel Name=""form""><TextBox Name=""platforms""/></StackPanel></Window>")
+Dim grid = window.Find("grid")
+Dim form = window.Find("form")
+Dim field = window.Find("platforms")
+Dim schema = New DBTable("Stations").Column("_Row", "Integer").Column("Platforms", "Integer").Column("Total", "Integer").PrimaryKey("_Row")
+grid.BindEditableQuery(db, New DBQuery("Stations").Project(Split("_Row,Platforms,Total", ",")), schema, Split("Platforms", ","))
+Try
+    window.Show()
+    Print CsvCell(grid.Data, 0, 2)
+    Transaction
+        Print grid.CommitEdit(grid.ProposeEdit(0, 1, "4"))
+    End Transaction
+    window.Refresh()
+    Print CsvCell(grid.Data, 0, 2)
+    grid.SelectedIndex = 0
+    Dim fields = New Dictionary(Of String,String)()
+    fields.Add("platforms", "Platforms")
+    form.BindForm(grid, fields)
+    Print field.Text
+    field.Text = "5"
+    Transaction
+        Print form.CommitForm()
+    End Transaction
+    window.Refresh()
+    form.ReloadForm()
+    Print CsvCell(grid.Data, 0, 2)
+Finally
+    window.Close()
+    db.Close()
+End Try
+"""
+
+SPREADSHEET_EXPECTED = ["6", "True", "8", "4", "True", "10"]
+
+
+def create_workbook(path):
+    with zipfile.ZipFile(path, "w") as workbook:
+        if path.suffix == ".xlsx":
+            workbook.writestr("[Content_Types].xml", """<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>""")
+            workbook.writestr("_rels/.rels", """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>""")
+            workbook.writestr("xl/workbook.xml", """<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="Stations" sheetId="1" r:id="rId1"/></sheets></workbook>""")
+            workbook.writestr("xl/_rels/workbook.xml.rels", """<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>""")
+            workbook.writestr("xl/worksheets/sheet1.xml", """<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Station</t></is></c><c r="B1" t="inlineStr"><is><t>Platforms</t></is></c><c r="C1" t="inlineStr"><is><t>Total</t></is></c></row><row r="2"><c r="A2" t="inlineStr"><is><t>Bath</t></is></c><c r="B2"><v>3</v></c><c r="C2"><f>B2*2</f><v>6</v></c></row></sheetData></worksheet>""")
+        else:
+            workbook.writestr("mimetype", "application/vnd.oasis.opendocument.spreadsheet", compress_type=zipfile.ZIP_STORED)
+            workbook.writestr("META-INF/manifest.xml", """<manifest:manifest xmlns:manifest="urn:oasis:names:tc:opendocument:xmlns:manifest:1.0" manifest:version="1.2"><manifest:file-entry manifest:full-path="/" manifest:media-type="application/vnd.oasis.opendocument.spreadsheet"/><manifest:file-entry manifest:full-path="content.xml" manifest:media-type="text/xml"/></manifest:manifest>""")
+            workbook.writestr("content.xml", """<office:document-content xmlns:office="urn:oasis:names:tc:opendocument:xmlns:office:1.0" xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0" xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0" xmlns:of="urn:oasis:names:tc:opendocument:xmlns:of:1.2" office:version="1.2"><office:body><office:spreadsheet><table:table table:name="Stations"><table:table-row><table:table-cell office:value-type="string"><text:p>Station</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>Platforms</text:p></table:table-cell><table:table-cell office:value-type="string"><text:p>Total</text:p></table:table-cell></table:table-row><table:table-row><table:table-cell office:value-type="string"><text:p>Bath</text:p></table:table-cell><table:table-cell office:value-type="float" office:value="3"/><table:table-cell table:formula="of:=[.B2]*2" office:value-type="float" office:value="6"/></table:table-row></table:table></office:spreadsheet></office:body></office:document-content>""")
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
-    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "both", "all"], default="both")
+    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "spreadsheet", "both", "all"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
@@ -344,6 +398,7 @@ def main():
         "database": ("ui-controls.xml", DATABASE_PROGRAM, DATABASE_EXPECTED),
         "editable": ("ui-controls.xml", EDITABLE_PROGRAM, EDITABLE_EXPECTED),
         "records": ("ui-controls.xml", RECORD_PROGRAM, RECORD_EXPECTED),
+        "spreadsheet": ("ui-controls.xml", SPREADSHEET_PROGRAM, SPREADSHEET_EXPECTED),
     }
     if args.form == "all":
         selected_forms = forms
@@ -366,14 +421,21 @@ def main():
                 raise RuntimeError(compilation.stderr)
             for backend in backends:
                 for program in (source, compiled):
-                    result = subprocess.run(
-                        [*command, "run", str(program)], cwd=directory,
-                        input=backend + "\n", capture_output=True, text=True,
-                        encoding="utf-8", timeout=30,
-                    )
-                    if result.returncode or result.stdout.splitlines() != expected:
-                        raise AssertionError(f"{backend} {program.name}: {result.stdout}\n{result.stderr}")
-                    print(f"PASS {backend} {program.name}")
+                    formats = (".xlsx", ".ods") if form == "spreadsheet" else (None,)
+                    for format in formats:
+                        inputs = backend + "\n"
+                        if format:
+                            workbook = directory / f"{backend}-{program.suffix[1:]}{format}"
+                            create_workbook(workbook)
+                            inputs += str(workbook) + "\n"
+                        result = subprocess.run(
+                            [*command, "run", str(program)], cwd=directory,
+                            input=inputs, capture_output=True, text=True,
+                            encoding="utf-8", timeout=30,
+                        )
+                        if result.returncode or result.stdout.splitlines() != expected:
+                            raise AssertionError(f"{backend} {program.name} {format or ''}: {result.stdout}\n{result.stderr}")
+                        print(f"PASS {backend} {program.name}{' ' + format if format else ''}")
 
 
 if __name__ == "__main__":

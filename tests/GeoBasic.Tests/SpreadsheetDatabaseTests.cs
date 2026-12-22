@@ -28,7 +28,7 @@ internal static class SpreadsheetDatabaseTests
                     using var input = new StringReader(source);
                     using var output = new StringWriter();
                     BasicEngine.RunFile(entry, output, input);
-                    if (output.ToString().ReplaceLineEndings("\n") != "Spreadsheet\nFalse\nBristol\n13\nBRI\n26\nTrue\nblocked\n")
+                    if (output.ToString().ReplaceLineEndings("\n") != "Spreadsheet\nTrue\nBristol\n13\nBRI\n26\nTrue\n1\n")
                         throw new InvalidOperationException($"Unexpected workbook query result: {output}");
                 }
                 Check(before.SequenceEqual(SHA256.HashData(File.ReadAllBytes(path))), "Workbook file was modified.");
@@ -47,8 +47,8 @@ internal static class SpreadsheetDatabaseTests
     private static void InspectWorkbook(string source, bool repeated)
     {
         using var connection = DatabaseDrivers.Open("Spreadsheet", source);
-        Check(!connection.SupportsTransactions && !connection.SupportsSavepoints && !connection.SupportsReturning,
-            "A spreadsheet is a read-only snapshot.");
+        Check(connection.SupportsTransactions && connection.SupportsSavepoints,
+            "A writable spreadsheet supports transactions and savepoints.");
         Check(connection.SupportsJoinedQueries && connection.SupportsAdvancedQueries && connection.SupportsAnalyticQueries,
             "Snapshot supports ordinary portable query expressions.");
         Check(connection.TransactionState == DatabaseTransactionState.Inactive, "No active workbook transaction.");
@@ -81,8 +81,8 @@ internal static class SpreadsheetDatabaseTests
         Check(Equals(cached.Values[0].Value, 26L) && cached.Values[1].Value is string formula && formula.Contains("C3"),
             "Formula cached value and formula metadata.");
         var uncached = connection.Select(cells.Where("Address", "=", new DatabaseValue("E4")).Project(["Value", "Kind", "Formula"]))[0];
-        Check(uncached.Values[0].Value is null && Equals(uncached.Values[1].Value, "Null") && uncached.Values[2].Value is string,
-            "No formula evaluation when a cached value is absent.");
+        Check(Equals(uncached.Values[0].Value, 0L) && Equals(uncached.Values[1].Value, "Integer") && uncached.Values[2].Value is string,
+            "Recalculate an uncached formula referring to a blank cell.");
         Check(!connection.Exists(cells.Where("Address", "=", new DatabaseValue("C4"))), "Absent cells do not create cell-view records.");
         var joined = new DatabaseQuery("Stations_Stops").Alias("r").InnerJoin("Stations_Stops_Cells", "c", "r._Row", "c.Row")
             .Where("c.Column", "=", new DatabaseValue("B")).ProjectAs("c.Value", "Station");
@@ -96,10 +96,11 @@ internal static class SpreadsheetDatabaseTests
         Check(Equals(mapping.Values[0].Value, "Stations_Stops_Cells_2") &&
             Equals(mapping.Values[1].Value, "Stations_Stops_Cells_2_Cells"), "Table-name collisions handled deterministically.");
 
-        Reject(() => connection.BeginTransaction());
-        Reject(() => connection.Insert("Stations_Stops", new Dictionary<string, DatabaseValue>()));
-        Reject(() => connection.Delete(rowQuery));
-        Reject(() => connection.Update(rowQuery, new Dictionary<string, DatabaseValue>()));
+        connection.BeginTransaction();
+        Check(connection.TransactionState == DatabaseTransactionState.Active, "Workbook transaction begins.");
+        connection.RollbackTransaction();
+        Check(connection.TransactionState == DatabaseTransactionState.Inactive, "Workbook transaction rolls back.");
+        Reject(() => connection.Insert("_Sheets", new Dictionary<string, DatabaseValue>()));
         Reject(() => connection.ExecuteSql("DROP TABLE Stations_Stops", new Dictionary<string, DatabaseValue>()));
         Reject(() => connection.QuerySql("SELECT 1", new Dictionary<string, DatabaseValue>()));
     }
@@ -116,7 +117,7 @@ internal static class SpreadsheetDatabaseTests
         throw new InvalidOperationException("A spreadsheet write or unmanaged SQL operation was unexpectedly accepted.");
     }
 
-    private static void WriteXlsx(string path)
+    internal static void WriteXlsx(string path)
     {
         using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
         Part(zip, "[Content_Types].xml", """
@@ -161,7 +162,7 @@ internal static class SpreadsheetDatabaseTests
             """);
     }
 
-    private static void WriteOds(string path)
+    internal static void WriteOds(string path)
     {
         using var zip = ZipFile.Open(path, ZipArchiveMode.Create);
         Part(zip, "mimetype", "application/vnd.oasis.opendocument.spreadsheet");
@@ -200,13 +201,9 @@ internal static class SpreadsheetDatabaseTests
         Print db.SelectOne(Of String)(cell.Project(Split("RowTitle", ",")))
         Print db.SelectOne(Of Integer)(cell.Project(Split("Value", ",")))
         Print db.Exists(cell)
-        Try
-            Transaction
-                db.Count(row)
-            End Transaction
-        Catch err
-            Print "blocked"
-        End Try
+        Transaction
+            Print db.Count(row)
+        End Transaction
         db.Close()
         """;
 }

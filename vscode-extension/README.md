@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.23.0.vsix
+code --install-extension .\geobasic-0.24.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -67,7 +67,9 @@ The editor supports immutable `DBColumn`, `DBTable` and `DBMigration` definition
 
 Analytic query builders have completion, contextual help and signature hints for common table expressions (`DBQuery.With`), set operations (`Union`, `UnionAll`, `Intersect`, `Except`), and window functions (`DBQuery.Window`, `DBExpr.Over` and `DBExpr.Window`). The native `DBWindow` type has fluent members for partitioning, ordering and row frames. Typed projections retain member completion, and the debugger exposes stored query and window definitions. Use `db.SupportsAnalyticQueries` to check the driver's support.
 
-The read-only Spreadsheet driver also accepts `.xlsx` and `.ods` files. Query worksheet tables using sanitised headers, `_Row` and `_RowTitle`, or the associated `_Cells` tables using `Address`, `Row`, `Column`, `Value`, `RowTitle` and `ColumnTitle`. The `_Sheets` table maps original sheet names to their query table names. Query results use the existing DBValue and typed object mapping APIs.
+The Spreadsheet driver accepts existing `.xlsx` and `.ods` files. Query worksheet tables using sanitised headers, `_Row` and `_RowTitle`, or the associated `_Cells` tables using `Address`, `Row`, `Column`, `Value`, `Formula`, `RowTitle` and `ColumnTitle`. The `_Sheets` table maps original sheet names to their query table names. Query results use the existing DBValue and typed object mapping APIs. Structured writes use `_Row` or `Address` to retain workbook coordinates and participate in `Transaction` and savepoints.
+
+`Database.SupportsFormulaEvaluation` and `Recalculate()` have completion, contextual help and signature hints. Formula evaluation runs when a workbook opens and when cells change. Set `Formula` in the cell table through a DBValue string such as `=SUM(B2:B5)`, or set `Value` for a literal cell. The driver saves recalculated caches alongside committed edits. Unsupported formulas and invalid references produce spreadsheet error values.
 
 ## Asynchronous routines
 
@@ -121,6 +123,8 @@ window.Refresh()
 Native editing supports double-clicking an editable cell or using F2 or Enter on a selected row. A confirmed edit produces a `CellEdit` event from `NextEvent` with the proposed `Text`, `RowIndex`, `ColumnIndex`, `ColumnName`, `OldText` and typed `OldValue`. `ProposeEdit` creates the equivalent event for programmatic editing. Check the event in your handler and call `CommitEdit` to store it.
 
 The runtime checks the primary key, types, nullability and string lengths, together with stale database values and provider constraints. The optional `DBValue` argument to `CommitEdit` supplies a typed value, including SQL NULL. Calls made in a Transaction participate in its commit and rollback. The native grid displays committed data, and the program can call Refresh after the outer transaction completes.
+
+For spreadsheet UI bindings, define the worksheet row table with `_Row` as its primary key or define its associated cell table with `Address` as its primary key. The query must project the key and the writable fields. Cell tables support editing the `Value` and `Formula` columns. A committed change recalculates dependent values and appears in bound controls on the next refresh.
 
 ### Database record forms and master-detail controls
 

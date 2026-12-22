@@ -76,7 +76,7 @@ internal static class Repl
         }
 
         if (interactive)
-            output.WriteLine("GeoBasic 0.31.0 interactive session. Type :help for commands.");
+            output.WriteLine("GeoBasic 0.32.0 interactive session. Type :help for commands.");
 
         while (true)
         {

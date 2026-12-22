@@ -23,7 +23,7 @@ internal static class DatabaseBindings
     internal static string? PropertyType(string type, string name) => (type, name.ToUpperInvariant()) switch
     {
         (DatabaseType, "DRIVER") => "String",
-        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING" or "SUPPORTSTRANSACTIONALDDL" or "SUPPORTSJOINEDQUERIES" or "SUPPORTSADVANCEDQUERIES" or "SUPPORTSANALYTICQUERIES") => "Boolean",
+        (DatabaseType, "ISOPEN" or "SUPPORTSTRANSACTIONS" or "SUPPORTSSAVEPOINTS" or "SUPPORTSRETURNING" or "SUPPORTSTRANSACTIONALDDL" or "SUPPORTSJOINEDQUERIES" or "SUPPORTSADVANCEDQUERIES" or "SUPPORTSANALYTICQUERIES" or "SUPPORTSFORMULAEVALUATION") => "Boolean",
         (ValueType, "KIND") => "String",
         (ValueType, "ISNULL") => "Boolean",
         (ExpressionType, "KIND") => "String",
@@ -46,7 +46,7 @@ internal static class DatabaseBindings
     {
         (DatabaseType, "OPEN" or "CLOSE" or "SELECT" or "SELECTONE" or "COUNT" or "EXISTS" or
             "INSERT" or "INSERTMANY" or "INSERTRETURNING" or "UPDATE" or "DELETE" or
-            "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS" or "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS") => true,
+            "QUERYSQL" or "EXECUTESQL" or "TABLES" or "COLUMNS" or "MIGRATE" or "SCHEMAVERSION" or "TABLEEXISTS" or "RECALCULATE") => true,
         (DatabaseType or MigrationType, _) when IsSchemaOperation(name) => true,
         (QueryType, "WHERE" or "WHERENULL" or "ORDERBY" or "PROJECT" or "LIMIT" or "ALLROWS" or
             "ALIAS" or "INNERJOIN" or "LEFTJOIN" or "PROJECTAS" or "GROUPBY" or "HAVING" or "AGGREGATE" or
@@ -251,6 +251,7 @@ internal static class DatabaseBindings
         {
             case "OPEN":
             case "CLOSE":
+            case "RECALCULATE":
                 Require(name, arguments, span);
                 return "Void";
             case "SELECT":

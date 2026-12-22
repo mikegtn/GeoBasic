@@ -3,18 +3,22 @@ using System.Text;
 
 namespace GeoBasic.Core;
 
-/// <summary>Builds an isolated, read-only query snapshot of a workbook.</summary>
+/// <summary>Opens a workbook and builds an isolated query snapshot.</summary>
 internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
 {
     private const int MaxViewColumns = 1_998;
     private const long MaxTitleCharacters = 64L * 1024 * 1024;
-    private const string SheetTable = "_Sheets";
+    internal const string SheetTable = "_Sheets";
     private static readonly IReadOnlyDictionary<string, DatabaseValue> NoParameters = new Dictionary<string, DatabaseValue>();
 
     public IDatabaseConnection Open(string source)
     {
         SpreadsheetSource options = SpreadsheetSource.Parse(source);
-        IReadOnlyList<SpreadsheetSheet> sheets = SpreadsheetWorkbookReader.Read(options.Path);
+        return SpreadsheetDatabaseConnection.Open(options);
+    }
+
+    internal static WorkbookSnapshot BuildSnapshot(IReadOnlyList<SpreadsheetSheet> sheets, SpreadsheetSource options)
+    {
         var snapshot = new SqliteDatabaseDriver().Open(":memory:");
         try
         {
@@ -33,13 +37,12 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
                     """, NoParameters);
             }
             // All construction takes place on a private in-memory database.
-            // Returning only the read-only wrapper prevents application code
-            // from accessing either the materialisation transaction or the file.
+            // Application code never receives the materialisation connection.
             snapshot.BeginTransaction();
             long titleCharacters = 0;
             foreach (var view in views) Populate(snapshot, view, options, ref titleCharacters);
             snapshot.CommitTransaction();
-            return new SpreadsheetDatabaseConnection(snapshot);
+            return new WorkbookSnapshot(snapshot, views);
         }
         catch
         {
@@ -48,7 +51,12 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
         }
     }
 
-    private sealed record SheetView(SpreadsheetSheet Sheet, string Table, string CellsTable,
+    internal sealed record WorkbookSnapshot(IDatabaseConnection Connection, IReadOnlyList<SheetView> Views) : IDisposable
+    {
+        public void Dispose() => Connection.Dispose();
+    }
+
+    internal sealed record SheetView(SpreadsheetSheet Sheet, string Table, string CellsTable,
         IReadOnlyDictionary<int, string> Columns, IReadOnlyDictionary<int, string?> Titles);
 
     private static SheetView CreateView(SpreadsheetSheet sheet, SpreadsheetSource options, HashSet<string> used)
@@ -161,38 +169,4 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
     }
 
     private static string Quote(string name) => "\"" + name.Replace("\"", "\"\"", StringComparison.Ordinal) + "\"";
-}
-
-internal sealed class SpreadsheetDatabaseConnection(IDatabaseConnection snapshot) : IDatabaseConnection
-{
-    public bool SupportsTransactions => false;
-    public bool SupportsSavepoints => false;
-    public bool SupportsReturning => false;
-    public bool SupportsJoinedQueries => true;
-    public bool SupportsAdvancedQueries => true;
-    public bool SupportsAnalyticQueries => true;
-    public DatabaseTransactionState TransactionState => snapshot.TransactionState;
-
-    public IReadOnlyList<DatabaseRow> Select(DatabaseQuery query) => snapshot.Select(query);
-    public long Count(DatabaseQuery query) => snapshot.Count(query);
-    public bool Exists(DatabaseQuery query) => snapshot.Exists(query);
-    public IReadOnlyList<string> Tables() => snapshot.Tables();
-    public IReadOnlyList<string> Columns(string table) => snapshot.Columns(table);
-
-    public void BeginTransaction() => throw ReadOnly();
-    public void CommitTransaction() => throw ReadOnly();
-    public void RollbackTransaction() => throw ReadOnly();
-    public void Savepoint(string name) => throw ReadOnly();
-    public void RollbackToSavepoint(string name) => throw ReadOnly();
-    public void ReleaseSavepoint(string name) => throw ReadOnly();
-    public long Insert(string table, IReadOnlyDictionary<string, DatabaseValue> values) => throw ReadOnly();
-    public IReadOnlyList<DatabaseRow> InsertReturning(string table, IReadOnlyDictionary<string, DatabaseValue> values,
-        IReadOnlyList<string> columns) => throw ReadOnly();
-    public long Update(DatabaseQuery query, IReadOnlyDictionary<string, DatabaseValue> values) => throw ReadOnly();
-    public long Delete(DatabaseQuery query) => throw ReadOnly();
-    public IReadOnlyList<DatabaseRow> QuerySql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) => throw ReadOnly();
-    public long ExecuteSql(string sql, IReadOnlyDictionary<string, DatabaseValue> parameters) => throw ReadOnly();
-    public void Dispose() => snapshot.Dispose();
-
-    private static InvalidOperationException ReadOnly() => new("Spreadsheet connections are read-only snapshots. Use DBQuery to read workbook data.");
 }

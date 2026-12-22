@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.31 adds database-bound editing forms, master-detail relationships and transactional record insertion and deletion across SQLite, PostgreSQL, MySQL and SQL Server, together with a read-only spreadsheet driver for XLSX and ODS files.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.32 extends the spreadsheet driver with transactional XLSX and ODS writes, formula evaluation, recalculation and two-way UI bindings.
 
 ## Run locally
 
@@ -183,7 +183,7 @@ Transactions support local variables, classes, records, arrays, typed lists and 
 
 ## Databases
 
-`Database`, `DBQuery` and `DBValue` provide parameterised, driver-neutral CRUD. The relational drivers support SQLite, PostgreSQL, MySQL and SQL Server. Select the driver and its connection string when constructing a Database. The query, mapping and transaction API is shared across all four. The Spreadsheet driver also supports read-only queries against workbook snapshots.
+`Database`, `DBQuery` and `DBValue` provide parameterised, driver-neutral CRUD. The relational drivers support SQLite, PostgreSQL, MySQL and SQL Server. Select the driver and its connection string when constructing a Database. The query, mapping and transaction API is shared across those drivers and the Spreadsheet driver, which adapts worksheet rows and cell addresses to database tables.
 
 ```basic
 Class Station
@@ -287,9 +287,9 @@ The [database dashboard example](examples/database-dashboard.bas) combines a gro
 
 Choose Native, Windows, Tk, GTK or Qt to open the interactive dashboard. Use a dedicated sample database when specifying a persistent connection string. The example creates and retains its `dashboard_observations` table.
 
-### Spreadsheet queries
+### Spreadsheet queries, edits and formulas
 
-Open an Excel `.xlsx` or OpenDocument `.ods` workbook using `New Database("Spreadsheet", "stations.xlsx")`. The driver creates a read-only snapshot of the workbook. `XLSX` and `ODS` are alternative driver names. The optional connection string `Data Source=stations.xlsx;Header Row=2;Title Column=B` uses row 2 for column headers and column B for row titles throughout the workbook. Row 1 and column A are the defaults.
+Open an existing Excel `.xlsx` or OpenDocument `.ods` workbook using `New Database("Spreadsheet", "stations.xlsx")`. The driver materialises a private, editable snapshot of the workbook. `XLSX` and `ODS` are alternative driver names. The optional connection string `Data Source=stations.xlsx;Header Row=2;Title Column=B` uses row 2 for column headers and column B for row titles throughout the workbook. Row 1 and column A are the defaults.
 
 `db.Tables()` lists the generated table names. The `_Sheets` table maps original sheet names to their data and cell-address table names. The data table follows the header line and presents rows below it, using generated identifiers from the headers. `_Row` contains the physical row number and `_RowTitle` contains the row title. The corresponding `_Cells` table exposes individual populated cells by address, row, column letter and title, together with their values, types and formula text.
 
@@ -303,7 +303,36 @@ Print workbook.SelectOne(Of String)(cell.Project(Split("Value", ",")))
 workbook.Close()
 ```
 
-Portable selection, filtering, joins and analytical queries work on the snapshot. Cached formula results are imported and GeoBasic performs no spreadsheet calculation. Write operations, migrations, raw SQL and Transactions are unavailable for Spreadsheet connections. Close and reopen the connection to see changes to the source file.
+Portable selection, filtering, joins and analytical queries work on the snapshot. Insert a worksheet row using its explicit `_Row` number below the header and one or more worksheet column values. Insert a cell through the address table using its explicit `Address` such as `B3`, together with `Value` or `Formula`. Update and Delete use the usual filtered DBQuery. Deleting a row or cell clears its physical position and leaves all other addresses and formula references in place. `_Sheets` and computed metadata columns are read-only. Header values can be changed through the address table, which regenerates worksheet column identifiers.
+
+Use `Value` to write a literal or `Formula` to write a formula. A literal write clears any existing formula in that cell. `Formula` with a NULL value removes the formula and retains its current calculated value as a literal when no replacement `Value` is supplied. A nonempty formula takes precedence when both fields are supplied.
+
+```basic
+workbook.Open()
+Dim changes = New Dictionary(Of String,DBValue)()
+changes.Add("Value", New DBValue(4))
+Dim formulas = New Dictionary(Of String,DBValue)()
+formulas.Add("Formula", New DBValue("=B3*2"))
+Dim cells = New DBQuery("Stations_Cells")
+Transaction
+    workbook.Update(cells.Where("Address", "=", New DBValue("B3")), changes)
+    workbook.Update(cells.Where("Address", "=", New DBValue("C3")), formulas)
+End Transaction
+Print workbook.SelectOne(Of Integer)(cells.Where("Address", "=", New DBValue("C3")).Project(Split("Value", ",")))
+workbook.Close()
+```
+
+GeoBasic recalculates formulas in memory when opening a workbook and after each edit. `workbook.Recalculate()` explicitly recalculates and saves caches. An outer Transaction stages all workbook changes and saves them by atomic replacement at commit. A rollback restores the previous in-memory data and calculations without changing the file. Nested savepoints restore the corresponding provisional data. Each write checks the file against its opening or last committed fingerprint and rejects a detected external change. Close and reopen the connection before editing when another application has modified the workbook.
+
+Formula evaluation supports a defined subset of Excel and OpenFormula syntax including cell references, ranges, cross-sheet references, arithmetic, comparisons, concatenation and functions such as `SUM`, `AVERAGE`, `IF`, `COUNT`, `MIN`, `MAX` and `ROUND`. Unsupported expressions and calculation failures have spreadsheet error values. Formulas entered in a portable Excel-style syntax such as `=SUM(B2:B4)` are written using the workbook's native formula representation. The [language specification](docs/language-specification.md#spreadsheet-driver) gives the supported function list and limits. Raw SQL, worksheet creation, migration and schema operations are unavailable for Spreadsheet connections.
+
+An editable worksheet grid uses a DBTable mapping with `_Row` as its primary key; an editable address grid uses `Address`. `BindEditableQuery`, form bindings and committed-value refreshes work with spreadsheet tables. Include formula-derived columns in the query for display and keep those columns out of the editable column list unless the intention is to replace their formulas with literals. The [spreadsheet editor example](examples/spreadsheet-editor.bas) demonstrates rollback and formula-dependent refresh in the grid and form.
+
+Create a workbook with a sheet named `Stations`, headers `Station`, `Platforms` and `Total` in the first row, and `Bath`, `3`, `=B2*2` in the second. Use a copy of this workbook for the example, which saves the successful edits.
+
+```powershell
+@('stations.xlsx', 'Headless') | dotnet run --project src/GeoBasic.Cli -- run examples/spreadsheet-editor.bas
+```
 
 See the [SQLite example](examples/database.bas), [portable database example](examples/database-portable.bas) and [database language specification](docs/language-specification.md#databases). The portable example reads the driver name and connection string on separate input lines and creates a demonstration table in a dedicated database. The adapters use [Microsoft.Data.Sqlite](https://learn.microsoft.com/en-us/dotnet/standard/data/sqlite/), [Npgsql](https://www.npgsql.org/), [MySqlConnector](https://mysqlconnector.net/) and [Microsoft.Data.SqlClient](https://learn.microsoft.com/en-us/sql/connect/ado-net/introduction-microsoft-data-sqlclient-namespace).
 
@@ -654,7 +683,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.23.0.vsix
+code --install-extension vscode-extension/geobasic-0.24.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

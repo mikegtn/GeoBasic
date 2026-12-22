@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.31**
+**Language version 0.32**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -17,6 +17,8 @@ Version 0.29 adds common table expressions, window functions, set operations and
 Version 0.30 adds editable DataGrid database bindings, typed cell validation, edit proposals and transactional cell updates across the four database drivers and native UI adapters.
 
 Version 0.31 adds database-bound editing forms, master-detail relationships, transactional record insertion and deletion, and a read-only XLSX and ODS spreadsheet driver.
+
+Version 0.32 adds spreadsheet row and cell writes, workbook transactions and savepoints, formula evaluation and recalculation, and editable spreadsheet UI bindings.
 
 ## 1. Source text
 
@@ -399,7 +401,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections do not support transaction enlistment.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -791,7 +793,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.31. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not and In are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.32. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not and In are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1430,7 +1432,7 @@ The public C# `IUiBackend` interface receives immutable window and control snaps
 
 ### Databases
 
-The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The supplied relational names are `SQLite`, `PostgreSQL`, `MySQL` and `SQLServer`. SQLite's `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Server drivers connect to an existing database using their respective ADO.NET connection strings. The read-only `Spreadsheet` driver opens a workbook snapshot. Opening an already open connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
+The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The supplied relational names are `SQLite`, `PostgreSQL`, `MySQL` and `SQLServer`. SQLite's `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Server drivers connect to an existing database using their respective ADO.NET connection strings. The `Spreadsheet` driver opens an existing XLSX or ODS workbook into a materialised editable snapshot. Opening an already open connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
 
 | Member | Type or signature | Behaviour |
 |---|---|---|
@@ -1443,10 +1445,12 @@ The native `Database` type represents an explicitly opened connection to a datab
 | SupportsJoinedQueries | Boolean | Capability to execute aliased and joined query shapes |
 | SupportsAdvancedQueries | Boolean | Capability to execute expression-based filters, grouped queries and subqueries |
 | SupportsAnalyticQueries | Boolean | Capability to execute common table expressions, window functions and set operations |
+| SupportsFormulaEvaluation | Boolean | Capability to recalculate spreadsheet formulas |
 | Open | () | Opens the connection |
 | Close | () | Closes the connection |
 | Tables | () → String[] | Names of tables |
 | Columns | (table As String) → String[] | Names of a table's columns |
+| Recalculate | () | Recalculates the workbook on a connection that supports formula evaluation |
 
 `DBValue` represents a database scalar. `New DBValue(value)` accepts Integer, Integer?, Double, Boolean, String, String?, DateTime, Duration, an Enum, an Integer[] containing bytes from 0 through 255, another DBValue or Nothing. Nothing produces a DBValue representing SQL NULL. The value is immutable, including binary contents. The read-only `Kind` property returns Null, Integer, Double, Boolean, String, DateTime, Duration or Blob. `IsNull` tests for SQL NULL. `ToInt()`, `ToDbl()`, `ToStr()`, `ToBool()`, `ToDateTime()`, `ToDuration()` and `ToBytes()` request an explicit scalar conversion. A NULL or incompatible value raises an exception when converted to a non-nullable destination. SQLite stores Boolean and enumeration values as integers and temporal values in text representation. Its returned DBValue kind reflects SQLite's actual storage class.
 
@@ -1610,7 +1614,7 @@ The `Postgres` and `SQL Server` names also resolve to the PostgreSQL and SQLServ
 
 #### Spreadsheet driver
 
-`New Database("Spreadsheet", source)` imports an XLSX or ODS workbook into a read-only materialised snapshot. The names XLSX and ODS also resolve to Spreadsheet. The source can be a file path such as `stations.ods`, or a connection string such as `Data Source=stations.xlsx;Header Row=2;Title Column=B`. Header Row is the physical one-based row containing column headings and defaults to 1. Title Column is an Excel-style column letter or one-based column number and defaults to A. These options apply to each worksheet. Close and reopen the connection to import later file changes.
+`New Database("Spreadsheet", source)` imports an existing XLSX or ODS workbook into a private materialised snapshot. The names XLSX and ODS also resolve to Spreadsheet. The source can be a file path such as `stations.ods`, or a connection string such as `Data Source=stations.xlsx;Header Row=2;Title Column=B`. Header Row is the physical one-based row containing column headings and defaults to 1. Title Column is an Excel-style column letter or one-based column number and defaults to A. These options apply to each worksheet. Close and reopen the connection to import later file changes. Opening a workbook evaluates its formulas in memory without writing the file.
 
 `Tables` returns generated table identifiers. `_Sheets` has Name, TableName and CellsTableName columns, mapping each original worksheet name to the corresponding worksheet and cell-address table. A worksheet table exposes `_Row`, its physical one-based row number, `_RowTitle`, its title from the configured title column, and a column for each imported header. Rows strictly below Header Row form the worksheet data. Blank physical rows are omitted, and missing cells produce SQL NULL. Header and sheet names are converted into valid identifiers by replacing sequences of invalid characters with underscores and prefixing names beginning with digits. Empty header values use their column letters. Colliding names receive numeric suffixes, and generated names do not collide with reserved metadata names. `_Sheets` and `Columns` expose the actual generated identifiers.
 
@@ -1621,17 +1625,48 @@ Each worksheet has a corresponding address table, normally its data table name f
 | Address | Cell reference such as `B3` |
 | Row | Physical one-based row number |
 | Column | Excel-style column letters such as `B` or `AA` |
-| Value | Stored typed value, or SQL NULL |
+| Value | Literal or calculated typed value, or SQL NULL |
 | Kind | Spreadsheet value kind |
 | Formula | Formula text where supplied by the workbook |
 | RowTitle | Original row title from the configured title column |
 | ColumnTitle | Original column title from Header Row |
 
-An absent cell has no individual address-table record. Query it through the worksheet row to obtain SQL NULL for that cell. Numeric, text and Boolean values are provided using portable database scalars. Spreadsheet Boolean values use integer storage, and date serial numbers in XLSX remain numeric. Explicit ISO date and time values are exposed as text. ODS dates and times use textual values. Formula cells expose cached values and formula text. A formula without a cached value has a SQL NULL Value and Kind of Null. The driver does not evaluate formulas or recalculate the workbook. It does not provide writes to workbook files.
+An absent cell has no individual address-table record. Query it through the worksheet row to obtain SQL NULL for that cell. An explicit NULL write creates or retains an addressable blank cell with Kind Null. A row can contain explicit NULL cells. Numeric, text and Boolean values are provided using portable database scalars. Spreadsheet Boolean values use integer storage, and date serial numbers in XLSX remain numeric. Explicit ISO date and time values are exposed as text. ODS dates and times use textual values. Formula cells expose calculated values independently of their imported cache and retain their formula text.
 
 The imported workbook is bounded by the Excel grid dimensions, 500,000 populated or formula cells in total, and 1,998 observed columns per worksheet data table. Generated identifier bases are capped at 128 characters before collision disambiguation. Imported XML parts are limited to 64 MiB each and 128 MiB in total. The driver also limits original text to 32 million characters and derived titles to 64 million characters.
 
-Select, SelectOne, Count, Exists, typed mapping, joined queries, expression predicates, aggregation and analytic queries are supported. TableExists and Columns inspect the snapshot. Ordinary read-only UI query bindings can use Spreadsheet. The driver does not support CRUD operations, raw SQL, schema changes, migration or editable database UI bindings. SupportsTransactions, SupportsSavepoints, SupportsReturning and SupportsTransactionalDdl are False. Queries cannot enlist in a Transaction.
+Select, SelectOne, Count, Exists, typed mapping, joined queries, expression predicates, aggregation and analytic queries are supported. TableExists and Columns inspect the snapshot. Insert, InsertMany, InsertReturning, Update and Delete write to the worksheet and address tables. SupportsTransactions, SupportsSavepoints, SupportsReturning, SupportsJoinedQueries, SupportsAdvancedQueries, SupportsAnalyticQueries and SupportsFormulaEvaluation are True. SupportsTransactionalDdl is False. Raw SQL, schema creation and modification, migrations, adding or renaming worksheets and creating workbook packages are unsupported. The workbook must exist before the connection opens.
+
+##### Spreadsheet writes
+
+On a worksheet table, Insert requires an explicit Integer `_Row` greater than Header Row, within the worksheet coordinate limits. The row must be absent and at least one known worksheet value must be supplied. An address-table Insert requires an explicit, canonical uppercase A1 `Address` key and at least one of `Value` and `Formula`. The cell must be absent. Both insertion forms support InsertReturning with an explicit projection. Update and Delete require a filtered ordinary single-table query or AllRows. The usual query shape restrictions for a database write apply. Update targets the currently mapped worksheet columns or the address table's Value and Formula fields. `_Sheets`, `_RowTitle`, Row, Column, Kind, RowTitle and ColumnTitle are derived or structural metadata and cannot be changed directly. `_Row` and Address are immutable keys once inserted.
+
+Writing a worksheet-column value or address-table Value stores a literal and removes any existing formula in that cell. Formula is a nonempty String or SQL NULL. A non-NULL Formula assignment takes precedence over a supplied Value. A NULL Formula assignment removes the formula and stores the calculated value as a literal if Value is omitted. Delete on a worksheet table clears all cells of each selected physical row. Delete on the address table removes each selected cell record. No operation shifts other cell coordinates or rewrites their references. Writing a header cell through the address table regenerates the corresponding worksheet column identifiers. Subsequent queries and writes use that new mapping.
+
+SQL NULL, Integer, Double, Boolean, String and DateTime can be written. Duration can be written to ODS workbooks. XLSX native Duration writes and binary Blob values are rejected. Cell text must be valid XML text. The package writer also limits XLSX cell text to 32,767 characters.
+
+##### Formula calculation
+
+The engine recalculates the workbook after each mutation, including writes within an open transaction, and when Recalculate is called. Recalculate is a portable database operation for Spreadsheet connections and can enlist in a Transaction. It persists newly calculated caches when its enclosing operation or transaction commits. The calculation engine follows cell dependencies across worksheets and retains the formula text supplied to the connection. An Excel-style formula such as `=SUM(B2:B4)` can also be supplied when writing to ODS. The writer converts portable formulas to the target format's native representation. On reopening a workbook, formula text may therefore use native Excel syntax without the leading equals sign or native OpenFormula syntax such as `of:=SUM([.B2:.B4])`. The engine recognises both representations.
+
+Supported expressions comprise numeric, text and Boolean literals, local and cross-sheet A1 references, `$` anchors, quoted worksheet names, rectangular ranges, unary signs, arithmetic `+`, `-`, `*`, `/`, `^` and postfix `%`, text concatenation `&`, and the comparisons `=`, `<>`, `<`, `<=`, `>` and `>=`. Parentheses control evaluation order. Excel-style references such as `'Other sheet'!$A$1` and OpenFormula bracketed references such as `[.A1]` and `[.A1:.B2]` are accepted. Function arguments can be separated with commas or semicolons. Numeric formulas use finite double-precision arithmetic and integral results within the Integer range are exposed as Integers. A direct blank reference produces zero where a scalar is required. Range aggregates ignore blank cells and nonnumeric referenced values where appropriate. IF and IFERROR evaluate the selected branches.
+
+| Category | Functions |
+|---|---|
+| Aggregates | SUM, PRODUCT, AVERAGE, MIN, MAX, COUNT, COUNTA |
+| Logic | IF, IFERROR, AND, OR, NOT, TRUE, FALSE |
+| Mathematics | ABS, INT, ROUND, MOD, SQRT, POWER |
+| Text | LEN, LOWER, UPPER, CONCAT, CONCATENATE |
+
+Errors are exposed with Kind Error and a spreadsheet error code as Value. Unsupported function names produce `#NAME?`. Invalid expressions and incompatible values produce `#VALUE!`. Division by zero produces `#DIV/0!`. Missing worksheet references and circular dependencies produce `#REF!`. Invalid or nonfinite numeric results produce `#NUM!`. These errors propagate through dependent cells unless handled by a supported error-handling expression. The calculation engine applies bounds of 65,536 characters and 8,192 tokens per formula, a 128-level parse nesting limit, a 256-level calculation depth limit, a maximum of 100,000 cells per rectangular range and five million cell references per recalculation. Exceeding calculation bounds produces an error value. External workbook references, defined names, shared or array formula expansion, spreadsheet macros and unsupported functions remain outside the evaluator's scope. Formula support is a subset of [Microsoft Open XML spreadsheet formulas](https://learn.microsoft.com/en-us/office/open-xml/spreadsheet/working-with-formulas) and [OASIS OpenFormula 1.4](https://docs.oasis-open.org/office/OpenDocument/v1.4/OpenDocument-v1.4-part4-formula.html).
+
+##### Workbook transactions and UI binding
+
+Ordinary individual database mutations auto-commit. The driver stages edits in its in-memory workbook model until the outer transaction commits. A new candidate package containing changed cells and recalculated results is written beside the original workbook and atomically replaces it after successful preparation. The driver compares a fingerprint of the file with its opening or last committed state before replacement. A detected external change rejects the write and the caller must close and reopen the connection. Read-only transactions leave the file's bytes unchanged. A failed operation restores its pre-operation state, and transaction or nested savepoint rollback restores the corresponding data and calculated results. The transaction boundary covers a single enlisted connection and does not coordinate changes to separate workbook files.
+
+The writer retains unrelated workbook package entries and patches worksheet cell data while retaining existing styles where possible. Edits to signed workbooks, protected worksheets, merged cells and worksheets containing XLSX shared, array or data-table formulas are rejected. ODS matrix cells, nested tables and edits requiring unsupported splitting of repeated formula or merged-cell regions are also rejected. Workbook formatting and features outside the supported cell-level operations are outside the calculation and editing contract.
+
+Spreadsheet worksheet tables expose `_Row` (Integer) as their editable primary key. Address tables expose Address (String). BindEditableQuery requires the corresponding key in the DBTable definition and in the projected columns. The writable column list can include worksheet data columns, or Value and Formula on an address table. Derived metadata fields and primary keys are read-only. Spreadsheet views support the same DataGrid, master-detail and record-form interfaces as relational editable bindings. Formula-dependent values update after refreshing a committed grid or form. Keep formula-result columns out of the editable column list to preserve their formulas. Grid edits and CommitForm participate in the transaction without publishing provisional calculated values to the UI.
 
 #### Relational storage types
 
@@ -1868,5 +1903,7 @@ Version 0.29 introduces the DBWindow native type, analytic DBQuery and DBExpr bu
 Version 0.30 introduces editable DataGrid query bindings, cell edit events and validated transactional database updates. They use existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 Version 0.31 introduces database form and master-detail bindings, row insertion and deletion events and Spreadsheet driver registration. These operations use existing native object and member-call bytecode. Earlier compiled programs remain supported.
+
+Version 0.32 extends the Spreadsheet driver with transactional CRUD, formula evaluation, Recalculate and editable database UI binding. The Recalculate routine and SupportsFormulaEvaluation property use existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

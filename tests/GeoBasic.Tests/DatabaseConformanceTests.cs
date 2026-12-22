@@ -36,11 +36,15 @@ internal static class DatabaseConformanceTests
         UiEditableDatabaseTests.RunSqlite();
         UiDatabaseRecordTests.RunSqlite();
         SpreadsheetDatabaseTests.Run();
+        SpreadsheetFormulaTests.Run();
+        SpreadsheetWorkbookWriterTests.Run();
+        SpreadsheetConnectionEdgeTests.Run();
+        SpreadsheetWritableTests.Run();
         DatabaseUiEditModelTests.RunSqlite();
         DatabaseSchemaTests.RunSqlite();
         DatabaseSchemaDialectTests.Run();
         Console.WriteLine("PASS SQLite (source and bytecode, CRUD, analytical queries, database forms and record editing, schema and migrations)");
-        Console.WriteLine("PASS Spreadsheet (XLSX and ODS, source and bytecode, read-only queries)");
+        Console.WriteLine("PASS Spreadsheet (XLSX and ODS, source and bytecode, queries, writes, formulas, transactions and UI binding)");
         var directory = Directory.CreateTempSubdirectory("geobasic-db-conformance-");
         try
         {

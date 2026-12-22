@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Globalization;
 using System.IO.Compression;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Xml;
 using System.Xml.Linq;
 
@@ -101,13 +102,17 @@ internal sealed class SpreadsheetWorkbookReader
     private static readonly XNamespace OdfOffice = "urn:oasis:names:tc:opendocument:xmlns:office:1.0";
     private static readonly XNamespace OdfTable = "urn:oasis:names:tc:opendocument:xmlns:table:1.0";
     private static readonly XNamespace OdfText = "urn:oasis:names:tc:opendocument:xmlns:text:1.0";
+    internal static readonly XNamespace ExplicitNullNamespace = "urn:geobasic:spreadsheet:1";
+    internal static readonly XNamespace OdfCalcExt = "urn:org:documentfoundation:names:experimental:calc:xmlns:calcext:1.0";
+    private static readonly Regex XlsxEscapedCharacter = new(@"_x([0-9a-fA-F]{4})_", RegexOptions.CultureInvariant);
+    private static readonly Regex XlsxLiteralEscape = new(@"_(?=x[0-9a-fA-F]{4}_)", RegexOptions.CultureInvariant);
 
     private readonly ZipArchive archive;
     private long xmlBytes;
     private long cellCount;
     private long textCharacters;
 
-    private SpreadsheetWorkbookReader(ZipArchive archive) => this.archive = archive;
+    internal SpreadsheetWorkbookReader(ZipArchive archive) => this.archive = archive;
 
     internal static IReadOnlyList<SpreadsheetSheet> Read(string path)
     {
@@ -123,7 +128,7 @@ internal sealed class SpreadsheetWorkbookReader
         return sheets;
     }
 
-    private XDocument ReadPart(string path)
+    internal XDocument ReadPart(string path)
     {
         var part = archive.GetEntry(path) ?? throw new InvalidOperationException($"Workbook part '{path}' was not found.");
         if (part.Length > MaxDocumentBytes || part.Length > MaxWorkbookXmlBytes - xmlBytes)
@@ -139,9 +144,9 @@ internal sealed class SpreadsheetWorkbookReader
         return XDocument.Load(reader, LoadOptions.PreserveWhitespace);
     }
 
-    private sealed record Relationship(string Id, string Type, string Target, bool External);
+    internal sealed record Relationship(string Id, string Type, string Target, bool External);
 
-    private Dictionary<string, Relationship> Relationships(string part)
+    internal Dictionary<string, Relationship> Relationships(string part)
     {
         string directory = part.Contains('/') ? part[..(part.LastIndexOf('/') + 1)] : "";
         string fileName = part[(part.LastIndexOf('/') + 1)..];
@@ -152,7 +157,7 @@ internal sealed class SpreadsheetWorkbookReader
             .ToDictionary(item => item.Id, StringComparer.Ordinal);
     }
 
-    private static string PartPath(string source, Relationship relationship)
+    internal static string PartPath(string source, Relationship relationship)
     {
         // Resolve package-relative paths without extracting content or following external links.
         if (relationship.External || relationship.Target.Contains('\\') || relationship.Target.Contains(':') ||
@@ -227,7 +232,14 @@ internal sealed class SpreadsheetWorkbookReader
 
     private static string RichXlsxText(XElement element, XNamespace spreadsheet) => string.Concat(element.Elements()
         .SelectMany(child => child.Name == spreadsheet + "t" ? new[] { child } :
-            child.Name == spreadsheet + "r" ? child.Elements(spreadsheet + "t") : []).Select(node => node.Value));
+        child.Name == spreadsheet + "r" ? child.Elements(spreadsheet + "t") : []).Select(node => DecodeXlsxString(node.Value)));
+
+    internal static string EncodeXlsxString(string value) =>
+        XlsxLiteralEscape.Replace(value, "_x005F_").Replace("\r", "_x000D_", StringComparison.Ordinal);
+
+    private static string DecodeXlsxString(string value) =>
+        XlsxEscapedCharacter.Replace(value, match => ((char)int.Parse(match.Groups[1].Value,
+            NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
 
     private static SpreadsheetValue? XlsxValue(XElement cell, XNamespace spreadsheet, string[] shared)
     {
@@ -237,14 +249,14 @@ internal sealed class SpreadsheetWorkbookReader
         if (type == "inlineStr" && cell.Element(spreadsheet + "is") is XElement text)
             return Scalar(RichXlsxText(text, spreadsheet), "String", formula);
         if (value is null || value.Length == 0 && type is not ("str" or "e"))
-            return formula is null ? null : Scalar(null, "Null", formula);
+            return formula is not null || type == "n" && value == "" ? Scalar(null, "Null", formula) : null;
         return type switch
         {
             "s" => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int index) && index >= 0 && index < shared.Length
                 ? Scalar(shared[index], "String", formula)
                 : throw new InvalidOperationException("An XLSX cell has an invalid shared string index."),
             "b" => Scalar(ReadBoolean(value), "Boolean", formula),
-            "str" => Scalar(value, "String", formula),
+            "str" => Scalar(DecodeXlsxString(value), "String", formula),
             "d" => Scalar(value, "DateTime", formula),
             "e" => Scalar(value, "Error", formula),
             null or "n" => Numeric(value, formula),
@@ -293,7 +305,7 @@ internal sealed class SpreadsheetWorkbookReader
         return result;
     }
 
-    private static IEnumerable<XElement> OdfRows(XElement container, int depth = 0)
+    internal static IEnumerable<XElement> OdfRows(XElement container, int depth = 0)
     {
         if (depth > 64) throw new InvalidOperationException("OpenDocument row grouping exceeds the spreadsheet driver's limit.");
         foreach (var element in container.Elements())
@@ -305,7 +317,7 @@ internal sealed class SpreadsheetWorkbookReader
         }
     }
 
-    private static long Repetition(XElement element, string attribute)
+    internal static long Repetition(XElement element, string attribute)
     {
         string? value = (string?)element.Attribute(OdfTable + attribute);
         if (value is null) return 1;
@@ -318,6 +330,10 @@ internal sealed class SpreadsheetWorkbookReader
     {
         string? type = (string?)cell.Attribute(OdfOffice + "value-type");
         string? formula = (string?)cell.Attribute(OdfTable + "formula");
+        if (type == "void" && (string?)cell.Attribute(ExplicitNullNamespace + "null") == "true")
+            return Scalar(null, "Null", formula);
+        if (type == "string" && (string?)cell.Attribute(OdfCalcExt + "value-type") == "error")
+            type = "error";
         string? value = type switch
         {
             "float" or "currency" or "percentage" => (string?)cell.Attribute(OdfOffice + "value"),

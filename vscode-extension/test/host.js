@@ -748,6 +748,10 @@ async function editableDatabaseSmoke(extension) {
         'window.Refresh()',
         'Print CsvRows(grid.Data)',
         'window.Close()',
+        'Print db.SupportsFormulaEvaluation',
+        'If db.SupportsFormulaEvaluation Then',
+        '    db.Recalculate()',
+        'End If',
         'db.Close()'
     ];
     try {
@@ -785,11 +789,17 @@ async function editableDatabaseSmoke(extension) {
         const formCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
             at('Print form.FormMode', 'form.'));
         assert.ok(formCompletion.items.some(item => item.label === 'FormDirty'));
+        const calculation = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at('    db.Recalculate', 'db.Recalculate('));
+        assert.ok(calculation.signatures.some(signature => signature.label.includes('Recalculate()')));
+        const capabilities = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            at('Print db.SupportsFormulaEvaluation', 'db.'));
+        assert.ok(capabilities.items.some(item => item.label === 'SupportsFormulaEvaluation' && item.kind === vscode.CompletionItemKind.Property));
         execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
         for (const entry of [program, compiled]) {
             const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
             assert.deepEqual(result.trim().split(/\r?\n/), ['True', 'Platforms', '3', 'True', '5', 'rollback', '5',
-                'Edit', 'True', 'True', '7', 'True', '2', 'True', '1']);
+                'Edit', 'True', 'True', '7', 'True', '2', 'True', '1', 'False']);
         }
         console.log('GeoBasic VS Code database forms, record operations, transaction and bytecode integration passed');
     } finally {

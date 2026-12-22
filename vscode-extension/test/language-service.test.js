@@ -398,6 +398,25 @@ test('database types and native CRUD methods have typed completion and signature
     assert.match(hover('Transaction').description, /database connection/i);
 });
 
+test('spreadsheet formula recalculation exposes capability, completion and signature help', () => {
+    const source = ls.parseDocument([
+        'Dim workbook = New Database("Spreadsheet", "stations.ods")',
+        'workbook.Open()',
+        'Dim supported = workbook.SupportsFormulaEvaluation',
+        'Transaction',
+        '    workbook.Recalculate()',
+        'End Transaction'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const complete = names(ls.completionSymbols(source, all, 4, 'workbook.'));
+    assert.ok(complete.includes('Recalculate') && complete.includes('SupportsFormulaEvaluation'));
+    const hover = ls.hoverSymbol(source, all, 4, 'workbook.SupportsFormulaEvaluation');
+    assert.equal(hover.type, 'Boolean');
+    const signature = ls.signatureAt(source, all, 4, 'workbook.Recalculate(').symbol;
+    assert.deepEqual(signature.parameters, []);
+    assert.match(signature.description, /Transaction/);
+});
+
 test('portable schema, migration and joined-query contexts resolve native types', () => {
     const source = ls.parseDocument([
         'Type StationInfo',
