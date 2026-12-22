@@ -6,12 +6,15 @@ public static partial class Interpreter
 {
     internal sealed partial class Execution
     {
-        private readonly record struct StackValue(object? Value, SourceSpan Span);
+        private readonly record struct StackValue(VmValue Value, int Address);
 
-        private sealed record ForFrame(Cell Variable, long End, long Step);
-        private readonly record struct BytecodeResult(bool HasReturned, object? Value);
+        private readonly record struct ForFrame(Cell Variable, long End, long Step);
+        private readonly record struct BytecodeResult(bool HasReturned, VmValue Value);
 
-        private object? ExecuteBytecode(BytecodeBody body, Scope scope, bool debugStatements = true)
+        private object? ExecuteBytecode(BytecodeBody body, Scope scope, bool debugStatements = true) =>
+            ExecuteBytecodeValue(body, scope, debugStatements).ToObject();
+
+        private VmValue ExecuteBytecodeValue(BytecodeBody body, Scope scope, bool debugStatements = true)
         {
             var result = ExecuteBytecodeRange(body, scope, 0, body.Instructions.Count, null, debugStatements);
             if (result.HasReturned)
@@ -27,372 +30,469 @@ public static partial class Interpreter
         private BytecodeResult ExecuteBytecodeRange(BytecodeBody body, Scope scope, int rangeStart, int limit,
             BasicException? caught, bool debugStatements)
         {
-            var values = new Stack<StackValue>();
-            var scopes = new Stack<Scope>();
-            var loops = new Stack<ForFrame>();
-            var collections = new Stack<ForEachFrame>();
-            int address = rangeStart;
-            int previousAddress = -1;
-            SourceSpan? previousLocation = null;
-            SourceSpan? previousExecutableSpan = null;
-            // Each routine or protected range owns its transient stacks. A range
-            // shares the surrounding scope's cells, so completed writes persist.
-            while (address < limit)
+            var plan = BytecodeExecutionPlan.For(body);
+            var frame = RentBytecodeFrame(plan.SlotCount);
+            try
             {
-                int currentAddress = address++;
-                var instruction = body.Instructions[currentAddress];
-                var span = instruction.Span;
-                // The compiler emits structural operations and a final implicit return.
-                // Ignore them when finding source statements and repeated loop tests.
-                bool executable = debugStatements && currentAddress < body.Instructions.Count - 2 &&
-                    instruction.Code is not (OpCode.Jump or OpCode.EnterScope or OpCode.ExitScope or
-                        OpCode.ForNext or OpCode.ForEnd or OpCode.ForEachNext or OpCode.ForEachEnd);
-                bool loopTest = currentAddress <= previousAddress;
-                bool newStatement = executable &&
-                    (previousExecutableSpan?.Line != span.Line ||
-                        previousExecutableSpan?.SourceName != span.SourceName || loopTest);
-                if (executable)
+                var values = frame.Values;
+                var scopes = frame.Scopes;
+                var loops = frame.Loops;
+                var collections = frame.Collections;
+                var localSlots = frame.LocalSlots;
+                var boundCalls = BindBytecodeCalls(body, plan);
+                var instructions = plan.Instructions;
+                int address = rangeStart;
+                int previousAddress = -1;
+                SourceSpan? previousLocation = null;
+                int previousExecutableLocation = -1;
+                // Each routine or protected range owns its transient stacks. A range
+                // shares the surrounding scope's cells, so completed writes persist.
+                while (address < limit)
                 {
-                    previousExecutableSpan = span;
-                    if (debugger is not null &&
-                        debugLocations!.TryGetValue((span.SourceName, span.Line), out var location) &&
-                        (location != previousLocation || loopTest))
+                    int currentAddress = address++;
+                    var instruction = instructions[currentAddress];
+                    var span = instruction.Span;
+                    int statementLocation = debugStatements ? plan.StatementLocations[currentAddress] : -1;
+                    bool loopTest = currentAddress <= previousAddress;
+                    // Keep the preceding location even before Async starts. Its next
+                    // statement boundary must be identical to the canonical VM.
+                    bool newStatement = statementLocation >= 0 &&
+                        (statementLocation != previousExecutableLocation || loopTest);
+                    if (statementLocation >= 0)
                     {
-                        DebugPoint(location, scope);
-                        previousLocation = location;
+                        previousExecutableLocation = statementLocation;
+                        if (debugger is not null &&
+                            debugLocations!.TryGetValue((span.SourceName, span.Line), out var location) &&
+                            (location != previousLocation || loopTest))
+                        {
+                            DebugPoint(location, scope);
+                            previousLocation = location;
+                        }
                     }
-                }
-                previousAddress = currentAddress;
-                try
-                {
-                    CheckAsyncCancellation();
-                    if (newStatement && values.Count == 0 && HasPendingAsync && IsStatementStart(span))
-                        AsyncStatementBoundary();
-
-                    switch (instruction.Code)
+                    previousAddress = currentAddress;
+                    try
                     {
-                        case OpCode.PushNothing:
-                            Push(null);
-                            break;
-                        case OpCode.PushInteger:
-                            Push(instruction.Integer);
-                            break;
-                        case OpCode.PushDouble:
-                            Push(instruction.Double);
-                            break;
-                        case OpCode.PushBoolean:
-                            Push(instruction.Flag);
-                            break;
-                        case OpCode.PushString:
-                            Push(instruction.Text);
-                            break;
-                        case OpCode.LoadName:
-                            Push(RuntimeValues.CopyValue(scope.Find(instruction.Text!).Value));
-                            break;
-                        case OpCode.LoadReceiver:
-                            Push(LoadReceiver(instruction.Text!, scope));
-                            break;
-                        case OpCode.LoadBase:
-                            Push(scope.Find("Me").Value);
-                            break;
-                        case OpCode.LoadDefault:
-                            Push(DefaultValue(instruction.Text!));
-                            break;
-                        case OpCode.ReadMember:
-                        {
-                            var receiver = Pop();
-                            var value = ReadMember(receiver.Value, instruction.Text!, instruction.Flag,
-                                scope, span, receiver.Span);
-                            Push(instruction.Operand == 1 ? value : RuntimeValues.CopyValue(value));
-                            break;
-                        }
-                        case OpCode.RequireArray:
-                            Push(RequireIndexedCollection(Take(), span));
-                            break;
-                        case OpCode.ReadIndex:
-                        {
-                            var index = Take();
-                            var cell = ReadIndexCell(Take()!, index, span);
-                            Push(instruction.Flag ? cell.Value : RuntimeValues.CopyValue(cell.Value));
-                            break;
-                        }
-                        case OpCode.AddressName:
-                            Push(scope.Find(instruction.Text!));
-                            break;
-                        case OpCode.AddressMember:
-                        {
-                            var receiver = Pop();
-                            Push(MemberAddress(receiver.Value, instruction.Text!, instruction.Flag,
-                                scope, span, receiver.Span));
-                            break;
-                        }
-                        case OpCode.AddressIndex:
-                        {
-                            var index = Take();
-                            Push(IndexAddress(Take()!, index, span));
-                            break;
-                        }
-                        case OpCode.Store:
-                        {
-                            var value = Take();
-                            Store(Take()!, value);
-                            break;
-                        }
-                        case OpCode.CallRoutine:
-                            Push(RuntimeValues.CopyValue(CallRoutine(instruction.Text!,
-                                TakeArguments(instruction.Operand), instruction.Flag, span)));
-                            break;
-                        case OpCode.PrepareMethod:
-                        {
-                            var receiver = Pop();
-                            Push(PrepareMethod(receiver.Value, instruction.Text!, instruction.Flag,
-                                scope, span, receiver.Span));
-                            break;
-                        }
-                        case OpCode.CallMethod:
-                        {
-                            var arguments = TakeArguments(instruction.Operand);
-                            var method = (PreparedMethod)Take()!;
-                            Push(RuntimeValues.CopyValue(CallMethod(method, arguments, span)));
-                            break;
-                        }
-                        case OpCode.NewObject:
-                            Push(CreateInstance(instruction.Text!, TakeArguments(instruction.Operand), span));
-                            break;
-                        case OpCode.NewArray:
-                            Push(new BasicArray(CanonicalTypeName(instruction.Text!), (long)Take()!, DefaultValue, span));
-                            break;
-                        case OpCode.Cast:
-                            Push(CastValue(Take(), instruction.Text!, instruction.Flag, span));
-                            break;
-                        case OpCode.Unary:
-                            Push(ApplyUnary(instruction.Text!, Take()!, span));
-                            break;
-                        case OpCode.Binary:
-                        {
-                            var right = Take();
-                            Push(ApplyBinary(instruction.Text!, Take(), right, span));
-                            break;
-                        }
-                        case OpCode.Jump:
-                            Jump(instruction.Operand);
-                            break;
-                        case OpCode.JumpIfTrue:
-                            if ((bool)Take()!)
-                                Jump(instruction.Operand);
-                            break;
-                        case OpCode.JumpIfFalse:
-                            if (!(bool)Take()!)
-                                Jump(instruction.Operand);
-                            break;
-                        case OpCode.EnterScope:
-                            EnterScope();
-                            break;
-                        case OpCode.ExitScope:
-                            ExitScope();
-                            break;
-                        case OpCode.Declare:
-                        {
-                            var value = Take();
-                            scope.Declare(instruction.Text!, instruction.TypeName ?? ValueTypeName(value), value);
-                            break;
-                        }
-                        case OpCode.Print:
-                            PrintValue(Take());
-                            break;
-                        case OpCode.Pop:
-                            Take();
-                            break;
-                        case OpCode.Return:
-                        {
-                            var result = Take();
-                            if (values.Count != 0)
-                                throw InvalidBytecode("unbalanced operand stack at return");
-                            return new BytecodeResult(true, result);
-                        }
-                        case OpCode.ForStart:
-                        {
-                            var step = (long)Take()!;
-                            var end = (long)Take()!;
-                            var start = (long)Take()!;
-                            if (step == 0)
-                                throw new BasicException(span, "For Step cannot be zero.");
+                        CheckAsyncCancellation();
+                        if (newStatement && values.Count == 0 && HasPendingAsync && IsStatementStart(span))
+                            AsyncStatementBoundary();
 
-                            EnterScope();
-                            if (instruction.TypeName is not null)
-                                scope.Declare(instruction.Text!, instruction.TypeName, start);
-                            var variable = scope.Find(instruction.Text!);
-                            variable.Assign(start);
-                            loops.Push(new ForFrame(variable, end, step));
-                            break;
-                        }
-                        case OpCode.ForTest:
+                        switch (instruction.Code)
                         {
-                            var loop = CurrentLoop();
-                            var value = (long)loop.Variable.Value!;
-                            if (loop.Step > 0 ? value > loop.End : value < loop.End)
-                                Jump(instruction.Operand);
-                            break;
-                        }
-                        case OpCode.ForNext:
-                        {
-                            var loop = CurrentLoop();
-                            try
+                            case OpCode.PushNothing:
+                                PushValue(default);
+                                break;
+                            case OpCode.PushInteger:
+                                PushValue(VmValue.FromInteger(instruction.Integer));
+                                break;
+                            case OpCode.PushDouble:
+                                PushValue(VmValue.FromDouble(instruction.Double));
+                                break;
+                            case OpCode.PushBoolean:
+                                PushValue(VmValue.FromBoolean(instruction.Flag));
+                                break;
+                            case OpCode.PushString:
+                                Push(instruction.Text);
+                                break;
+                            case OpCode.LoadName:
+                                PushValue(Local().ReadVmValue());
+                                break;
+                            case OpCode.LoadReceiver:
                             {
-                                loop.Variable.Assign(checked((long)loop.Variable.Value! + loop.Step));
-                                Jump(instruction.Operand);
+                                int slot = plan.NameSlots[currentAddress];
+                                var cell = localSlots[slot];
+                                if (cell is null && scope.TryFind(instruction.Text!) is { } found)
+                                    cell = frame.CacheLocal(slot, found);
+                                if (cell is null)
+                                    Push(LoadReceiver(instruction.Text!, scope));
+                                else
+                                    PushValue(cell.ReadVmValue(copy: false));
+                                break;
                             }
-                            catch (OverflowException)
+                            case OpCode.LoadBase:
+                                Push(scope.Find("Me").Value);
+                                break;
+                            case OpCode.LoadDefault:
+                                Push(DefaultValue(instruction.Text!));
+                                break;
+                            case OpCode.ReadMember:
                             {
-                                // The next counter cannot be represented; leave its final value unchanged.
-                                // The following ForEnd instruction disposes the loop scope.
+                                var receiver = Pop();
+                                var instance = receiver.Value.ToObject();
+                                if (instance is BasicArray array)
+                                    PushValue(VmValue.FromInteger(array.Length));
+                                else if (instance is BasicList list)
+                                    PushValue(VmValue.FromInteger(list.Count));
+                                else if (instance is BasicDictionary dictionary)
+                                    PushValue(VmValue.FromInteger(dictionary.Count));
+                                else
+                                {
+                                    var value = ReadMember(instance, instruction.Text!, instruction.Flag,
+                                        scope, span, instructions[receiver.Address].Span);
+                                    Push(instruction.Operand == 1 ? value : RuntimeValues.CopyValue(value));
+                                }
+                                break;
                             }
-                            break;
-                        }
-                        case OpCode.ForEnd:
-                            CurrentLoop();
-                            loops.Pop();
-                            ExitScope();
-                            break;
-                        case OpCode.ForEachStart:
-                        {
-                            var collection = Take();
-                            EnterScope();
-                            collections.Push(BeginForEach(collection, scope, instruction.Text!, instruction.TypeName!, span));
-                            break;
-                        }
-                        case OpCode.ForEachTest:
-                            if (!CurrentCollection().HasValue)
+                            case OpCode.RequireArray:
+                                Push(RequireIndexedCollection(Take(), span));
+                                break;
+                            case OpCode.ReadIndex:
+                            {
+                                var index = TakeValue();
+                                var collection = Take()!;
+                                var cell = collection is BasicArray array && index.Kind == VmValueKind.Integer
+                                    ? array.ElementAt(index.IntegerValue, span)
+                                    : ReadIndexCell(collection, index.ToObject(), span);
+                                PushValue(cell.ReadVmValue(copy: !instruction.Flag));
+                                break;
+                            }
+                            case OpCode.AddressName:
+                                Push(Local());
+                                break;
+                            case OpCode.AddressMember:
+                            {
+                                var receiver = Pop();
+                                Push(MemberAddress(receiver.Value.ToObject(), instruction.Text!, instruction.Flag,
+                                    scope, span, instructions[receiver.Address].Span));
+                                break;
+                            }
+                            case OpCode.AddressIndex:
+                            {
+                                var index = TakeValue();
+                                var collection = Take()!;
+                                Push(collection is BasicArray array && index.Kind == VmValueKind.Integer
+                                    ? array.ElementAt(index.IntegerValue, span)
+                                    : IndexAddress(collection, index.ToObject(), span));
+                                break;
+                            }
+                            case OpCode.Store:
+                            {
+                                var value = TakeValue();
+                                var target = Take()!;
+                                if (target is Cell cell)
+                                    cell.AssignVmValue(value);
+                                else
+                                    Store(target, value.ToObject());
+                                break;
+                            }
+                            case OpCode.CallRoutine:
+                            {
+                                if (boundCalls[currentAddress] is { } target)
+                                {
+                                    var arguments = TakeVmArguments(instruction.Operand);
+                                    try
+                                    {
+                                        PushValue(InvokeBoundRoutine(target, arguments, span).Copy());
+                                    }
+                                    finally
+                                    {
+                                        arguments.Clear();
+                                    }
+                                }
+                                else
+                                    Push(RuntimeValues.CopyValue(CallRoutine(instruction.Text!,
+                                        TakeArguments(instruction.Operand), instruction.Flag, span)));
+                                break;
+                            }
+                            case OpCode.PrepareMethod:
+                            {
+                                var receiver = Pop();
+                                Push(PrepareMethod(receiver.Value.ToObject(), instruction.Text!, instruction.Flag,
+                                    scope, span, instructions[receiver.Address].Span));
+                                break;
+                            }
+                            case OpCode.CallMethod:
+                            {
+                                var arguments = TakeArguments(instruction.Operand);
+                                var method = (PreparedMethod)Take()!;
+                                Push(RuntimeValues.CopyValue(CallMethod(method, arguments, span)));
+                                break;
+                            }
+                            case OpCode.NewObject:
+                                Push(CreateInstance(instruction.Text!, TakeArguments(instruction.Operand), span));
+                                break;
+                            case OpCode.NewArray:
+                                Push(new BasicArray(CanonicalTypeName(instruction.Text!), TakeValue().IntegerValue, DefaultValue, span, useVmStorage: true));
+                                break;
+                            case OpCode.Cast:
+                                Push(CastValue(Take(), instruction.Text!, instruction.Flag, span));
+                                break;
+                            case OpCode.Unary:
+                            {
+                                var operand = TakeValue();
+                                var value = instruction.Text switch
+                                {
+                                    "+" => operand,
+                                    "-" when operand.Kind == VmValueKind.Integer => VmValue.FromInteger(checked(-operand.IntegerValue)),
+                                    "-" when operand.Kind == VmValueKind.Double => VmValue.FromDouble(-operand.DoubleValue),
+                                    "NOT" when operand.Kind == VmValueKind.Boolean => VmValue.FromBoolean(!operand.BooleanValue),
+                                    _ => VmValue.FromObject(ApplyUnary(instruction.Text!, operand.ToObject()!, span))
+                                };
+                                PushValue(value);
+                                break;
+                            }
+                            case OpCode.Binary:
+                            {
+                                var right = TakeValue();
+                                var left = TakeValue();
+                                PushValue(VmValue.TryBinary(plan.BinaryOperators[currentAddress], left, right, out var result)
+                                    ? result
+                                    : VmValue.FromObject(ApplyBinary(instruction.Text!, left.ToObject(), right.ToObject(), span)));
+                                break;
+                            }
+                            case OpCode.Jump:
                                 Jump(instruction.Operand);
-                            break;
-                        case OpCode.ForEachNext:
-                            CurrentCollection().Advance();
-                            Jump(instruction.Operand);
-                            break;
-                        case OpCode.ForEachEnd:
-                            CurrentCollection();
-                            collections.Pop();
-                            ExitScope();
-                            break;
-                        case OpCode.PackArguments:
-                            Push(TakeArguments(instruction.Operand));
-                            break;
-                        case OpCode.TryEnter:
-                        {
-                            var result = ExecuteTryRegion(body, scope, currentAddress, limit, caught,
-                                debugStatements, out int nextAddress);
-                            if (result.HasReturned)
-                                return result;
-                            address = nextAddress;
-                            break;
+                                break;
+                            case OpCode.JumpIfTrue:
+                                if (TakeValue().BooleanValue)
+                                    Jump(instruction.Operand);
+                                break;
+                            case OpCode.JumpIfFalse:
+                                if (!TakeValue().BooleanValue)
+                                    Jump(instruction.Operand);
+                                break;
+                            case OpCode.EnterScope:
+                                if (!plan.EmptyScopes[currentAddress])
+                                    EnterScope();
+                                break;
+                            case OpCode.ExitScope:
+                                if (!plan.EmptyScopes[currentAddress])
+                                    ExitScope();
+                                break;
+                            case OpCode.Declare:
+                            {
+                                var value = TakeValue();
+                                frame.CacheLocal(plan.NameSlots[currentAddress], scope.DeclareVmValue(instruction.Text!,
+                                    instruction.TypeName ?? ValueTypeName(value.ToObject()), value));
+                                break;
+                            }
+                            case OpCode.Print:
+                                PrintValue(Take());
+                                break;
+                            case OpCode.Pop:
+                                TakeValue();
+                                break;
+                            case OpCode.Return:
+                            {
+                                var result = TakeValue();
+                                if (values.Count != 0)
+                                    throw InvalidBytecode("unbalanced operand stack at return");
+                                return new BytecodeResult(true, result);
+                            }
+                            case OpCode.ForStart:
+                            {
+                                var step = TakeValue().IntegerValue;
+                                var end = TakeValue().IntegerValue;
+                                var start = TakeValue().IntegerValue;
+                                if (step == 0)
+                                    throw new BasicException(span, "For Step cannot be zero.");
+
+                                EnterScope();
+                                if (instruction.TypeName is not null)
+                                    scope.DeclareVmValue(instruction.Text!, instruction.TypeName, VmValue.FromInteger(start));
+                                var variable = scope.Find(instruction.Text!);
+                                variable.AssignVmValue(VmValue.FromInteger(start));
+                                loops.Push(new ForFrame(variable, end, step));
+                                break;
+                            }
+                            case OpCode.ForTest:
+                            {
+                                var loop = CurrentLoop();
+                                var value = loop.Variable.ReadVmValue(copy: false).IntegerValue;
+                                if (loop.Step > 0 ? value > loop.End : value < loop.End)
+                                    Jump(instruction.Operand);
+                                break;
+                            }
+                            case OpCode.ForNext:
+                            {
+                                var loop = CurrentLoop();
+                                try
+                                {
+                                    loop.Variable.AssignVmValue(VmValue.FromInteger(checked(loop.Variable.ReadVmValue(copy: false).IntegerValue + loop.Step)));
+                                    Jump(instruction.Operand);
+                                }
+                                catch (OverflowException)
+                                {
+                                    // The next counter cannot be represented; leave its final value unchanged.
+                                    // The following ForEnd instruction disposes the loop scope.
+                                }
+                                break;
+                            }
+                            case OpCode.ForEnd:
+                                CurrentLoop();
+                                loops.Pop();
+                                ExitScope();
+                                break;
+                            case OpCode.ForEachStart:
+                            {
+                                var collection = Take();
+                                EnterScope();
+                                collections.Push(BeginForEach(collection, scope, instruction.Text!, instruction.TypeName!, span));
+                                break;
+                            }
+                            case OpCode.ForEachTest:
+                                if (!CurrentCollection().HasValue)
+                                    Jump(instruction.Operand);
+                                break;
+                            case OpCode.ForEachNext:
+                                CurrentCollection().Advance();
+                                Jump(instruction.Operand);
+                                break;
+                            case OpCode.ForEachEnd:
+                                CurrentCollection();
+                                collections.Pop();
+                                ExitScope();
+                                break;
+                            case OpCode.PackArguments:
+                                Push(TakeArguments(instruction.Operand));
+                                break;
+                            case OpCode.TryEnter:
+                            {
+                                var result = ExecuteTryRegion(body, scope, currentAddress, limit, caught,
+                                    debugStatements, out int nextAddress);
+                                if (result.HasReturned)
+                                    return result;
+                                address = nextAddress;
+                                break;
+                            }
+                            case OpCode.AsyncStart:
+                                ScheduleAsync(new PreparedCall(instruction.Text!, false, null, [], span),
+                                    instruction.TypeName!, Take()!, span);
+                                break;
+                            case OpCode.AsyncStartRoutine:
+                            case OpCode.AsyncStartMethod:
+                            {
+                                var handler = Take()!;
+                                var arguments = TakeArguments(instruction.Operand);
+                                var method = instruction.Code == OpCode.AsyncStartMethod ? (PreparedMethod)Take()! : null;
+                                ScheduleAsync(new PreparedCall(instruction.Text, instruction.Flag, method, arguments, span),
+                                    instruction.TypeName!, handler, span);
+                                break;
+                            }
+                            case OpCode.WaitStartRoutine:
+                            case OpCode.WaitStartMethod:
+                            {
+                                var timeout = Take()!;
+                                var handler = Take()!;
+                                var arguments = TakeArguments(instruction.Operand);
+                                var method = instruction.Code == OpCode.WaitStartMethod ? (PreparedMethod)Take()! : null;
+                                WaitForSender(new PreparedCall(instruction.Text, instruction.Flag, method, arguments, span),
+                                    instruction.TypeName!, handler, timeout, span);
+                                break;
+                            }
+                            case OpCode.Throw:
+                                throw CreateThrownException(Take(), span);
+                            case OpCode.Rethrow:
+                                throw CreateRethrow(caught ?? throw InvalidBytecode("rethrow outside catch"));
+                            default:
+                                throw InvalidBytecode($"unknown instruction '{instruction.Code}'");
                         }
-                        case OpCode.AsyncStart:
-                            ScheduleAsync(new PreparedCall(instruction.Text!, false, null, [], span),
-                                instruction.TypeName!, Take()!, span);
-                            break;
-                        case OpCode.AsyncStartRoutine:
-                        case OpCode.AsyncStartMethod:
-                        {
-                            var handler = Take()!;
-                            var arguments = TakeArguments(instruction.Operand);
-                            var method = instruction.Code == OpCode.AsyncStartMethod ? (PreparedMethod)Take()! : null;
-                            ScheduleAsync(new PreparedCall(instruction.Text, instruction.Flag, method, arguments, span),
-                                instruction.TypeName!, handler, span);
-                            break;
-                        }
-                        case OpCode.WaitStartRoutine:
-                        case OpCode.WaitStartMethod:
-                        {
-                            var timeout = Take()!;
-                            var handler = Take()!;
-                            var arguments = TakeArguments(instruction.Operand);
-                            var method = instruction.Code == OpCode.WaitStartMethod ? (PreparedMethod)Take()! : null;
-                            WaitForSender(new PreparedCall(instruction.Text, instruction.Flag, method, arguments, span),
-                                instruction.TypeName!, handler, timeout, span);
-                            break;
-                        }
-                        case OpCode.Throw:
-                            throw CreateThrownException(Take(), span);
-                        case OpCode.Rethrow:
-                            throw CreateRethrow(caught ?? throw InvalidBytecode("rethrow outside catch"));
-                        default:
-                            throw InvalidBytecode($"unknown instruction '{instruction.Code}'");
                     }
+                    catch (BasicException error) when (debugger is not null && !State(error).Notified)
+                    {
+                        ReportException(error);
+                        throw;
+                    }
+                    catch (OverflowException)
+                    {
+                        var error = new BasicException(span, "Integer overflow.");
+                        ReportException(error);
+                        throw error;
+                    }
+                    catch (DivideByZeroException)
+                    {
+                        var error = new BasicException(span, "Division by zero.");
+                        ReportException(error);
+                        throw error;
+                    }
+
+                    void ReportException(BasicException error)
+                    {
+                        var location = debugLocations is not null &&
+                            debugLocations.TryGetValue((span.SourceName, span.Line), out var statement) ? statement : span;
+                        NotifyException(error, location, scope);
+                    }
+
+                    void Push(object? value) => PushValue(VmValue.FromObject(value));
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    void PushValue(VmValue value) => values.Push(new StackValue(value, currentAddress));
+
+                    StackValue Pop() => values.TryPop(out var value)
+                        ? value
+                        : throw InvalidBytecode("operand stack underflow");
+
+                    [MethodImpl(MethodImplOptions.NoInlining)]
+                    VmValue TakeValue() => Pop().Value;
+
+                    object? Take() => TakeValue().ToObject();
+
+                    Cell Local()
+                    {
+                        int slot = plan.NameSlots[currentAddress];
+                        return localSlots[slot] ?? frame.CacheLocal(slot, scope.Find(instruction.Text!));
+                    }
+
+                    Span<VmValue> TakeVmArguments(int count)
+                    {
+                        if (count < 0 || count > values.Count)
+                            throw InvalidBytecode("invalid argument count");
+                        var arguments = frame.ArgumentSpace(count);
+                        for (int i = count - 1; i >= 0; i--)
+                            arguments[i] = TakeValue();
+                        return arguments;
+                    }
+
+                    object?[] TakeArguments(int count)
+                    {
+                        if (count < 0 || count > values.Count)
+                            throw InvalidBytecode("invalid argument count");
+                        var arguments = new object?[count];
+                        for (int i = count - 1; i >= 0; i--)
+                            arguments[i] = Take();
+                        return arguments;
+                    }
+
+                    void EnterScope()
+                    {
+                        scopes.Push(scope);
+                        scope = new Scope(scope);
+                        frame.InvalidateLocals();
+                    }
+
+                    void ExitScope()
+                    {
+                        scope = scopes.TryPop(out var parent)
+                            ? parent
+                            : throw InvalidBytecode("scope stack underflow");
+                        frame.InvalidateLocals();
+                    }
+
+                    ForFrame CurrentLoop() => loops.TryPeek(out var loop)
+                        ? loop
+                        : throw InvalidBytecode("loop stack underflow");
+
+                    ForEachFrame CurrentCollection() => collections.TryPeek(out var loop)
+                        ? loop
+                        : throw InvalidBytecode("collection loop stack underflow");
+
+                    void Jump(int target)
+                    {
+                        if (target < rangeStart || target > limit || target == body.Instructions.Count)
+                            throw InvalidBytecode("invalid branch target");
+                        address = target;
+                    }
+
+                    BasicException InvalidBytecode(string message) => new(span, $"Invalid bytecode: {message}.");
                 }
-                catch (BasicException error) when (debugger is not null && !State(error).Notified)
-                {
-                    ReportException(error);
-                    throw;
-                }
-                catch (OverflowException)
-                {
-                    var error = new BasicException(span, "Integer overflow.");
-                    ReportException(error);
-                    throw error;
-                }
-                catch (DivideByZeroException)
-                {
-                    var error = new BasicException(span, "Division by zero.");
-                    ReportException(error);
-                    throw error;
-                }
 
-                void ReportException(BasicException error)
-                {
-                    var location = debugLocations is not null &&
-                        debugLocations.TryGetValue((span.SourceName, span.Line), out var statement) ? statement : span;
-                    NotifyException(error, location, scope);
-                }
-
-                void Push(object? value) => values.Push(new StackValue(value, span));
-
-                StackValue Pop() => values.TryPop(out var value)
-                    ? value
-                    : throw InvalidBytecode("operand stack underflow");
-
-                object? Take() => Pop().Value;
-
-                object?[] TakeArguments(int count)
-                {
-                    if (count < 0 || count > values.Count)
-                        throw InvalidBytecode("invalid argument count");
-                    var arguments = new object?[count];
-                    for (int i = count - 1; i >= 0; i--)
-                        arguments[i] = Take();
-                    return arguments;
-                }
-
-                void EnterScope()
-                {
-                    scopes.Push(scope);
-                    scope = new Scope(scope);
-                }
-
-                void ExitScope() => scope = scopes.TryPop(out var parent)
-                    ? parent
-                    : throw InvalidBytecode("scope stack underflow");
-
-                ForFrame CurrentLoop() => loops.TryPeek(out var loop)
-                    ? loop
-                    : throw InvalidBytecode("loop stack underflow");
-
-                ForEachFrame CurrentCollection() => collections.TryPeek(out var loop)
-                    ? loop
-                    : throw InvalidBytecode("collection loop stack underflow");
-
-                void Jump(int target)
-                {
-                    if (target < rangeStart || target > limit || target == body.Instructions.Count)
-                        throw InvalidBytecode("invalid branch target");
-                    address = target;
-                }
-
-                BasicException InvalidBytecode(string message) => new(span, $"Invalid bytecode: {message}.");
+                if (values.Count != 0 || scopes.Count != 0 || loops.Count != 0 || collections.Count != 0)
+                    throw new BasicException(body.Instructions[limit - 1].Span, "Invalid bytecode: unbalanced stacks at region boundary.");
+                return default;
             }
-
-            if (values.Count != 0 || scopes.Count != 0 || loops.Count != 0 || collections.Count != 0)
-                throw new BasicException(body.Instructions[limit - 1].Span, "Invalid bytecode: unbalanced stacks at region boundary.");
-            return default;
+            finally
+            {
+                ReturnBytecodeFrame(frame);
+            }
         }
 
         private BytecodeResult ExecuteTryRegion(BytecodeBody body, Scope scope, int address, int limit,

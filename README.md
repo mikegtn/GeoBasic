@@ -49,6 +49,22 @@ dotnet run --project src/GeoBasic.Cli -- disassemble fleet.blc
 
 A named module can also be compiled to a .blc file. An import by name will prefer a .blc module before its .bas counterpart. Quoted import paths select the specified file directly. A compiled module retains its relative dependencies, while an ordinary compiled program contains the full linked dependency graph. Use `geobasic symbols <module.blc>` to inspect the declarations and imports in a compiled module as JSON.
 
+### Optimised bytecode execution
+
+GeoBasic prepares an in-memory execution plan after checking the program metadata and verifying its bytecode. The plan caches local variable bindings and routine targets, predecodes numeric operators and omits empty scopes. The VM also reuses routine frames and stores primitive operands and numeric locals directly. Existing version 1 `.blc` files use the same persisted instructions and verification rules.
+
+Verified standalone, side-effect-free functions with Integer and Boolean parameters, local variables and results can also compile to CLR IL at runtime. The native path supports arithmetic, comparisons, short-circuit Boolean expressions, assignments, conditionals and loops. Debugging, cancellable execution, pending asynchronous work, unsupported routines and native arithmetic faults use the VM so that source locations, cancellation, callback ordering and checked arithmetic retain their language semantics.
+
+On Windows, build the Release programs and run the graphical benchmark to compare the first 500 primes across GeoBasic, Python and C#. The benchmark validates the complete output for every run and reports median calculation, display and process times.
+
+```powershell
+dotnet build GeoBasic.sln -c Release
+dotnet build examples/primes-csharp/Primes.csproj -c Release
+python tests/benchmark_primes.py
+```
+
+For a warmed calculation-only test, `examples/primes-benchmark.bas` performs ten warm-up calculations and times 300 calculations, printing the checksum and mean milliseconds per calculation.
+
 ## Interactive BASIC
 
 Start `geobasic repl` (or the equivalent dotnet run command above). Variables and declarations remain available between entries.

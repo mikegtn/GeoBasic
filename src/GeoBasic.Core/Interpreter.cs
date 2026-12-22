@@ -21,14 +21,21 @@ public static partial class Interpreter
 
     private sealed class Scope(Scope? parent = null, ClassDecl? declaringClass = null)
     {
-        private readonly Dictionary<string, Cell> variables = new(StringComparer.OrdinalIgnoreCase);
+        private Dictionary<string, Cell>? variables;
         private Scope? Parent { get; } = parent;
         public ClassDecl? DeclaringClass { get; } = declaringClass ?? parent?.DeclaringClass;
 
         public void Declare(string name, string typeName, object? value) =>
-            variables.Add(name, new Cell(typeName, value));
+            (variables ??= new(StringComparer.OrdinalIgnoreCase)).Add(name, new Cell(typeName, value));
 
-        public Cell? TryFind(string name) => variables.TryGetValue(name, out var cell)
+        public Cell DeclareVmValue(string name, string typeName, VmValue value)
+        {
+            var cell = new Cell(typeName, value);
+            (variables ??= new(StringComparer.OrdinalIgnoreCase)).Add(name, cell);
+            return cell;
+        }
+
+        public Cell? TryFind(string name) => variables is not null && variables.TryGetValue(name, out var cell)
             ? cell
             : Parent?.TryFind(name);
 
@@ -37,6 +44,8 @@ public static partial class Interpreter
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (Scope? scope = this; scope is not null; scope = scope.Parent)
             {
+                if (scope.variables is null)
+                    continue;
                 foreach (var variable in scope.variables)
                 {
                     if (seen.Add(variable.Key))
@@ -222,12 +231,14 @@ public static partial class Interpreter
 
         internal void AddBytecode(BytecodeProgram code)
         {
+            InvalidateBytecodeCallTargets();
             foreach (var body in code.Bodies)
                 compiledBodies.Add(body.Key, body);
         }
 
         internal void AddDeclarations(ProgramSyntax submission)
         {
+            InvalidateBytecodeCallTargets();
             asyncStatementLocations = null;
             foreach (var declaration in submission.Classes)
                 classes.Add(declaration.Name, declaration);

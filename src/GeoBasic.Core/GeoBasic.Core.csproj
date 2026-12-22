@@ -8,6 +8,7 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <InternalsVisibleTo Include="GeoBasic.Tests" />
     <PackageReference Include="ModelContextProtocol.Core" Version="2.5.0" />
     <EmbeddedResource Include="GtkUiBridge.py" LogicalName="GeoBasic.Core.GtkUiBridge.py" />
     <EmbeddedResource Include="QtUiBridge.py" LogicalName="GeoBasic.Core.QtUiBridge.py" />

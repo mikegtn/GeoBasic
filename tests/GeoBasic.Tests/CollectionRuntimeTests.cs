@@ -135,8 +135,8 @@ internal static class CollectionRuntimeTests
             using var compiled = new StringWriter();
             BasicEngine.RunFile(sourcePath, interpreted);
             BasicEngine.RunFile(compiledPath, compiled);
-            Require(Normalize(interpreted.ToString()) == expected, "Unexpected native collection output: " + interpreted);
-            Require(Normalize(compiled.ToString()) == expected, "Unexpected bytecode collection output: " + compiled);
+            Require(Normalize(interpreted.ToString()) == Normalize(expected), "Unexpected native collection output: " + interpreted);
+            Require(Normalize(compiled.ToString()) == Normalize(expected), "Unexpected bytecode collection output: " + compiled);
         });
     }
 

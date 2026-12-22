@@ -3,35 +3,106 @@ namespace GeoBasic.Core;
 internal sealed class Cell
 {
     private readonly string typeName;
+    private readonly VmValueKind storageKind;
+    private long primitiveBits;
     private object? value;
 
+    // AST and object-library callers already operate on boxed values. Preserve
+    // their reference-backed storage and let bytecode locals opt into scalar cells.
     public Cell(string typeName, object? value)
     {
         this.typeName = typeName;
+        storageKind = VmValueKind.Reference;
         Assign(value);
     }
 
-    public object? Value => Volatile.Read(ref value);
+    internal Cell(string typeName, VmValue value)
+    {
+        this.typeName = typeName;
+        // A nullable Integer needs a separate reference representation to distinguish Nothing
+        // from every possible Int64 value in one atomic read or write.
+        if (typeName.Equals("Integer", StringComparison.OrdinalIgnoreCase) && value.Kind == VmValueKind.Integer)
+            storageKind = VmValueKind.Integer;
+        else if (typeName.Equals("Boolean", StringComparison.OrdinalIgnoreCase) && value.Kind == VmValueKind.Boolean)
+            storageKind = VmValueKind.Boolean;
+        else if (typeName.Equals("Double", StringComparison.OrdinalIgnoreCase) &&
+            value.Kind is VmValueKind.Integer or VmValueKind.Double)
+            storageKind = VmValueKind.Double;
+        else
+            storageKind = VmValueKind.Reference;
+
+        AssignVmValue(value);
+    }
+
+    public object? Value => storageKind == VmValueKind.Reference
+        ? Volatile.Read(ref value)
+        : ReadVmValue(copy: false).ToObject();
+
     public string TypeName => typeName;
 
-    public void Assign(object? value) => AssignSnapshot(RuntimeValues.ConvertValue(typeName, value));
+    public void Assign(object? value)
+    {
+        if (storageKind == VmValueKind.Reference)
+            AssignReferenceSnapshot(RuntimeValues.ConvertValue(typeName, value));
+        else
+            AssignVmValue(VmValue.FromObject(value));
+    }
 
-    private void AssignSnapshot(object? value)
+    internal VmValue ReadVmValue(bool copy = true)
+    {
+        if (storageKind != VmValueKind.Reference)
+            return VmValue.FromPrimitiveBits(storageKind, Volatile.Read(ref primitiveBits));
+
+        var snapshot = VmValue.FromObject(Volatile.Read(ref value));
+        return copy ? snapshot.Copy() : snapshot;
+    }
+
+    internal void AssignVmValue(VmValue value)
+    {
+        if (storageKind == VmValueKind.Reference)
+        {
+            AssignReferenceSnapshot(RuntimeValues.ConvertValue(typeName, value.ToObject()));
+            return;
+        }
+
+        if (storageKind == VmValueKind.Double && value.Kind == VmValueKind.Integer)
+            value = VmValue.FromDouble(value.IntegerValue);
+
+        AssignVmSnapshot(value);
+    }
+
+    private void AssignVmSnapshot(VmValue value)
+    {
+        if (storageKind == VmValueKind.Reference)
+        {
+            AssignReferenceSnapshot(value.ToObject());
+            return;
+        }
+
+        if (storageKind != value.Kind)
+            throw new InvalidOperationException($"Invalid value for {typeName} storage.");
+
+        Volatile.Write(ref primitiveBits, value.PrimitiveBits);
+    }
+
+    private void AssignReferenceSnapshot(object? value)
     {
         // A record occupies the same storage when assigned a new value. Keep its field
         // cells addressable even when assignment happens during evaluation of another target.
-        if (Value is BasicRecord current && value is BasicRecord incoming &&
+        if (Volatile.Read(ref this.value) is BasicRecord current && value is BasicRecord incoming &&
             current.TypeName.Equals(incoming.TypeName, StringComparison.OrdinalIgnoreCase))
         {
             foreach (var (name, field) in current.Fields)
-                field.AssignSnapshot(incoming.Fields[name].Value);
+                field.AssignVmSnapshot(incoming.Fields[name].ReadVmValue(copy: false));
             return;
         }
 
         Volatile.Write(ref this.value, value);
     }
 
-    public Cell Copy() => new(typeName, Value);
+    public Cell Copy() => storageKind == VmValueKind.Reference
+        ? new Cell(typeName, Value)
+        : new Cell(typeName, ReadVmValue(copy: false));
 }
 
 internal sealed class BasicRecord(string typeName)
@@ -56,7 +127,8 @@ internal sealed class BasicArray
     public string ElementType { get; }
     public long Length => elements.LongLength;
 
-    public BasicArray(string elementType, long length, Func<string, object?> defaultValue, SourceSpan span)
+    public BasicArray(string elementType, long length, Func<string, object?> defaultValue, SourceSpan span,
+        bool useVmStorage = false)
     {
         if (length < 0 || length > MaxLength)
             throw new BasicException(span, $"Array length must be between 0 and {MaxLength}.");
@@ -64,7 +136,12 @@ internal sealed class BasicArray
         ElementType = elementType;
         elements = new Cell[(int)length];
         for (int i = 0; i < elements.Length; i++)
-            elements[i] = new Cell(elementType, defaultValue(elementType));
+        {
+            var initial = defaultValue(elementType);
+            elements[i] = useVmStorage
+                ? new Cell(elementType, VmValue.FromObject(initial))
+                : new Cell(elementType, initial);
+        }
     }
 
     private BasicArray(string elementType, IReadOnlyList<object?> values, SourceSpan span)

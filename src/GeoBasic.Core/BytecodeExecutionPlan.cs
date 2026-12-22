@@ -1,0 +1,78 @@
+using System.Runtime.CompilerServices;
+
+namespace GeoBasic.Core;
+
+/// <summary>Execution metadata derived from verified bytecode, never persisted in a .blc file.</summary>
+internal sealed class BytecodeExecutionPlan
+{
+    private static readonly ConditionalWeakTable<BytecodeBody, BytecodeExecutionPlan> plans = new();
+
+    internal static BytecodeExecutionPlan For(BytecodeBody body) =>
+        plans.GetValue(body, static body => new BytecodeExecutionPlan(body));
+
+    internal Instruction[] Instructions { get; }
+    internal int[] NameSlots { get; }
+    internal int[] StatementLocations { get; }
+    internal bool[] EmptyScopes { get; }
+    internal VmBinaryOperator[] BinaryOperators { get; }
+    internal int SlotCount { get; }
+
+    private BytecodeExecutionPlan(BytecodeBody body)
+    {
+        Instructions = body.Instructions.ToArray();
+        NameSlots = new int[Instructions.Length];
+        StatementLocations = new int[Instructions.Length];
+        EmptyScopes = new bool[Instructions.Length];
+        BinaryOperators = new VmBinaryOperator[Instructions.Length];
+        Array.Fill(NameSlots, -1);
+        Array.Fill(StatementLocations, -1);
+
+        var names = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var locations = new Dictionary<(string? Source, int Line), int>();
+        var scopes = new Stack<(int Address, int Declarations)>();
+        int declarations = 0;
+        for (int i = 0; i < Instructions.Length; i++)
+        {
+            var instruction = Instructions[i];
+            if (instruction.Code is OpCode.LoadName or OpCode.LoadReceiver or OpCode.AddressName or OpCode.Declare)
+            {
+                if (!names.TryGetValue(instruction.Text!, out int slot))
+                    names.Add(instruction.Text!, slot = names.Count);
+                NameSlots[i] = slot;
+            }
+
+            // Match the canonical VM's definition of an executable statement location.
+            // Numeric location IDs avoid comparing source paths on every instruction.
+            if (i < Instructions.Length - 2 && instruction.Code is not
+                (OpCode.Jump or OpCode.EnterScope or OpCode.ExitScope or OpCode.ForNext or
+                 OpCode.ForEnd or OpCode.ForEachNext or OpCode.ForEachEnd))
+            {
+                var location = (instruction.Span.SourceName, instruction.Span.Line);
+                if (!locations.TryGetValue(location, out int id))
+                    locations.Add(location, id = locations.Count);
+                StatementLocations[i] = id;
+            }
+
+            // Conservatively elide only explicit scopes with no declarations anywhere
+            // in their lexical interval. Implicit For/For Each and exception scopes stay intact.
+            switch (instruction.Code)
+            {
+                case OpCode.EnterScope:
+                    scopes.Push((i, declarations));
+                    break;
+                case OpCode.Declare:
+                    declarations++;
+                    break;
+                case OpCode.ExitScope:
+                    var scope = scopes.Pop();
+                    if (scope.Declarations == declarations)
+                        EmptyScopes[scope.Address] = EmptyScopes[i] = true;
+                    break;
+                case OpCode.Binary:
+                    BinaryOperators[i] = VmValue.DecodeBinary(instruction.Text!);
+                    break;
+            }
+        }
+        SlotCount = names.Count;
+    }
+}

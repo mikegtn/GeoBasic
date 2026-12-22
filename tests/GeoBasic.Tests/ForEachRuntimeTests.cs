@@ -142,7 +142,7 @@ internal static class ForEachRuntimeTests
                 using var output = new StringWriter();
                 BasicEngine.RunFile(path, output);
                 var actual = output.ToString().Replace("\r\n", "\n").TrimEnd('\n');
-                Require(actual == expected, "Unexpected For Each output: " + output);
+                Require(actual == expected.ReplaceLineEndings("\n"), "Unexpected For Each output: " + output);
             }
         });
     }
