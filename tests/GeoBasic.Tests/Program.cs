@@ -25,6 +25,9 @@ if (args is ["--api-conformance"])
     ApiLanguageTests.Run();
     InferenceTests.Run();
     InferenceToolTests.Run();
+    InferenceStreamingTests.Run();
+    InferenceConversationTests.Run();
+    InferenceExtensionTests.Run();
     Console.WriteLine("PASS Math, API and Inference (source and bytecode)");
     return 0;
 }
@@ -1693,6 +1696,9 @@ var integrationTests = new (string Name, Action Run)[]
     ("native API inheritance, override and bytecode", ApiLanguageTests.Run),
     ("optional Inference library providers in source and bytecode", InferenceTests.Run),
     ("bounded Inference MCP tool calling across providers", InferenceToolTests.Run),
+    ("Inference live streaming across provider protocols", InferenceStreamingTests.Run),
+    ("Inference persistent conversation and stream history", InferenceConversationTests.Run),
+    ("Inference structured output and model discovery", InferenceExtensionTests.Run),
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),

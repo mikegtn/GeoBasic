@@ -449,6 +449,31 @@ test('optional native modules require an import and expose typed signatures', ()
     assert.ok(names(ls.completionSymbols(own, [own], 1, 'Math.')).includes('Pow'));
 });
 
+test('Inference M37 streams, conversations, models and JSON schemas expose typed editor help', () => {
+    const source = ls.parseDocument([
+        'Import Inference',
+        'Dim conversation = Inference.Conversation("OpenAI", "model", "token")',
+        'Dim history = conversation.History',
+        'Dim stream = conversation.Stream("Question")',
+        'Dim chunk = stream.Read()',
+        'Dim models = Inference.Models("OpenAI", "token")'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 5;
+    for (const name of ['Stream', 'StreamAt', 'Conversation', 'RestoreConversationAt', 'Models', 'ModelsAt', 'ChatJson', 'QueryJsonAt'])
+        assert.ok(names(ls.completionSymbols(source, all, line, 'Inference.')).includes(name), name);
+    assert.equal(ls.hoverSymbol(source, all, line, 'conversation').type, 'InferenceConversation');
+    assert.equal(ls.hoverSymbol(source, all, line, 'history').type, 'JsonValue');
+    assert.equal(ls.hoverSymbol(source, all, line, 'stream').type, 'InferenceStream');
+    assert.equal(ls.hoverSymbol(source, all, line, 'chunk').type, 'String?');
+    assert.equal(ls.hoverSymbol(source, all, line, 'models').type, 'JsonValue');
+    assert.ok(names(ls.completionSymbols(source, all, line, 'conversation.')).includes('AskWithTools'));
+    assert.ok(names(ls.completionSymbols(source, all, line, 'stream.')).includes('IsComplete'));
+    const structured = ls.signatureAt(source, all, line, 'conversation.AskJson(').symbol;
+    assert.deepEqual(structured.parameters, ['prompt As String', 'schema As JsonValue']);
+    assert.equal(structured.type, 'JsonValue');
+});
+
 test('portable schema, migration and joined-query contexts resolve native types', () => {
     const source = ls.parseDocument([
         'Type StationInfo',

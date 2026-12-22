@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.36**
+**Language version 0.37**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -23,6 +23,8 @@ Version 0.32 adds spreadsheet row and cell writes, workbook transactions and sav
 Version 0.33 adds workbook and worksheet creation, cell and range formatting, shared and array formulas for XLSX and ODS, additional calculation functions and bulk database insertion improvements.
 
 Version 0.34 introduces the optional Math module with numerical, statistical and distribution functions. Version 0.35 introduces the inheritable native API class and authenticated HTTP and MCP connections. Version 0.36 introduces the optional Inference module for text generation, conversation messages and explicitly enabled MCP tool calls.
+
+Version 0.37 extends Inference with native live streams, portable persistent conversation history, schema-validated structured output and model discovery.
 
 ## 1. Source text
 
@@ -406,7 +408,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference calls. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -800,7 +802,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.36. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.37. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1100,7 +1102,57 @@ Messages contain an array of objects with string `role` and `content` properties
 
 Use ChatWithTools or ChatWithToolsAt to enable MCP calls for the conversation. Supply the exact, case-sensitive names of tools which the model may use, with a maximum of 64 names. GeoBasic discovers their object input schemas from the supplied server, maps unsuitable provider identifiers to safe aliases, and passes only permitted definitions to the inference service. The model's selected name and arguments are validated before dispatch. Each round of calls must fall within the permission list and call identifiers must be unique where supplied. GeoBasic retains each executed tool's name, identifier, arguments and complete JSON result in `toolCalls`. The loop permits eight tool rounds and at most 32 executed calls, with a five-minute overall deadline. Inference limits each HTTP request and response to 16 MiB and each forwarded MCP result to 1 MiB. OpenAIResponses requests use stateless conversation history with provider-side storage disabled. The caller controls which MCP capabilities and data may be shared with the inference provider. This tool loop does not close the caller's MCPServer.
 
-Inference routines are synchronous native calls and can be scheduled using Async or Wait. They are external operations and cannot execute inside Transaction. The module uses the API transport for HTTP requests and the existing MCPServer protocol for tool discovery and execution. `API.ConnectMCP` permits a configured API instance to create an authenticated MCPServer using the same endpoint origin and headers. Earlier MCPServer construction and direct named tool methods remain valid.
+Inference network routines are synchronous native calls and can be scheduled using Async or Wait. They cannot execute inside Transaction. The module uses the API transport for HTTP requests and the existing MCPServer protocol for tool discovery and execution. `API.ConnectMCP` permits a configured API instance to create an authenticated MCPServer using the same endpoint origin and headers. Earlier MCPServer construction and direct named tool methods remain valid.
+
+#### Streaming, structured output and models
+
+The following additional routines are available through `Import Inference`. Each routine has an `At` variant that inserts endpoint As String immediately after provider. Model discovery accepts the provider and credential independently of a model selection.
+
+| Routine | Arguments | Result |
+|---|---|---|
+| Inference.Stream | provider, model, token, prompt As String [, system As String] | InferenceStream |
+| Inference.Stream | provider, model, token As String, messages As JsonValue [, maxTokens As Integer] | InferenceStream |
+| Inference.QueryJson | provider, model, token, prompt As String, schema As JsonValue [, system As String] | JsonValue |
+| Inference.ChatJson | provider, model, token As String, messages As JsonValue, schema As JsonValue [, maxTokens As Integer] | JsonValue |
+| Inference.Models | provider, token As String | JsonValue |
+| Inference.Conversation | provider, model, token As String [, system As String] | InferenceConversation |
+| Inference.RestoreConversation | provider, model, token As String, history As JsonValue | InferenceConversation |
+
+InferenceStream is a native reference type. Stream establishes the HTTP response and exposes live visible-text deltas from the provider's server-sent events. OpenAI Chat Completions, Responses, compatible services, Anthropic Messages and Gemini GenerateContent use their respective streaming protocols.
+
+| Member | Type | Meaning |
+|---|---|---|
+| Read() | String? | Next nonempty text delta, or Nothing upon successful completion |
+| IsComplete | Boolean | Whether the complete response has arrived successfully |
+| IsClosed | Boolean | Whether the underlying response has been released |
+| Result | JsonValue | Normalised completed response, including accumulated text, finish reason and available token usage |
+| Close() | Void | Releases the response and cancels an unfinished stream |
+
+An individual Read may block until the next event. A stream permits one active reader. `Async` and `Wait` may schedule Read, including a nullable String handler. A valid terminal provider event completes the stream, while malformed or truncated responses and cancellation terminate it with an error. Result is available only after successful completion. The underlying provider response in Result is reconstructed from streamed events when the provider supplies no complete response envelope. A stream has a five-minute deadline and the existing 16 MiB response budget. Execution disposal releases outstanding streams. Streams expose text generation. Explicit MCP tool calling uses the separate chat and conversation tool routines. See the [OpenAI streaming reference](https://developers.openai.com/api/reference/resources/responses/streaming-events), [Anthropic streaming reference](https://platform.claude.com/docs/en/build-with-claude/streaming) and [Gemini streaming reference](https://ai.google.dev/api/generate-content#method:-models.streamgeneratecontent).
+
+QueryJson, ChatJson and their At variants request structured output using each provider's native schema format, including OpenAI response_format or Responses text format, Anthropic output_config and Gemini responseJsonSchema. The result is the JSON value itself. GeoBasic validates the original schema and the returned JSON locally and raises an exception if the value fails validation or the provider rejects, refuses or incompletely generates the response. Some providers require an object root, so other schema root types are wrapped for transport and unwrapped after parsing. A compatible service must support the corresponding schema format. Provider schema subsets differ, so portable validation can enforce constraints beyond the transmitted provider schema. Provider format details are documented for [OpenAI structured output](https://developers.openai.com/api/docs/guides/structured-outputs), [Anthropic structured output](https://platform.claude.com/docs/en/build-with-claude/structured-outputs), [Gemini GenerateContent](https://ai.google.dev/api/generate-content) and [Ollama structured output](https://docs.ollama.com/capabilities/structured-outputs).
+
+The supported schema subset includes JSON types and unions, properties, required, additionalProperties, items, enum, const, allOf, anyOf, oneOf, not, uniqueItems, string pattern and length, object and array size, numeric bounds and multipleOf, and acyclic local references through definitions or $defs. Unsupported schema keywords, remote references and recursive schema references raise errors. Schemas and expanded references are limited to 1 MiB, nesting depth 32 and 4,000 nodes. Local validation is bounded to 1,000,000 checks. Numeric bounds use representable decimal values and patterns use bounded .NET regular expressions.
+
+Models calls the provider's models endpoint and follows applicable continuation cursors on the same origin. It returns a JSON array of descriptors containing `id`, `name`, `description`, `provider` and `raw` (the original model metadata). Identifiers are deduplicated and the catalogue is bounded to 128 pages, 10,000 models and 16 MiB of aggregate data.
+
+#### Persistent conversations
+
+InferenceConversation is a native reference type returned by Conversation or RestoreConversation. A new conversation may contain an initial system instruction. Each subsequent request uses the committed conversation history and a new user prompt. History retains system messages and completed user/assistant pairs independently of provider-side conversation storage. An exported History is a portable JsonValue array of role/content messages with a toolCalls audit on assistant messages where applicable. Use the JSON file routines for durable storage. RestoreConversation takes the history and the desired provider configuration, validating the complete message pairs and retaining the supported message fields. Connection details and configured credentials are supplied separately.
+
+| Member | Arguments | Result |
+|---|---|---|
+| Provider | property | String |
+| Model | property | String |
+| TurnCount | property | Integer |
+| History | property | JsonValue |
+| Ask | prompt As String [, maxTokens As Integer] | JsonValue |
+| AskWithTools | prompt As String, server As MCPServer, allowedTools As String[] [, maxTokens As Integer] | JsonValue |
+| AskJson | prompt As String, schema As JsonValue [, maxTokens As Integer] | JsonValue |
+| Stream | prompt As String [, maxTokens As Integer] | InferenceStream |
+| Reset | () | Void |
+
+Ask and AskWithTools return the normalised response. AskJson returns the schema-validated JSON value and records its JSON representation as assistant content. Stream commits a turn after successful completion. A failed, cancelled or explicitly abandoned operation leaves the prior history intact. Tool results from completed turns are included as text context in future requests, with their original audit retained in History. Each conversation admits one pending request or stream. Parallel mutation attempts raise an error. History exposes the currently committed snapshot while a turn is pending. History is limited to 10,000 messages and 16 MiB, including future request context. Reset clears committed turns and preserves system instructions. Conversation construction and restoration and read-only properties are local operations. Conversation mutations, streaming and network operations cannot execute in Transaction.
 
 ### API clients
 
@@ -2082,5 +2134,7 @@ Version 0.32 extends the Spreadsheet driver with transactional CRUD, formula eva
 Version 0.33 adds the Spreadsheet worksheet creation, formatting and shared/array formula methods using existing native object and member-call bytecode. Earlier compiled programs remain supported.
 
 Versions 0.34–0.36 use the existing native routine and member-call bytecode for the Math and Inference modules and the API class. Native module calls are linked only from source units which import them. The trusted runtime supplies the API type declaration and execution methods when linking a program or a compiled module.
+
+Version 0.37 introduces InferenceConversation and InferenceStream as native reference values and adds streaming, structured output and model discovery through the existing native routine and member-call bytecode.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.

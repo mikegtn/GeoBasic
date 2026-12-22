@@ -199,7 +199,20 @@ async function optionalLibrariesSmoke(extension) {
         'service.Endpoint = "https://example.invalid/api/"',
         'Print service.Endpoint',
         'Print Math.Pow(3, 2)',
-        'Print Math.Hypot(3, 4)'
+        'Print Math.Hypot(3, 4)',
+        'Dim conversation As InferenceConversation = Inference.Conversation("Ollama", "model", "")',
+        'Print conversation.TurnCount',
+        'Function StreamExample(chat As InferenceConversation) As String?',
+        '    Dim streamed = chat.Stream("Question")',
+        '    Try',
+        '        Return streamed.Read()',
+        '    Finally',
+        '        streamed.Close()',
+        '    End Try',
+        'End Function',
+        'Function Models(token As String) As JsonValue',
+        '    Return Inference.Models("OpenAI", token)',
+        'End Function'
     ];
     try {
         await fs.writeFile(program, lines.join('\n'));
@@ -213,10 +226,17 @@ async function optionalLibrariesSmoke(extension) {
         const api = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(11, 'service.'));
         assert.ok(api.items.some(item => item.label === 'ConnectMCP'));
         assert.ok(!api.items.some(item => item.label === 'Call'));
+        const conversation = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(16, 'conversation.'));
+        assert.ok(conversation.items.some(item => item.label === 'History'));
+        assert.ok(conversation.items.some(item => item.label === 'AskJson'));
+        const stream = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(20, 'streamed.'));
+        assert.ok(stream.items.some(item => item.label === 'Result'));
+        const modelDiscovery = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(26, 'Inference.Models('));
+        assert.ok(modelDiscovery.signatures.some(signature => signature.label.includes('token As String')));
         execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
         for (const entry of [program, compiled]) {
             const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
-            assert.deepEqual(result.trim().split(/\r?\n/), ['https://example.invalid/api/', '9', '5']);
+            assert.deepEqual(result.trim().split(/\r?\n/), ['https://example.invalid/api/', '9', '5', '0']);
         }
         console.log('GeoBasic VS Code bundled libraries and inherited API integration passed');
     } finally { await fs.rm(directory, { recursive: true, force: true }); }

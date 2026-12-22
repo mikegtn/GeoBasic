@@ -31,7 +31,7 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -649,7 +649,7 @@ public static class TypeChecker
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
                     expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or NullableIntegerType or NullableStringType ||
-                    McpBindings.IsType(expected) || UiBindings.IsType(expected) || DatabaseBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
+                    McpBindings.IsType(expected) || InferenceBindings.IsType(expected) || UiBindings.IsType(expected) || DatabaseBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
                 return actualInterface.Ancestors.Contains(expected);
@@ -1081,6 +1081,11 @@ public static class TypeChecker
                 McpMemberType(member, receiverType);
                 throw new BasicException(member.Span, $"{receiverType} property '{member.Name}' is read-only.");
             }
+            if (InferenceBindings.IsType(receiverType))
+            {
+                InferenceMemberType(member, receiverType);
+                throw new BasicException(member.Span, $"{receiverType} property '{member.Name}' is read-only.");
+            }
             if (DatabaseBindings.IsType(receiverType))
             {
                 DatabaseMemberType(member, receiverType);
@@ -1238,6 +1243,8 @@ public static class TypeChecker
                 return HttpResponseMemberType(member);
             if (McpBindings.IsType(receiverType))
                 return McpMemberType(member, receiverType);
+            if (InferenceBindings.IsType(receiverType))
+                return InferenceMemberType(member, receiverType);
             if (DatabaseBindings.IsType(receiverType))
                 return DatabaseMemberType(member, receiverType);
             if (UiBindings.IsType(receiverType))
@@ -1438,6 +1445,12 @@ public static class TypeChecker
                     var receiverType = CheckReceiverType(member.Receiver, context);
                     if (receiverType == McpBindings.ServerType)
                         return CheckMcpCall(call, member, context);
+                    if (InferenceBindings.IsType(receiverType))
+                    {
+                        RejectGenericArguments(call);
+                        return InferenceBindings.CheckCall(receiverType, member.Name,
+                            call.Arguments.Select(argument => CheckValue(argument, context)).ToArray(), call.Span);
+                    }
                     if (specializer is not null && classes.TryGetValue(receiverType, out var receiverClass))
                     {
                         for (ClassInfo? owner = receiverClass; owner is not null; owner = owner.BaseClass)
@@ -1544,6 +1557,10 @@ public static class TypeChecker
 
         private static string McpMemberType(MemberExpr member, string receiverType) =>
             McpBindings.PropertyType(receiverType, member.Name) ??
+            throw new BasicException(member.Span, $"{receiverType} has no property named '{member.Name}'.");
+
+        private static string InferenceMemberType(MemberExpr member, string receiverType) =>
+            InferenceBindings.PropertyType(receiverType, member.Name) ??
             throw new BasicException(member.Span, $"{receiverType} has no property named '{member.Name}'.");
 
         private static string UiMemberType(MemberExpr member, string receiverType) =>
@@ -1658,6 +1675,8 @@ public static class TypeChecker
                 return HttpResponsePropertyType(name) is not null || NameIs(name, "HeaderValues");
             if (McpBindings.IsType(receiverType))
                 return McpBindings.PropertyType(receiverType, name) is not null;
+            if (InferenceBindings.IsType(receiverType))
+                return InferenceBindings.PropertyType(receiverType, name) is not null || InferenceBindings.HasMethod(receiverType, name);
             if (UiBindings.IsType(receiverType))
                 return UiBindings.PropertyType(receiverType, name) is not null || UiBindings.HasMethod(receiverType, name);
             if (DatabaseBindings.IsType(receiverType))
@@ -1720,6 +1739,8 @@ public static class TypeChecker
             }
             if (McpBindings.IsType(creation.TypeName))
                 throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; it is produced by MCP server discovery.");
+            if (InferenceBindings.IsType(creation.TypeName))
+                throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; use the Inference module.");
             if (UiBindings.CanonicalType(creation.TypeName) is { } uiType)
                 return UiBindings.CheckCreation(uiType,
                     creation.Arguments.Select(argument => CheckValue(argument, context)).ToArray(), creation.Span);

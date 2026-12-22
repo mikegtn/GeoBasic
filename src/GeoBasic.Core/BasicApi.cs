@@ -79,6 +79,13 @@ internal sealed class BasicApi
         return HttpLibrary.Send("API.Call", method, uri, body, contentType, requestHeaders, span, cancellationToken, responseLimit);
     }
 
+    internal HttpResponseMessage OpenEventStream(string path, string body, long responseLimit, SourceSpan span,
+        CancellationToken cancellationToken)
+    {
+        var (uri, requestHeaders) = Prepare(path, span);
+        return HttpLibrary.OpenEventStream("Inference.Stream", uri, body, requestHeaders, responseLimit, span, cancellationToken);
+    }
+
     internal object? CallMethod(string name, object?[] arguments, SourceSpan span, CancellationToken cancellationToken)
     {
         switch (name.ToUpperInvariant())

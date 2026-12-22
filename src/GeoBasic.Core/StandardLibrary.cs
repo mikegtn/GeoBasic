@@ -58,7 +58,7 @@ internal static class StandardLibrary
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" ||
             StructuredFileLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
-            OptionalLibraryModules.IsInferenceRoutine(name);
+            OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name);
     }
 
     // Typed JSON calls require the current execution's declarations and are bound

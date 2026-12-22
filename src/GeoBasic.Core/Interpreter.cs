@@ -817,6 +817,8 @@ public static partial class Interpreter
                 return response.ReadMember(name, span);
             if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource)
                 return ReadMcpMember(receiver, name, span);
+            if (receiver is BasicInferenceConversation or BasicInferenceStream)
+                return ReadInferenceMember(receiver, name, span);
             if (receiver is BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return ReadDatabaseMember(receiver, name, span);
             if (receiver is BasicUiWindow window)
@@ -903,6 +905,11 @@ public static partial class Interpreter
                 result = DeserializeTypedJson(types[0], arguments[0], span);
             else
                 result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation);
+            if (result is BasicInferenceStream stream)
+            {
+                TrackInferenceStream(stream);
+                return stream;
+            }
             // A synchronous library operation may have been blocked when its worker was cancelled.
             CheckAsyncCancellation();
             return result;
@@ -913,7 +920,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicUiWindow or BasicUiElement or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicInferenceConversation or BasicInferenceStream or BasicUiWindow or BasicUiElement or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -926,6 +933,7 @@ public static partial class Interpreter
             BasicHttpResponse response when prepared.Name.Equals("HeaderValues", StringComparison.OrdinalIgnoreCase) =>
                 response.HeaderValues((string)arguments[0]!, span),
             BasicMcpServer server => CallMcpMethod(server, prepared.Name, arguments, span),
+            BasicInferenceConversation or BasicInferenceStream => CallInferenceMethod(prepared.Receiver, prepared.Name, arguments, span),
             BasicDatabase database => CallDatabaseMethod(database, prepared.Name, arguments, span),
             DatabaseValue value => CallDatabaseValueMethod(value, prepared.Name, span),
             DatabaseQuery query => CallDatabaseQueryMethod(query, prepared.Name, arguments, span),
@@ -1210,7 +1218,7 @@ public static partial class Interpreter
                 "JSONVALUE" => "JsonValue",
                 "EXCEPTION" => "Exception",
                 "HTTPRESPONSE" => "HttpResponse",
-                _ => McpBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? DatabaseBindings.CanonicalType(typeName) ?? typeName
+                _ => McpBindings.CanonicalType(typeName) ?? InferenceBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? DatabaseBindings.CanonicalType(typeName) ?? typeName
             };
         }
 
@@ -1480,6 +1488,8 @@ public static partial class Interpreter
         BasicErrorValue => "Exception",
         BasicHttpResponse => "HttpResponse",
         BasicMcpServer => McpBindings.ServerType,
+        BasicInferenceConversation => InferenceBindings.ConversationType,
+        BasicInferenceStream => InferenceBindings.StreamType,
         BasicDatabase => DatabaseBindings.DatabaseType,
         DatabaseValue => DatabaseBindings.ValueType,
         DatabaseQuery => DatabaseBindings.QueryType,
@@ -1521,6 +1531,8 @@ public static partial class Interpreter
         BasicErrorValue error => error.Message,
         BasicHttpResponse => "HttpResponse",
         BasicMcpServer => McpBindings.ServerType,
+        BasicInferenceConversation => InferenceBindings.ConversationType,
+        BasicInferenceStream => InferenceBindings.StreamType,
         BasicDatabase => DatabaseBindings.DatabaseType,
         DatabaseValue databaseValue => databaseValue.Kind,
         DatabaseQuery => DatabaseBindings.QueryType,

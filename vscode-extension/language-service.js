@@ -99,6 +99,8 @@ const types = {
     MCPTool: 'Read-only description of an advertised MCP tool, including its name, description and input schema.',
     MCPPrompt: 'Read-only description of a server-advertised reusable MCP prompt.',
     MCPResource: 'Read-only description of an MCP resource offered by a server.',
+    InferenceConversation: 'Persistent conversation context created or restored using the Inference module. Retains successful replies and exposes portable JSON History.',
+    InferenceStream: 'Live inference text stream. Read returns a nullable text delta; Result is available after successful completion. Close releases the response.',
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
     UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox or DataGrid. Supports properties, child elements and data binding.',
     UIEvent: 'Read-only event returned by UIWindow.NextEvent or UIElement.ProposeEdit. CellEdit events describe a proposed database cell change, including its original value and projected column.',
@@ -926,6 +928,35 @@ function httpResponseMembers() {
     ];
 }
 
+function inferenceMembers(type) {
+    const property = (name, type, description) => ({ name, kind: 'property', type, description });
+    const routine = (name, parameters, type, description, overloads = []) => ({ name, kind: 'routine', parameters, type, description, overloads });
+    const prompt = ['prompt As String'];
+    const json = [...prompt, 'schema As JsonValue'];
+    const tools = [...prompt, 'server As MCPServer', 'allowedTools As String[]'];
+    const optionalLimit = parameters => [[...parameters, 'maxTokens As Integer']];
+    switch (key(type)) {
+        case 'inferenceconversation': return [
+            property('Provider', 'String', 'Configured inference provider.'),
+            property('Model', 'String', 'Configured model name.'),
+            property('TurnCount', 'Integer', 'Number of successfully committed conversation turns.'),
+            property('History', 'JsonValue', 'Portable snapshot of the conversation messages, excluding connection credentials.'),
+            routine('Ask', prompt, 'JsonValue', 'Sends a prompt with the conversation context and commits a successful turn.', optionalLimit(prompt)),
+            routine('AskJson', json, 'JsonValue', 'Sends a prompt and commits the schema-validated JSON response.', optionalLimit(json)),
+            routine('AskWithTools', tools, 'JsonValue', 'Allows the specified MCP tools during a conversation turn.', optionalLimit(tools)),
+            routine('Stream', prompt, 'InferenceStream', 'Starts a streaming turn. History advances on successful completion.', optionalLimit(prompt)),
+            routine('Reset', [], '', 'Clears committed turns, retaining the system instructions.')
+        ];
+        case 'inferencestream': return [
+            property('IsComplete', 'Boolean', 'Whether streaming completed successfully.'),
+            property('IsClosed', 'Boolean', 'Whether the response has been released.'),
+            property('Result', 'JsonValue', 'The normalised inference response, available after successful completion.'),
+            routine('Read', [], 'String?', 'Reads the next nonempty text delta; Nothing indicates successful completion.'),
+            routine('Close', [], '', 'Closes the stream and cancels an unfinished turn.')
+        ];
+    }
+}
+
 function mcpMembers(type) {
     const property = (name, valueType, description) => ({ name, kind: 'property', type: valueType, description });
     const routine = (name, parameters, valueType, description, overloads) =>
@@ -1240,7 +1271,7 @@ function memberList(receiver, current) {
     const members = receiver.array ? [
         { name: 'Length', kind: 'property', type: 'Integer', description: 'Read-only length of the allocated array.' },
         { name: 'Len', kind: 'property', type: 'Integer?', description: 'Number of elements, including zero for an allocated empty array or Nothing for an absent array.' }
-    ] : collectionMembers(receiver.valueType?.name || '') || mcpMembers(receiver.valueType?.name || '') ||
+    ] : collectionMembers(receiver.valueType?.name || '') || inferenceMembers(receiver.valueType?.name || '') || mcpMembers(receiver.valueType?.name || '') ||
         uiMembers(receiver.valueType?.name || '') || databaseMembers(receiver.valueType?.name || '') || (
         sameName(receiver.valueType?.name || '', 'Exception') ? [
             { name: 'Message', kind: 'property', type: 'String', description: 'Read-only exception message.' },

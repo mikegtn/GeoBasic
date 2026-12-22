@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.28.0.vsix
+code --install-extension .\geobasic-0.29.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -40,7 +40,9 @@ The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(ext
 
 ## Optional native libraries
 
-Use `Import Math` for numerical and statistical routines such as `Math.Hypot`, `Math.Mean`, `Math.NormalCdf` and `Math.LinearRegression`. Use `Import Inference` for `Inference.Query`, `Inference.Chat` and their endpoint and MCP-enabled variants. Both modules have completion, hover help and overload signatures without separate `.bas` module files. A matching local file still takes precedence. Inference calls return String or JsonValue, so the existing member completion for those types remains available.
+Use `Import Math` for numerical and statistical routines such as `Math.Hypot`, `Math.Mean`, `Math.NormalCdf` and `Math.LinearRegression`. Use `Import Inference` for `Inference.Query`, `Inference.Chat` and their endpoint and MCP-enabled variants. Both modules have completion, hover help and overload signatures without separate `.bas` module files. A matching local file still takes precedence. Text and JSON inference responses retain their existing String and JsonValue member completion.
+
+`Inference.Stream` and `StreamAt` return an `InferenceStream` with `Read()` returning String?, `Result` returning JsonValue, and `Close()`. `Inference.Conversation` and its restore and endpoint variants return an `InferenceConversation` with typed `Ask`, `AskJson`, `AskWithTools`, `Stream`, `History`, `TurnCount` and `Reset` members. `Inference.QueryJson`, `ChatJson`, `Models` and their endpoint variants return JsonValue. Completion, hover help, overload signatures and inferred member types are supported for all these routines.
 
 ## Generics and collections
 

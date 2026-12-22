@@ -109,27 +109,9 @@ internal static class HttpLibrary
     private static object SendCore(string name, string method, Uri uri, string? body, string? contentType,
         Dictionary<string, string> headers, bool detailed, SourceSpan span, CancellationToken cancellationToken, long? responseLimit = null)
     {
-        if (headers.Remove("Content-Type", out string? headerContentType))
-        {
-            if (body is null)
-                throw new BasicException(span, $"'{name}' requires a request body when Content-Type is supplied.");
-            if (contentType is not null)
-                throw new BasicException(span, $"'{name}' received Content-Type in both the headers and content type argument.");
-            contentType = headerContentType;
-        }
-
         try
         {
-            using var request = new HttpRequestMessage(new HttpMethod(method), uri);
-            if (body is not null)
-                request.Content = CreateContent(body, contentType ?? "text/plain", name, span);
-
-            foreach (var (header, value) in headers)
-            {
-                if (!request.Headers.TryAddWithoutValidation(header, value) &&
-                    !(request.Content?.Headers.TryAddWithoutValidation(header, value) ?? false))
-                    throw new BasicException(span, $"'{name}' received a header that is invalid for this request.");
-            }
+            using var request = CreateRequest(name, method, uri, body, contentType, headers, span);
 
             using var deadline = responseLimit.HasValue ? CancellationTokenSource.CreateLinkedTokenSource(cancellationToken) : null;
             deadline?.CancelAfter(Client.Timeout);
@@ -158,6 +140,74 @@ internal static class HttpLibrary
         {
             // Host exception messages may include credentials or other request data.
             throw new BasicException(span, $"'{name}' failed to send the request or read the response.");
+        }
+    }
+
+    /// <summary>Opens a live SSE response without loading the response body.</summary>
+    internal static HttpResponseMessage OpenEventStream(string name, Uri uri, string body,
+        IReadOnlyDictionary<string, string> headers, long responseLimit, SourceSpan span, CancellationToken cancellationToken)
+    {
+        HttpResponseMessage? response = null;
+        bool transferred = false;
+        try
+        {
+            var requestHeaders = ValidateHeaders(headers, name, span);
+            requestHeaders["Accept"] = "text/event-stream";
+            using var request = CreateRequest(name, "POST", uri, body, "application/json", requestHeaders, span);
+            response = Client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cancellationToken).GetAwaiter().GetResult();
+            if (!response.IsSuccessStatusCode)
+                throw new BasicException(span, $"'{name}' failed: HTTP {(int)response.StatusCode}.");
+            if (response.Content.Headers.ContentLength > responseLimit)
+                throw new BasicException(span, $"'{name}' response exceeds its size limit.");
+            if (!string.Equals(response.Content.Headers.ContentType?.MediaType, "text/event-stream", StringComparison.OrdinalIgnoreCase))
+                throw new BasicException(span, $"'{name}' requires an event-stream response.");
+            transferred = true;
+            return response;
+        }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            throw new BasicException(span, $"'{name}' timed out.");
+        }
+        catch (Exception error) when (error is HttpRequestException or InvalidOperationException or IOException or ArgumentException or NotSupportedException)
+        {
+            throw new BasicException(span, $"'{name}' failed to open the response stream.");
+        }
+        finally
+        {
+            if (!transferred) response?.Dispose();
+        }
+    }
+
+    private static HttpRequestMessage CreateRequest(string name, string method, Uri uri, string? body, string? contentType,
+        Dictionary<string, string> headers, SourceSpan span)
+    {
+        if (headers.Remove("Content-Type", out string? headerContentType))
+        {
+            if (body is null)
+                throw new BasicException(span, $"'{name}' requires a request body when Content-Type is supplied.");
+            if (contentType is not null)
+                throw new BasicException(span, $"'{name}' received Content-Type in both the headers and content type argument.");
+            contentType = headerContentType;
+        }
+
+        var request = new HttpRequestMessage(new HttpMethod(method), uri);
+        try
+        {
+            if (body is not null)
+                request.Content = CreateContent(body, contentType ?? "text/plain", name, span);
+
+            foreach (var (header, value) in headers)
+            {
+                if (!request.Headers.TryAddWithoutValidation(header, value) &&
+                    !(request.Content?.Headers.TryAddWithoutValidation(header, value) ?? false))
+                    throw new BasicException(span, $"'{name}' received a header that is invalid for this request.");
+            }
+            return request;
+        }
+        catch
+        {
+            request.Dispose();
+            throw;
         }
     }
 

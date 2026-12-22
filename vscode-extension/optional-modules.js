@@ -45,6 +45,16 @@ for (const [suffix, parameters] of [['', prefix], ['At', endpoint]]) {
     inference.push(routine('Chat' + suffix, chat, 'JsonValue', 'Sends role/content messages and returns text, usage, finish reason and raw response. Requires Import Inference.', [[...chat, 'maxTokens As Integer']]));
     const tools = [...chat, 'server As MCPServer', 'allowedTools As String[]'];
     inference.push(routine('ChatWithTools' + suffix, tools, 'JsonValue', 'Allows the model to call only the explicitly listed tools from the supplied MCP server. Returns a normalised response and tool call records.', [[...tools, 'maxTokens As Integer']]));
+    inference.push(routine('Stream' + suffix, query, 'InferenceStream', 'Opens a live response stream. Read returns the next text delta or Nothing at completion.',
+        [[...query, 'system As String'], chat, [...chat, 'maxTokens As Integer']]));
+    const queryJson = [...query, 'schema As JsonValue'];
+    inference.push(routine('QueryJson' + suffix, queryJson, 'JsonValue', 'Requests and validates a JSON value using a structured output schema.', [[...queryJson, 'system As String']]));
+    const chatJson = [...chat, 'schema As JsonValue'];
+    inference.push(routine('ChatJson' + suffix, chatJson, 'JsonValue', 'Requests and validates a structured JSON response from conversation messages.', [[...chatJson, 'maxTokens As Integer']]));
+    inference.push(routine('Conversation' + suffix, parameters, 'InferenceConversation', 'Creates a conversation that retains committed turns, optionally with a system instruction.', [[...parameters, 'system As String']]));
+    inference.push(routine('RestoreConversation' + suffix, [...parameters, 'history As JsonValue'], 'InferenceConversation', 'Restores portable conversation history using the supplied provider and credential.'));
+    const modelParameters = parameters.filter(parameter => parameter !== 'model As String');
+    inference.push(routine('Models' + suffix, modelParameters, 'JsonValue', 'Discovers and normalises the available provider models, including pagination.'));
 }
 
 const modules = {

@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.36 adds the optional Math and Inference modules and the inheritable native API class.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.37 extends the optional Inference module with live streaming, persistent conversation history, structured JSON responses and model discovery.
 
 ## Run locally
 
@@ -598,6 +598,39 @@ Print answer
 
 The [inference example](examples/inference-example.bas) reads a provider, base endpoint, model, credential and prompt from standard input. It accepts any model supporting the selected provider's text and tool protocol.
 
+### Streaming and conversation context
+
+`Inference.Stream` and `Inference.StreamAt` open a live text response from either a prompt or a JSON array of chat messages. `InferenceConversation` retains successful turns and can start a stream with its existing history.
+
+```basic
+Import Inference
+
+Dim conversation = Inference.Conversation("OpenAIResponses", ReadLine(), ReadLine(), "Be concise.")
+Dim stream = conversation.Stream("Explain railway gradients.")
+Try
+    Dim delta As String? = stream.Read()
+    While delta <> Nothing
+        Print delta
+        delta = stream.Read()
+    End While
+    Print stream.Result.JsonGet("finishReason").JsonString()
+Finally
+    stream.Close()
+End Try
+
+WriteJson("conversation.json", conversation.History)
+```
+
+`Read()` yields the next visible text delta as the HTTP response arrives and returns Nothing upon successful completion. It can be scheduled with `Async` or `Wait`. The final normalised response is available through `Result`. Closing or failing an unfinished stream leaves conversation history unchanged.
+
+Use `conversation.Ask`, `AskJson` or `AskWithTools` for subsequent turns. `History` returns an immutable portable snapshot of the conversation, including the tool audit of successful MCP turns. Save it using `WriteJson` and reload with `Inference.RestoreConversation(provider, model, token, ReadJson(path))` or `RestoreConversationAt`. The caller supplies the connection details and credentials when restoring. `Reset()` clears completed turns and retains any original system instructions.
+
+### Structured output and model discovery
+
+`Inference.QueryJson` and `Inference.ChatJson`, their `At` variants and `conversation.AskJson` accept a JSON Schema and return the validated JSON value itself. The engine sends provider-native structured-output settings and checks the result against the requested schema. Invalid or incomplete responses raise a catchable exception.
+
+`Inference.Models(provider, token)` and `Inference.ModelsAt(provider, endpoint, token)` discover available models using the provider's model API, follow continuation cursors where applicable, and return a JSON array of normalised descriptors with the original metadata. The [conversation example](examples/inference-conversation.bas) demonstrates streaming, saving and restoring history, schema-validated replies and model discovery.
+
 ## User interfaces
 
 GeoBasic describes windows, containers and controls using toolkit-independent native types. Select a backend through the second argument to `New UIWindow(title, backend)`. The same XML descriptions, data bindings, controls and event handlers work with all four graphical adapters.
@@ -772,7 +805,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.28.0.vsix
+code --install-extension vscode-extension/geobasic-0.29.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

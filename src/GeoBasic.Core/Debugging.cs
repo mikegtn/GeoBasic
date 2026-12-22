@@ -279,6 +279,14 @@ public static partial class Interpreter
                     // Inspecting a remote reference must never perform MCP requests.
                     return DescribeNativeMcpFields(name, type, McpBindings.ServerType,
                         DescribeValue("Url", "String", server.Url), DescribeValue("IsClosed", "Boolean", server.IsClosed));
+                case BasicInferenceConversation conversation:
+                    return DescribeNativeMcpFields(name, type, InferenceBindings.ConversationType,
+                        DescribeValue("Provider", "String", conversation.ReadMember("Provider", default)),
+                        DescribeValue("Model", "String", conversation.ReadMember("Model", default)),
+                        DescribeValue("TurnCount", "Integer", conversation.ReadMember("TurnCount", default)));
+                case BasicInferenceStream stream:
+                    return DescribeNativeMcpFields(name, type, InferenceBindings.StreamType,
+                        DescribeValue("IsComplete", "Boolean", stream.IsComplete), DescribeValue("IsClosed", "Boolean", stream.IsClosed));
                 case BasicDatabase database:
                     return DescribeNativeMcpFields(name, type, database.Driver,
                         DescribeValue("Driver", "String", database.Driver), DescribeValue("IsOpen", "Boolean", database.IsOpen));
