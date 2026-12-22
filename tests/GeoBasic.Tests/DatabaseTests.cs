@@ -78,6 +78,125 @@ internal static class DatabaseTests
                     "guarded", "1", "1", "0", "False"]);
         });
         CheckProjectionOrder();
+        CheckProjectionValues();
+        CheckOwnedProjectionRecord();
+        CheckDatabaseValueSnapshot();
+    }
+
+    private static void CheckProjectionValues()
+    {
+        const string source = """
+            Type Observation
+                Label As String
+                Count As Integer
+            End Type
+            Class Target
+                Public Label As String
+                Public Count As Integer
+            End Class
+            Class WithSetter
+                Private stored As String
+                Public Count As Integer
+                Public Property Label As String
+                    Get
+                        Return Me.stored
+                    End Get
+                    Set
+                        Print ToStr(Me.Count) & ":" & Value
+                        Me.stored = Value
+                    End Set
+                End Property
+                Public Sub New()
+                    Print "new"
+                End Sub
+            End Class
+            Function ReplaceRecord(rows As Observation[]) As String
+                Dim replacement As Observation
+                replacement.Label = "replacement"
+                replacement.Count = 99
+                rows[0] = replacement
+                Return "after"
+            End Function
+            Dim db = New Database("SQLite", "Data Source=:memory:")
+            db.Open()
+            Try
+                db.ExecuteSql("CREATE TABLE source (label TEXT, count INTEGER)")
+                db.ExecuteSql("INSERT INTO source VALUES ('a',1),('b',2)")
+                Dim records = db.Select(Of Observation[])(New DBQuery("source").OrderBy("label"))
+                Dim copied = records[0]
+                copied.Label = "copy"
+                Print records[0].Label
+                records[1] = records[0]
+                records[1].Label = "assigned"
+                Print records[0].Label
+                records[0].Label = ReplaceRecord(records)
+                Print records[0].Label
+                Print records[0].Count
+                Dim classes = db.Select(Of Target[])(New DBQuery("source").OrderBy("label"))
+                Dim alias = classes[0]
+                alias.Label = "changed"
+                Print classes[0].Label
+                classes[1] = classes[0]
+                classes[1].Count = 10
+                Print alias.Count
+                Try
+                    Transaction
+                        records[0].Label = "discard"
+                        classes[0].Count = 20
+                        classes[0] = New Target()
+                        Throw "rollback"
+                    End Transaction
+                Catch
+                    Print records[0].Label
+                    Print classes[0].Count
+                    Print alias.Count
+                End Try
+                Dim setters = db.QuerySql(Of WithSetter[])("SELECT count AS Count, label AS Label FROM source ORDER BY label")
+                Print setters[0].Label
+                Print setters[1].Label
+            Finally
+                db.Close()
+            End Try
+            """;
+        WithProgram(source, (path, compiled) =>
+        {
+            foreach (var entry in new[] { path, compiled })
+                RequireOutput(Run(entry), ["a", "a", "after", "99", "changed", "10", "after", "10", "10",
+                    "new", "1:a", "new", "2:b", "a", "b"]);
+        });
+    }
+
+    private static void CheckOwnedProjectionRecord()
+    {
+        var record = new BasicRecord("Observation");
+        record.Fields.Add("Label", new Cell("String", "a"));
+        var array = BasicArray.FromOwnedRecords("Observation", [record], default);
+        var original = array.ElementAt(0, default);
+        if (!ReferenceEquals(original.Value, record))
+            throw new InvalidOperationException("The fresh projection record was copied during insertion.");
+        var copy = (BasicRecord)array.ReadVmValueAt(0).ToObject()!;
+        copy.Fields["Label"].Assign("copy");
+        if (record.Fields["Label"].Value as string != "a")
+            throw new InvalidOperationException("Reading an array element did not copy its record.");
+        original.Assign(copy);
+        if (!ReferenceEquals(original.Value, record) || record.Fields["Label"].Value as string != "copy")
+            throw new InvalidOperationException("Assigning a projected record did not preserve its field addresses.");
+    }
+
+    private static void CheckDatabaseValueSnapshot()
+    {
+        var dictionary = new BasicDictionary("String", DatabaseBindings.ValueType);
+        dictionary.Set("Second", new DatabaseValue(2L), default);
+        dictionary.Set("First", new DatabaseValue(1L), default);
+        var cell = dictionary.ElementAt("Second", default);
+        var snapshot = dictionary.CaptureDatabaseValues(default);
+        cell.Assign(new DatabaseValue(3L));
+        dictionary.Invoke("Remove", ["First"], default);
+        if (!snapshot.Keys.SequenceEqual(["Second", "First"]) ||
+            (long)snapshot["Second"].Value! != 2L ||
+            (long)snapshot["First"].Value! != 1L ||
+            !ReferenceEquals(dictionary.ElementAt("Second", default), cell))
+            throw new InvalidOperationException("Capturing database values changed dictionary order or storage identity.");
     }
 
     private static void CheckProjectionOrder()

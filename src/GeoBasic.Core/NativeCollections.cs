@@ -54,6 +54,25 @@ internal sealed class BasicList(string elementType)
         }
     }
 
+    // A numeric aggregate needs only its exact total and cardinality. Read
+    // under the same shape lock as CaptureValues, without an intermediate
+    // boxed or typed array. Materialized element cells still supply the value.
+    internal (Int128 Sum, int Count) SumIntegers(CancellationToken cancellation)
+    {
+        lock (gate)
+        {
+            var values = CollectionsMarshal.AsSpan(elements);
+            Int128 total = 0;
+            for (int i = 0; i < values.Length; i++)
+            {
+                if ((i & 4095) == 0) cancellation.ThrowIfCancellationRequested();
+                var value = values[i].Read(copy: false);
+                total += value.Kind == VmValueKind.Integer ? value.IntegerValue : (long)value.ToObject()!;
+            }
+            return (total, values.Length);
+        }
+    }
+
     public Cell ElementAt(long index, SourceSpan span)
     {
         lock (gate)
@@ -250,6 +269,26 @@ internal sealed class BasicDictionary(string keyType, string valueType)
                 }
                 return snapshot;
             }
+        }
+    }
+
+    // Capture detached, insertion-ordered database inputs without allocating
+    // a temporary array of entries or materializing their stable Cell addresses.
+    // DatabaseValue itself is immutable and defensively copies binary values.
+    internal Dictionary<string, DatabaseValue> CaptureDatabaseValues(SourceSpan span)
+    {
+        lock (gate)
+        {
+            var snapshot = new Dictionary<string, DatabaseValue>(entries.Count, StringComparer.OrdinalIgnoreCase);
+            for (var node = entries.First; node is not null; node = node.Next)
+            {
+                ref var entry = ref node.ValueRef;
+                if (entry.Key.ToObject() is not string name || entry.Value.Read(copy: false).ToObject() is not DatabaseValue scalar)
+                    throw new BasicException(span, "Database dictionaries require named DBValue entries. Use New DBValue(Nothing) for SQL NULL.");
+                if (!snapshot.TryAdd(name, scalar))
+                    throw new BasicException(span, $"Duplicate database column or parameter '{name}'.");
+            }
+            return snapshot;
         }
     }
 

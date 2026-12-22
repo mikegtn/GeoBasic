@@ -19,6 +19,9 @@ var headers = Enumerable.Range(1, 10).Select(column => new SpreadsheetCell(1, co
 var data = Enumerable.Range(2, 2_000).SelectMany(row => Enumerable.Range(1, 10).Select(column =>
     new SpreadsheetCell(row, column, new SpreadsheetValue(new DatabaseValue((long)row * 100 + column), "Integer"))));
 var snapshotSheet = new SpreadsheetSheet("Data", headers.Concat(data).ToArray());
+string? selectedCase = args.Length == 1 ? args[0] : null;
+if (args.Length > 1 || selectedCase is not null && selectedCase is not ("literal_recalculation" or "array_formula" or "matrix_multiply" or "cell_coordinates" or "query_snapshot"))
+    throw new ArgumentException("Expected one benchmark case name or no arguments.");
 
 long matrixChecksum = 0;
 for (int row = 0; row < 120; row++)
@@ -34,9 +37,9 @@ for (int index = 0; index < coordinateCount; index++)
 Measure("literal_recalculation", () => Sum(SpreadsheetFormulaEvaluator.Recalculate([literal])[0], 100_000),
     5_000_050_000L, 30);
 Measure("array_formula", () => Sum(SpreadsheetFormulaEvaluator.Recalculate([array])[0], 20_000),
-    450_025_000L, 10);
+    450_025_000L, 50);
 Measure("matrix_multiply", () => Sum(SpreadsheetFormulaEvaluator.Recalculate([matrix])[0], 14_400),
-    matrixChecksum, 10);
+    matrixChecksum, 50);
 Measure("cell_coordinates", Coordinates, coordinateChecksum, 8);
 Measure("query_snapshot", Snapshot, 22_010L, 4);
 
@@ -80,8 +83,9 @@ long Snapshot()
     return snapshot.Connection.Count(new DatabaseQuery("Data")) + snapshot.Connection.Count(new DatabaseQuery("Data_Cells"));
 }
 
-static void Measure(string name, Func<long> workload, long expected, int repetitions)
+void Measure(string name, Func<long> workload, long expected, int repetitions)
 {
+    if (selectedCase is not null && name != selectedCase) return;
     void Run()
     {
         if (workload() != expected) throw new InvalidOperationException($"Unexpected checksum for {name}.");

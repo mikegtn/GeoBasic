@@ -3,8 +3,10 @@
 import argparse
 import json
 import os
+import sqlite3
 import statistics
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -87,6 +89,7 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--previous-runtime", type=Path, required=True,
                         help="Compile workloads with this runtime and run the same bytecode on both versions")
+    parser.add_argument("--csharp", type=Path, help="Also compare Python sqlite3 and this DatabaseBenchmarks executable")
     parser.add_argument("--case", action="append", choices=CASES)
     parser.add_argument("--runs", type=int, default=5)
     parser.add_argument("--warmups", type=int, default=8)
@@ -101,6 +104,19 @@ def main():
         os.environ["COMPlus_TieredCompilation"] = "0"
 
     runtimes = {"previous": str(args.previous_runtime.resolve()), "current": str(args.runtime.resolve())}
+    versions = {}
+    if args.csharp:
+        # A baseline-only comparison should not benchmark the same GeoBasic executable twice.
+        if runtimes["previous"] == runtimes["current"]:
+            del runtimes["previous"]
+        runtimes.update(python=sys.executable, csharp=str(args.csharp.resolve()))
+        versions["python"] = f"Python {sys.version.split()[0]}; SQLite {sqlite3.sqlite_version}"
+        versions["csharp"] = subprocess.check_output([runtimes["csharp"], "--version"], text=True).strip()
+        for label, version in versions.items():
+            print(f"{label}: {version}", flush=True)
+        print("Language references project detached classes/records directly from SQLite. "
+              "GeoBasic additionally uses provider-neutral values and checked mapping.", flush=True)
+    reference = Path(__file__).resolve().parent / "milestone_benchmarks" / "database" / "benchmark.py"
     results = {}
     with tempfile.TemporaryDirectory(prefix="geobasic-db-bench-") as directory:
         for name in args.case or CASES:
@@ -108,25 +124,36 @@ def main():
             path = Path(directory) / f"{name}.bas"
             compiled = path.with_suffix(".blc")
             path.write_text(source + DRIVER.format(work=work), encoding="utf-8")
-            built = subprocess.run([runtimes["previous"], "compile", str(path), str(compiled)],
+            built = subprocess.run([str(args.previous_runtime.resolve()), "compile", str(path), str(compiled)],
                                    capture_output=True, text=True)
             if built.returncode:
                 raise RuntimeError(f"{name}: {built.stderr.strip()}")
             timings = {label: [] for label in runtimes}
             for trial in range(args.runs):
-                order = list(runtimes) if trial % 2 == 0 else list(reversed(runtimes))
+                labels = list(runtimes)
+                offset = trial % len(labels)
+                order = labels[offset:] + labels[:offset]
                 for label in order:
-                    milliseconds = run_workload([runtimes[label], "run", str(compiled)], checksum,
-                                                args.warmups, args.repetitions, True)
+                    if label == "python":
+                        command = [runtimes[label], str(reference), name]
+                    elif label == "csharp":
+                        command = [runtimes[label], name]
+                    else:
+                        command = [runtimes[label], "run", str(compiled)]
+                    milliseconds = run_workload(command, checksum, args.warmups, args.repetitions,
+                                                label in ("previous", "current"))
                     timings[label].append(milliseconds)
                     print(f"{name:20} {label:10} {milliseconds:9.4f} ms", flush=True)
             medians = {label: statistics.median(samples) for label, samples in timings.items()}
             results[name] = {"checksum": checksum, "samples_ms": timings, "median_ms": medians}
-            print(f"{name}: {medians['previous'] / medians['current']:.2f}x speedup", flush=True)
-    print(f"All {len(results) * args.runs * 2} timed batches passed checksum validation.")
+            if "previous" in medians:
+                print(f"{name}: {medians['previous'] / medians['current']:.2f}x speedup", flush=True)
+    print(f"All {len(results) * args.runs * len(runtimes)} timed batches passed checksum validation.")
     if args.json:
         args.json.parent.mkdir(parents=True, exist_ok=True)
-        args.json.write_text(json.dumps({"runtimes": runtimes, "runs": args.runs, "warmups": args.warmups,
+        args.json.write_text(json.dumps({"runtimes": runtimes, "versions": versions,
+                                         "compiler_runtime": str(args.previous_runtime.resolve()),
+                                         "runs": args.runs, "warmups": args.warmups,
                                          "repetitions": args.repetitions,
                                          "dotnet_tiered_compilation": os.environ.get("DOTNET_TieredCompilation"),
                                          "cases": results}, indent=2), encoding="utf-8")

@@ -420,10 +420,23 @@ internal static class SpreadsheetFormulaEvaluator
 
     private sealed class Workbook
     {
+        private sealed class ArrayEvaluation(SpreadsheetArrayFormula formula)
+        {
+            internal SpreadsheetArrayFormula Formula { get; } = formula;
+            internal SpreadsheetValue[]? Values { get; set; }
+
+            internal int Offset(int row, int column)
+            {
+                var range = Formula.Range;
+                return (row - range.FirstRow) * (range.LastColumn - range.FirstColumn + 1) + column - range.FirstColumn;
+            }
+        }
+
         private readonly IReadOnlyList<SpreadsheetSheet> sheets;
         private readonly Dictionary<string, int> sheetIndices = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetValue> source = [];
-        private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetArrayFormula> arrayMembers = [];
+        private readonly Dictionary<(int Sheet, int Row, int Column), ArrayEvaluation> arrayMembers = [];
+        private readonly ArrayEvaluation?[] singleArrays;
         private readonly List<SpreadsheetCell>[] additionalCells;
         private readonly bool[] requiresCalculation;
         private readonly Dictionary<(int Sheet, int Row, int Column), SpreadsheetValue> evaluated = [];
@@ -436,7 +449,9 @@ internal static class SpreadsheetFormulaEvaluator
         {
             this.sheets = sheets;
             additionalCells = new List<SpreadsheetCell>[sheets.Count];
+            singleArrays = new ArrayEvaluation?[sheets.Count];
             requiresCalculation = new bool[sheets.Count];
+            int arrayCellCount = 0;
             for (int i = 0; i < sheets.Count; i++)
             {
                 if (!sheetIndices.TryAdd(sheets[i].Name, i))
@@ -452,18 +467,25 @@ internal static class SpreadsheetFormulaEvaluator
                 {
                     var range = array.Range;
                     range.Validate();
-                    if (range.Area > MaxRangeCells || range.Area > 500_000 - arrayMembers.Count)
+                    if (range.Area > MaxRangeCells || range.Area > 500_000 - arrayCellCount)
                         throw new InvalidOperationException("Workbook array formulas exceed the spreadsheet driver's cell limit.");
+                    arrayCellCount += (int)range.Area;
+                    var evaluation = new ArrayEvaluation(array);
+                    bool single = sheets[i].ArrayFormulas.Count == 1;
+                    if (single)
+                    {
+                        singleArrays[i] = evaluation;
+                        // No overlap is possible and the result can generate its
+                        // own row-major cells without dummy members or sorting.
+                        if (sheets[i].Cells.Count == 0) continue;
+                    }
                     for (int row = range.FirstRow; row <= range.LastRow; row++)
                     for (int column = range.FirstColumn; column <= range.LastColumn; column++)
                     {
                         var key = (i, row, column);
-                        if (!arrayMembers.TryAdd(key, array)) throw new InvalidOperationException("Workbook array formula ranges overlap.");
+                        if (!single && !arrayMembers.TryAdd(key, evaluation)) throw new InvalidOperationException("Workbook array formula ranges overlap.");
                         if (!source.ContainsKey(key))
-                        {
                             additionalCells[i].Add(new(row, column, BlankValue));
-                            source.Add(key, BlankValue);
-                        }
                     }
                 }
             }
@@ -480,18 +502,43 @@ internal static class SpreadsheetFormulaEvaluator
                     result[index] = sheet;
                     continue;
                 }
+                if (sheet.Cells.Count == 0 && singleArrays[index] is { } single)
+                {
+                    // The first member is also the first cell in sorted order.
+                    // Preserve this order and any already cached calculation
+                    // from a reference on another worksheet.
+                    var values = EvaluateArray(index, single, 0);
+                    var range = single.Formula.Range;
+                    var materialised = new SpreadsheetCell[values.Length];
+                    int position = 0;
+                    for (int row = range.FirstRow; row <= range.LastRow; row++)
+                    for (int column = range.FirstColumn; column <= range.LastColumn; column++)
+                    {
+                        materialised[position] = new(row, column, values[position]);
+                        position++;
+                    }
+                    result[index] = sheet with { Cells = materialised };
+                    continue;
+                }
                 IEnumerable<SpreadsheetCell> cells = sheet.Cells;
                 if (sheet.ArrayFormulas.Count > 0)
                     cells = cells.Concat(additionalCells[index]).OrderBy(cell => cell.Row).ThenBy(cell => cell.Column);
                 result[index] = sheet with
                 {
                     Cells = cells.Select(cell =>
-                        cell.Value.Formula is not null || arrayMembers.ContainsKey((index, cell.Row, cell.Column))
+                        cell.Value.Formula is not null || FindArray(index, cell.Row, cell.Column) is not null
                             ? cell with { Value = EvaluateCell(index, cell.Row, cell.Column, 0) }
                             : cell).ToArray()
                 };
             }
             return result;
+        }
+
+        private ArrayEvaluation? FindArray(int sheet, int row, int column)
+        {
+            if (singleArrays[sheet] is { } single)
+                return single.Formula.Range.Contains(row, column) ? single : null;
+            return arrayMembers.GetValueOrDefault((sheet, row, column));
         }
 
         private static SpreadsheetValue Result(object? result, string? formula = null)
@@ -508,11 +555,8 @@ internal static class SpreadsheetFormulaEvaluator
             if (depth > MaxDependencyDepth) throw InvalidValue();
             var key = (sheet, row, column);
             if (evaluated.TryGetValue(key, out var result)) return result;
-            if (arrayMembers.TryGetValue(key, out var array))
-            {
-                EvaluateArray(sheet, array, depth);
-                return evaluated[key];
-            }
+            if (FindArray(sheet, row, column) is { } array)
+                return EvaluateArray(sheet, array, depth)[array.Offset(row, column)];
             if (!source.TryGetValue(key, out var cell)) return BlankValue;
             if (cell.Formula is null) return cell;
             BeginEvaluation(key);
@@ -555,8 +599,10 @@ internal static class SpreadsheetFormulaEvaluator
             evaluating.Remove(key);
         }
 
-        private void EvaluateArray(int sheet, SpreadsheetArrayFormula array, int depth)
+        private SpreadsheetValue[] EvaluateArray(int sheet, ArrayEvaluation evaluation, int depth)
         {
+            if (evaluation.Values is { } cached) return cached;
+            var array = evaluation.Formula;
             var range = array.Range;
             var anchor = (sheet, range.FirstRow, range.FirstColumn);
             BeginEvaluation(anchor);
@@ -568,6 +614,8 @@ internal static class SpreadsheetFormulaEvaluator
             }
             catch (FormulaError error) { result = error; }
             finally { EndEvaluation(anchor); }
+            var values = new SpreadsheetValue[(int)range.Area];
+            int index = 0;
             for (int row = range.FirstRow; row <= range.LastRow; row++)
             for (int column = range.FirstColumn; column <= range.LastColumn; column++)
             {
@@ -581,8 +629,9 @@ internal static class SpreadsheetFormulaEvaluator
                 SpreadsheetValue cell;
                 try { cell = Result(value ?? 0L, formula); }
                 catch (FormulaError error) { cell = Result(error, formula); }
-                evaluated.Add((sheet, row, column), cell);
+                values[index++] = cell;
             }
+            return evaluation.Values = values;
         }
 
         private int SheetIndex(string? name, int current) => name is null ? current :
@@ -903,6 +952,22 @@ internal static class SpreadsheetFormulaEvaluator
             if (left.Columns != right.Rows) throw InvalidValue();
             var result = new Matrix(left.Rows, right.Columns);
             Spend((long)result.Values.Length * left.Columns);
+            // Prove that every operand is numeric before entering a typed
+            // kernel. The ordinary path below retains element-specific error
+            // and invalid-type ordering for all mixed matrices.
+            if (NumericValues(left) is { } leftValues && NumericValues(right) is { } rightValues)
+            {
+                for (int row = 0; row < left.Rows; row++)
+                for (int column = 0; column < right.Columns; column++)
+                {
+                    double sum = 0;
+                    for (int k = 0; k < left.Columns; k++)
+                        sum += leftValues[row * left.Columns + k] * rightValues[k * right.Columns + column];
+                    try { result[row, column] = Normalize(sum); }
+                    catch (FormulaError error) { result[row, column] = error; }
+                }
+                return result;
+            }
             for (int row = 0; row < left.Rows; row++)
             for (int column = 0; column < right.Columns; column++)
             {
@@ -918,6 +983,21 @@ internal static class SpreadsheetFormulaEvaluator
                     result[row, column] = Normalize(sum);
                 }
                 catch (FormulaError error) { result[row, column] = error; }
+            }
+            return result;
+        }
+
+        private static double[]? NumericValues(Matrix matrix)
+        {
+            var result = new double[matrix.Values.Length];
+            for (int index = 0; index < result.Length; index++)
+            {
+                switch (matrix.Values[index])
+                {
+                    case long integer: result[index] = integer; break;
+                    case double number: result[index] = number; break;
+                    default: return null;
+                }
             }
             return result;
         }

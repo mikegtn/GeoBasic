@@ -47,6 +47,13 @@ internal static class SpreadsheetCoordinates
     internal const int MaxRows = 1_048_576;
     internal const int MaxColumns = 16_384;
 
+    // Only canonical worksheet columns are cached. The nested type keeps
+    // the bounded table lazy until the first coordinate is formatted.
+    private static class Names
+    {
+        internal static readonly string?[] Columns = new string?[MaxColumns];
+    }
+
     internal static int ColumnNumber(string letters) => ColumnNumber(letters.ToUpperInvariant().AsSpan(), letters);
 
     private static int ColumnNumber(ReadOnlySpan<char> letters, string? original = null)
@@ -65,6 +72,15 @@ internal static class SpreadsheetCoordinates
     }
 
     internal static string ColumnName(int column)
+    {
+        if (column is < 1 or > MaxColumns) return FormatColumnName(column);
+        ref string? cached = ref Names.Columns[column - 1];
+        if (Volatile.Read(ref cached) is { } existing) return existing;
+        string name = FormatColumnName(column);
+        return Interlocked.CompareExchange(ref cached, name, null) ?? name;
+    }
+
+    private static string FormatColumnName(int column)
     {
         // Seven base-26 letters suffice for any positive Int32 column.
         Span<char> letters = stackalloc char[7];
@@ -98,6 +114,13 @@ internal static class SpreadsheetCoordinates
     {
         // 7 characters for the column and 11 for an invariant signed Int32 row.
         Span<char> address = stackalloc char[18];
+        if (column is >= 1 and <= MaxColumns)
+        {
+            string name = ColumnName(column);
+            name.AsSpan().CopyTo(address);
+            row.TryFormat(address[name.Length..], out int rowLength, provider: CultureInfo.InvariantCulture);
+            return new string(address[..(name.Length + rowLength)]);
+        }
         int start = WriteColumnName(column, address[..7]);
         row.TryFormat(address[7..], out int written, provider: CultureInfo.InvariantCulture);
         return new string(address[start..(7 + written)]);

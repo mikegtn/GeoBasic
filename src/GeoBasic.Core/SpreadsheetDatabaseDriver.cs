@@ -152,7 +152,9 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
         });
         var cellBatch = new List<IReadOnlyDictionary<string, DatabaseValue>>(512);
         var rowBatch = new List<IReadOnlyDictionary<string, DatabaseValue>>(512);
-        var columnNames = new Dictionary<int, string>();
+        var columnMetadata = new Dictionary<int, (string Name, DatabaseValue NameValue, DatabaseValue Title)>();
+        var kinds = new Dictionary<string, DatabaseValue>(StringComparer.Ordinal);
+        var noFormula = new DatabaseValue(null);
         int rowFields = 0;
         foreach (var row in view.Sheet.Cells.GroupBy(cell => cell.Row).OrderBy(group => group.Key))
         {
@@ -165,12 +167,16 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
                 fields.Keys.Sum(column => (long)(view.Titles.GetValueOrDefault(column)?.Length ?? 0));
             if (titleCharacters > MaxTitleCharacters)
                 throw new InvalidOperationException("Spreadsheet row and column titles exceed the snapshot's text size limit.");
+            // DatabaseValue is immutable; the row and cell views can share
+            // their identical metadata across every member of a row or column.
+            var rowNumber = new DatabaseValue((long)row.Key);
+            var rowTitle = new DatabaseValue(title);
             if (row.Key > options.HeaderRow)
             {
                 var values = new Dictionary<string, DatabaseValue>(fields.Count + 2)
                 {
-                    ["_Row"] = new((long)row.Key),
-                    ["_RowTitle"] = new(title)
+                    ["_Row"] = rowNumber,
+                    ["_RowTitle"] = rowTitle
                 };
                 foreach (var field in fields)
                     values.Add(view.Columns[field.Key], field.Value.Value);
@@ -187,21 +193,30 @@ internal sealed class SpreadsheetDatabaseDriver : IDatabaseDriver
             {
                 int column = field.Key;
                 var cell = field.Value;
-                if (!columnNames.TryGetValue(column, out string? columnName))
+                if (!columnMetadata.TryGetValue(column, out var metadata))
                 {
-                    columnName = SpreadsheetCoordinates.ColumnName(column);
-                    columnNames.Add(column, columnName);
+                    string name = SpreadsheetCoordinates.ColumnName(column);
+                    metadata = (name, new(name), new(view.Titles.GetValueOrDefault(column)));
+                    columnMetadata.Add(column, metadata);
+                }
+                DatabaseValue kind;
+                if (cell.Kind is null) kind = noFormula;
+                else if (!kinds.TryGetValue(cell.Kind, out kind!))
+                {
+                    kind = new DatabaseValue(cell.Kind);
+                    // Ordinary workbook kinds form a small fixed vocabulary.
+                    if (kinds.Count < 16) kinds.Add(cell.Kind, kind);
                 }
                 cellBatch.Add(new Dictionary<string, DatabaseValue>(8)
                 {
-                    ["Address"] = new(columnName + rowAddress),
-                    ["Row"] = new((long)row.Key),
-                    ["Column"] = new(columnName),
+                    ["Address"] = new(metadata.Name + rowAddress),
+                    ["Row"] = rowNumber,
+                    ["Column"] = metadata.NameValue,
                     ["Value"] = cell.Value,
-                    ["Kind"] = new(cell.Kind),
-                    ["Formula"] = new(cell.Formula),
-                    ["RowTitle"] = new(title),
-                    ["ColumnTitle"] = new(view.Titles.GetValueOrDefault(column))
+                    ["Kind"] = kind,
+                    ["Formula"] = cell.Formula is null ? noFormula : new(cell.Formula),
+                    ["RowTitle"] = rowTitle,
+                    ["ColumnTitle"] = metadata.Title
                 });
                 if (cellBatch.Count >= 512) FlushBatch(snapshot, view.CellsTable, cellBatch, cancellationToken);
             }

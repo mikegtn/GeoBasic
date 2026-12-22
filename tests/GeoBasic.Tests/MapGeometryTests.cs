@@ -1,5 +1,6 @@
 using System.Text;
 using GeoBasic.Core;
+using SkiaSharp;
 
 internal static class MapGeometryTests
 {
@@ -11,6 +12,7 @@ internal static class MapGeometryTests
         GeometryAndSelection();
         NavigationAndAntimeridian();
         ViewportCopiesAndMargins();
+        PointRenderAndHit();
         ValidationAndNormalization();
     }
 
@@ -149,6 +151,39 @@ internal static class MapGeometryTests
         Require(copies.Length == 1 && copies[0].Length == 2, "Antimeridian polygon lost a ring or world copy.");
         Near(copies[0][0][0].X, 160 - 5 / seam.Scale, 1e-9);
         Near(copies[0][1][0].X, 160 - 2 / seam.Scale, 1e-9);
+    }
+
+    private static void PointRenderAndHit()
+    {
+        using var bitmap = new SKBitmap(512, 256);
+        using var canvas = new SKCanvas(bitmap);
+        var wrappedViewport = new MapViewport(MapProjection.Geographic, new(0, 0), 0, 512, 256, Span);
+        var feature = new MapFeature(0, default, [new(MapPrimitiveKind.Point, [[new(0, 0)]])]);
+        var style = MapStyle.Create("red", "blue", 2, 5, Span);
+        canvas.Clear(SKColors.White);
+        MapRenderer.Draw(canvas, wrappedViewport, feature, style, 1, false, Span);
+        canvas.Flush();
+        Require(bitmap.GetPixel(0, 128) == SKColors.Red && bitmap.GetPixel(256, 128) == SKColors.Red &&
+            bitmap.GetPixel(511, 128) == SKColors.Red, "Rendering dropped wrapped point copies.");
+        Require(MapRenderer.Hit(wrappedViewport, feature, style, new(511, 128), 0, Span), "Hit test dropped a wrapped point copy.");
+        Require(!MapRenderer.Hit(wrappedViewport, feature, style, new(64, 128), 0, Span), "Hit test included a point outside its radius.");
+
+        var outline = MapStyle.Create("transparent", "blue", 2, 5, Span);
+        Require(!MapRenderer.Hit(wrappedViewport, feature, outline, new(256, 128), 0, Span), "Stroke-only point included its unfilled centre.");
+        Require(MapRenderer.Hit(wrappedViewport, feature, outline, new(261, 128), 0, Span), "Stroke-only point lost its outline hit.");
+
+        var localViewport = new MapViewport(MapProjection.Mercator, new(0, 0), 10, 320, 240, Span);
+        var offscreen = new MapFeature(0, default, [new(MapPrimitiveKind.Point, [[new(0, 70)]])]);
+        MapRenderer.Draw(canvas, localViewport, offscreen, style, 1, false, Span);
+        Require(!MapRenderer.Hit(localViewport, offscreen, style, new(160, 120), 0, Span), "Offscreen point was selectable.");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; i++)
+        {
+            MapRenderer.Draw(canvas, localViewport, offscreen, style, 1, false, Span);
+            _ = MapRenderer.Hit(localViewport, offscreen, style, new(160, 120), 0, Span);
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Require(bytes < 32768, $"Offscreen point rendering and hit tests allocated {bytes} bytes.");
     }
 
     private static void ValidationAndNormalization()

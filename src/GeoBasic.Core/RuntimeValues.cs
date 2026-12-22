@@ -169,6 +169,11 @@ internal sealed class Cell
     public Cell Copy() => storageKind == VmValueKind.Reference
         ? new Cell(typeName, Value)
         : new Cell(typeName, ReadVmValue(copy: false));
+
+    // Only adopt a freshly created, unexposed record. Subsequent reads and
+    // assignments use the normal record value-copy and stable-address paths.
+    internal static Cell FromOwnedRecord(string typeName, BasicRecord record) =>
+        new Cell(typeName, (object?)null) { value = record };
 }
 
 internal sealed class BasicRecord(string typeName)
@@ -260,6 +265,12 @@ internal sealed class BasicArray
         objectElements = new ObjectInstance?[length];
     }
 
+    private BasicArray(string elementType, Cell[] ownedElements)
+    {
+        ElementType = elementType;
+        elements = ownedElements;
+    }
+
     private BasicArray(string elementType, IReadOnlyList<object?> values, SourceSpan span)
     {
         if (values.Count > MaxLength)
@@ -302,6 +313,20 @@ internal sealed class BasicArray
 
     public static BasicArray FromValues(string elementType, IReadOnlyList<object?> values, SourceSpan span) =>
         new(elementType, values, span);
+
+    // Database projection creates new records that have not escaped. Adopting
+    // these records avoids an unnecessary deep record copy at publication.
+    internal static BasicArray FromOwnedRecords(string elementType, IReadOnlyList<object?> values, SourceSpan span)
+    {
+        var cells = new Cell[CheckedLength(values.Count, span)];
+        for (int i = 0; i < cells.Length; i++)
+        {
+            if (values[i] is not BasicRecord record || !record.TypeName.Equals(elementType, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException("An owned record array requires records of its declared element type.");
+            cells[i] = Cell.FromOwnedRecord(elementType, record);
+        }
+        return new BasicArray(elementType, cells);
+    }
 
     // Split returns fresh storage that has no aliases outside the language array.
     internal static BasicArray FromOwnedStrings(string[] ownedElements, SourceSpan span)

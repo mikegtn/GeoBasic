@@ -9,6 +9,7 @@ internal static class MathLibraryTests
         Accuracy();
         Statistics();
         NumericListSnapshots();
+        IntegerRankSelection();
         ErrorCases();
         ImportsAndBytecode();
     }
@@ -176,9 +177,8 @@ internal static class MathLibraryTests
         }
         catch (OperationCanceledException) { }
 
-        // A statistics call owns one typed snapshot, with no object[] or boxed
-        // copy of each numeric observation. Keep the allowance well above the
-        // fixed allocations from the result and builtin invocation.
+        // Integer aggregates only need the total and count. They should not
+        // allocate storage proportional to the observation count.
         const int count = 4096;
         var sample = new BasicList("Integer");
         for (int i = 0; i < count; i++) sample.AddInteger(i, Span);
@@ -187,8 +187,65 @@ internal static class MathLibraryTests
         double sum = Number("Sum", sample);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         Near(sum, (long)count * (count - 1) / 2);
-        if (allocated > 16L * count + 1024)
-            throw new InvalidOperationException($"Numeric list snapshot allocated {allocated} bytes for {count} observations.");
+        if (allocated > 4096)
+            throw new InvalidOperationException($"Integer list aggregate allocated {allocated} bytes for {count} observations.");
+
+        var extremes = new BasicList("Integer");
+        extremes.AddInteger(long.MaxValue, Span);
+        extremes.AddInteger(long.MaxValue, Span);
+        extremes.AddInteger(long.MinValue, Span);
+        extremes.AddInteger(long.MinValue, Span);
+        extremes.ElementAt(0, Span).AssignVmValue(VmValue.FromInteger(long.MaxValue));
+        Near(Number("Sum", extremes), -2);
+        Near(Number("Mean", extremes), -.5);
+        var extremeArray = Integers(long.MaxValue, long.MaxValue, long.MinValue, long.MinValue);
+        Near(Number("Sum", extremeArray), -2);
+        Near(Number("Mean", extremeArray), -.5);
+        Near(Number("Sum", new BasicList("Integer")), 0);
+        Reject(() => Number("Mean", new BasicList("Integer")), "At least 1");
+    }
+
+    private static void IntegerRankSelection()
+    {
+        var random = new Random(4921);
+        long[][] samples =
+        [
+            Enumerable.Range(-500, 1001).Select(value => (long)value).ToArray(),
+            Enumerable.Range(-500, 1000).Reverse().Select(value => (long)value).ToArray(),
+            Enumerable.Repeat(17L, 997).ToArray(),
+            Enumerable.Range(0, 2000).Select(_ => (long)random.Next(-100, 101)).ToArray(),
+            Enumerable.Range(0, 2048).Select(value => (long)Math.Min(value, 2048 - value)).ToArray(),
+            Enumerable.Range(0, 1024).Select(value => (long)(value % 2 == 0 ? value : -value)).ToArray(),
+        ];
+        foreach (var sample in samples)
+        {
+            var input = Integers(sample);
+            long[] sorted = sample.Order().ToArray();
+            foreach (double probability in new[] { 0d, .001, .15, .25, .5, .73, .999, 1d })
+            {
+                double rank = (sample.Length - 1) * probability;
+                int lower = (int)Math.Floor(rank), upper = (int)Math.Ceiling(rank);
+                double expected = sorted[lower] + (sorted[upper] - sorted[lower]) * (rank - lower);
+                double actual = Number("Quantile", input, probability);
+                if (Math.Abs(actual - expected) > 1e-10)
+                    throw new InvalidOperationException($"Expected rank {expected:R}, received {actual:R}.");
+            }
+            for (int i = 0; i < sample.Length; i++) Equal(sample[i], input.ReadIntegerAt(i));
+        }
+
+        var extremes = Integers(long.MinValue, long.MaxValue);
+        Equal(-.5, Number("Median", extremes));
+        Equal((double)long.MinValue, Number("Quantile", extremes, 0d));
+        Equal((double)long.MaxValue, Number("Quantile", extremes, 1d));
+        Equal(-.5, Number("Median", Integers(long.MaxValue, long.MinValue, long.MaxValue, long.MinValue)));
+        using var cancellation = new CancellationTokenSource();
+        cancellation.Cancel();
+        try
+        {
+            MathLibrary.Invoke("Math.Median", [Integers(samples[3])], Span, cancellation.Token);
+            throw new InvalidOperationException("Cancelled median call succeeded.");
+        }
+        catch (OperationCanceledException) { }
     }
 
     private static void ErrorCases()

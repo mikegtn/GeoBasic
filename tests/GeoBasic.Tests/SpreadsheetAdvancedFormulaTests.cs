@@ -7,7 +7,47 @@ internal static class SpreadsheetAdvancedFormulaTests
     {
         Translation();
         Matrices();
+        SingleArraySheets();
         NativeWorkbooks();
+    }
+
+    private static void SingleArraySheets()
+    {
+        var array = new SpreadsheetSheet("ArrayOnly", []) { ArrayFormulas = [Array("B3:C4", "SEQUENCE(2,2,10,2)")] };
+        var external = new SpreadsheetSheet("External", [Formula(1, 1, "ArrayOnly!C4+1")]);
+        var output = SpreadsheetFormulaEvaluator.Recalculate([external, array]);
+        Expect(output[0], "A1", 17L, "ArrayOnly!C4+1");
+        Expect(output[1], "B3", 10L, "SEQUENCE(2,2,10,2)");
+        Expect(output[1], "C4", 16L);
+        Check(output[1].Cells.Select(cell => (cell.Row, cell.Column)).SequenceEqual([(3, 2), (3, 3), (4, 2), (4, 3)]),
+            "Array-only output preserves row-major order.");
+
+        var sparse = array with { Cells = [Number(9, 1, 99), Number(4, 3, 1), Formula(1, 1, "C4+1")] };
+        var calculated = SpreadsheetFormulaEvaluator.Recalculate([sparse])[0];
+        Expect(calculated, "A1", 17L, "C4+1");
+        Expect(calculated, "C4", 16L);
+        Expect(calculated, "A9", 99L);
+        Check(calculated.Cells.Count == 6, "Array ranges overwrite their existing members without adding duplicate cells.");
+
+        var cyclic = array with { ArrayFormulas = [Array("B3:C4", "IFERROR(C4+1,99)")] };
+        var cycle = SpreadsheetFormulaEvaluator.Recalculate([cyclic])[0];
+        Expect(cycle, "B3", "#REF!", "IFERROR(C4+1,99)", "Error");
+        Expect(cycle, "C4", "#REF!", kind: "Error");
+
+        var overlap = array with { ArrayFormulas = [Array("A1:B2", "1"), Array("B2:C3", "2")] };
+        try
+        {
+            SpreadsheetFormulaEvaluator.Recalculate([overlap]);
+            throw new InvalidOperationException("Expected overlapping array formulas to be rejected.");
+        }
+        catch (InvalidOperationException error) when (error.Message == "Workbook array formula ranges overlap.") { }
+
+        var large = new SpreadsheetSheet("Large", []) { ArrayFormulas = [Array("A1:A20000", "SEQUENCE(20000,1)")] };
+        SpreadsheetFormulaEvaluator.Recalculate([large]);
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        var result = SpreadsheetFormulaEvaluator.Recalculate([large])[0];
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        Check(result.Cells.Count == 20_000 && bytes < 7_000_000, $"Array recalculation allocated {bytes:N0} bytes.");
     }
 
     private static void Translation()
@@ -43,7 +83,10 @@ internal static class SpreadsheetAdvancedFormulaTests
                 Array("J1:J2", "J2+1"),
                 Array("K1:K3", "of:={1|2}"),
                 Array("L1:L3", "1/A1:A3"),
-                Array("M1:M3", "IF(A1:A3=0,0,1/A1:A3)")
+                Array("M1:M3", "IF(A1:A3=0,0,1/A1:A3)"),
+                Array("N1:N2", "MMULT({1,\"x\";2,3},{1;2})"),
+                Array("O1", "MMULT({\"x\",2},{#N/A;3})"),
+                Array("P1", "MMULT({1E308},{2})")
             ]
         };
         var output = SpreadsheetFormulaEvaluator.Recalculate([sheet])[0];
@@ -72,6 +115,10 @@ internal static class SpreadsheetAdvancedFormulaTests
         Expect(output, "L3", "#DIV/0!", kind: "Error");
         Expect(output, "M1", 0.5, "IF(A1:A3=0,0,1/A1:A3)");
         Expect(output, "M3", 0L);
+        Expect(output, "N1", "#VALUE!", "MMULT({1,\"x\";2,3},{1;2})", "Error");
+        Expect(output, "N2", 8L);
+        Expect(output, "O1", "#N/A", "MMULT({\"x\",2},{#N/A;3})", "Error");
+        Expect(output, "P1", "#NUM!", "MMULT({1E308},{2})", "Error");
     }
 
     private static void NativeWorkbooks()

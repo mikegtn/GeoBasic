@@ -112,6 +112,8 @@ Use `--disable-tiered-jit --steady-calibration` to compare CLR runtimes with tie
 
 Native SQLite and ADO result readers share an immutable column schema and retain their owned row values. Repeated typed projections can reuse a previously validated schema, and SQLite batch insertion can reuse a validated command shape. Spreadsheet recalculation avoids building a dependency index when the workbook contains only literals, and array formulas avoid per-element delegate allocation. Numeric list statistics capture typed values under the collection lock. Map rendering projects bounds in one pass and allocates drawing resources for visible primitives. Module discovery compares directory-entry names before constructing matching paths.
 
+Class projections into arrays use compact object storage and reuse verified member bindings. Freshly projected records can be adopted into their result array while retaining ordinary value-copy and stable-address semantics. Database dictionary inputs are captured under the collection lock. Array formula results use range-indexed storage, numeric matrix multiplication can use typed operands, and worksheet coordinate names and immutable snapshot metadata are reused. Integer sums and means operate directly over their verified numeric collections; integer quantiles use bounded rank selection with exact interpolation. Ordinary map points use an allocation-free visible-world-copy calculation for rendering and hit testing.
+
 The following local benchmarks compare database, Math and Map workloads using the same bytecode from the preceding runtime. The module and spreadsheet benchmarks measure the underlying CLR operations and their allocations. All use local data.
 
 ```powershell
@@ -120,6 +122,24 @@ python tests/benchmark_math_map.py --baseline-runtime path/to/previous/geobasic.
 $env:DOTNET_TieredCompilation = '0'
 dotnet run -c Release --file tests/benchmark_module_lookup.cs -- path/to/previous/GeoBasic.Core.dll path/to/current/GeoBasic.Core.dll
 dotnet run --project tests/milestone_benchmarks/spreadsheet/SpreadsheetBenchmarks.csproj -c Release -p:GeoBasicCorePath=path/to/GeoBasic.Core.dll
+```
+
+For a cross-language comparison, build the Release reference executables and supply their paths to the runners above. The Python Map reference uses Pillow. Both database references access the same in-memory SQLite data directly and materialise the projected rows. GeoBasic also performs provider-neutral mapping and language-level validation. The Math references use integer sums and median calculations. The Map references project the same points and check invariant pixels, using Pillow in Python and SkiaSharp in C# and GeoBasic.
+
+```powershell
+dotnet build tests/milestone_benchmarks/database/DatabaseBenchmarks.csproj -c Release
+dotnet build tests/milestone_benchmarks/math_map/MathMapBenchmarks.csproj -c Release
+python tests/benchmark_database_runtime.py --previous-runtime path/to/previous/geobasic.exe --runtime path/to/current/geobasic.exe --csharp path/to/DatabaseBenchmarks.exe --disable-tiered-jit
+python tests/benchmark_math_map.py --baseline-runtime path/to/previous/geobasic.exe --runtime path/to/current/geobasic.exe --csharp path/to/MathMapBenchmarks.exe --python --target-ms 120
+```
+
+The spreadsheet references materialise the same cells and SQLite views. Their formula workloads use direct typed arithmetic, which establishes a lower bound for the work performed by GeoBasic's general formula parser, dependency evaluator and error handling. Build the GeoBasic fixture against each Core assembly into separate artifact directories, then compare the warmed, checksum-validated results with the references.
+
+```powershell
+dotnet build tests/milestone_benchmarks/spreadsheet_reference/SpreadsheetReference.csproj -c Release
+dotnet build tests/milestone_benchmarks/spreadsheet/SpreadsheetBenchmarks.csproj -c Release -p:GeoBasicCorePath=path/to/previous/GeoBasic.Core.dll --artifacts-path artifacts/sheet-before
+dotnet build tests/milestone_benchmarks/spreadsheet/SpreadsheetBenchmarks.csproj -c Release -p:GeoBasicCorePath=path/to/current/GeoBasic.Core.dll --artifacts-path artifacts/sheet-after
+python tests/benchmark_spreadsheet_crosslang.py --baseline path/to/baseline/GeoBasic.Tests.exe --runtime path/to/current/GeoBasic.Tests.exe --csharp path/to/SpreadsheetReference.exe
 ```
 
 ## Distribute standalone programs

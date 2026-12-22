@@ -362,15 +362,7 @@ public static partial class Interpreter
         {
             if (value is not BasicDictionary dictionary)
                 throw new BasicException(span, "The database values dictionary is Nothing.");
-            var values = new Dictionary<string, DatabaseValue>(StringComparer.OrdinalIgnoreCase);
-            foreach (var entry in dictionary.Entries)
-            {
-                if (entry.Key is not string name || entry.Value.Value is not DatabaseValue scalar)
-                    throw new BasicException(span, "Database dictionaries require named DBValue entries. Use New DBValue(Nothing) for SQL NULL.");
-                if (!values.TryAdd(name, scalar))
-                    throw new BasicException(span, $"Duplicate database column or parameter '{name}'.");
-            }
-            return values;
+            return dictionary.CaptureDatabaseValues(span);
         }
 
         private IReadOnlyDictionary<string, DatabaseValue> ReadDatabaseWriteValues(object? value,
@@ -491,7 +483,10 @@ public static partial class Interpreter
         }
 
         private readonly record struct DatabaseRowShape(IReadOnlyList<string>? Columns,
-            (string Name, string Type)[]? Members);
+            (string Name, string Type)[]? Members, ClassProjectionShape? Class = null);
+
+        private sealed record ClassProjectionShape(ObjectLayout Layout, BoundMember[] Bindings,
+            object?[] Pending, bool ImplicitRootConstructor);
 
         private object ProjectDatabaseRows(IReadOnlyList<DatabaseRow> rows, string target,
             Dictionary<string, string>? map, SourceSpan span)
@@ -500,11 +495,21 @@ public static partial class Interpreter
             if (rows.Count > BasicArray.MaxLength)
                 throw new BasicException(span, "Database result exceeds the collection length limit.");
             DatabaseRowShape shape = default;
+            bool asArray = target.EndsWith("[]", StringComparison.Ordinal);
+            if (asArray && classes.ContainsKey(element))
+            {
+                var array = BasicArray.CreateObjectDefaultArray(element, rows.Count, span);
+                for (int i = 0; i < rows.Count; i++)
+                    array.WriteObjectAt(i, (ObjectInstance)ProjectDatabaseRow(rows[i], element, map, span, ref shape)!);
+                return array;
+            }
             var values = new object?[rows.Count];
             for (int i = 0; i < values.Length; i++)
                 values[i] = ProjectDatabaseRow(rows[i], element, map, span, ref shape);
-            if (target.EndsWith("[]", StringComparison.Ordinal))
-                return BasicArray.FromValues(element, values, span);
+            if (asArray)
+                return records.ContainsKey(element)
+                    ? BasicArray.FromOwnedRecords(element, values, span)
+                    : BasicArray.FromValues(element, values, span);
             var list = new BasicList(element);
             foreach (var value in values)
                 list.Invoke("Add", [value], span);
@@ -574,16 +579,18 @@ public static partial class Interpreter
                 return record;
             }
             Dictionary<string, MemberDecl>? writable = null;
+            bool implicitRoot = knownShape && shape.Class!.ImplicitRootConstructor;
             if (!knownShape)
             {
                 var type = classes[target];
                 var constructor = FindConstructor(type);
                 if (type.IsAbstract || constructor is not null && (constructor.Access != Access.Public || constructor.Parameters.Count != 0))
                     throw new BasicException(span, $"Database projection requires a concrete class '{target}' with a public parameterless constructor.");
+                implicitRoot = constructor is null && type.BaseTypeName is null && !type.IsNativeApi;
                 writable = JsonPublicMembers(type).Where(member => member is not PropertyDecl { IsReadOnly: true })
                     .ToDictionary(member => member.Name, StringComparer.OrdinalIgnoreCase);
             }
-            var pending = new object?[row.Columns.Count];
+            var pending = knownShape ? shape.Class!.Pending : new object?[row.Columns.Count];
             for (int i = 0; i < row.Columns.Count; i++)
             {
                 if (!knownShape)
@@ -598,10 +605,27 @@ public static partial class Interpreter
                 // conversion fault precedes this row's constructor and setters.
                 pending[i] = ConvertDatabaseValue(row.Values[i], members[i].Type, span);
             }
-            var instance = (ObjectInstance)CreateInstance(target, [], span);
+            // The VM's verified implicit root constructor path retains the
+            // routine-depth guard and falls back for debugger/cancellation.
+            var instance = (ObjectInstance)(implicitRoot ? CreateInstanceVm(target, [], span) : CreateInstance(target, [], span));
+            bool knownLayout = knownShape && ReferenceEquals(shape.Class!.Layout, instance.Layout);
+            var bindings = knownLayout ? shape.Class!.Bindings : new BoundMember[pending.Length];
+            var scope = knownLayout ? null : new Scope();
             for (int i = 0; i < pending.Length; i++)
-                Store(MemberAddress(instance, members[i].Name, false, new Scope(), span, span), pending[i]);
-            if (!knownShape) shape = new DatabaseRowShape(row.Columns, members);
+            {
+                // Resolve the member only at the original assignment point,
+                // after construction and in column order. Cache it only for
+                // a subsequent row with the same concrete layout.
+                var bound = knownLayout ? bindings[i] : ResolveMember(instance, members[i].Name, false, scope!, span);
+                if (!knownLayout) bindings[i] = bound;
+                if (bound.StorageSlot >= 0 && bound.Declaration is not PropertyDecl { Setter: not null })
+                    instance.AssignFieldVm(bound.StorageSlot, VmValue.FromObject(pending[i]));
+                else
+                    Store(ObjectMemberAddress(instance, bound, span), pending[i]);
+            }
+            if (!knownLayout)
+                shape = new DatabaseRowShape(row.Columns, members,
+                    new ClassProjectionShape(instance.Layout, bindings, pending, implicitRoot));
             return instance;
         }
 

@@ -7,6 +7,12 @@ internal static class MathStatistics
 {
     internal static object Calculate(string operation, IReadOnlyList<object?> arguments, SourceSpan span, CancellationToken cancellation)
     {
+        if (operation is "SUM" or "MEAN" && TrySumIntegers(arguments[0], cancellation, out var total, out int count))
+        {
+            if (operation == "SUM") return (double)total;
+            if (count == 0) throw new ArgumentException("At least 1 observation(s) are required.");
+            return (double)total / count;
+        }
         var sample = Sample.Capture(arguments[0], cancellation);
         switch (operation)
         {
@@ -23,15 +29,34 @@ internal static class MathStatistics
             "MEAN" => sample.Mean(),
             "MINIMUM" => sample.Minimum(),
             "MAXIMUM" => sample.Maximum(),
-            "MEDIAN" => sample.Quantile(0.5),
-            "QUANTILE" => sample.Quantile(MathLibrary.Numeric(arguments[1])),
-            "PERCENTILE" => sample.Quantile(MathLibrary.Numeric(arguments[1]) / 100),
+            "MEDIAN" => sample.Quantile(0.5, cancellation),
+            "QUANTILE" => sample.Quantile(MathLibrary.Numeric(arguments[1]), cancellation),
+            "PERCENTILE" => sample.Quantile(MathLibrary.Numeric(arguments[1]) / 100, cancellation),
             "GEOMETRICMEAN" => GeometricMean(sample, cancellation),
             "HARMONICMEAN" => HarmonicMean(sample, cancellation),
             "VARIANCE" or "POPULATIONVARIANCE" or "STDDEV" or "POPULATIONSTDDEV" or "SKEWNESS" or "KURTOSIS" =>
                 Moments(operation, sample, cancellation),
             _ => throw new InvalidOperationException($"Unknown statistical routine '{operation}'.")
         };
+    }
+
+    private static bool TrySumIntegers(object? value, CancellationToken cancellation, out Int128 total, out int count)
+    {
+        total = 0;
+        count = 0;
+        if (value is BasicList { ElementType: "Integer" } list)
+        {
+            (total, count) = list.SumIntegers(cancellation);
+            return true;
+        }
+        if (value is not BasicArray { ElementType: "Integer" } array) return false;
+        count = checked((int)array.Length);
+        for (int i = 0; i < count; i++)
+        {
+            CheckCancellation(i, cancellation);
+            total += array.ReadIntegerAt(i);
+        }
+        return true;
     }
 
     private static void RequireSize(Sample sample, int minimum)
@@ -209,7 +234,7 @@ internal static class MathStatistics
         public double Minimum() => integers is not null ? integers.Min() : doubles!.Min();
         public double Maximum() => integers is not null ? integers.Max() : doubles!.Max();
 
-        public double Quantile(double probability)
+        public double Quantile(double probability, CancellationToken cancellation)
         {
             if (probability is < 0 or > 1)
                 throw new ArgumentException("Quantile probability must be between 0 and 1 (percentile between 0 and 100).");
@@ -219,12 +244,21 @@ internal static class MathStatistics
             double fraction = index - lower;
             if (integers is not null)
             {
-                Array.Sort(integers);
+                long low = SelectRank(integers, lower, cancellation);
+                if (lower == upper) return (double)low;
+                // A selected rank partitions the owned snapshot. Its smallest
+                // successor occupies the next rank, including ties.
+                long high = integers[upper];
+                for (int i = upper + 1; i < integers.Length; i++)
+                {
+                    CheckCancellation(i, cancellation);
+                    if (integers[i] < high) high = integers[i];
+                }
                 // Preserve the unit differences in Int64 endpoints, even when
                 // converting either endpoint directly to Double would round it.
                 var (significand, shift) = DyadicParts(fraction);
-                BigInteger integerInterval = (BigInteger)integers[upper] - integers[lower];
-                BigInteger interpolated = ((BigInteger)integers[lower] << 1074) + ((integerInterval * significand) << shift);
+                BigInteger integerInterval = (BigInteger)high - low;
+                BigInteger interpolated = ((BigInteger)low << 1074) + ((integerInterval * significand) << shift);
                 return RoundedDyadic(interpolated, -1074);
             }
             Array.Sort(doubles!);
@@ -233,6 +267,47 @@ internal static class MathStatistics
             double interval = b - a;
             return double.IsFinite(interval) ? Math.FusedMultiplyAdd(fraction, interval, a)
                 : a * (1 - fraction) + b * fraction;
+        }
+
+        private static long SelectRank(long[] values, int rank, CancellationToken cancellation)
+        {
+            int low = 0, high = values.Length - 1;
+            // Three-way partitioning handles duplicates in one pass. Bound an
+            // unlucky sequence of pivots with the framework's introspective sort.
+            int budget = 2 * BitOperations.Log2((uint)values.Length) + 1;
+            while (low < high)
+            {
+                cancellation.ThrowIfCancellationRequested();
+                if (budget-- == 0 || high - low < 24)
+                {
+                    Array.Sort(values, low, high - low + 1);
+                    return values[rank];
+                }
+                long a = values[low], b = values[low + (high - low) / 2], c = values[high];
+                if (a > b) (a, b) = (b, a);
+                long pivot = Math.Max(a, Math.Min(b, c));
+                int less = low, scan = low, greater = high, steps = 0;
+                while (scan <= greater)
+                {
+                    CheckCancellation(steps++, cancellation);
+                    long value = values[scan];
+                    if (value < pivot)
+                    {
+                        values[scan++] = values[less];
+                        values[less++] = value;
+                    }
+                    else if (value > pivot)
+                    {
+                        values[scan] = values[greater];
+                        values[greater--] = value;
+                    }
+                    else scan++;
+                }
+                if (rank < less) high = less - 1;
+                else if (rank > greater) low = greater + 1;
+                else return values[rank];
+            }
+            return values[rank];
         }
 
         public int Exponent()

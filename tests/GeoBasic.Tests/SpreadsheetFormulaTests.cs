@@ -115,6 +115,16 @@ internal static class SpreadsheetFormulaTests
         ExpectInvalid(() => SpreadsheetCoordinates.ParseAddress("A0"), "Invalid spreadsheet cell address 'A0'.");
         ExpectInvalid(() => SpreadsheetCoordinates.ParseAddress("A1048577"), "Invalid spreadsheet cell address 'A1048577'.");
         ExpectInvalid(() => SpreadsheetCoordinates.ParseAddress("1"), "Invalid spreadsheet column ''.");
+        Parallel.For(1, SpreadsheetCoordinates.MaxColumns + 1, column =>
+        {
+            var name = SpreadsheetCoordinates.ColumnName(column);
+            if (SpreadsheetCoordinates.ParseAddress(SpreadsheetCoordinates.Address(column, column)) != (column, column) ||
+                SpreadsheetCoordinates.ColumnNumber(name) != column)
+                throw new InvalidOperationException("Concurrent column name formatting did not round-trip.");
+        });
+        if (SpreadsheetCoordinates.ColumnName(0) != "" || SpreadsheetCoordinates.ColumnName(16_385) != "XFE" ||
+            SpreadsheetCoordinates.Address(12, 16_385) != "XFE12")
+            throw new InvalidOperationException("Uncached coordinate formatting changed.");
     }
 
     private static void ExpectInvalid(Action attempt, string expected)
