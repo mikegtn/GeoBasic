@@ -8,7 +8,8 @@ public sealed record UiControlSnapshot(long Id, string Kind, string Name, string
     int Row = 0, int Column = 0, int RowSpan = 1, int ColumnSpan = 1, int Spacing = 6,
     IReadOnlyList<string>? Items = null, IReadOnlyList<string>? Columns = null,
     IReadOnlyList<IReadOnlyList<string>>? Rows = null, int SelectedIndex = -1, long SelectionRevision = 0,
-    IReadOnlyList<int>? EditableColumns = null, long GridRevision = 0);
+    IReadOnlyList<int>? EditableColumns = null, long GridRevision = 0,
+    string? CanvasPng = null, long CanvasRevision = 0, int CanvasWidth = 0, int CanvasHeight = 0);
 
 /// <summary>The complete state supplied to a UI toolkit adapter.</summary>
 public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);
@@ -16,10 +17,22 @@ public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiCon
 /// <summary>An event from a toolkit. Close events have no element id.</summary>
 public sealed record UiBackendEvent(string Kind, long? ElementId = null, string? Text = null, bool? Checked = null,
     int? SelectedIndex = null, long? SelectionRevision = null,
-    int? RowIndex = null, int? ColumnIndex = null, long? GridRevision = null);
+    int? RowIndex = null, int? ColumnIndex = null, long? GridRevision = null,
+    int? X = null, int? Y = null, long? CanvasRevision = null);
 
 public sealed record UiDialogRequest(string Kind, string Title, string Message,
     [property: System.Text.Json.Serialization.JsonIgnore] CancellationToken Cancellation = default);
+
+/// <summary>A single portable input-mask position. Literal positions are fixed.</summary>
+public sealed record UiMaskToken(string Kind, string? Literal = null);
+
+/// <summary>Secret input is returned solely to the requesting caller, never as a UI change event.</summary>
+public sealed record UiSecretDialogRequest(string Title, string Message, IReadOnlyList<UiMaskToken> Tokens,
+    bool IndividualCells = false, bool Conceal = true,
+    [property: System.Text.Json.Serialization.JsonIgnore] CancellationToken Cancellation = default)
+{
+    public bool IsValid(string value) => UiInputMask.IsValid(Tokens, value);
+}
 
 /// <summary>
 /// A toolkit adapter. Adapters own their toolkit's event loop and never execute
@@ -32,6 +45,7 @@ public interface IUiBackend : IDisposable
     void Update(UiWindowSnapshot window);
     UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken);
     string ShowDialog(UiDialogRequest request) => throw new NotSupportedException("This UI backend does not support dialogs.");
+    string? ShowSecret(UiSecretDialogRequest request) => throw new NotSupportedException("This UI backend does not support secret dialogs.");
     void Close();
 }
 
@@ -92,6 +106,7 @@ public static class UiBackends
             "Confirm" => "Cancel",
             _ => string.Empty
         };
+        public string? ShowSecret(UiSecretDialogRequest request) => null;
 
         public UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken)
         {

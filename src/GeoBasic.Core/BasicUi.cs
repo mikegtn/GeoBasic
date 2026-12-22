@@ -33,6 +33,7 @@ internal sealed partial class BasicUiElement
     private long selectionRevision;
     private string[] items = [], columns = [];
     private CsvTable? data;
+    private BasicUiCanvas? canvas;
 
     public long Id { get; } = Interlocked.Increment(ref nextId);
     public string Kind { get; }
@@ -57,6 +58,7 @@ internal sealed partial class BasicUiElement
             "LISTBOX" => "ListBox",
             "COMBOBOX" => "ComboBox",
             "DATAGRID" => "DataGrid",
+            "CANVAS" => "Canvas",
             "MENUBAR" => "MenuBar",
             "MENU" => "Menu",
             "MENUITEM" => "MenuItem",
@@ -99,6 +101,7 @@ internal sealed partial class BasicUiElement
                 "ITEMS" => BasicArray.FromValues("String", items, span),
                 "COLUMNS" => BasicArray.FromValues("String", columns, span),
                 "DATA" => data,
+                "CANVAS" => Kind == "Canvas" ? canvas : throw new BasicException(span, "Canvas is only valid on a Canvas element."),
                 "EDITABLE" => IsEditableGrid,
                 "EDITABLECOLUMNS" => BasicArray.FromValues("String", EditableGridHeadings, span),
                 "FORMDIRTY" => IsFormDirty,
@@ -115,6 +118,7 @@ internal sealed partial class BasicUiElement
         "WIDTH" or "HEIGHT" or "ROW" or "COLUMN" or "ROWSPAN" or "COLUMNSPAN" or "SPACING" or "SELECTEDINDEX" => "Integer",
         "ITEMS" or "COLUMNS" => "String[]",
         "DATA" => "CsvTable",
+        "CANVAS" => UiBindings.CanvasType,
         _ => null
     };
 
@@ -127,7 +131,7 @@ internal sealed partial class BasicUiElement
             {
                 case "TEXT" when value is string newText:
                     if (newText.Contains('\0')) throw new BasicException(span, "UI text cannot contain NUL characters.");
-                    if (IsLayoutContainer || Kind is "MenuBar" or "Separator") throw new BasicException(span, "This UI element has no text.");
+                    if (IsLayoutContainer || Kind is "MenuBar" or "Separator" or "Canvas") throw new BasicException(span, "This UI element has no text.");
                     if (text == newText) return;
                     text = newText;
                     break;
@@ -199,6 +203,10 @@ internal sealed partial class BasicUiElement
                     data = newData;
                     if (IsEditableGrid) gridRevision++;
                     if (selectedIndex >= SelectionCount) selectedIndex = -1;
+                    break;
+                case "CANVAS" when Kind == "Canvas" && (value is null || value is BasicUiCanvas):
+                    if (ReferenceEquals(canvas, value)) return;
+                    canvas = (BasicUiCanvas?)value;
                     break;
                 case "SELECTEDINDEX" when value is long newIndex && IsSelectionControl:
                     if (newIndex < -1) throw new BasicException(span, "SelectedIndex must be -1 or non-negative.");
@@ -483,18 +491,19 @@ internal sealed partial class BasicUiElement
         {
             IReadOnlyList<string>? headings = Kind != "DataGrid" ? null :
                 columns.Length > 0 ? columns : Enumerable.Range(1, data?.Columns ?? 0).Select(index => $"Column {index}").ToArray();
+            var image = canvas?.GetPngSnapshot(default);
             return new UiControlSnapshot(Id, Kind, Name, text, enabled, visible, isChecked,
                 orientation, width, height, children.Select(child => child.Snapshot()).ToArray(),
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
                 headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
-                EditableGridIndices, gridRevision);
+                EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0);
         }
     }
 }
 
 internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1,
     int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null,
-    DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null)
+    DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null, int? x = null, int? y = null, long? canvasRevision = null)
 {
     internal BasicUiElement? Target => target;
     internal DatabaseUiEdit? DatabaseEdit => edit;
@@ -513,6 +522,9 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
         "COLUMNNAME" => edit?.ColumnName ?? string.Empty,
         "OLDTEXT" => oldText,
         "OLDVALUE" => edit?.OldValue,
+        "X" => (long?)x,
+        "Y" => (long?)y,
+        "CANVASREVISION" => canvasRevision,
         _ => throw new BasicException(span, $"UIEvent has no property '{name}'.")
     };
 }
@@ -716,6 +728,37 @@ internal sealed partial class BasicUiWindow : IDisposable
         }
     }
 
+    internal string? ShowSecret(string title, string message, string mask, bool individualCells, bool conceal,
+        CancellationToken cancellation, SourceSpan span)
+    {
+        cancellation.ThrowIfCancellationRequested();
+        var request = UiInputMask.Create(title, message, mask, individualCells, conceal, cancellation, span);
+        lock (backendGate)
+        {
+            if (backend is null) throw new BasicException(span, "Show the UI window before opening a dialog.");
+            string? result;
+            try
+            {
+                result = backend.ShowSecret(request);
+                cancellation.ThrowIfCancellationRequested();
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested)
+            {
+                try { Close(span); }
+                catch (Exception) { /* Preserve cancellation without exposing backend errors. */ }
+                throw;
+            }
+            catch (Exception)
+            {
+                // A custom adapter or native process may include input in diagnostic text.
+                throw new BasicException(span, "The UI secret dialog failed.");
+            }
+            if (result is not null && !request.IsValid(result))
+                throw new BasicException(span, "The UI backend returned a secret value that does not satisfy the input mask.");
+            return result;
+        }
+    }
+
     internal BasicUiEvent? NextEvent(TimeSpan timeout, CancellationToken cancellation, IUiBindingContext context,
         SourceSpan span, Action? whileWaiting = null)
     {
@@ -802,7 +845,9 @@ internal sealed partial class BasicUiWindow : IDisposable
                 int selection = target.IsSelectionControl ? (int)(long)target.ReadMember("SelectedIndex", span)! : -1;
                 var result = new BasicUiEvent(kind, target,
                     item.Text ?? (string)target.ReadMember(target.IsSelectionControl ? "SelectedText" : "Text", span)!,
-                    item.Checked ?? (bool)target.ReadMember("Checked", span)!, selection);
+                    item.Checked ?? (bool)target.ReadMember("Checked", span)!, selection,
+                    x: target.Kind == "Canvas" ? item.X : null, y: target.Kind == "Canvas" ? item.Y : null,
+                    canvasRevision: target.Kind == "Canvas" ? item.CanvasRevision : null);
                 Refresh(context, span, skipBusyQueries: true);
                 return result;
             }

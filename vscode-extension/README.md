@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.29.0.vsix
+code --install-extension .\geobasic-0.30.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings.
@@ -104,6 +104,10 @@ The native `MCPServer`, `MCPTool`, `MCPPrompt` and `MCPResource` types support h
 `UIWindow`, `UIElement` and `UIEvent` provide typed completion, constructor and method signatures, and contextual help for the abstract UI API. `UIElement.Bind` exposes its one-way and two-way binding forms through signature help. Window and element properties can be inspected while debugging. UI descriptions can be saved and edited as XML files and loaded through `UIWindow.LoadFile`. Select Windows, Tk, GTK (GNOME) or Qt (KDE) when constructing a window.
 
 Completion, signature help and debugging also cover MenuBar, Grid, ListBox, ComboBox and DataGrid properties through UIElement, native ShowDialog calls, BindItems and BindRows collection projections, and selection events. The Python adapters require the corresponding toolkit in the runtime's Python environment. Set `GEOBASIC_PYTHON`, `GEOBASIC_GTK_PYTHON` or `GEOBASIC_QT_PYTHON` in the environment inherited by VS Code to select the appropriate Python executable.
+
+`New UICanvas(width, height)` provides a toolkit-neutral drawing surface. Assign it to a Canvas element's `Canvas` property and call `window.Refresh()` after drawing. The editor supports drawing, transformation, image I/O and pixel inspection signatures, including inferred types for cloned canvases and the Canvas property. UIEvent exposes nullable logical `X`, `Y` and `CanvasRevision` values for canvas clicks. The native debugger exposes canvas dimensions and revision.
+
+`UIWindow.ShowSecret(title, message [, mask [, individualCells [, conceal]]])` returns a String? value with Nothing indicating cancellation. Editor help describes the mask tokens, optional separate cells and concealment. The Password, Secret and MFA kinds are also supported by ShowDialog.
 
 `UIElement.BindQuery` exposes completion and signatures for database-backed DataGrid, ListBox and ComboBox controls. It binds an open Database and a DBQuery with explicit projected output columns. A list or combo box requires one column.
 

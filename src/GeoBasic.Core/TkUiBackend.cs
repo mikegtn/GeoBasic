@@ -18,6 +18,7 @@ internal sealed class TkUiBackend : PythonUiBackend
     // commands; the Tk event loop applies them and writes acknowledgements and events.
     internal const string BridgeScript = """
         import json
+        import math
         import os
         import queue
         import sys
@@ -25,6 +26,7 @@ internal sealed class TkUiBackend : PythonUiBackend
 
         import tkinter as tk
         from tkinter import filedialog, messagebox, ttk
+        from UiBridgeCommon import assemble_secret, logical_point, secret_paste, token_matches, valid_secret
 
         def emit(message):
             print(json.dumps(message, ensure_ascii=True), flush=True)
@@ -136,6 +138,12 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['widget'].bind('<Return>', lambda event: self.edit_grid_cell(ident))
                     node['widget'].bind('<Insert>', lambda _: self.grid_record_action(ident, 'RowInsert'))
                     node['widget'].bind('<Delete>', lambda _: self.grid_record_action(ident, 'RowDelete'))
+                elif kind == 'Canvas':
+                    node['widget'] = tk.Canvas(frame, highlightthickness=0, borderwidth=0, width=1, height=1)
+                    node['image_item'] = node['widget'].create_image(0, 0, anchor='nw')
+                    node.update(picture=None, scaled=None, rendered=None, canvas_rect=None, canvas_size=(0, 0))
+                    node['widget'].bind('<Configure>', lambda event: self.paint_canvas(node, event.width, event.height))
+                    node['widget'].bind('<Button-1>', lambda event: self.canvas_click(ident, event))
                 else:
                     raise ValueError('Unknown Tk control kind: ' + kind)
                 if node['widget'] is not None:
@@ -149,6 +157,65 @@ internal sealed class TkUiBackend : PythonUiBackend
                 frame.columnconfigure(0, weight=1)
                 frame.rowconfigure(0, weight=1)
                 return node
+
+            def canvas_click(self, ident, event):
+                node = self.nodes.get(ident)
+                if node is None or not node['enabled']:
+                    return
+                point = logical_point(node['canvas_rect'], *node['canvas_size'], event.x, event.y)
+                if point is not None:
+                    self.event('Click', ident, x=point[0], y=point[1], canvasRevision=node['model'][0])
+
+            def update_canvas(self, node, control):
+                model = (control.get('canvasRevision', 0), control.get('canvasPng'),
+                         control.get('canvasWidth', 0), control.get('canvasHeight', 0))
+                if node['model'] != model:
+                    node['model'] = model
+                    node['canvas_size'] = model[2:]
+                    node['picture'] = tk.PhotoImage(master=node['widget'], data=model[1]) if model[1] else None
+                    node['rendered'] = None
+                    node['scaled'] = None
+                widget = node['widget']
+                width = control['width'] or model[2] or 1
+                height = control['height'] or model[3] or 1
+                if int(widget.cget('width')) != width or int(widget.cget('height')) != height:
+                    widget.configure(width=width, height=height)
+                self.paint_canvas(node, widget.winfo_width(), widget.winfo_height())
+
+            def paint_canvas(self, node, area_width, area_height):
+                widget, picture = node['widget'], node['picture']
+                area = (max(1, area_width), max(1, area_height))
+                if node['rendered'] == area:
+                    return
+                node['rendered'] = area
+                if picture is None:
+                    widget.itemconfigure(node['image_item'], image='')
+                    node['canvas_rect'] = None
+                    node['scaled'] = None
+                    return
+                width, height = picture.width(), picture.height()
+                # Tk's native photo operations support integral zoom/subsample
+                # factors. Choose the closest ratio that fits both dimensions;
+                # no third-party Python image dependency is required.
+                denominator = max(1, math.ceil(width / area[0]), math.ceil(height / area[1]))
+                best_zoom, best_sample = 1, denominator
+                for sample in range(1, max(33, denominator + 1)):
+                    sampled_width = (width + sample - 1) // sample
+                    sampled_height = (height + sample - 1) // sample
+                    zoom = min(area[0] // sampled_width, area[1] // sampled_height)
+                    if zoom > 0 and zoom * best_sample > best_zoom * sample:
+                        best_zoom, best_sample = zoom, sample
+                if best_zoom == best_sample == 1:
+                    scaled = picture
+                else:
+                    scaled = tk.PhotoImage(master=widget)
+                    widget.tk.call(str(scaled), 'copy', str(picture), '-zoom', best_zoom, best_zoom,
+                                   '-subsample', best_sample, best_sample)
+                node['scaled'] = scaled
+                left, top = (area[0] - scaled.width()) // 2, (area[1] - scaled.height()) // 2
+                node['canvas_rect'] = (left, top, scaled.width(), scaled.height())
+                widget.coords(node['image_item'], left, top)
+                widget.itemconfigure(node['image_item'], image=str(scaled))
 
             def set_input(self, node, value):
                 # Each event is applied by the BASIC program thread on delivery. A refresh
@@ -412,7 +479,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                     if kind == 'DataGrid' and self.cell_editor is not None and self.cell_editor[0] == ident and (
                             not enabled or not control['visible'] or not node['editable_columns']):
                         self.close_cell_editor()
-                    if kind == 'ListBox':
+                    if kind in ('ListBox', 'Canvas'):
                         widget.configure(state='normal' if enabled else 'disabled')
                     elif kind == 'ComboBox':
                         widget.configure(state='readonly' if enabled else 'disabled')
@@ -424,6 +491,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                         self.set_input(node, control['text'])
                     elif kind == 'CheckBox':
                         self.set_input(node, control['checked'])
+                    elif kind == 'Canvas':
+                        self.update_canvas(node, control)
                 else:
                     content = node['content']
                     children = [child for child in control['children'] if child['kind'] != 'MenuBar']
@@ -533,6 +602,117 @@ internal sealed class TkUiBackend : PythonUiBackend
                     return chooser(**options) or ''
                 raise ValueError('Unknown dialog kind: ' + kind)
 
+            def show_secret(self, request):
+                tokens = request.get('tokens') or []
+                individual = request.get('individualCells', False)
+                dialog = tk.Toplevel(self.root)
+                dialog.title(request['title'])
+                dialog.transient(self.root)
+                dialog.resizable(False, False)
+                panel = ttk.Frame(dialog, padding=12)
+                panel.pack(fill='both', expand=True)
+                ttk.Label(panel, text=request.get('message') or '', wraplength=480).pack(anchor='w', pady=(0, 8))
+                fields = ttk.Frame(panel)
+                fields.pack(anchor='w', fill='x')
+                entries, variables = [], []
+                editable = [token for token in tokens if token['kind'] != 'Literal']
+                conceal = '\u2022' if request.get('conceal', True) else ''
+                setting = False
+                result = None
+
+                def advance(index):
+                    if setting:
+                        return
+                    value = variables[index].get()
+                    if index < len(editable) and token_matches(editable[index], value) and index + 1 < len(entries):
+                        entries[index + 1].focus_set()
+                        entries[index + 1].selection_range(0, 'end')
+
+                def paste(index):
+                    nonlocal setting
+                    try:
+                        pasted = dialog.clipboard_get()
+                    except tk.TclError:
+                        return 'break'
+                    values = secret_paste(tokens, pasted)
+                    start = 0
+                    if values is None:
+                        start = index
+                        values = list(pasted)
+                        remaining = editable[index:]
+                        if len(values) > len(remaining) or not all(token_matches(token, char)
+                                                                  for token, char in zip(remaining, values)):
+                            return 'break'
+                    setting = True
+                    try:
+                        for target, value in enumerate(values, start):
+                            variables[target].set(value)
+                    finally:
+                        setting = False
+                    if entries:
+                        entries[min(start + len(values), len(entries) - 1)].focus_set()
+                    return 'break'
+
+                if individual:
+                    for column, token in enumerate(tokens):
+                        if token['kind'] == 'Literal':
+                            ttk.Label(fields, text=token['literal']).grid(row=0, column=column, padx=2)
+                            continue
+                        index = len(entries)
+                        variable = tk.StringVar(dialog)
+                        check_length = (dialog.register(lambda value: len(value) <= 1), '%P')
+                        entry = ttk.Entry(fields, width=3, justify='center', show=conceal, textvariable=variable,
+                                          validate='key', validatecommand=check_length)
+                        entry.grid(row=0, column=column, padx=2)
+                        entry.bind('<<Paste>>', lambda _, index=index: paste(index))
+                        entry.bind('<BackSpace>', lambda _, index=index:
+                                   entries[index - 1].focus_set() if index and not variables[index].get() else None)
+                        variables.append(variable)
+                        entries.append(entry)
+                        variable.trace_add('write', lambda *_, index=index: advance(index))
+                else:
+                    variable = tk.StringVar(dialog)
+                    entry = ttk.Entry(fields, width=42, textvariable=variable, show=conceal)
+                    entry.pack(fill='x', expand=True)
+                    entries.append(entry)
+                    variables.append(variable)
+
+                warning = ttk.Label(panel, text='')
+                warning.pack(anchor='w', pady=(6, 4))
+                if tokens and not individual:
+                    mask = {'Digit': '#', 'Letter': '@', 'Alphanumeric': '?', 'Any': '*'}
+                    ttk.Label(panel, text='Format: ' + ''.join(token.get('literal') or mask[token['kind']]
+                                                               for token in tokens), wraplength=480).pack(anchor='w')
+
+                def submit(_=None):
+                    nonlocal result
+                    values = [variable.get() for variable in variables]
+                    value = assemble_secret(tokens, values) if individual else values[0]
+                    if not valid_secret(tokens, value):
+                        warning.configure(text='Enter a value matching the requested format.')
+                        return 'break'
+                    result = value
+                    dialog.destroy()
+                    return 'break'
+
+                def cancel(_=None):
+                    dialog.destroy()
+                    return 'break'
+
+                buttons = ttk.Frame(panel)
+                buttons.pack(anchor='e', pady=(4, 0))
+                ttk.Button(buttons, text='Cancel', command=cancel).pack(side='right', padx=(6, 0))
+                ttk.Button(buttons, text='OK', command=submit).pack(side='right')
+                dialog.bind('<Return>', submit)
+                dialog.bind('<Escape>', cancel)
+                dialog.protocol('WM_DELETE_WINDOW', cancel)
+                dialog.wait_visibility()
+                dialog.grab_set()
+                if entries:
+                    entries[0].focus_set()
+                dialog.wait_window()
+                return result
+
             def user_close(self):
                 if not self.closing:
                     self.output(dict(type='event', kind='Close'))
@@ -573,6 +753,13 @@ internal sealed class TkUiBackend : PythonUiBackend
                         elif command == 'dialog':
                             value = self.show_dialog(message['dialog'])
                             self.output(dict(type='ack', id=message['id'], value=value))
+                            continue
+                        elif command == 'secret':
+                            try:
+                                value = self.show_secret(message['secret'])
+                                self.output(dict(type='ack', id=message['id'], value=value))
+                            except Exception:
+                                self.output(dict(type='error', id=message['id'], message='Secret dialog failed.'))
                             continue
                         elif command == 'close':
                             self.output(dict(type='ack', id=message['id']))

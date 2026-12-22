@@ -365,6 +365,39 @@ End Try
 
 SPREADSHEET_EXPECTED = ["6", "True", "8", "4", "True", "10"]
 
+CANVAS_PROGRAM = """
+Dim window = New UIWindow("Canvas conformance", ReadLine())
+window.LoadFile("ui-canvas.xml")
+Dim view = window.Find("drawing")
+Dim raster = New UICanvas(120, 60)
+raster.Clear("#FFFFFF")
+raster.DrawRectangle(0, 0, 30, 30, "#FF0000", True)
+view.Canvas = raster
+Try
+    window.Show()
+    Print view.Canvas.GetPixel(10, 10)
+    raster.DrawEllipse(60, 5, 30, 30, "#0000FF", True)
+    window.Refresh()
+    Print raster.GetPixel(75, 20)
+    raster.Save("test-canvas.png")
+    Dim copy = New UICanvas(1, 1)
+    copy.Load("test-canvas.png")
+    Print copy.Width
+    Print copy.Height
+    view.Canvas = Nothing
+    window.Refresh()
+    Print view.Canvas = Nothing
+    copy.Resize(60, 30)
+    view.Canvas = copy
+    window.Refresh()
+    Print view.Canvas.Width
+Finally
+    window.Close()
+End Try
+"""
+
+CANVAS_EXPECTED = ["#FFFF0000", "#FF0000FF", "120", "60", "True", "60"]
+
 
 def create_workbook(path):
     with zipfile.ZipFile(path, "w") as workbook:
@@ -385,7 +418,7 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
-    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "spreadsheet", "both", "all"], default="both")
+    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "spreadsheet", "canvas", "both", "all"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
@@ -399,6 +432,7 @@ def main():
         "editable": ("ui-controls.xml", EDITABLE_PROGRAM, EDITABLE_EXPECTED),
         "records": ("ui-controls.xml", RECORD_PROGRAM, RECORD_EXPECTED),
         "spreadsheet": ("ui-controls.xml", SPREADSHEET_PROGRAM, SPREADSHEET_EXPECTED),
+        "canvas": ("ui-canvas.xml", CANVAS_PROGRAM, CANVAS_EXPECTED),
     }
     if args.form == "all":
         selected_forms = forms

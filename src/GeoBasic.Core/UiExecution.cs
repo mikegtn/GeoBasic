@@ -8,6 +8,8 @@ public static partial class Interpreter
         {
             if (InTransaction)
                 RejectTransactionEffect("creating " + typeName, span);
+            if (UiBindings.CanonicalType(typeName) == UiBindings.CanvasType)
+                return nativeLifetime.Track(new BasicUiCanvas((long)arguments[0]!, (long)arguments[1]!, span));
             string first = (string)arguments[0]!;
             string? second = arguments.Length > 1 ? (string)arguments[1]! : null;
             return UiBindings.CanonicalType(typeName) switch
@@ -32,8 +34,23 @@ public static partial class Interpreter
                 case "SHOW": window.Show(this, span); return null;
                 case "CLOSE": window.Close(span); return null;
                 case "REFRESH": window.Refresh(this, span); return null;
-                case "SHOWDIALOG": return window.ShowDialog((string)arguments[0]!, (string)arguments[1]!,
-                    arguments.Length == 3 ? (string)arguments[2]! : string.Empty, ActiveCancellation, span);
+                case "SHOWDIALOG":
+                    string kind = ((string)arguments[0]!).ToUpperInvariant();
+                    if (kind is "PASSWORD" or "SECRET" or "MFA")
+                    {
+                        bool mfa = kind == "MFA";
+                        return window.ShowSecret((string)arguments[1]!, arguments.Length > 2 ? (string)arguments[2]! : "",
+                            arguments.Length > 3 ? (string)arguments[3]! : mfa ? "######" : "",
+                            arguments.Length > 4 ? (bool)arguments[4]! : mfa,
+                            arguments.Length > 5 ? (bool)arguments[5]! : !mfa, ActiveCancellation, span) ?? "";
+                    }
+                    if (arguments.Length > 3) throw new BasicException(span, "Mask and cell options are only available for secret dialogs.");
+                    return window.ShowDialog((string)arguments[0]!, (string)arguments[1]!,
+                        arguments.Length == 3 ? (string)arguments[2]! : string.Empty, ActiveCancellation, span);
+                case "SHOWSECRET":
+                    return window.ShowSecret((string)arguments[0]!, (string)arguments[1]!,
+                        arguments.Length > 2 ? (string)arguments[2]! : "",
+                        arguments.Length > 3 && (bool)arguments[3]!, arguments.Length <= 4 || (bool)arguments[4]!, ActiveCancellation, span);
                 case "NEXTEVENT":
                     return window.NextEvent(UiEventTimeout(arguments, span), ActiveCancellation, this, span, () =>
                     {
@@ -44,6 +61,17 @@ public static partial class Interpreter
                     });
                 default: throw new BasicException(span, $"UIWindow has no method '{name}'.");
             }
+        }
+
+        private object? CallUiCanvasMethod(BasicUiCanvas canvas, string name, object?[] arguments, SourceSpan span)
+        {
+            CheckAsyncCancellation();
+            if (InTransaction && !name.Equals("GetPixel", StringComparison.OrdinalIgnoreCase))
+                RejectTransactionEffect("UICanvas." + name, span);
+            var result = canvas.CallMethod(name, arguments, span);
+            if (result is BasicUiCanvas clone) nativeLifetime.Track(clone);
+            CheckAsyncCancellation();
+            return result;
         }
 
         private object? CallUiElementMethod(BasicUiElement element, string name, object?[] arguments, SourceSpan span)

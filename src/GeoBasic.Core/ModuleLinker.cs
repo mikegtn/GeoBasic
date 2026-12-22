@@ -12,7 +12,7 @@ internal static class ModuleLinker
         "Integer", "Double", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?",
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType,
         InferenceBindings.ConversationType, InferenceBindings.StreamType,
-        UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType,
+        UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType, UiBindings.CanvasType,
         DatabaseBindings.DatabaseType, DatabaseBindings.QueryType, DatabaseBindings.ValueType, DatabaseBindings.ExpressionType,
         DatabaseBindings.ColumnType, DatabaseBindings.TableType, DatabaseBindings.MigrationType, DatabaseBindings.WindowType,
         ApiType.Name

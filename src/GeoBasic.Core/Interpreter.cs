@@ -827,6 +827,8 @@ public static partial class Interpreter
                 return element.ReadMember(name, span);
             if (receiver is BasicUiEvent uiEvent)
                 return uiEvent.ReadMember(name, span);
+            if (receiver is BasicUiCanvas canvas)
+                return canvas.ReadMember(name, span);
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
@@ -920,7 +922,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicInferenceConversation or BasicInferenceStream or BasicUiWindow or BasicUiElement or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicInferenceConversation or BasicInferenceStream or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -942,6 +944,7 @@ public static partial class Interpreter
             DatabaseColumn or DatabaseTable or DatabaseMigration => CallDatabaseSchemaBuilderMethod(prepared.Receiver, prepared.Name, arguments, span),
             BasicUiWindow window => CallUiWindowMethod(window, prepared.Name, arguments, span),
             BasicUiElement element => CallUiElementMethod(element, prepared.Name, arguments, span),
+            BasicUiCanvas canvas => CallUiCanvasMethod(canvas, prepared.Name, arguments, span),
             ObjectInstance instance => Invoke((RoutineDecl)prepared.Member!.Declaration, instance, arguments, span, prepared.Member.Owner),
             _ => throw new InvalidOperationException("Unresolved method receiver.")
         };
@@ -1504,6 +1507,7 @@ public static partial class Interpreter
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,
+        BasicUiCanvas => UiBindings.CanvasType,
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
@@ -1547,6 +1551,7 @@ public static partial class Interpreter
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,
+        BasicUiCanvas => UiBindings.CanvasType,
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

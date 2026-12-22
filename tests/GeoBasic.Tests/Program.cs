@@ -32,6 +32,15 @@ if (args is ["--api-conformance"])
     return 0;
 }
 
+if (args is ["--ui-canvas-conformance"])
+{
+    UiCanvasTests.Run();
+    UiCanvasSecretTests.Run();
+    TkUiBackendTests.ProtocolFixture();
+    Console.WriteLine("PASS toolkit-neutral canvas and secret dialogs (source and bytecode)");
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1714,6 +1723,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("MCP native type and argument validation", McpTests.Validation),
     ("UI model, events and data binding", UiTests.ModelAndBinding),
     ("Rich UI menus, layouts, collection binding, selection and dialogs", UiTests.RichControls),
+    ("toolkit-neutral canvas raster, transforms, image loading and saving", UiCanvasTests.Run),
+    ("canvas controls, coordinates, secret dialogs and input masks", UiCanvasSecretTests.Run),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>

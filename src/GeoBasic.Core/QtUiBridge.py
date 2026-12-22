@@ -1,15 +1,18 @@
 """GeoBasic's abstract controls backed by real Qt widgets (PySide6)."""
 
+import base64
 import json
 import queue
 import sys
 import threading
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtGui import QPainter, QPixmap, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox,
-                              QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QLabel, QLineEdit,
-                              QListWidget, QMenuBar,
+                              QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
+                              QListWidget, QMenuBar, QVBoxLayout,
                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QWidget)
+from UiBridgeCommon import assemble_secret, fit_image, logical_point, secret_paste, token_matches, valid_secret
 
 
 def emit(message):
@@ -25,6 +28,71 @@ class Window(QWidget):
         if self.bridge is not None:
             self.bridge.user_close()
         event.accept()
+
+
+class CanvasWidget(QWidget):
+    def __init__(self, parent, click):
+        super().__init__(parent)
+        self.click = click
+        self.image = QPixmap()
+        self.image_model = None
+
+    def set_image(self, control):
+        model = (control.get('canvasRevision', 0), control.get('canvasPng'),
+                 control.get('canvasWidth', 0), control.get('canvasHeight', 0))
+        if model == self.image_model:
+            return
+        image = QPixmap()
+        if model[1] and not image.loadFromData(base64.b64decode(model[1]), 'PNG'):
+            raise ValueError('Invalid Canvas PNG')
+        self.image, self.image_model = image, model
+        self.updateGeometry()
+        self.update()
+
+    def sizeHint(self):
+        return QSize(*(self.image_model[2:] if self.image_model else (1, 1)))
+
+    def minimumSizeHint(self):
+        return QSize(1, 1)
+
+    def canvas_rect(self):
+        if self.image.isNull():
+            return None
+        return fit_image(*self.image_model[2:], self.width(), self.height())
+
+    def paintEvent(self, event):
+        rect = self.canvas_rect()
+        if rect is not None:
+            painter = QPainter(self)
+            painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+            painter.drawPixmap(QRect(*rect), self.image, self.image.rect())
+            painter.end()
+
+    def mousePressEvent(self, event):
+        if self.isEnabled() and event.button() == Qt.MouseButton.LeftButton and self.image_model:
+            point = logical_point(self.canvas_rect(), *self.image_model[2:], event.position().x(), event.position().y())
+            if point is not None:
+                self.click(*point, self.image_model[0])
+                event.accept()
+                return
+        super().mousePressEvent(event)
+
+
+class SecretCell(QLineEdit):
+    def __init__(self, parent, paste, previous):
+        super().__init__(parent)
+        self.paste_value = paste
+        self.previous = previous
+
+    def keyPressEvent(self, event):
+        if event.matches(QKeySequence.StandardKey.Paste):
+            self.paste_value(QApplication.clipboard().text())
+            event.accept()
+            return
+        if event.key() == Qt.Key.Key_Backspace and not self.text() and self.previous():
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
 
 class DataGrid(QTableWidget):
@@ -125,6 +193,9 @@ class QtBridge:
             widget.itemSelectionChanged.connect(lambda: self.input_change(ident, 'selectedIndex', self.table_selection(widget)))
         elif kind == 'MenuBar':
             widget = QMenuBar(parent)
+        elif kind == 'Canvas':
+            widget = CanvasWidget(parent, lambda x, y, revision: self.event('Click', ident, x=x, y=y,
+                                                                           canvasRevision=revision))
         else:
             raise ValueError('Unknown Qt control kind: ' + kind)
         node = dict(widget=widget, layout=layout, kind=kind, pending=[], model=None, data=None,
@@ -390,6 +461,8 @@ class QtBridge:
             self.update_selection(node, control)
         elif kind == 'MenuBar':
             self.update_menu(node, control, enabled)
+        elif kind == 'Canvas':
+            widget.set_image(control)
         elif layout is not None:
             layout.setSpacing(control.get('spacing', 6))
             descriptions = [child for child in control['children'] if child['kind'] != 'MenuBar']
@@ -499,6 +572,109 @@ class QtBridge:
             return QFileDialog.getSaveFileName(self.root, title, message)[0]
         raise ValueError('Unknown dialog kind: ' + kind)
 
+    def show_secret(self, request):
+        tokens = request.get('tokens') or []
+        individual = request.get('individualCells', False)
+        dialog = QDialog(self.root)
+        dialog.setWindowTitle(request['title'])
+        dialog.setModal(True)
+        layout = QVBoxLayout(dialog)
+        description = QLabel(request.get('message') or '', dialog)
+        description.setTextFormat(Qt.TextFormat.PlainText)
+        description.setWordWrap(True)
+        layout.addWidget(description)
+        fields = QHBoxLayout()
+        layout.addLayout(fields)
+        entries = []
+        editable = [token for token in tokens if token['kind'] != 'Literal']
+        conceal = request.get('conceal', True)
+        setting = False
+        result = None
+        warning = QLabel('', dialog)
+        warning.setTextFormat(Qt.TextFormat.PlainText)
+
+        def advance(value, index):
+            if not setting and token_matches(editable[index], value) and index + 1 < len(entries):
+                entries[index + 1].setFocus()
+                entries[index + 1].selectAll()
+
+        def paste(value, index):
+            nonlocal setting
+            values = secret_paste(tokens, value)
+            start = 0
+            if values is None:
+                start, values = index, list(value)
+                remaining = editable[index:]
+                if len(values) > len(remaining) or not all(token_matches(token, char)
+                                                          for token, char in zip(remaining, values)):
+                    return
+            setting = True
+            try:
+                for target, value in enumerate(values, start):
+                    entries[target].setText(value)
+            finally:
+                setting = False
+            if entries:
+                entries[min(start + len(values), len(entries) - 1)].setFocus()
+
+        def previous(index):
+            if not index:
+                return False
+            entries[index - 1].setFocus()
+            return True
+
+        if individual:
+            for token in tokens:
+                if token['kind'] == 'Literal':
+                    label = QLabel(token['literal'], dialog)
+                    label.setTextFormat(Qt.TextFormat.PlainText)
+                    fields.addWidget(label)
+                    continue
+                index = len(entries)
+                entry = SecretCell(dialog, lambda value, index=index: paste(value, index),
+                                   lambda index=index: previous(index))
+                entry.setMaxLength(1)
+                entry.setFixedWidth(32)
+                entry.setAlignment(Qt.AlignmentFlag.AlignCenter)
+                entry.textEdited.connect(lambda value, index=index: advance(value, index))
+                entries.append(entry)
+                fields.addWidget(entry)
+        else:
+            entry = QLineEdit(dialog)
+            entry.setMinimumWidth(280)
+            entries.append(entry)
+            fields.addWidget(entry)
+            if tokens:
+                mask = {'Digit': '#', 'Letter': '@', 'Alphanumeric': '?', 'Any': '*'}
+                label = QLabel('Format: ' + ''.join(token.get('literal') or mask[token['kind']]
+                                                    for token in tokens), dialog)
+                label.setTextFormat(Qt.TextFormat.PlainText)
+                label.setWordWrap(True)
+                layout.addWidget(label)
+        for entry in entries:
+            entry.setEchoMode(QLineEdit.EchoMode.Password if conceal else QLineEdit.EchoMode.Normal)
+        layout.addWidget(warning)
+
+        def submit():
+            nonlocal result
+            values = [entry.text() for entry in entries]
+            value = assemble_secret(tokens, values) if individual else values[0]
+            if not valid_secret(tokens, value):
+                warning.setText('Enter a value matching the requested format.')
+                return
+            result = value
+            dialog.accept()
+
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, dialog)
+        buttons.accepted.connect(submit)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        if entries:
+            entries[0].setFocus()
+        dialog.exec()
+        dialog.deleteLater()
+        return result
+
     def poll(self):
         # Bound each pass so requests cannot starve the toolkit's event loop.
         for unused in range(64):
@@ -517,6 +693,13 @@ class QtBridge:
                     self.apply(message['window'])
                 elif command == 'dialog':
                     self.output(dict(type='ack', id=message['id'], value=self.show_dialog(message['dialog'])))
+                    continue
+                elif command == 'secret':
+                    try:
+                        value = self.show_secret(message['secret'])
+                        self.output(dict(type='ack', id=message['id'], value=value))
+                    except Exception:
+                        self.output(dict(type='error', id=message['id'], message='Secret dialog failed.'))
                     continue
                 elif command == 'close':
                     self.output(dict(type='ack', id=message['id']))

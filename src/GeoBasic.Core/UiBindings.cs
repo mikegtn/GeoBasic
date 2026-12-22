@@ -5,7 +5,8 @@ internal static class UiBindings
     public const string WindowType = "UIWindow";
     public const string ElementType = "UIElement";
     public const string EventType = "UIEvent";
-    public static readonly string[] TypeNames = [WindowType, ElementType, EventType];
+    public const string CanvasType = "UICanvas";
+    public static readonly string[] TypeNames = [WindowType, ElementType, EventType, CanvasType];
 
     internal static string? CanonicalType(string name) =>
         TypeNames.FirstOrDefault(type => type.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -36,9 +37,11 @@ internal static class UiBindings
             "TARGET" => ElementType,
             "CHECKED" => "Boolean",
             "SELECTEDINDEX" or "ROWINDEX" or "COLUMNINDEX" => "Integer",
+            "X" or "Y" or "CANVASREVISION" => "Integer?",
             "OLDVALUE" => DatabaseBindings.ValueType,
             _ => null
         },
+        CanvasType => UiCanvasBindings.PropertyType(property),
         _ => null
     };
 
@@ -49,17 +52,23 @@ internal static class UiBindings
     internal static bool HasMethod(string type, string name) => type switch
     {
         WindowType => name.ToUpperInvariant() is "ADD" or "FIND" or "LOADXML" or "LOADFILE" or "SHOW" or
-            "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG",
+            "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG" or "SHOWSECRET",
         ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or
             "BINDQUERY" or "BINDEDITABLEQUERY" or "PROPOSEEDIT" or "COMMITEDIT" or "UNBIND" or "BINDDETAIL" or
             "BINDFORM" or "RELOADFORM" or "BEGININSERT" or "COMMITFORM" or "PROPOSEINSERT" or "PROPOSEDELETE" or
             "INSERTRECORD" or "DELETERECORD",
+        CanvasType => UiCanvasBindings.HasMethod(name),
         _ => false
     };
 
     internal static string CheckCreation(string type, string[] arguments, SourceSpan span)
     {
         if (type == EventType) throw new BasicException(span, "UIEvent cannot be constructed directly; it is returned by a UI window.");
+        if (type == CanvasType)
+        {
+            RequireArguments("UICanvas", arguments, span, "Integer", "Integer");
+            return CanvasType;
+        }
         if (arguments.Length is < 1 or > 2 || arguments.Any(argument => argument != "String"))
             throw new BasicException(span, $"{type} expects one or two String arguments.");
         return type;
@@ -73,6 +82,8 @@ internal static class UiBindings
         if (!HasMethod(type, member))
             throw new BasicException(span, $"{type} has no method '{member}'.");
 
+        if (type == CanvasType) return UiCanvasBindings.CheckCall(member, arguments, span);
+
         switch (member.ToUpperInvariant())
         {
             case "ADD": RequireArguments(member, arguments, span, ElementType); return "Void";
@@ -85,9 +96,15 @@ internal static class UiBindings
                     throw new BasicException(span, "NextEvent expects an optional Duration or numeric timeout in seconds.");
                 return EventType;
             case "SHOWDIALOG":
-                if (arguments.Length is < 2 or > 3 || arguments.Any(argument => argument != "String"))
-                    throw new BasicException(span, "ShowDialog expects a kind, title and optional message or initial path.");
+                if (arguments.Length is < 2 or > 6 || arguments.Take(Math.Min(arguments.Length, 4)).Any(argument => argument != "String") ||
+                    arguments.Skip(4).Any(argument => argument != "Boolean"))
+                    throw new BasicException(span, "ShowDialog expects kind, title, optional message and secret-mask options.");
                 return "String";
+            case "SHOWSECRET":
+                if (arguments.Length is < 2 or > 5 || arguments.Take(Math.Min(arguments.Length, 3)).Any(argument => argument != "String") ||
+                    arguments.Skip(3).Any(argument => argument != "Boolean"))
+                    throw new BasicException(span, "ShowSecret expects title, message, optional mask, individualCells and conceal.");
+                return "String?";
             case "BINDROWS":
                 if (arguments.Length != 2 || !isClassReference(arguments[0]) || arguments[1] != "String")
                     throw new BasicException(span, "BindRows expects a class or interface object and collection member name.");

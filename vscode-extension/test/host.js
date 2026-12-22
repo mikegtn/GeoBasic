@@ -880,6 +880,46 @@ async function editableDatabaseSmoke(extension) {
     }
 }
 
+async function canvasSmoke(extension) {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-canvas-'));
+    const program = path.join(directory, 'main.bas');
+    const compiled = path.join(directory, 'main.blc');
+    const runtime = path.join(extension.extensionPath, 'runtime', 'geobasic.dll');
+    const lines = [
+        'Dim window = New UIWindow("Picture", "Headless")',
+        'Dim canvas = New UICanvas(64, 32)',
+        'canvas.Clear("#FFFFFF")',
+        'canvas.DrawRectangle(2, 2, 10, 10, "#FF0000", True)',
+        'Dim control = New UIElement("Canvas", "picture")',
+        'control.Canvas = canvas',
+        'window.Add(control)',
+        'window.Show()',
+        'Print control.Canvas.GetPixel(4, 4)',
+        'Dim secret = window.ShowSecret("Code", "Enter code", "######", True, False)',
+        'Print secret = Nothing',
+        'window.Close()'
+    ];
+    try {
+        await fs.writeFile(program, lines.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, fragment) => new vscode.Position(line, lines[line].indexOf(fragment) + fragment.length);
+        const members = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(8, 'control.Canvas.'));
+        for (const method of ['DrawPolygon', 'DrawImage', 'Resize', 'PushTransform', 'Save'])
+            assert.ok(members.items.some(item => item.label === method), method);
+        const constructor = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(1, 'UICanvas('));
+        assert.ok(constructor.signatures.some(signature => signature.label.includes('width As Integer')));
+        const dialog = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(9, 'window.ShowSecret('));
+        assert.ok(dialog.signatures.some(signature => signature.label.includes('individualCells As Boolean')));
+        execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
+        for (const entry of [program, compiled]) {
+            const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
+            assert.deepEqual(result.trim().split(/\r?\n/), ['#FFFF0000', 'True']);
+        }
+        console.log('GeoBasic VS Code canvas, secret dialog and bytecode integration passed');
+    } finally { await fs.rm(directory, { recursive: true, force: true }); }
+}
+
 async function uiSmoke(extension) {
     const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-ui-'));
     const program = path.join(directory, 'form.bas');
@@ -1047,6 +1087,7 @@ async function run() {
     await typedJsonSmoke(extension);
     console.log('GeoBasic VS Code typed JSON and compiled-module integration passed');
     await uiSmoke(extension);
+    await canvasSmoke(extension);
     await transactionSmoke(extension);
     await databaseSmoke(extension);
     await editableDatabaseSmoke(extension);

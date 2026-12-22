@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.37 extends the optional Inference module with live streaming, persistent conversation history, structured JSON responses and model discovery.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.38 adds a portable drawing canvas and masked secret-input dialogs across its four graphical toolkits.
 
 ## Run locally
 
@@ -680,6 +680,45 @@ The abstraction includes panels, labels, text boxes, buttons, check boxes, menus
 
 Grid layouts position children using Row and Column, with RowSpan and ColumnSpan for larger controls. MenuBar contains menus and their commands, and `window.ShowDialog("Confirm", "Exit", "Close the form?")` returns Yes, No or Cancel. Message, OpenFile and SaveFile dialogs are also available.
 
+### Canvas and image drawing
+
+`New UICanvas(width, height)` creates an independent drawing surface for graphs, pictures and map layers. Attach it to a Canvas control and refresh the window after a sequence of drawing operations. A canvas can also be bound to a public member of a data-model object.
+
+```basic
+Dim drawing = New UICanvas(640, 360)
+drawing.Clear("#FFFFFF")
+drawing.DrawRectangle(20, 20, 600, 320, "#F2F5F4", True)
+drawing.DrawLine(40, 300, 590, 60, "#267163", 3)
+drawing.DrawText("Route diagram", 40, 50, 20, "#243B45")
+window.Find("drawing").Canvas = drawing
+window.Refresh()
+drawing.Save("route.png")
+```
+
+The surface supports lines, rectangles, ellipses, polygons, polylines, text and composition of other canvases. Translate, Scale, Rotate, PushTransform, PopTransform and ResetTransform control the coordinates of subsequent drawing. Load imports raster images, Resize scales or crops/extends the surface, Clone makes an independent copy, and Save exports PNG, JPEG or WebP. Canvas clicks provide logical image coordinates and the displayed raster revision, independent of the native widget's size. All four toolkits use the same image data and coordinate model.
+
+### Passwords, secrets and verification codes
+
+```basic
+Dim password = window.ShowSecret("Password", "Enter your password")
+Dim code = window.ShowSecret("Verification", "Enter code", "#####/abc", True, False)
+```
+
+`ShowSecret(title, message [, mask [, individualCells [, conceal]]])` returns a String? value. Nothing identifies cancellation, while an accepted empty unrestricted password is an empty string. Masks validate the complete input in the modal dialog, allowing the caller to continue with an accepted value. The `#####/abc` mask accepts `12345/abc` and rejects `abc/##/##`.
+
+| Mask token | Meaning |
+| --- | --- |
+| `#` | ASCII digit |
+| `@` | ASCII letter |
+| `?` | ASCII letter or digit |
+| `*` | One non-control BMP character |
+| `\` | Escape the following literal |
+| Other characters | Literal text |
+
+Individual cells display one input per editable mask position, with literals displayed between them. Conceal defaults to True, and False is appropriate for visible verification codes. `ShowDialog("Password", ...)`, `ShowDialog("Secret", ...)` and `ShowDialog("MFA", ...)` also work. The MFA shortcut defaults to six visible digit cells. Secret values are returned directly to the requesting routine. The UI event queue and adapter diagnostics exclude their contents.
+
+Run the [canvas and secret-dialog example](examples/ui-canvas.bas) with the [shared XML layout](examples/ui-canvas.xml) to try drawing, opening and saving images and both styles of secret input.
+
 ListBox and ComboBox can bind a String array or typed List of Strings directly. Use BindItems to display a member of each object in a collection. DataGrid displays read-only cells from a CsvTable or a typed object collection projected through BindRows. All three controls support two-way binding to an Integer selection index and emit Change events when the user selects an item.
 
 ```basic
@@ -805,7 +844,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.29.0.vsix
+code --install-extension vscode-extension/geobasic-0.30.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

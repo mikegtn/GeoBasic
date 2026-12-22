@@ -17,6 +17,7 @@ from gi.repository import Gdk, GLib, Gtk
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core'))
 from GtkUiBridge import GtkBridge
+from UiBridgeCommon import fit_image
 
 
 def control(ident, kind, **properties):
@@ -190,6 +191,68 @@ def test_extended_controls():
     bridge.close()
 
 
+def test_canvas_and_secret():
+    messages = []
+    window = Gtk.Window()
+    bridge = GtkBridge(Gtk, Gdk, window, GLib.MainLoop(), messages.append)
+    png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+    picture = control(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2, width=80, height=80)
+    model = dict(title='Canvas', width=300, height=200, root=control(1, 'StackPanel', children=[picture]))
+    bridge.apply(model, show=True)
+    widget = bridge.nodes[21]['widget']
+    assert isinstance(widget, Gtk.Picture)
+    texture = widget.get_paintable()
+    assert texture.get_width() == 4 and texture.get_height() == 2
+    wait_for_size(window, 300, 200)
+    left, top, width, height = fit_image(4, 2, widget.get_width(), widget.get_height())
+    bridge.canvas_click(21, left + width * 0.875, top + height * 0.75)
+    assert messages == [dict(type='event', kind='Click', elementId=21, x=3, y=1, canvasRevision=8)]
+    messages.clear()
+    bridge.apply(model)
+    assert widget.get_paintable() is texture
+    picture.update(canvasPng=None, canvasRevision=0, canvasWidth=0, canvasHeight=0)
+    bridge.apply(model)
+    assert widget.get_paintable() is None
+    assert not messages
+
+    tokens = [dict(kind='Digit'), dict(kind='Literal', literal='/'), dict(kind='Letter')]
+    errors = []
+
+    def descendants(widget):
+        child = widget.get_first_child()
+        while child is not None:
+            yield child
+            yield from descendants(child)
+            child = child.get_next_sibling()
+
+    def exercise():
+        dialog = next((item for item in Gtk.Window.list_toplevels()
+                       if isinstance(item, Gtk.Dialog) and item.get_title() == 'Secret cells'), None)
+        if dialog is None:
+            return True
+        try:
+            entries = [child for child in descendants(dialog) if isinstance(child, Gtk.Entry)]
+            assert len(entries) == 2 and not any(entry.get_visibility() for entry in entries)
+            entries[0].set_text('x')
+            entries[1].set_text('B')
+            dialog.response(Gtk.ResponseType.OK)
+            assert dialog.get_visible() and not messages
+            entries[0].set_text('4')
+            dialog.response(Gtk.ResponseType.OK)
+        except Exception as error:
+            errors.append(error)
+            dialog.response(Gtk.ResponseType.CANCEL)
+        return False
+
+    GLib.timeout_add(25, exercise)
+    result = bridge.show_secret(dict(title='Secret cells', message='Code', tokens=tokens,
+                                     individualCells=True, conceal=True))
+    if errors:
+        raise errors[0]
+    assert result == '4/B' and not messages
+    bridge.close()
+
+
 def main():
     if not Gtk.init_check():
         raise RuntimeError('GTK cannot connect to a graphical display.')
@@ -303,6 +366,7 @@ def main():
     assert not bridge.poll()
     assert messages == [dict(type='ack', id=2)]
     test_extended_controls()
+    test_canvas_and_secret()
     print('PASS GTK native controls, visible window resizing, user signals, reconciliation, menus, grid, selections and dialogs')
 
 

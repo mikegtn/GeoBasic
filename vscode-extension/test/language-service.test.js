@@ -286,6 +286,34 @@ test('editable database grids expose proposal types, metadata and transaction-aw
     assert.match(signature('grid.CommitEdit(').description, /Transaction/);
 });
 
+test('canvas types, drawing overloads, coordinates and masked secret dialogs expose contextual help', () => {
+    const source = ls.parseDocument([
+        'Dim canvas = New UICanvas(640, 480)',
+        'Dim view = New UIElement("Canvas", "map")',
+        'view.Canvas = canvas',
+        'Dim window = New UIWindow("Map")',
+        'Dim secret = window.ShowSecret("MFA", "Enter code", "######", True, False)',
+        'Dim click = window.NextEvent(1)',
+        'Dim other = canvas.Clone()'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 6;
+    assert.equal(ls.hoverSymbol(source, all, line, 'canvas').type, 'UICanvas');
+    assert.equal(ls.hoverSymbol(source, all, line, 'view.Canvas').type, 'UICanvas');
+    assert.equal(ls.hoverSymbol(source, all, line, 'other').type, 'UICanvas');
+    assert.equal(ls.hoverSymbol(source, all, line, 'secret').type, 'String?');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.X').type, 'Integer?');
+    assert.ok(names(ls.completionSymbols(source, all, line, 'view.Canvas.')).includes('DrawPolygon'));
+    assert.ok(names(ls.completionSymbols(source, all, line, 'canvas.')).includes('PushTransform'));
+    const ctor = ls.signatureAt(source, all, line, 'New UICanvas(').symbol;
+    assert.deepEqual(ctor.parameters, ['width As Integer', 'height As Integer']);
+    const dialog = ls.signatureAt(source, all, line, 'window.ShowSecret(').symbol;
+    assert.equal(dialog.type, 'String?');
+    assert.match(dialog.description, /mask/i);
+    const drawing = ls.signatureAt(source, all, line, 'canvas.DrawRectangle(0, 0, 10, 20, "red", ').symbol;
+    assert.ok(drawing.parameters.includes('fill As Boolean'));
+});
+
 test('database forms, master-detail relationships and record proposals expose typed editor help', () => {
     const source = ls.parseDocument([
         'Dim master = New UIElement("DataGrid")',

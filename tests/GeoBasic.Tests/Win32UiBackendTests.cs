@@ -1,5 +1,6 @@
 using System.Runtime.InteropServices;
 using GeoBasic.Core;
+using SkiaSharp;
 
 internal static class Win32UiBackendTests
 {
@@ -108,8 +109,131 @@ internal static class Win32UiBackendTests
         Require(!File.Exists(fileToSave), "File selection should not create a file.");
         CancelDialog(backend, "Confirm");
         CancelDialog(backend, "OpenFile");
+        VerifyCanvas(backend, window, owner, root);
+        VerifySecretDialogs(backend, owner);
         backend.Close();
-        Console.WriteLine("PASS native Win32 menus, layouts, selection controls, editable data grid, refresh, dialogs and cancellation");
+        Console.WriteLine("PASS native Win32 menus, layouts, selection controls, editable data grid, canvas, secret dialogs and cancellation");
+    }
+
+    private static string CanvasImage(SKColor color)
+    {
+        using var bitmap = new SKBitmap(40, 20);
+        bitmap.Erase(color);
+        using var data = bitmap.Encode(SKEncodedImageFormat.Png, 100);
+        return Convert.ToBase64String(data.ToArray());
+    }
+
+    private static void VerifyCanvas(IUiBackend backend, UiWindowSnapshot window, nint owner, UiControlSnapshot root)
+    {
+        var canvas = Control(21, "Canvas") with
+        {
+            Width = 200, Height = 180, CanvasWidth = 40, CanvasHeight = 20,
+            CanvasPng = CanvasImage(SKColors.Red), CanvasRevision = 5
+        };
+        void Apply(UiControlSnapshot value) => backend.Update(window with { Root = root with { Children = [value] } });
+        Apply(canvas);
+        nint control = Child(owner, "GeoBasic.Canvas");
+        Require(GetClientRect(control, out var bounds) && bounds.Right > 0 && bounds.Bottom > 0, "Canvas has no layout area.");
+        int centerX = bounds.Right / 2, centerY = bounds.Bottom / 2;
+        Require(CanvasPixel(control, centerX, centerY) == 0x0000ff, "Native canvas did not render its red raster.");
+        Require(CanvasPixel(control, centerX, 0) == 0xffffff, "Canvas did not letterbox its image.");
+        SendMessageW(control, 0x0202, 0, centerX | (centerY << 16)); // WM_LBUTTONUP
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is { Kind: "Click", ElementId: 21, X: 20, Y: 10, CanvasRevision: 5 },
+            "Canvas click lost its logical coordinates or revision.");
+        SendMessageW(control, 0x0202, 0, centerX);
+        Require(backend.NextEvent(TimeSpan.FromMilliseconds(100), default) is null, "Letterbox click was delivered as a canvas hit.");
+
+        Apply(canvas with { CanvasPng = CanvasImage(SKColors.Blue), CanvasRevision = 6 });
+        Require(control == Child(owner, "GeoBasic.Canvas") && CanvasPixel(control, centerX, centerY) == 0xff0000,
+            "Native canvas refresh did not update the raster in place.");
+        Apply(canvas with { CanvasPng = null, CanvasRevision = 0, CanvasWidth = 0, CanvasHeight = 0 });
+        Require(CanvasPixel(control, centerX, centerY) == 0xffffff, "Clearing the canvas retained its previous raster.");
+    }
+
+    private static uint CanvasPixel(nint control, int x, int y)
+    {
+        Require(GetClientRect(control, out var bounds), "Cannot measure native canvas.");
+        nint target = GetDC(control), memory = 0, bitmap = 0, previous = 0;
+        try
+        {
+            memory = CreateCompatibleDC(target);
+            bitmap = CreateCompatibleBitmap(target, bounds.Right, bounds.Bottom);
+            Require(memory != 0 && bitmap != 0, "Cannot create a canvas pixel test surface.");
+            previous = SelectObject(memory, bitmap);
+            SendMessageW(control, 0x0318, memory, 4); // WM_PRINTCLIENT / PRF_CLIENT
+            return GetPixel(memory, x, y);
+        }
+        finally
+        {
+            if (previous != 0) SelectObject(memory, previous);
+            if (bitmap != 0) DeleteObject(bitmap);
+            if (memory != 0) DeleteDC(memory);
+            if (target != 0) ReleaseDC(control, target);
+        }
+    }
+
+    private static void VerifySecretDialogs(IUiBackend backend, nint owner)
+    {
+        var tokens = "#####/abc".Select(c => c == '#' ? new UiMaskToken("Digit") : new UiMaskToken("Literal", c.ToString())).ToArray();
+        string title = "GeoBasic Secret fixture " + Guid.NewGuid().ToString("N");
+        var result = Task.Run(() => backend.ShowSecret(new UiSecretDialogRequest(title, "Enter a test response", tokens)));
+        nint dialog = FindSecretDialog(title);
+        nint field = GetDlgItem(dialog, 100), ok = GetDlgItem(dialog, 1);
+        Require(field != 0 && ok != 0 && !IsWindowEnabled(owner), "Secret input is not a native modal dialog.");
+        Require(SendMessageW(field, 0x00d2, 0, 0) != 0, "Concealed input is not using native password masking.");
+        SetWindowTextW(field, "abc/##/##");
+        SendMessageW(dialog, 0x0111, 1, ok); // WM_COMMAND / IDOK
+        Require(IsWindowVisible(dialog) && !result.IsCompleted, "A malformed secret response closed the dialog.");
+        SetWindowTextW(field, "12345/abc");
+        SendMessageW(dialog, 0x0111, 1, ok);
+        Require(result.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == "12345/abc", "Valid masked secret was not returned.");
+        Require(IsWindowEnabled(owner), "Secret dialog left its owner disabled.");
+
+        title = "GeoBasic MFA fixture " + Guid.NewGuid().ToString("N");
+        result = Task.Run(() => backend.ShowSecret(new UiSecretDialogRequest(title, "Enter the test code", tokens, true, false)));
+        dialog = FindSecretDialog(title);
+        for (int index = 0; index < 5; index++)
+        {
+            field = GetDlgItem(dialog, 100 + index);
+            Require(field != 0 && SendMessageW(field, 0x00d2, 0, 0) == 0, "MFA cell was missing or incorrectly concealed.");
+            SetWindowTextW(field, (index + 1).ToString());
+        }
+        Require(GetDlgItem(dialog, 105) == 0, "Literal mask positions unexpectedly accept input.");
+        PostMessageW(field, 0x0100, 0x0d, 0); // Enter
+        Require(result.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() == "12345/abc", "MFA cells did not assemble their literal positions.");
+
+        title = "GeoBasic Secret Cancel fixture " + Guid.NewGuid().ToString("N");
+        result = Task.Run(() => backend.ShowSecret(new UiSecretDialogRequest(title, "Unrestricted password", [])));
+        dialog = FindSecretDialog(title);
+        PostMessageW(dialog, 0x0010, 0, 0);
+        Require(result.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult() is null, "Secret cancellation did not return Nothing.");
+
+        using var cancellation = new CancellationTokenSource();
+        title = "GeoBasic Secret Timeout fixture " + Guid.NewGuid().ToString("N");
+        result = Task.Run(() => backend.ShowSecret(new UiSecretDialogRequest(title, "Cancel through the caller", [], Cancellation: cancellation.Token)));
+        _ = FindSecretDialog(title);
+        cancellation.Cancel();
+        try
+        {
+            result.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+            throw new InvalidOperationException("Secret token cancellation was ignored.");
+        }
+        catch (OperationCanceledException) { }
+        Require(FindWindowW("GeoBasic.SecretDialog", title) == 0 && IsWindowEnabled(owner), "Cancelled secret dialog remained open.");
+        Require(backend.NextEvent(TimeSpan.FromMilliseconds(100), default) is null, "Secret input generated an ordinary UI event.");
+    }
+
+    private static nint FindSecretDialog(string title)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(5);
+        nint dialog;
+        do
+        {
+            dialog = FindWindowW("GeoBasic.SecretDialog", title);
+            if (dialog != 0 && IsWindowVisible(dialog)) return dialog;
+            Thread.Sleep(20);
+        } while (DateTime.UtcNow < deadline);
+        throw new InvalidOperationException("Native secret dialog not found.");
     }
 
     private static void VerifyGridEdits(IUiBackend backend, UiWindowSnapshot window, nint owner, nint tableHandle,
@@ -353,6 +477,15 @@ internal static class Win32UiBackendTests
     [DllImport("user32.dll")] private static extern uint GetMenuItemID(nint menu, int position);
     [DllImport("user32.dll")] private static extern uint GetMenuState(nint menu, uint item, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern nint GetDC(nint window);
+    [DllImport("user32.dll")] private static extern int ReleaseDC(nint window, nint dc);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern nint CreateCompatibleBitmap(nint dc, int width, int height);
+    [DllImport("gdi32.dll")] private static extern nint SelectObject(nint dc, nint item);
+    [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint item);
+    [DllImport("gdi32.dll")] private static extern bool DeleteDC(nint dc);
+    [DllImport("gdi32.dll")] private static extern uint GetPixel(nint dc, int x, int y);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] private static extern nint GetDlgItem(nint dialog, int id);

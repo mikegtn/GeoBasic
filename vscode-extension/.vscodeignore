@@ -3,3 +3,4 @@ test/**
 node_modules/**
 .vscode/**
 !runtime/**
+runtime/runtimes/**/libSkiaSharp.pdb

@@ -85,3 +85,5 @@ jobs:
         run: dotnet run --project tests/GeoBasic.Tests -c Release -- --database-conformance
       - name: Verify optional numerical and inference libraries, API and MCP tool calls
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --api-conformance
+      - name: Verify portable canvas and secret dialog semantics
+        run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --ui-canvas-conformance

@@ -1,6 +1,7 @@
 """Exercise the Tk adapter's real widgets in a withdrawn native window."""
 
 from pathlib import Path
+import sys
 import textwrap
 import tkinter as tk
 from tkinter import ttk
@@ -10,8 +11,9 @@ from unittest.mock import patch
 
 
 def load_bridge():
-    source = (Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core' /
-              'TkUiBackend.cs').read_text(encoding='utf-8')
+    directory = Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core'
+    sys.path.insert(0, str(directory))
+    source = (directory / 'TkUiBackend.cs').read_text(encoding='utf-8')
     script = source.split('internal const string BridgeScript = """', 1)[1].split('""";', 1)[0]
     module = {'__name__': 'tk_bridge_fixture'}
     exec(textwrap.dedent(script), module)
@@ -68,6 +70,68 @@ class TkUiBridgeTest(unittest.TestCase):
 
     def controls(self):
         return self.snapshot['root']['children'][1]['children']
+
+    def test_canvas_rendering_revision_and_logical_click(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        description = element(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2,
+                              width=80, height=80)
+        self.snapshot['root']['children'] = [description]
+        self.apply()
+        node = self.bridge.nodes[21]
+        self.bridge.paint_canvas(node, 80, 80)
+        self.assertEqual(node['canvas_rect'], (0, 20, 80, 40))
+        self.assertEqual(node['scaled'].get(0, 0), (255, 0, 0))
+        self.bridge.canvas_click(21, SimpleNamespace(x=70, y=50))
+        self.assertEqual(self.messages, [dict(type='event', kind='Click', elementId=21, x=3, y=1, canvasRevision=8)])
+        self.messages.clear()
+        picture = node['picture']
+        self.apply()
+        self.assertIs(node['picture'], picture)
+        self.bridge.canvas_click(21, SimpleNamespace(x=10, y=0))
+        self.assertEqual(self.messages, [])
+        description.update(canvasPng=None, canvasRevision=0, canvasWidth=0, canvasHeight=0)
+        self.apply()
+        self.assertIsNone(node['picture'])
+        self.assertIsNone(node['canvas_rect'])
+
+    def test_masked_secret_dialog_keeps_invalid_cells_private(self):
+        self.root.deiconify()
+        self.root.update()
+        tokens = [dict(kind='Digit'), dict(kind='Literal', literal='/'), dict(kind='Letter')]
+        errors = []
+
+        def descendants(widget):
+            for child in widget.winfo_children():
+                yield child
+                yield from descendants(child)
+
+        def exercise():
+            dialog = next(child for child in self.root.winfo_children() if isinstance(child, tk.Toplevel))
+            try:
+                entries = [child for child in descendants(dialog) if isinstance(child, ttk.Entry)]
+                button = next(child for child in descendants(dialog) if isinstance(child, ttk.Button) and child.cget('text') == 'OK')
+                self.assertEqual(len(entries), 2)
+                self.assertTrue(all(entry.cget('show') for entry in entries))
+                entries[0].insert(0, 'x')
+                entries[1].insert(0, 'B')
+                button.invoke()
+                self.assertTrue(dialog.winfo_exists())
+                self.assertEqual(self.messages, [])
+                entries[0].delete(0, 'end')
+                entries[0].insert(0, '4')
+                button.invoke()
+            except Exception as error:
+                errors.append(error)
+                if dialog.winfo_exists():
+                    dialog.destroy()
+
+        self.root.after(50, exercise)
+        result = self.bridge.show_secret(dict(title='Secret cells', message='Code', tokens=tokens,
+                                               individualCells=True, conceal=True))
+        if errors:
+            raise errors[0]
+        self.assertEqual(result, '4/B')
+        self.assertEqual(self.messages, [])
 
     def test_native_controls_and_layout(self):
         self.assertIsInstance(self.widget(11), tk.Listbox)

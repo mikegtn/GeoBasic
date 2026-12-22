@@ -1,0 +1,14 @@
+<Window Title="GeoBasic canvas" Width="800" Height="500">
+  <StackPanel Spacing="8">
+    <StackPanel Name="toolbar" Orientation="Horizontal" Spacing="6">
+      <Button Name="demo" Text="Draw route"/>
+      <Button Name="open" Text="Open picture"/>
+      <Button Name="save" Text="Save picture"/>
+      <Button Name="password" Text="Password"/>
+      <Button Name="mfa" Text="MFA code"/>
+      <Button Name="close" Text="Close"/>
+    </StackPanel>
+    <Canvas Name="drawing" Width="720" Height="380"/>
+    <Label Name="status" Text="Click the drawing to inspect its coordinates."/>
+  </StackPanel>
+</Window>

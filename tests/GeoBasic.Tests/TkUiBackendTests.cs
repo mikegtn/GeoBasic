@@ -14,12 +14,15 @@ internal static class TkUiBackendTests
     private static void ProtocolFixture(string toolkit)
     {
         var button = new UiControlSnapshot(2, "Button", "submit", "Go", true, true, false, "Vertical", 0, 0, []);
-        var root = new UiControlSnapshot(1, "StackPanel", "", "", true, true, false, "Vertical", 0, 0, [button]);
+        var canvas = new UiControlSnapshot(6, "Canvas", "picture", "", true, true, false, "Vertical", 40, 20, [],
+            CanvasPng: "fixture-base64", CanvasRevision: 8, CanvasWidth: 4, CanvasHeight: 2);
+        var root = new UiControlSnapshot(1, "StackPanel", "", "", true, true, false, "Vertical", 0, 0, [button, canvas]);
+        UiMaskToken[] tokens = [new("Digit"), new("Literal", "/"), new("Letter")];
         var window = new UiWindowSnapshot("Python UI protocol smoke", 250, 200, root);
         using (var adapter = Create(toolkit, "normal"))
         {
             adapter.Open(window);
-            adapter.Update(window with { Root = root with { Children = [button with { Text = "changed 🛤" }] } });
+            adapter.Update(window with { Root = root with { Children = [button with { Text = "changed 🛤" }, canvas] } });
             var click = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
             Require(click is { Kind: "Click", ElementId: 2 }, $"Missing {toolkit} click event.");
             var change = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
@@ -28,8 +31,17 @@ internal static class TkUiBackendTests
             Require(check is { Kind: "Change", ElementId: 4, Checked: true }, $"Missing {toolkit} checkbox change event.");
             var selection = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
             Require(selection is { Kind: "Change", ElementId: 5, SelectedIndex: 1, SelectionRevision: 2 }, $"Missing {toolkit} selection event.");
+            var canvasClick = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
+            Require(canvasClick is { Kind: "Click", ElementId: 6, X: 3, Y: 1, CanvasRevision: 8 },
+                $"Missing {toolkit} Canvas coordinates.");
             Require(adapter.ShowDialog(new UiDialogRequest("Confirm", "Dialog title", "Question")) == "Yes",
                 $"Missing {toolkit} dialog result.");
+            Require(adapter.ShowSecret(new UiSecretDialogRequest("Mask title", "Code", tokens, IndividualCells: true)) == "4/B",
+                $"Missing {toolkit} masked input result.");
+            Require(adapter.ShowSecret(new UiSecretDialogRequest("Mask title", "Cancel", tokens)) is null,
+                $"Missing {toolkit} secret cancellation result.");
+            Require(adapter.ShowSecret(new UiSecretDialogRequest("Mask title", "Empty", [])) == "",
+                $"The {toolkit} adapter must distinguish an accepted empty string from a cancelled secret dialog.");
             Require(adapter.NextEvent(TimeSpan.Zero, default) is null, "Unexpected extra event.");
             Require(adapter.NextEvent(TimeSpan.FromMilliseconds(20), default) is null, "Expected event timeout.");
             using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(20));
@@ -64,6 +76,17 @@ internal static class TkUiBackendTests
             {
                 adapter.ShowDialog(new UiDialogRequest("Confirm", "Dialog title", "Question", cancellation.Token));
                 throw new Exception($"Expected {toolkit} modal cancellation.");
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+        }
+        using (var adapter = Create(toolkit, "secret-wait"))
+        {
+            adapter.Open(window);
+            using var cancellation = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
+            try
+            {
+                adapter.ShowSecret(new UiSecretDialogRequest("Mask title", "Code", tokens, Cancellation: cancellation.Token));
+                throw new Exception($"Expected {toolkit} secret dialog cancellation.");
             }
             catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         }
@@ -150,6 +173,11 @@ internal static class TkUiBackendTests
                 Require(window.GetProperty("title").GetString() == "Python UI protocol smoke", "Invalid toolkit snapshot title.");
                 var button = window.GetProperty("root").GetProperty("children")[0];
                 Require(button.GetProperty("id").GetInt64() == 2, "Invalid toolkit control id.");
+                var canvas = window.GetProperty("root").GetProperty("children")[1];
+                Require(canvas.GetProperty("canvasPng").GetString() == "fixture-base64" &&
+                    canvas.GetProperty("canvasWidth").GetInt64() == 4 &&
+                    canvas.GetProperty("canvasHeight").GetInt64() == 2 &&
+                    canvas.GetProperty("canvasRevision").GetInt64() == 8, "Invalid Canvas packet.");
                 if (operation == "update")
                 {
                     Require(button.GetProperty("text").GetString() == "changed 🛤", "Toolkit update did not preserve UTF-8 text.");
@@ -157,6 +185,7 @@ internal static class TkUiBackendTests
                     Emit(new { type = "event", kind = "Change", elementId = 3, text = "Café" });
                     Emit(new { type = "event", kind = "Change", elementId = 4, @checked = true });
                     Emit(new { type = "event", kind = "Change", elementId = 5, selectedIndex = 1, selectionRevision = 2 });
+                    Emit(new { type = "event", kind = "Click", elementId = 6, x = 3, y = 1, canvasRevision = 8 });
                 }
             }
             if (operation == "dialog")
@@ -167,6 +196,25 @@ internal static class TkUiBackendTests
                     dialog.GetProperty("message").GetString() == "Question", "Invalid dialog request.");
                 if (mode == "dialog-wait") Thread.Sleep(Timeout.Infinite);
                 Emit(new { type = "ack", id, value = "Yes" });
+                continue;
+            }
+            if (operation == "secret")
+            {
+                var secret = request.GetProperty("secret");
+                var message = secret.GetProperty("message").GetString();
+                Require(secret.GetProperty("title").GetString() == "Mask title" &&
+                    secret.GetProperty("conceal").GetBoolean() &&
+                    !secret.TryGetProperty("cancellation", out _), "Invalid secret dialog request.");
+                if (mode == "secret-wait") Thread.Sleep(Timeout.Infinite);
+                if (message == "Code")
+                {
+                    var mask = secret.GetProperty("tokens");
+                    Require(secret.GetProperty("individualCells").GetBoolean() &&
+                        mask[0].GetProperty("kind").GetString() == "Digit" &&
+                        mask[1].GetProperty("literal").GetString() == "/" &&
+                        mask[2].GetProperty("kind").GetString() == "Letter", "Invalid secret mask.");
+                }
+                Emit(new { type = "ack", id, value = message == "Cancel" ? null : message == "Empty" ? "" : "4/B" });
                 continue;
             }
             Emit(new { type = "ack", id });

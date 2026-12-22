@@ -1,10 +1,12 @@
 """GTK 4 adapter for the GeoBasic UI snapshot and event protocol."""
 
 import json
+import base64
 import os
 import queue
 import sys
 import threading
+from UiBridgeCommon import assemble_secret, fit_image, logical_point, secret_paste, token_matches, valid_secret
 
 
 def emit(message):
@@ -105,6 +107,17 @@ class GtkBridge:
             widget = self.scrollable(native_input)
         elif kind == 'MenuBar':
             widget = gtk.PopoverMenuBar.new_from_model(self.gio.Menu.new())
+        elif kind == 'Canvas':
+            widget = gtk.Picture()
+            widget.set_can_shrink(True)
+            if hasattr(gtk, 'ContentFit'):
+                widget.set_content_fit(gtk.ContentFit.CONTAIN)
+            else:
+                widget.set_keep_aspect_ratio(True)
+            gesture = gtk.GestureClick()
+            gesture.set_button(1)
+            gesture.connect('pressed', lambda _, count, x, y: self.canvas_click(ident, x, y))
+            widget.add_controller(gesture)
         else:
             raise ValueError('Unknown GTK control kind: ' + kind)
 
@@ -114,6 +127,26 @@ class GtkBridge:
             node.update(editable_columns=(), grid_revision=0, focus_column=-1, editor=None)
         self.nodes[ident] = node
         return node
+
+    def canvas_click(self, ident, x, y):
+        node = self.nodes.get(ident)
+        if node is None or not node['widget'].is_sensitive() or not node['model'] or not node['model'][1]:
+            return
+        width, height = node['model'][2:]
+        widget = node['widget']
+        rect = fit_image(width, height, widget.get_width(), widget.get_height())
+        point = logical_point(rect, width, height, x, y)
+        if point is not None:
+            self.event('Click', ident, x=point[0], y=point[1], canvasRevision=node['model'][0])
+
+    def update_canvas(self, node, control):
+        model = (control.get('canvasRevision', 0), control.get('canvasPng'),
+                 control.get('canvasWidth', 0), control.get('canvasHeight', 0))
+        if node['model'] == model:
+            return
+        texture = self.gdk.Texture.new_from_bytes(self.glib.Bytes.new(base64.b64decode(model[1]))) if model[1] else None
+        node['widget'].set_paintable(texture)
+        node['model'] = model
 
     def scrollable(self, native_input):
         widget = self.gtk.ScrolledWindow()
@@ -485,6 +518,10 @@ class GtkBridge:
             self.update_selection(node, control)
         elif kind == 'MenuBar':
             self.update_menu(node, control, enabled and control['enabled'])
+        elif kind == 'Canvas':
+            self.update_canvas(node, control)
+            widget.set_size_request(width if width > 0 else node['model'][2] or -1,
+                                    height if height > 0 else node['model'][3] or -1)
         return widget
 
     def apply(self, snapshot, show=False):
@@ -603,6 +640,138 @@ class GtkBridge:
             raise ValueError('Unknown dialog kind: ' + kind)
         return result[0]
 
+    def show_secret(self, request):
+        gtk = self.gtk
+        tokens = request.get('tokens') or []
+        individual = request.get('individualCells', False)
+        dialog = gtk.Dialog(title=request['title'], transient_for=self.window, modal=True)
+        dialog.add_button('_Cancel', gtk.ResponseType.CANCEL)
+        dialog.add_button('_OK', gtk.ResponseType.OK)
+        dialog.set_default_response(gtk.ResponseType.OK)
+        dialog.set_resizable(False)
+        panel = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=8)
+        for side in ('top', 'bottom', 'start', 'end'):
+            getattr(panel, 'set_margin_' + side)(12)
+        dialog.get_content_area().append(panel)
+        description = gtk.Label(label=request.get('message') or '', xalign=0)
+        description.set_wrap(True)
+        description.set_max_width_chars(65)
+        panel.append(description)
+        fields = gtk.Box(orientation=gtk.Orientation.HORIZONTAL, spacing=4)
+        panel.append(fields)
+        entries = []
+        editable = [token for token in tokens if token['kind'] != 'Literal']
+        conceal = request.get('conceal', True)
+        setting = False
+        finished = False
+        result = None
+        loop = self.glib.MainLoop()
+        warning = gtk.Label(xalign=0)
+
+        def make_entry():
+            entry = gtk.Entry()
+            entry.set_visibility(not conceal)
+            if conceal:
+                entry.set_input_purpose(gtk.InputPurpose.PASSWORD)
+            entry.set_activates_default(True)
+            return entry
+
+        def changed(entry, index):
+            if not setting and token_matches(editable[index], entry.get_text()) and index + 1 < len(entries):
+                entries[index + 1].grab_focus()
+                entries[index + 1].select_region(0, -1)
+
+        def paste_ready(clipboard, operation, index):
+            nonlocal setting
+            if finished:
+                return
+            try:
+                value = clipboard.read_text_finish(operation)
+            except self.glib.Error:
+                return
+            if value is None:
+                return
+            values = secret_paste(tokens, value)
+            start = 0
+            if values is None:
+                start, values = index, list(value)
+                remaining = editable[index:]
+                if len(values) > len(remaining) or not all(token_matches(token, char)
+                                                          for token, char in zip(remaining, values)):
+                    return
+            setting = True
+            try:
+                for target, value in enumerate(values, start):
+                    entries[target].set_text(value)
+            finally:
+                setting = False
+            if entries:
+                entries[min(start + len(values), len(entries) - 1)].grab_focus()
+
+        def key_pressed(_, keyval, _keycode, state, index):
+            if keyval in (self.gdk.KEY_v, self.gdk.KEY_V) and state & self.gdk.ModifierType.CONTROL_MASK:
+                clipboard = dialog.get_clipboard()
+                clipboard.read_text_async(None, paste_ready, index)
+                return True
+            if keyval == self.gdk.KEY_BackSpace and index and not entries[index].get_text():
+                entries[index - 1].grab_focus()
+                return True
+            return False
+
+        if individual:
+            for token in tokens:
+                if token['kind'] == 'Literal':
+                    fields.append(gtk.Label(label=token['literal']))
+                    continue
+                index = len(entries)
+                entry = make_entry()
+                entry.set_width_chars(2)
+                entry.set_max_width_chars(2)
+                entry.set_alignment(0.5)
+                entry.set_max_length(1)
+                entry.connect('changed', changed, index)
+                keys = gtk.EventControllerKey()
+                keys.set_propagation_phase(gtk.PropagationPhase.CAPTURE)
+                keys.connect('key-pressed', key_pressed, index)
+                entry.add_controller(keys)
+                entries.append(entry)
+                fields.append(entry)
+        else:
+            entry = make_entry()
+            entry.set_width_chars(36)
+            entry.set_hexpand(True)
+            entries.append(entry)
+            fields.append(entry)
+            if tokens:
+                mask = {'Digit': '#', 'Letter': '@', 'Alphanumeric': '?', 'Any': '*'}
+                panel.append(gtk.Label(label='Format: ' + ''.join(token.get('literal') or mask[token['kind']]
+                                                                  for token in tokens), xalign=0, wrap=True))
+        panel.append(warning)
+
+        def respond(_, response):
+            nonlocal result, finished
+            if response == gtk.ResponseType.OK:
+                values = [entry.get_text() for entry in entries]
+                value = assemble_secret(tokens, values) if individual else values[0]
+                if not valid_secret(tokens, value):
+                    warning.set_text('Enter a value matching the requested format.')
+                    return
+                result = value
+            finished = True
+            loop.quit()
+
+        dialog.connect('response', respond)
+        try:
+            dialog.present()
+            if entries:
+                entries[0].grab_focus()
+            if not finished:
+                loop.run()
+        finally:
+            finished = True
+            dialog.destroy()
+        return result
+
     def poll(self):
         # A bounded poll leaves time for keyboard, pointer and paint events.
         for _ in range(64):
@@ -621,6 +790,13 @@ class GtkBridge:
                     self.apply(message['window'])
                 elif command == 'dialog':
                     self.output(dict(type='ack', id=message['id'], value=self.show_dialog(message['dialog'])))
+                    continue
+                elif command == 'secret':
+                    try:
+                        value = self.show_secret(message['secret'])
+                        self.output(dict(type='ack', id=message['id'], value=value))
+                    except Exception:
+                        self.output(dict(type='error', id=message['id'], message='Secret dialog failed.'))
                     continue
                 elif command == 'close':
                     self.output(dict(type='ack', id=message['id']))

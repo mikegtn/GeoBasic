@@ -349,11 +349,14 @@ public static partial class Interpreter
                         UiBindings.ElementType, property => element.ReadMember(property, default),
                         ["Kind", "Name", "Text", "Enabled", "Visible", "Checked", "Width", "Height", "Orientation", "Row", "Column",
                             "RowSpan", "ColumnSpan", "Spacing", "Items", "Columns", "Data", "SelectedIndex", "SelectedText", "Children",
-                            "Editable", "EditableColumns", "FormMode", "FormDirty"]);
+                            "Editable", "EditableColumns", "FormMode", "FormDirty", .. (element.Kind == "Canvas" ? new[] { "Canvas" } : Array.Empty<string>())]);
                 case BasicUiEvent uiEvent:
                     return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
                         property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex",
-                            "RowIndex", "ColumnIndex", "ColumnName", "OldText", "OldValue"]);
+                            "RowIndex", "ColumnIndex", "ColumnName", "OldText", "OldValue", "X", "Y", "CanvasRevision"]);
+                case BasicUiCanvas canvas:
+                    return DescribeUiFields(name, type, UiBindings.CanvasType, UiBindings.CanvasType,
+                        property => canvas.ReadMember(property, default), ["Width", "Height", "Revision"]);
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:

@@ -15,9 +15,9 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 BRIDGE = Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core' / 'QtUiBridge.py'
 sys.path.insert(0, str(BRIDGE.parent))
 
-from PySide6.QtCore import Qt, QTimer
+from PySide6.QtCore import QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox
+from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox
 
 from QtUiBridge import QtBridge, Window
 
@@ -66,6 +66,58 @@ class QtBridgeTests(unittest.TestCase):
     def update(self):
         self.bridge.apply(self.snapshot)
         self.app.processEvents()
+
+    def test_canvas_rendering_revision_and_logical_click(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        description = control(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2,
+                              width=80, height=80)
+        self.snapshot['root']['children'] = [description]
+        self.update()
+        widget = self.widget(21)
+        self.assertEqual(widget.image.toImage().pixelColor(0, 0).red(), 255)
+        left, top, width, height = widget.canvas_rect()
+        QTest.mouseClick(widget, Qt.MouseButton.LeftButton, pos=QPoint(left + 7 * width // 8, top + 3 * height // 4))
+        self.assertEqual(self.messages, [dict(type='event', kind='Click', elementId=21, x=3, y=1, canvasRevision=8)])
+        self.messages.clear()
+        picture = widget.image
+        self.update()
+        self.assertIs(widget.image, picture)
+        description.update(canvasPng=None, canvasRevision=0, canvasWidth=0, canvasHeight=0)
+        self.update()
+        self.assertTrue(widget.image.isNull())
+        self.assertIsNone(widget.canvas_rect())
+        self.assertEqual(self.messages, [])
+
+    def test_masked_secret_dialog_keeps_invalid_cells_private(self):
+        tokens = [dict(kind='Digit'), dict(kind='Literal', literal='/'), dict(kind='Letter')]
+        errors = []
+
+        def exercise():
+            dialog = self.app.activeModalWidget()
+            try:
+                entries = dialog.findChildren(QLineEdit)
+                button = dialog.findChild(QDialogButtonBox).button(QDialogButtonBox.StandardButton.Ok)
+                self.assertEqual(len(entries), 2)
+                self.assertTrue(all(entry.echoMode() == QLineEdit.EchoMode.Password for entry in entries))
+                entries[0].setText('x')
+                entries[1].setText('B')
+                button.click()
+                self.assertTrue(dialog.isVisible())
+                self.assertEqual(self.messages, [])
+                entries[0].setText('4')
+                button.click()
+            except Exception as error:
+                errors.append(error)
+                if dialog is not None:
+                    dialog.reject()
+
+        QTimer.singleShot(50, exercise)
+        result = self.bridge.show_secret(dict(title='Secret cells', message='Code', tokens=tokens,
+                                               individualCells=True, conceal=True))
+        if errors:
+            raise errors[0]
+        self.assertEqual(result, '4/B')
+        self.assertEqual(self.messages, [])
 
     def test_real_widgets_and_user_events(self):
         self.assertEqual(self.root.windowTitle(), 'GeoBasic Qt')
@@ -282,6 +334,7 @@ class QtBridgeTests(unittest.TestCase):
         ]
         process = subprocess.run(
             [sys.executable, '-u', '-c', BRIDGE.read_text(encoding='utf-8')],
+            cwd=BRIDGE.parent,
             input=''.join(json.dumps(request) + '\n' for request in requests),
             capture_output=True, text=True, encoding='utf-8', timeout=10,
         )

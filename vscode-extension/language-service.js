@@ -102,7 +102,8 @@ const types = {
     InferenceConversation: 'Persistent conversation context created or restored using the Inference module. Retains successful replies and exposes portable JSON History.',
     InferenceStream: 'Live inference text stream. Read returns a nullable text delta; Result is available after successful completion. Close releases the response.',
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
-    UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox or DataGrid. Supports properties, child elements and data binding.',
+    UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox, DataGrid or Canvas. Supports properties, child elements and data binding.',
+    UICanvas: 'Toolkit-neutral raster drawing surface for pictures, graphs and maps. Draw shapes, text and other canvases, load or save images, transform coordinates and attach it to a Canvas element.',
     UIEvent: 'Read-only event returned by UIWindow.NextEvent or UIElement.ProposeEdit. CellEdit events describe a proposed database cell change, including its original value and projected column.',
     Database: 'Provider-independent database connection. Select SQLite, PostgreSQL, MySQL, SQLServer or Spreadsheet in New Database(driver, source), then call Open. Spreadsheet supports XLSX/ODS creation, queries, cell and row writes, formatting, shared and array formulas and transactions.',
     DBValue: 'An immutable database value, including a database NULL, a scalar value or a byte array. Use IsNull and Kind to inspect it, and explicit conversion methods to extract a typed non-null value.',
@@ -1008,8 +1009,13 @@ function uiMembers(type) {
             routine('Show', [], '', 'Opens the window using the selected UI backend.'),
             routine('Close', [], '', 'Closes the window.'),
             routine('Refresh', [], '', 'Refreshes the window and its bound data.'),
-            routine('ShowDialog', ['kind As String', 'title As String'], 'String', 'Shows a modal Message, Confirm, OpenFile or SaveFile dialog. Confirm returns Yes, No or Cancel.',
-                [['kind As String', 'title As String', 'message As String']]),
+            routine('ShowDialog', ['kind As String', 'title As String'], 'String', 'Shows a modal Message, Confirm, OpenFile, SaveFile, Password, Secret or MFA dialog. Confirm returns Yes, No or Cancel. Use ShowSecret to distinguish cancellation from empty input.',
+                [['kind As String', 'title As String', 'message As String'], ['kind As String', 'title As String', 'message As String', 'mask As String'],
+                    ['kind As String', 'title As String', 'message As String', 'mask As String', 'individualCells As Boolean'],
+                    ['kind As String', 'title As String', 'message As String', 'mask As String', 'individualCells As Boolean', 'conceal As Boolean']]),
+            routine('ShowSecret', ['title As String', 'message As String'], 'String?', 'Prompts for a password, secret or verification code. Nothing means cancelled. Optional mask uses # for a digit, @ for a letter, ? for an alphanumeric, * for any non-control BMP character, and other characters as literals. Individual cells and concealment are optional.',
+                [['title As String', 'message As String', 'mask As String'], ['title As String', 'message As String', 'mask As String', 'individualCells As Boolean'],
+                    ['title As String', 'message As String', 'mask As String', 'individualCells As Boolean', 'conceal As Boolean']]),
             routine('NextEvent', [], 'UIEvent', 'Waits for a UI event, returning Nothing on timeout. The default is 60 seconds.',
                 [['timeout As Duration or Number']])
         ];
@@ -1031,6 +1037,7 @@ function uiMembers(type) {
             property('Items', 'String[]', 'ListBox or ComboBox choices, including choices bound from a List(Of String).'),
             property('Columns', 'String[]', 'DataGrid headings or public member names used by BindRows.'),
             property('Data', 'CsvTable', 'DataGrid rows, including the last committed result of an editable database binding.'),
+            property('Canvas', 'UICanvas', 'Drawing surface attached to a Canvas element. Call window.Refresh() after drawing to publish the updated image.'),
             property('Editable', 'Boolean', 'Read-only flag indicating whether a DataGrid has an editable database binding.'),
             property('EditableColumns', 'String[]', 'Read-only array of projected output column names that permit database edits.'),
             property('FormMode', 'String', 'Current record form mode: Empty, Edit or Insert.'),
@@ -1074,8 +1081,43 @@ function uiMembers(type) {
             property('ColumnIndex', 'Integer', 'Zero-based column index for a CellEdit, or -1 otherwise.'),
             property('ColumnName', 'String', 'Projected output column name for a CellEdit.'),
             property('OldText', 'String', 'Original displayed cell text for a CellEdit.'),
-            property('OldValue', 'DBValue', 'Original typed database value for a CellEdit, preserving SQL NULL. Nothing outside a CellEdit.')
+            property('OldValue', 'DBValue', 'Original typed database value for a CellEdit, preserving SQL NULL. Nothing outside a CellEdit.'),
+            property('X', 'Integer?', 'Logical x coordinate of a Canvas click, or Nothing.'),
+            property('Y', 'Integer?', 'Logical y coordinate of a Canvas click, or Nothing.'),
+            property('CanvasRevision', 'Integer?', 'Revision of the raster displayed during a Canvas click, or Nothing.')
         ];
+        case 'uicanvas': {
+            const shape = ['x As Number', 'y As Number', 'width As Number', 'height As Number', 'color As String'];
+            const points = ['xs As Integer[] or Double[]', 'ys As Integer[] or Double[]', 'color As String'];
+            const line = ['x1 As Number', 'y1 As Number', 'x2 As Number', 'y2 As Number', 'color As String'];
+            const text = ['text As String', 'x As Number', 'y As Number', 'size As Number', 'color As String'];
+            const image = ['source As UICanvas', 'x As Number', 'y As Number'];
+            const withStroke = parameters => [[...parameters, 'strokeWidth As Number']];
+            const filled = parameters => [[...parameters, 'fill As Boolean'], [...parameters, 'fill As Boolean', 'strokeWidth As Number']];
+            return [
+                property('Width', 'Integer', 'Raster width in pixels.'), property('Height', 'Integer', 'Raster height in pixels.'),
+                property('Revision', 'Integer', 'Unique revision of the current raster contents.'),
+                routine('Clear', ['color As String'], '', 'Fills the entire canvas, ignoring the drawing transform.'),
+                routine('DrawLine', line, '', 'Draws a line in the current coordinate system.', withStroke(line)),
+                routine('DrawRectangle', shape, '', 'Draws an outlined or filled rectangle.', filled(shape)),
+                routine('DrawEllipse', shape, '', 'Draws an outlined or filled ellipse.', filled(shape)),
+                routine('DrawPolygon', points, '', 'Draws a closed polygon from matching numeric coordinate arrays.', filled(points)),
+                routine('DrawPolyline', points, '', 'Draws an open line from matching numeric coordinate arrays.', withStroke(points)),
+                routine('DrawText', text, '', 'Draws text at the given baseline using the requested size and optional font family.', [[...text, 'font As String']]),
+                routine('DrawImage', image, '', 'Draws another canvas at its natural or specified size.', [[...image, 'width As Number', 'height As Number']]),
+                routine('Load', ['path As String'], '', 'Loads an image, replacing the raster and its dimensions.'),
+                routine('Save', ['path As String'], '', 'Exports the raster to PNG, JPEG or WebP.'),
+                routine('Resize', ['width As Integer', 'height As Integer'], '', 'Resizes the raster, optionally retaining original pixel scale.', [['width As Integer', 'height As Integer', 'resample As Boolean']]),
+                routine('Translate', ['x As Number', 'y As Number'], '', 'Translates the coordinates used for subsequent drawing.'),
+                routine('Scale', ['x As Number', 'y As Number'], '', 'Scales the coordinates used for subsequent drawing.'),
+                routine('Rotate', ['degrees As Number'], '', 'Rotates the drawing coordinate system in degrees.'),
+                routine('PushTransform', [], '', 'Saves the current drawing transform.'),
+                routine('PopTransform', [], '', 'Restores the most recently saved transform.'),
+                routine('ResetTransform', [], '', 'Resets the current drawing coordinate system.'),
+                routine('Clone', [], 'UICanvas', 'Creates an independent copy of the drawing surface.'),
+                routine('GetPixel', ['x As Integer', 'y As Integer'], 'String', 'Reads a raster pixel in #AARRGGBB format.')
+            ];
+        }
     }
 }
 
@@ -1576,6 +1618,8 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIElement')) {
         symbol = { name: 'New UIElement', kind: 'routine', type: 'UIElement', parameters: ['kind As String'],
             overloads: [['kind As String', 'name As String']], description: types.UIElement };
+    } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UICanvas')) {
+        symbol = { name: 'New UICanvas', kind: 'routine', type: 'UICanvas', parameters: ['width As Integer', 'height As Integer'], description: types.UICanvas };
     } else if (call.constructor && symbol?.kind === 'type' && ['database', 'dbquery', 'dbvalue', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(key(symbol.name))) {
         const constructors = {
             database: ['driver As String', 'source As String'],

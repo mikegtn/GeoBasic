@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.IO.Compression;
 using System.Text;
 using System.Text.Json;
 using System.Threading.Channels;
@@ -66,10 +67,22 @@ internal class PythonUiBackend : IUiBackend
 
     private static ProcessStartInfo PythonProcess(string executable, string bridge)
     {
+        // Windows bounds a process command line to 32 KiB. Compress the bundled
+        // sources so adding toolkit features does not break otherwise valid startup.
+        static string Compressed(string source)
+        {
+            using var buffer = new MemoryStream();
+            using (var compressed = new GZipStream(buffer, CompressionLevel.Optimal, leaveOpen: true))
+                compressed.Write(Utf8.GetBytes(source));
+            return Convert.ToBase64String(buffer.ToArray());
+        }
         var start = new ProcessStartInfo(executable);
         start.ArgumentList.Add("-u");
         start.ArgumentList.Add("-c");
-        start.ArgumentList.Add(bridge);
+        start.ArgumentList.Add("import sys,types,gzip,base64; m=types.ModuleType('UiBridgeCommon'); " +
+            $"exec(gzip.decompress(base64.b64decode('{Compressed(ReadBridge("UiBridgeCommon.py"))}')),m.__dict__); " +
+            "sys.modules['UiBridgeCommon']=m; " +
+            $"exec(compile(gzip.decompress(base64.b64decode('{Compressed(bridge)}')),'<GeoBasic UI bridge>','exec'))");
         start.Environment["PYTHONIOENCODING"] = "utf-8";
         return start;
     }
@@ -159,8 +172,19 @@ internal class PythonUiBackend : IUiBackend
         }
     }
 
+    public string? ShowSecret(UiSecretDialogRequest request)
+    {
+        request.Cancellation.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (userClosed || closing || process is null)
+                throw new InvalidOperationException($"The {name} window is not open.");
+            return Send("secret", null, Timeout.InfiniteTimeSpan, cancellation: request.Cancellation, secret: request);
+        }
+    }
+
     private string? Send(string command, UiWindowSnapshot? window, TimeSpan timeout, UiDialogRequest? dialog = null,
-        CancellationToken cancellation = default)
+        CancellationToken cancellation = default, UiSecretDialogRequest? secret = null)
     {
         var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         long id;
@@ -172,7 +196,7 @@ internal class PythonUiBackend : IUiBackend
         }
         try
         {
-            string request = JsonSerializer.Serialize(new { id, command, window, dialog }, Json);
+            string request = JsonSerializer.Serialize(new { id, command, window, dialog, secret }, Json);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(timeout);
             try

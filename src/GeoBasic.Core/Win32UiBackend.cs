@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
 using System.Text;
+using SkiaSharp;
 
 namespace GeoBasic.Core;
 
@@ -10,6 +11,8 @@ internal sealed class Win32UiBackend : IUiBackend
 {
     private const string ClassName = "GeoBasic.NativeWindow";
     private const string EditorClassName = "GeoBasic.CellEditor";
+    private const string CanvasClassName = "GeoBasic.Canvas";
+    private const string SecretClassName = "GeoBasic.SecretDialog";
     private const int EditorColumnId = 110, EditorValueId = 111, EditorOkId = 1, EditorCancelId = 2;
     private const uint WorkMessage = 0x8000 + 17, SelectionMessage = 0x8000 + 18;
     private const uint WindowStyle = 0x00cf0000 | 0x02000000;
@@ -21,6 +24,8 @@ internal sealed class Win32UiBackend : IUiBackend
     private static Win32UiBackend? activeBackend;
     private static readonly WindowProcedure Procedure = DispatchWindowMessage;
     private static readonly WindowProcedure EditorProcedure = DispatchEditorMessage;
+    private static readonly WindowProcedure CanvasProcedure = DispatchCanvasMessage;
+    private static readonly WindowProcedure SecretProcedure = DispatchSecretMessage;
 
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<WorkItem> work = new();
@@ -42,11 +47,24 @@ internal sealed class Win32UiBackend : IUiBackend
     private bool updating;
     private int disposed;
     private CellEditor? cellEditor;
+    private SecretEditor? secretEditor;
 
     private sealed record WorkItem(Action Execute, TaskCompletionSource Completion);
     private sealed record Placement(UiControlSnapshot Element, int X, int Y, int Width, int Height, bool Enabled, bool Visible);
     private sealed record CellEditor(nint Window, nint ColumnChoice, nint Entry, long Id, long Revision,
         int Row, int[] Columns, string[] Values);
+    private sealed record CanvasBitmap(int Width, int Height, byte[] Pixels);
+    private sealed class SecretEditor(nint window, UiSecretDialogRequest request, nint[] entries, nint status)
+    {
+        public nint Window { get; } = window;
+        public UiSecretDialogRequest Request { get; } = request;
+        public nint[] Entries { get; } = entries;
+        public nint Status { get; } = status;
+        public string? Result { get; set; }
+        public bool Updating { get; set; }
+        public bool Closed { get; set; }
+        public Exception? Failure { get; set; }
+    }
     private sealed class NativeControl(long id, string kind, nint handle)
     {
         public long Id { get; } = id;
@@ -65,6 +83,9 @@ internal sealed class Win32UiBackend : IUiBackend
         public bool RecordActions { get; set; }
         public bool Enabled { get; set; }
         public bool Visible { get; set; }
+        public string? CanvasPng { get; set; }
+        public long CanvasRevision { get; set; }
+        public CanvasBitmap? Canvas { get; set; }
     }
 
     public void Open(UiWindowSnapshot window)
@@ -131,7 +152,20 @@ internal sealed class Win32UiBackend : IUiBackend
     {
         request.Cancellation.ThrowIfCancellationRequested();
         string result = request.Kind is "OpenFile" or "SaveFile" ? string.Empty : "Cancel";
-        RunOnUiThread(() => result = ShowCancelableDialog(handle, request), modal: true);
+        RunOnUiThread(() =>
+        {
+            if (secretEditor is not null) throw new InvalidOperationException("A secret dialog is already open.");
+            result = ShowCancelableDialog(handle, request);
+        }, modal: true);
+        request.Cancellation.ThrowIfCancellationRequested();
+        return result;
+    }
+
+    public string? ShowSecret(UiSecretDialogRequest request)
+    {
+        request.Cancellation.ThrowIfCancellationRequested();
+        string? result = null;
+        RunOnUiThread(() => result = ShowNativeSecretDialog(request), modal: true);
         request.Cancellation.ThrowIfCancellationRequested();
         return result;
     }
@@ -158,6 +192,16 @@ internal sealed class Win32UiBackend : IUiBackend
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             windowClass.Class = EditorClassName;
             windowClass.Procedure = EditorProcedure;
+            windowClass.Background = (nint)16; // COLOR_BTNFACE + 1
+            if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            windowClass.Class = CanvasClassName;
+            windowClass.Procedure = CanvasProcedure;
+            windowClass.Background = (nint)6; // COLOR_WINDOW + 1
+            if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            windowClass.Class = SecretClassName;
+            windowClass.Procedure = SecretProcedure;
             windowClass.Background = (nint)16; // COLOR_BTNFACE + 1
             if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
@@ -315,7 +359,10 @@ internal sealed class Win32UiBackend : IUiBackend
                 DestroyWindow(window);
                 return 0;
             case 0x0002: // WM_DESTROY
+                if (secretEditor is { } secret) CloseSecretEditor(secret);
                 CloseCellEditor();
+                controls.Clear();
+                byHandle.Clear();
                 nativeMenu = 0; // DestroyWindow owns the attached menu.
                 Volatile.Write(ref handle, 0);
                 events.Add(new UiBackendEvent("Close"));
@@ -476,6 +523,7 @@ internal sealed class Win32UiBackend : IUiBackend
             "ListBox" => "LISTBOX",
             "ComboBox" => "COMBOBOX",
             "DataGrid" => "SysListView32",
+            "Canvas" => CanvasClassName,
             _ => throw new InvalidOperationException($"The Windows UI backend cannot render '{element.Kind}'.")
         };
         uint style = (uint)(ChildStyle | (element.Kind == "Label" ? 0 : TabStop) | (element.Kind switch
@@ -528,6 +576,7 @@ internal sealed class Win32UiBackend : IUiBackend
             control.LastCheck = element.Checked;
         }
         if (IsSelectionControl(element.Kind)) ApplySelectionControl(control, placement);
+        if (element.Kind == "Canvas") ApplyCanvas(control, element);
         EnableWindow(control.Handle, placement.Enabled);
         // The combobox's window height also specifies the dropdown list height.
         int height = element.Kind == "ComboBox" ? Math.Max(160, placement.Height + 120) : placement.Height;
@@ -536,6 +585,119 @@ internal sealed class Win32UiBackend : IUiBackend
     }
 
     private static bool IsSelectionControl(string kind) => kind is "ListBox" or "ComboBox" or "DataGrid";
+
+    private static void ApplyCanvas(NativeControl control, UiControlSnapshot element)
+    {
+        if (control.CanvasRevision == element.CanvasRevision && control.CanvasPng == element.CanvasPng) return;
+        CanvasBitmap? bitmap = null;
+        if (element.CanvasPng is not null)
+        {
+            if (element.CanvasWidth is < 1 or > 8192 || element.CanvasHeight is < 1 or > 8192 ||
+                (long)element.CanvasWidth * element.CanvasHeight > 8_388_608 || element.CanvasPng.Length > 89_478_488)
+                throw new InvalidOperationException("The Windows canvas received a raster snapshot exceeding its size limits.");
+            byte[] encoded = Convert.FromBase64String(element.CanvasPng);
+            using var encodedStream = new MemoryStream(encoded, writable: false);
+            using var codec = SKCodec.Create(encodedStream);
+            if (codec is null || codec.Info.Width != element.CanvasWidth || codec.Info.Height != element.CanvasHeight)
+                throw new InvalidOperationException("The Windows canvas received an invalid raster snapshot.");
+            using var decoded = SKBitmap.Decode(codec);
+            if (decoded is null) throw new InvalidOperationException("The Windows canvas received an invalid raster snapshot.");
+            // Flatten on the standard native window background and convert once.
+            // GDI consumes top-down, opaque BGRA pixels without an allocated HBITMAP.
+            using var native = new SKBitmap(decoded.Width, decoded.Height, SKColorType.Bgra8888, SKAlphaType.Opaque);
+            using (var drawing = new SKCanvas(native))
+            {
+                drawing.Clear(SKColors.White);
+                drawing.DrawBitmap(decoded, 0, 0);
+            }
+            bitmap = new CanvasBitmap(native.Width, native.Height, native.Bytes);
+        }
+        control.Canvas = bitmap;
+        control.CanvasPng = element.CanvasPng;
+        control.CanvasRevision = element.CanvasRevision;
+        InvalidateRect(control.Handle, 0, false);
+    }
+
+    private static Rect CanvasBounds(Rect client, CanvasBitmap bitmap)
+    {
+        int width = client.Right - client.Left, height = client.Bottom - client.Top;
+        if (width <= 0 || height <= 0) return default;
+        if ((long)width * bitmap.Height > (long)height * bitmap.Width)
+            width = Math.Max(1, (int)((long)height * bitmap.Width / bitmap.Height));
+        else
+            height = Math.Max(1, (int)((long)width * bitmap.Height / bitmap.Width));
+        int left = client.Left + (client.Right - client.Left - width) / 2;
+        int top = client.Top + (client.Bottom - client.Top - height) / 2;
+        return new Rect { Left = left, Top = top, Right = left + width, Bottom = top + height };
+    }
+
+    private static void PaintCanvas(NativeControl control, nint dc)
+    {
+        if (!GetClientRect(control.Handle, out var client)) return;
+        FillRect(dc, ref client, (nint)6); // COLOR_WINDOW + 1
+        if (control.Canvas is not { } bitmap) return;
+        var destination = CanvasBounds(client, bitmap);
+        int width = destination.Right - destination.Left, height = destination.Bottom - destination.Top;
+        if (width <= 0 || height <= 0) return;
+        var information = new BitmapInformation
+        {
+            Size = 40, Width = bitmap.Width, Height = -bitmap.Height, Planes = 1, BitCount = 32
+        };
+        SetStretchBltMode(dc, 4); // HALFTONE
+        SetBrushOrgEx(dc, 0, 0, 0);
+        StretchDIBits(dc, destination.Left, destination.Top, width, height, 0, 0, bitmap.Width, bitmap.Height,
+            bitmap.Pixels, ref information, 0, 0x00cc0020); // DIB_RGB_COLORS / SRCCOPY
+    }
+
+    private static nint DispatchCanvasMessage(nint window, uint message, nint wParam, nint lParam)
+    {
+        try
+        {
+            if (activeBackend is { } backend && backend.byHandle.TryGetValue(window, out var canvas))
+            {
+                switch (message)
+                {
+                    case 0x0014: return 1; // WM_ERASEBKGND; WM_PAINT fills the entire client.
+                    case 0x0005: InvalidateRect(window, 0, false); return 0; // WM_SIZE
+                    case 0x000f: // WM_PAINT
+                        nint dc = BeginPaint(window, out var paint);
+                        try { if (dc != 0) PaintCanvas(canvas, dc); }
+                        finally { EndPaint(window, ref paint); }
+                        return 0;
+                    case 0x0318: // WM_PRINTCLIENT
+                        if (wParam != 0) PaintCanvas(canvas, wParam);
+                        return 0;
+                    case 0x0202: // WM_LBUTTONUP
+                        if (!backend.updating && canvas.Enabled && canvas.Visible && canvas.Canvas is { } bitmap &&
+                            GetClientRect(window, out var client))
+                        {
+                            var bounds = CanvasBounds(client, bitmap);
+                            int x = unchecked((short)((long)lParam & 0xffff));
+                            int y = unchecked((short)(((long)lParam >> 16) & 0xffff));
+                            if (x >= bounds.Left && x < bounds.Right && y >= bounds.Top && y < bounds.Bottom)
+                            {
+                                SetFocus(window);
+                                backend.events.Add(new UiBackendEvent("Click", canvas.Id,
+                                    X: (int)((long)(x - bounds.Left) * bitmap.Width / (bounds.Right - bounds.Left)),
+                                    Y: (int)((long)(y - bounds.Top) * bitmap.Height / (bounds.Bottom - bounds.Top)),
+                                    CanvasRevision: canvas.CanvasRevision));
+                            }
+                        }
+                        return 0;
+                }
+            }
+            return DefWindowProcW(window, message, wParam, lParam);
+        }
+        catch (Exception error)
+        {
+            if (activeBackend is { } backend)
+            {
+                backend.failure = error;
+                PostMessageW(backend.handle, 0x0010, 0, 0);
+            }
+            return 0;
+        }
+    }
 
     private static int ReadSelection(NativeControl control) => (int)SendMessageW(control.Handle, control.Kind switch
     {
@@ -834,6 +996,266 @@ internal sealed class Win32UiBackend : IUiBackend
 
     private static bool IsContainer(UiControlSnapshot element) => element.Kind is "Panel" or "StackPanel" or "Grid";
 
+    private string? ShowNativeSecretDialog(UiSecretDialogRequest request)
+    {
+        if (secretEditor is not null) throw new InvalidOperationException("A secret dialog is already open.");
+        request.Cancellation.ThrowIfCancellationRequested();
+        nint owner = Volatile.Read(ref handle);
+        if (owner == 0) return null;
+
+        const int panelWidth = 620, columns = 20, cellWidth = 29, cellHeight = 34, margin = 12;
+        const uint style = 0x80c80000; // WS_POPUP | WS_CAPTION | WS_SYSMENU
+        const uint exStyle = 0x00010001; // WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME
+        int messageHeight = Math.Clamp((request.Message.Length / 84 + request.Message.Count(c => c == '\n') + 1) * 20, 40, 100);
+        int inputTop = margin + messageHeight + 6;
+        bool cells = request.IndividualCells && request.Tokens.Count > 0;
+        int rows = cells ? (request.Tokens.Count + columns - 1) / columns : 1;
+        int statusTop = inputTop + rows * cellHeight + 6;
+        var bounds = new Rect { Right = panelWidth, Bottom = statusTop + 70 };
+        if (!AdjustWindowRectEx(ref bounds, style, false, exStyle) || !GetWindowRect(owner, out var ownerBounds))
+            throw new Win32Exception(Marshal.GetLastWin32Error());
+        int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top;
+        nint dialog = CreateWindowExW(exStyle, SecretClassName, request.Title, style,
+            ownerBounds.Left + (ownerBounds.Right - ownerBounds.Left - width) / 2,
+            ownerBounds.Top + (ownerBounds.Bottom - ownerBounds.Top - height) / 2,
+            width, height, owner, 0, GetModuleHandleW(null), 0);
+        if (dialog == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+
+        SecretEditor? editor = null;
+        nint previousFocus = GetFocus();
+        bool ownerWasEnabled = IsWindowEnabled(owner);
+        nint existingCellEditor = cellEditor?.Window ?? 0;
+        bool cellEditorWasEnabled = existingCellEditor != 0 && IsWindowEnabled(existingCellEditor);
+        try
+        {
+            CreateEditorControl(dialog, "STATIC", request.Message, 0, 0x0080,
+                margin, margin, panelWidth - 2 * margin, messageHeight, 0); // SS_NOPREFIX
+            var entries = new List<nint>();
+            int editStyle = TabStop | 0x0080 | (request.Conceal ? 0x0020 : 0); // ES_AUTOHSCROLL | ES_PASSWORD
+            if (cells)
+            {
+                for (int i = 0; i < request.Tokens.Count; i++)
+                {
+                    var token = request.Tokens[i];
+                    int x = margin + i % columns * cellWidth, y = inputTop + i / columns * cellHeight;
+                    if (token.Kind == "Literal")
+                        CreateEditorControl(dialog, "STATIC", token.Literal!, 0, 0x0281,
+                            x, y, cellWidth - 4, 26, 0); // SS_CENTER | SS_CENTERIMAGE | SS_NOPREFIX
+                    else
+                    {
+                        nint entry = CreateEditorControl(dialog, "EDIT", "", 0x0200, editStyle | 1,
+                            x, y, cellWidth - 4, 26, 100 + entries.Count);
+                        SendMessageW(entry, 0x00c5, 1, 0); // EM_SETLIMITTEXT
+                        entries.Add(entry);
+                    }
+                }
+            }
+            else
+            {
+                nint entry = CreateEditorControl(dialog, "EDIT", "", 0x0200, editStyle,
+                    margin, inputTop, panelWidth - 2 * margin, 26, 100);
+                SendMessageW(entry, 0x00c5, request.Tokens.Count > 0 ? request.Tokens.Count : 4096, 0);
+                entries.Add(entry);
+            }
+            string hint = request.Tokens.Count == 0 ? string.Empty : "Format: " + string.Concat(request.Tokens.Select(token => token.Kind switch
+            {
+                "Digit" => "#", "Letter" => "@", "Alphanumeric" => "?", "Any" => "*", _ => token.Literal
+            }));
+            if (hint.Length > 105) hint = "Enter a response matching the required format.";
+            nint status = CreateEditorControl(dialog, "STATIC", hint, 0, 0x0080,
+                margin, statusTop, panelWidth - 2 * margin, 28, 0);
+            nint ok = CreateEditorControl(dialog, "BUTTON", "OK", 0, TabStop | 1,
+                panelWidth - 186, statusTop + 28, 82, 30, EditorOkId);
+            CreateEditorControl(dialog, "BUTTON", "Cancel", 0, TabStop,
+                panelWidth - 94, statusTop + 28, 82, 30, EditorCancelId);
+            editor = new SecretEditor(dialog, request, entries.ToArray(), status);
+            secretEditor = editor;
+            EnableWindow(owner, false);
+            if (cellEditorWasEnabled) EnableWindow(existingCellEditor, false);
+            ShowWindow(dialog, 5); // SW_SHOW
+            SetFocus(entries.Count > 0 ? entries[0] : ok);
+            using var registration = request.Cancellation.Register(() => PostMessageW(dialog, 0x0010, 0, 0));
+            while (!editor.Closed)
+            {
+                int received = GetMessageW(out var message, 0, 0, 0);
+                if (received < 0) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (received == 0)
+                {
+                    PostQuitMessage((int)message.WParam);
+                    break;
+                }
+                if (ProcessSecretEditorKey(editor, ref message) || IsDialogMessageW(dialog, ref message)) continue;
+                TranslateMessage(ref message);
+                DispatchMessageW(ref message);
+            }
+            if (editor.Failure is not null) throw editor.Failure;
+            request.Cancellation.ThrowIfCancellationRequested();
+            return editor.Result;
+        }
+        finally
+        {
+            if (editor is not null) CloseSecretEditor(editor);
+            else if (IsWindow(dialog)) DestroyWindow(dialog);
+            secretEditor = null;
+            if (IsWindow(owner) && ownerWasEnabled) EnableWindow(owner, true);
+            if (cellEditorWasEnabled && IsWindow(existingCellEditor)) EnableWindow(existingCellEditor, true);
+            if (previousFocus != 0 && IsWindow(previousFocus)) SetFocus(previousFocus);
+        }
+    }
+
+    private static void CloseSecretEditor(SecretEditor editor)
+    {
+        if (editor.Closed) return;
+        editor.Closed = true;
+        editor.Updating = true;
+        foreach (nint entry in editor.Entries)
+            if (IsWindow(entry)) SetWindowTextW(entry, string.Empty);
+        if (IsWindow(editor.Window)) DestroyWindow(editor.Window);
+    }
+
+    private static void SubmitSecret(SecretEditor editor)
+    {
+        string value;
+        if (!editor.Request.IndividualCells || editor.Request.Tokens.Count == 0)
+            value = GetText(editor.Entries[0]);
+        else
+        {
+            var formatted = new StringBuilder();
+            int index = 0;
+            foreach (var token in editor.Request.Tokens)
+                formatted.Append(token.Kind == "Literal" ? token.Literal : GetText(editor.Entries[index++]));
+            value = formatted.ToString();
+        }
+        if (!editor.Request.IsValid(value))
+        {
+            SetWindowTextW(editor.Status, "The response does not match the required format.");
+            if (editor.Entries.Length > 0)
+            {
+                SetFocus(editor.Entries[0]);
+                SendMessageW(editor.Entries[0], 0x00b1, 0, -1); // EM_SETSEL
+            }
+            return;
+        }
+        editor.Result = value;
+        CloseSecretEditor(editor);
+    }
+
+    private static void AdvanceSecretEntry(SecretEditor editor, nint entry)
+    {
+        if (editor.Updating || editor.Closed) return;
+        int index = Array.IndexOf(editor.Entries, entry);
+        if (editor.Request.IndividualCells && index >= 0 && index < editor.Entries.Length - 1 &&
+            GetWindowTextLengthW(entry) == 1 && GetFocus() == entry)
+        {
+            SetFocus(editor.Entries[index + 1]);
+            SendMessageW(editor.Entries[index + 1], 0x00b1, 0, -1);
+        }
+    }
+
+    private static bool ProcessSecretEditorKey(SecretEditor editor, ref Message message)
+    {
+        if (message.Id != 0x0100 || (message.Window != editor.Window && !IsChild(editor.Window, message.Window))) return false; // WM_KEYDOWN
+        if (message.WParam == 0x0d) { SubmitSecret(editor); return true; }
+        if (message.WParam == 0x1b) { CloseSecretEditor(editor); return true; }
+        if (editor.Request.IndividualCells)
+        {
+            int entryIndex = Array.IndexOf(editor.Entries, message.Window);
+            if (entryIndex >= 0 && message.WParam == 'V' && GetKeyState(0x11) < 0 && TryPasteSecret(editor)) // Ctrl+V
+                return true;
+            if (entryIndex > 0 && message.WParam == 0x08 && GetWindowTextLengthW(message.Window) == 0)
+            {
+                SetFocus(editor.Entries[entryIndex - 1]);
+                SendMessageW(editor.Entries[entryIndex - 1], 0x00b1, 0, -1);
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static bool TryPasteSecret(SecretEditor editor)
+    {
+        // The user explicitly requested paste. Accept either the complete
+        // formatted mask or its editable characters and fill the native cells.
+        if (editor.Request.Tokens.Count == 0 || ReadClipboardText(editor.Window) is not { } input) return false;
+        string formatted = input;
+        if (!editor.Request.IsValid(formatted) && input.Length == editor.Entries.Length)
+        {
+            var withLiterals = new StringBuilder();
+            int source = 0;
+            foreach (var token in editor.Request.Tokens)
+            {
+                if (token.Kind == "Literal") withLiterals.Append(token.Literal);
+                else withLiterals.Append(input[source++]);
+            }
+            formatted = withLiterals.ToString();
+        }
+        if (!editor.Request.IsValid(formatted)) return false;
+
+        editor.Updating = true;
+        try
+        {
+            int cell = 0;
+            for (int position = 0; position < editor.Request.Tokens.Count; position++)
+                if (editor.Request.Tokens[position].Kind != "Literal")
+                    SetWindowTextW(editor.Entries[cell++], formatted[position].ToString());
+            if (editor.Entries.Length > 0) SetFocus(editor.Entries[^1]);
+        }
+        finally { editor.Updating = false; }
+        return true;
+    }
+
+    private static string? ReadClipboardText(nint owner)
+    {
+        if (!OpenClipboard(owner)) return null;
+        try
+        {
+            nint data = GetClipboardData(13); // CF_UNICODETEXT
+            if (data == 0) return null;
+            nuint size = GlobalSize(data);
+            if (size is < 2 or > 8194) return null;
+            nint text = GlobalLock(data);
+            if (text == 0) return null;
+            try
+            {
+                int length = 0;
+                while (length < (int)size / 2 && Marshal.ReadInt16(text, length * 2) != 0) length++;
+                return Marshal.PtrToStringUni(text, length);
+            }
+            finally { GlobalUnlock(data); }
+        }
+        finally { CloseClipboard(); }
+    }
+
+    private static nint DispatchSecretMessage(nint window, uint message, nint wParam, nint lParam)
+    {
+        try
+        {
+            if (activeBackend?.secretEditor is { } editor && editor.Window == window)
+            {
+                if (message == 0x0111) // WM_COMMAND
+                {
+                    int id = (int)((ulong)wParam & 0xffff), notification = (int)(((ulong)wParam >> 16) & 0xffff);
+                    if (id == EditorOkId && notification == 0) SubmitSecret(editor);
+                    else if (id == EditorCancelId && notification == 0) CloseSecretEditor(editor);
+                    else if (notification == 0x0300) AdvanceSecretEntry(editor, lParam); // EN_CHANGE
+                    return 0;
+                }
+                if (message == 0x0010) { CloseSecretEditor(editor); return 0; } // WM_CLOSE
+                if (message == 0x0002) editor.Closed = true; // WM_DESTROY
+            }
+            return DefWindowProcW(window, message, wParam, lParam);
+        }
+        catch (Exception)
+        {
+            if (activeBackend?.secretEditor is { } editor)
+            {
+                editor.Failure = new InvalidOperationException("The Windows secret dialog failed.");
+                CloseSecretEditor(editor);
+            }
+            return 0;
+        }
+    }
+
     private static bool IsMenu(UiControlSnapshot element) => element.Kind is "MenuBar" or "Menu" or "MenuItem" or "Separator";
 
     private static IEnumerable<UiControlSnapshot> LayoutChildren(UiControlSnapshot element) =>
@@ -881,7 +1303,7 @@ internal sealed class Win32UiBackend : IUiBackend
     }
 
     private static bool ExpandsVertically(UiControlSnapshot element) =>
-        element.Height == 0 && element.Kind is "Grid" or "DataGrid" or "ListBox";
+        element.Height == 0 && element.Kind is "Grid" or "DataGrid" or "ListBox" or "Canvas";
 
     private static void ArrangeGrid(UiControlSnapshot element, int x, int y, int width, int height,
         bool enabled, bool visible, List<Placement> output)
@@ -947,6 +1369,7 @@ internal sealed class Win32UiBackend : IUiBackend
         {
             "TextBox" or "ComboBox" or "ListBox" => 160,
             "DataGrid" => 320,
+            "Canvas" => element.CanvasWidth > 0 ? element.CanvasWidth : 320,
             _ => 100
         };
         if (element.Kind == "Grid")
@@ -967,6 +1390,7 @@ internal sealed class Win32UiBackend : IUiBackend
             "Label" => 24,
             "ListBox" => 120,
             "DataGrid" => 180,
+            "Canvas" => element.CanvasHeight > 0 ? element.CanvasHeight : 180,
             _ => 30
         };
         if (element.Kind == "Grid")
@@ -1125,6 +1549,26 @@ internal sealed class Win32UiBackend : IUiBackend
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
+    private struct PaintInfo
+    {
+        public nint Dc;
+        public int Erase;
+        public Rect Area;
+        public int Restore, IncUpdate;
+        [MarshalAs(UnmanagedType.ByValArray, SizeConst = 32)] public byte[] Reserved;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct BitmapInformation
+    {
+        public uint Size;
+        public int Width, Height;
+        public ushort Planes, BitCount;
+        public uint Compression, ImageSize;
+        public int XPelsPerMeter, YPelsPerMeter;
+        public uint ColorsUsed, ColorsImportant, Color;
+    }
+    [StructLayout(LayoutKind.Sequential)]
     private struct Message
     {
         public nint Window;
@@ -1199,6 +1643,9 @@ internal sealed class Win32UiBackend : IUiBackend
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint GetModuleHandleW(string? name);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("kernel32.dll")] private static extern nuint GlobalSize(nint memory);
+    [DllImport("kernel32.dll")] private static extern nint GlobalLock(nint memory);
+    [DllImport("kernel32.dll")] private static extern bool GlobalUnlock(nint memory);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern ushort RegisterClassExW(ref WindowClass windowClass);
     [DllImport("user32.dll", SetLastError = true, CharSet = CharSet.Unicode)] private static extern nint CreateWindowExW(uint exStyle, string className, string name, uint style, int x, int y, int width, int height, nint parent, nint menu, nint instance, nint args);
     [DllImport("user32.dll")] private static extern nint DefWindowProcW(nint window, uint message, nint wParam, nint lParam);
@@ -1213,8 +1660,23 @@ internal sealed class Win32UiBackend : IUiBackend
     [DllImport("user32.dll", EntryPoint = "UpdateWindow")] private static extern bool NativeUpdateWindow(nint window);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool AdjustWindowRectEx(ref Rect bounds, uint style, bool menu, uint exStyle);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool InvalidateRect(nint window, nint bounds, bool erase);
+    [DllImport("user32.dll")] private static extern nint BeginPaint(nint window, out PaintInfo paint);
+    [DllImport("user32.dll")] private static extern bool EndPaint(nint window, ref PaintInfo paint);
+    [DllImport("user32.dll")] private static extern int FillRect(nint dc, ref Rect bounds, nint brush);
+    [DllImport("gdi32.dll")] private static extern int SetStretchBltMode(nint dc, int mode);
+    [DllImport("gdi32.dll")] private static extern bool SetBrushOrgEx(nint dc, int x, int y, nint previous);
+    [DllImport("gdi32.dll")] private static extern int StretchDIBits(nint dc, int xDest, int yDest, int destWidth, int destHeight,
+        int xSrc, int ySrc, int srcWidth, int srcHeight, [In] byte[] pixels, ref BitmapInformation info, uint usage, uint operation);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool GetWindowRect(nint window, out Rect bounds);
     [DllImport("user32.dll")] private static extern bool IsChild(nint parent, nint window);
+    [DllImport("user32.dll")] private static extern bool IsWindow(nint window);
+    [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint window);
+    [DllImport("user32.dll")] private static extern nint GetFocus();
+    [DllImport("user32.dll")] private static extern short GetKeyState(int key);
+    [DllImport("user32.dll")] private static extern bool OpenClipboard(nint owner);
+    [DllImport("user32.dll")] private static extern bool CloseClipboard();
+    [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);
     [DllImport("user32.dll")] private static extern nint SetFocus(nint window);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool EnableWindow(nint window, bool enabled);

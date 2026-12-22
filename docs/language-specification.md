@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.37**
+**Language version 0.38**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -25,6 +25,8 @@ Version 0.33 adds workbook and worksheet creation, cell and range formatting, sh
 Version 0.34 introduces the optional Math module with numerical, statistical and distribution functions. Version 0.35 introduces the inheritable native API class and authenticated HTTP and MCP connections. Version 0.36 introduces the optional Inference module for text generation, conversation messages and explicitly enabled MCP tool calls.
 
 Version 0.37 extends Inference with native live streams, portable persistent conversation history, schema-validated structured output and model discovery.
+
+Version 0.38 introduces the toolkit-neutral UICanvas drawing and image surface, logical canvas click coordinates, and masked secret, password and verification-code dialogs.
 
 ## 1. Source text
 
@@ -802,7 +804,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.37. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.38. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1414,7 +1416,7 @@ The transport and discovery model follow the [MCP C# SDK transport documentation
 
 The UI library describes windows and controls independently from a native toolkit. `New UIWindow(title)` constructs a window using the default Native backend. `New UIWindow(title, backend)` selects a named registered backend. `New UIElement(kind)` and `New UIElement(kind, name)` create abstract controls. UIEvent values are returned by NextEvent, ProposeEdit, ProposeInsert and ProposeDelete. They cannot be constructed directly.
 
-The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button, CheckBox, ListBox, ComboBox, DataGrid, MenuBar, Menu, MenuItem and Separator. Their properties use the same names in program code and in UI markup. Controls have reference identity and are attached to one parent container at a time. A window owns a root container. Find searches its element tree by name.
+The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button, CheckBox, ListBox, ComboBox, DataGrid, Canvas, MenuBar, Menu, MenuItem and Separator. Their properties use the same names in program code and in UI markup, with the Canvas drawing surface assigned or bound programmatically. Controls have reference identity and are attached to one parent container at a time. A window owns a root container. Find searches its element tree by name.
 
 | UIWindow member | Type or signature |
 |---|---|
@@ -1429,6 +1431,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Show, Close, Refresh | () → Sub |
 | NextEvent | ([Duration or Number]) → UIEvent |
 | ShowDialog | (String, String [, String]) → String |
+| ShowSecret | (String, String [, String [, Boolean [, Boolean]]]) → String? |
 
 | UIElement member | Type or signature |
 |---|---|
@@ -1440,6 +1443,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Row, Column, RowSpan, ColumnSpan, Spacing | Integer (read/write) |
 | Items, Columns | String[] (read/write snapshot) |
 | Data | CsvTable (read/write) |
+| Canvas | UICanvas (read/write, Canvas controls) |
 | SelectedIndex | Integer (read/write) |
 | SelectedText | String (read-only) |
 | Editable | Boolean (read-only) |
@@ -1476,6 +1480,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | RowIndex, ColumnIndex | Integer (read-only) |
 | ColumnName, OldText | String (read-only) |
 | OldValue | DBValue (read-only) |
+| X, Y, CanvasRevision | Integer? (read-only) |
 
 The event kinds are Click, Change, CellEdit, RowInsert, RowDelete and Close. A Click event identifies a button or menu item. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. RowInsert describes a new-record proposal, and RowDelete describes a deletion proposal with the captured zero-based RowIndex. ColumnIndex is -1 for non-cell events, ColumnName and OldText are empty and OldValue is Nothing. RowIndex is -1 for events without a specified row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
@@ -1501,6 +1506,37 @@ Bind associates a control property with a public readable field or property on a
 #### Layouts and menus
 
 Panel and StackPanel arrange their children according to Orientation. Grid arranges its children at zero-based Row and Column positions. RowSpan and ColumnSpan default to one and allow a control to span multiple tracks. Spacing sets the gap between children or tracks. Row, Column and the spans accept values up to 1000. A window may have one MenuBar directly under its root. MenuBar contains Menu elements, and a Menu may contain MenuItem, Separator and further Menu elements. Selecting an enabled menu item generates a Click event with the item's name and target. Menu visibility and enabled state are updated from the shared model.
+
+#### Canvas drawing surfaces
+
+`New UICanvas(width As Integer, height As Integer)` creates a transparent, independent raster surface. The same native canvas object can be displayed in one or more Canvas elements by assigning `UIElement.Canvas`, including through a one-way binding to a class member. A markup `<Canvas Name="picture" Width="640" Height="360"/>` defines the display control. UICanvas itself remains independent of the window and backend. An unattached canvas may be used for image creation or composition. Call `UIWindow.Refresh()` after drawing to display the latest immutable raster snapshot. The toolkit fits the image into the control while preserving aspect ratio. A Canvas click inside the displayed raster emits X and Y as zero-based logical raster coordinates, and CanvasRevision identifies the displayed raster. These properties are Nothing for unrelated events.
+
+Number denotes Integer or Double. Coordinates are pixels in the current drawing coordinate system, with the initial origin at the upper-left corner and downward-positive y. Colours are strings containing supported named colours, `#RRGGBB` RGB or `#AARRGGBB` alpha and RGB hexadecimal values.
+
+| UICanvas member | Arguments | Result |
+|---|---|---|
+| Width, Height | property (read-only) | Integer |
+| Revision | property (read-only) | Integer |
+| Clear | color As String | Void |
+| DrawLine | x1, y1, x2, y2 As Number, color As String [, strokeWidth As Number] | Void |
+| DrawRectangle, DrawEllipse | x, y, width, height As Number, color As String [, fill As Boolean [, strokeWidth As Number]] | Void |
+| DrawPolygon | xs, ys As Integer[] or Double[], color As String [, fill As Boolean [, strokeWidth As Number]] | Void |
+| DrawPolyline | xs, ys As Integer[] or Double[], color As String [, strokeWidth As Number] | Void |
+| DrawText | text As String, x, y, size As Number, color As String [, font As String] | Void |
+| DrawImage | source As UICanvas, x, y As Number [, width, height As Number] | Void |
+| Resize | width, height As Integer [, resample As Boolean] | Void |
+| Load, Save | path As String | Void |
+| Translate, Scale | x, y As Number | Void |
+| Rotate | degrees As Number | Void |
+| PushTransform, PopTransform, ResetTransform | () | Void |
+| Clone | () | UICanvas |
+| GetPixel | x, y As Integer | String |
+
+Line and shape strokes default to one pixel, and fill defaults to False. Polygon and polyline coordinates are paired numeric arrays of matching length. Text uses the supplied y coordinate as its baseline. Font family availability depends on installed system fonts. DrawImage composites another canvas using its native dimensions or a specified size. Drawing is antialiased, and the raster retains transparency. GetPixel reads an integer pixel as `#AARRGGBB`. Clone creates an independent copy of the raster and transform state.
+
+Translate, Scale and Rotate concatenate the drawing transform for subsequent operations. For example, translate followed by scale scales local coordinates while retaining the translation. PushTransform and PopTransform save and restore transforms; ResetTransform restores the identity. Clear affects the entire raster independently of the transform. Resize defaults to resampling the whole image. Resample False retains original pixel scale and crops or extends the raster with transparent pixels. Resize retains the drawing transform. Load decodes a raster image, applies stored EXIF orientation where present, replaces the raster dimensions and resets drawing transforms. Save selects PNG, JPEG or WebP using the extension and atomically replaces the target image; JPEG composites transparent pixels on white. Relative paths use the process working directory.
+
+The surface is limited to 8,192 pixels on any edge and 8,388,608 pixels in total. Encoded input images are bounded to 64 MiB, coordinate arrays to 100,000 points and saved transform depth to 256. A failed image load leaves the previous surface intact. The Revision identifies image changes and each immutable PNG snapshot is cached for unchanged contents. The execution owns native canvas resources. Canvas creation, drawing, mutation, cloning and file operations are excluded within Transaction; read-only properties and GetPixel may inspect the current raster. The shared renderer uses [SkiaSharp](https://github.com/mono/SkiaSharp) independently of UI toolkit rendering.
 
 #### Collection controls
 
@@ -1590,8 +1626,14 @@ ShowDialog(kind, title [, message]) shows a native modal dialog attached to an o
 | Confirm | Question text | Yes, No or Cancel |
 | OpenFile | Optional initial path | Selected file path or an empty string |
 | SaveFile | Optional initial path | Selected file path or an empty string |
+| Password, Secret | Prompt text | Accepted secret or an empty string on cancellation |
+| MFA | Prompt text | Accepted verification code or an empty string on cancellation |
 
-The file dialogs return a path for the caller to use with the file library. Cancelling the execution during a modal dialog dismisses it and closes its window. Headless returns OK for Message, Cancel for Confirm and an empty string for file dialogs.
+The file dialogs return a path for the caller to use with the file library. Cancelling the execution during a modal dialog dismisses it and closes its window. Headless returns OK for Message, Cancel for Confirm and an empty string for file and secret dialogs when invoked through ShowDialog.
+
+`ShowSecret(title As String, message As String [, mask As String [, individualCells As Boolean [, conceal As Boolean]]]) As String?` presents a native secure-input modal dialog on an open window. A successful submission returns the complete formatted string, including literal mask characters. Cancellation returns Nothing, distinct from accepting an empty unrestricted value. A mask is case-sensitive for literals. Its tokens are `#` (ASCII digit), `@` (ASCII letter), `?` (ASCII letter or digit), `*` (any single non-control, non-surrogate BMP character), and `\` (escape the following character as a literal). Other non-control BMP characters are literals. A mask must match the entire value and may contain up to 256 positions. For example, `#####/abc` accepts `12345/abc` and rejects `abc/##/##`. Invalid input leaves the native modal open with a validation message. An empty mask permits a valid Unicode string of up to 4,096 UTF-16 code units without control characters.
+
+IndividualCells defaults to False. True requires a mask with 1–32 editable positions and presents each as a separate character field, with literal positions displayed between them. Conceal defaults to True for ShowSecret and the Password and Secret dialog shortcuts; False displays input as ordinary text. The MFA shortcut defaults to the mask `######`, IndividualCells True and Conceal False. `ShowDialog(kind, title, message [, mask [, individualCells [, conceal]]])` permits these extra options for Password, Secret and MFA only and maintains its String return contract, using an empty string for cancellation. Headless ShowSecret returns Nothing. Secret dialog values travel directly to the calling execution and the native adapters exclude them from ordinary UI events. The returned String? is available to the program for subsequent processing. As with other native modal dialogs, the operation is excluded within Transaction.
 
 ```basic
 Class FormModel
@@ -2136,5 +2178,7 @@ Version 0.33 adds the Spreadsheet worksheet creation, formatting and shared/arra
 Versions 0.34–0.36 use the existing native routine and member-call bytecode for the Math and Inference modules and the API class. Native module calls are linked only from source units which import them. The trusted runtime supplies the API type declaration and execution methods when linking a program or a compiled module.
 
 Version 0.37 introduces InferenceConversation and InferenceStream as native reference values and adds streaming, structured output and model discovery through the existing native routine and member-call bytecode.
+
+Version 0.38 introduces UICanvas, Canvas controls, optional canvas coordinates on UIEvent and masked secret dialogs through existing native object and member-call bytecode.
 
 The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
