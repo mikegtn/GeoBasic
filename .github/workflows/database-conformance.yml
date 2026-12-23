@@ -121,6 +121,10 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 xvfb xauth
       - name: Verify native GTK widgets and live WebKit canvas
+        env:
+          # The hosted runner denies the namespace setup used by bubblewrap.
+          # Only local, fixed test documents are loaded in this isolated job.
+          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1'
         run: |
           /usr/bin/python3 -c "import gi; gi.require_version('WebKit', '6.0'); from gi.repository import WebKit"
           xvfb-run -a /usr/bin/python3 tests/gtk_ui_bridge.py

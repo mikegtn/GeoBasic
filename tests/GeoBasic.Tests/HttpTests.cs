@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
+using System.Collections.Concurrent;
 using GeoBasic.Core;
 
 internal static class HttpTests
@@ -12,6 +13,10 @@ internal static class HttpTests
         ExpectCheckError("Print HttpPut(\"\", \"\", \"\", \"\")", "expects Dictionary(Of String,String)");
         ForBoth((run, server) =>
         {
+            // A client may open an extra connection and leave it unused. It
+            // must not prevent the fixture from serving subsequent requests.
+            using var idleConnection = new TcpClient();
+            idleConnection.Connect(IPAddress.Loopback, new Uri(server.Url).Port);
             using var output = new StringWriter();
             run($$"""
                 Print HttpGet("{{server.Url}}/get?value=42")
@@ -352,6 +357,7 @@ internal static class HttpTests
     {
         private readonly TcpListener listener = new(IPAddress.Loopback, 0);
         private readonly CancellationTokenSource cancellation = new();
+        private readonly ConcurrentBag<Task> connections = [];
         private readonly Task server;
         private int requestCount;
         public ManualResetEventSlim AsyncRequest { get; } = new();
@@ -371,11 +377,25 @@ internal static class HttpTests
             {
                 while (true)
                 {
-                    using var connection = await listener.AcceptTcpClientAsync(cancellation.Token);
+                    var connection = await listener.AcceptTcpClientAsync(cancellation.Token);
+                    connections.Add(Task.Run(() => ServeConnection(connection)));
+                }
+            }
+            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
+            finally { await Task.WhenAll(connections); }
+        }
+
+        private async Task ServeConnection(TcpClient connection)
+        {
+            using (connection)
+            {
+                try
+                {
                     using var stream = connection.GetStream();
                     stream.ReadTimeout = 5000;
                     stream.WriteTimeout = 5000;
-                    var headers = ReadHeaders(stream);
+                    var headers = await ReadHeaders(stream, cancellation.Token);
+                    if (headers is null) return;
                     string request = headers[0];
                     string contentType = headers.Skip(1).FirstOrDefault(header => header.StartsWith("Content-Type:", StringComparison.OrdinalIgnoreCase)) ?? "";
                     string authorization = HeaderValue(headers, "Authorization");
@@ -391,7 +411,7 @@ internal static class HttpTests
                         catch (IOException error) when (error.InnerException is SocketException socket &&
                             socket.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted) { }
                         Interlocked.Increment(ref requestCount);
-                        continue;
+                        return;
                     }
                     string path = request.Split(' ')[1];
                     string response = path switch
@@ -449,8 +469,8 @@ internal static class HttpTests
                     stream.Write(responseBody);
                     Interlocked.Increment(ref requestCount);
                 }
+                catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
             }
-            catch (OperationCanceledException) when (cancellation.IsCancellationRequested) { }
         }
 
         private string WaitForCaller()
@@ -464,10 +484,25 @@ internal static class HttpTests
             headers.Skip(1).FirstOrDefault(header => header.StartsWith(name + ":", StringComparison.OrdinalIgnoreCase))?
                 .Split(':', 2)[1].Trim() ?? "";
 
-        private static string[] ReadHeaders(Stream stream)
+        private static async Task<string[]?> ReadHeaders(NetworkStream stream, CancellationToken cancellation)
         {
             using var bytes = new MemoryStream();
-            uint last = 0;
+            using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
+            deadline.CancelAfter(TimeSpan.FromSeconds(5));
+            byte[] first = new byte[1];
+            try
+            {
+                // No HTTP request has begun until the first byte arrives.
+                // A speculative connection may close or remain idle.
+                if (await stream.ReadAsync(first.AsMemory(), deadline.Token) == 0)
+                    return null;
+            }
+            catch (OperationCanceledException) when (!cancellation.IsCancellationRequested) { return null; }
+            catch (IOException error) when (error.InnerException is SocketException socket &&
+                socket.SocketErrorCode is SocketError.ConnectionReset or SocketError.ConnectionAborted) { return null; }
+
+            bytes.WriteByte(first[0]);
+            uint last = first[0];
             while (last != 0x0d0a0d0a)
             {
                 int next = stream.ReadByte();
@@ -478,8 +513,9 @@ internal static class HttpTests
             return Encoding.ASCII.GetString(bytes.ToArray()).Split("\r\n", StringSplitOptions.RemoveEmptyEntries);
         }
 
-        public void VerifyRequests(int expected) => Require(SpinWait.SpinUntil(() => Volatile.Read(ref requestCount) == expected || server.IsFaulted,
-            TimeSpan.FromSeconds(5)) && !server.IsFaulted, $"Expected {expected} HTTP requests.");
+        public void VerifyRequests(int expected) => Require(SpinWait.SpinUntil(() => Volatile.Read(ref requestCount) >= expected ||
+            server.IsFaulted || connections.Any(task => task.IsFaulted), TimeSpan.FromSeconds(5)) &&
+            Volatile.Read(ref requestCount) == expected && !server.IsFaulted && !connections.Any(task => task.IsFaulted), $"Expected {expected} HTTP requests.");
 
         public void Dispose()
         {
