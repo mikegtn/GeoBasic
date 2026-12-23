@@ -696,7 +696,7 @@ If MCPBinaryCount(result) > 0 Then
 End If
 ```
 
-`CallBinary(name [, arguments] [, index])` and `ReadResourceBinary(uri [, index])` return a typed `BinaryData` object directly. Save the original bytes using `image.Save(path)`, or decode supported raster formats with `ToCanvas()`. For tools accepting binary inputs, use `ReadBinary(path, mimeType)` and send its Base64 and MimeType properties as JSON arguments according to the tool's advertised schema. The binary type is immutable and has a maximum size of 64 MiB.
+`CallBinary(name [, arguments] [, index])` and `ReadResourceBinary(uri [, index])` return a typed `BinaryData` object directly. Save the original bytes using `image.Save(path)`, or decode supported raster formats with `ToCanvas()`. For tools accepting binary inputs, use `ReadBinary(path, mimeType)` and send its Base64 and MimeType properties as JSON arguments according to the tool's advertised schema. General-purpose binary values are immutable and support up to 256 MiB. MCP binary extraction and canvas image ingestion are limited to 64 MiB.
 
 For a tool with `data` and `mimeType` string arguments, the request would look like this.
 

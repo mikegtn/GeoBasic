@@ -1051,6 +1051,15 @@ Module CompilerBackend
             AppendBody(parts, body)
         Next body
 
+        ' The portable container permits 256 MiB including its trailing SHA-256 digest.
+        Dim length = 32
+        For Each part In parts
+            length = length + part.Length
+            If length > 268435456 Then
+                CompilerSyntax.Fail(tree.Span, "Compiled bytecode exceeds the supported file size.")
+            End If
+        Next part
+
         ' Hash the full payload before opening the destination file.
         Dim payload = BinaryConcat(parts.ToArray())
         Dim artifact = New BinaryData[2]

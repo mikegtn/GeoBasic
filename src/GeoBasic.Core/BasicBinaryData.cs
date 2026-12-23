@@ -1,5 +1,6 @@
 using System.Net.Http.Headers;
 using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,27 +10,36 @@ namespace GeoBasic.Core;
 /// <summary>An immutable, bounded binary payload with its media type.</summary>
 internal sealed class BasicBinaryData
 {
-    internal const int MaxBytes = 64 * 1024 * 1024;
+    internal const int MaxBytes = BytecodeFile.MaxFileLength;
+    internal const string SizeLimitMessage = "BinaryData is limited to 256 MiB.";
+    private const int MaxMediaBytes = 64 * 1024 * 1024;
     private const string DefaultMimeType = "application/octet-stream";
-    private readonly byte[] bytes;
+    private readonly ReadOnlyMemory<byte> bytes;
 
-    private BasicBinaryData(byte[] ownedBytes, string mimeType, SourceSpan span)
+    private BasicBinaryData(ReadOnlyMemory<byte> bytes, string mimeType, SourceSpan span)
     {
-        if (mimeType.Length > 1024 || mimeType.Any(char.IsControl) ||
-            !MediaTypeHeaderValue.TryParse(mimeType, out var mediaType))
-            throw new BasicException(span, "BinaryData requires a valid MIME type.");
-        bytes = ownedBytes;
-        MimeType = mediaType.ToString();
+        this.bytes = bytes;
+        if (mimeType == DefaultMimeType)
+        {
+            MimeType = DefaultMimeType;
+        }
+        else
+        {
+            if (mimeType.Length > 1024 || mimeType.Any(char.IsControl) ||
+                !MediaTypeHeaderValue.TryParse(mimeType, out var mediaType))
+                throw new BasicException(span, "BinaryData requires a valid MIME type.");
+            MimeType = mediaType.ToString();
+        }
     }
 
     internal string MimeType { get; }
-    internal long Length => bytes.LongLength;
-    internal string Base64 => Convert.ToBase64String(bytes);
+    internal long Length => bytes.Length;
+    internal string Base64 => Convert.ToBase64String(bytes.Span);
 
     internal static BasicBinaryData FromOwnedBytes(byte[] ownedBytes, SourceSpan span)
     {
         if (ownedBytes.Length > MaxBytes)
-            throw new BasicException(span, "BinaryData is limited to 64 MiB.");
+            throw new BasicException(span, SizeLimitMessage);
         return new BasicBinaryData(ownedBytes, DefaultMimeType, span);
     }
 
@@ -37,7 +47,7 @@ internal sealed class BasicBinaryData
     {
         // Capture each reference once before measuring and copying. The array's
         // elements may change, but the referenced binary payloads are immutable.
-        var payloads = new byte[(int)parts.Length][];
+        var payloads = new ReadOnlyMemory<byte>[(int)parts.Length];
         int total = 0;
         int index = 0;
         foreach (object? value in parts.Values)
@@ -45,57 +55,64 @@ internal sealed class BasicBinaryData
             var part = value as BasicBinaryData ??
                 throw new BasicException(span, "BinaryConcat cannot concatenate a Nothing element.");
             if (part.bytes.Length > MaxBytes - total)
-                throw new BasicException(span, "BinaryData is limited to 64 MiB.");
+                throw new BasicException(span, SizeLimitMessage);
             payloads[index++] = part.bytes;
             total += part.bytes.Length;
         }
 
         byte[] result = new byte[total];
         int offset = 0;
-        foreach (byte[] payload in payloads)
+        foreach (var payload in payloads)
         {
-            payload.CopyTo(result, offset);
+            payload.CopyTo(result.AsMemory(offset));
             offset += payload.Length;
         }
         return FromOwnedBytes(result, span);
     }
 
-    internal BasicBinaryData Sha256(SourceSpan span) => FromOwnedBytes(SHA256.HashData(bytes), span);
+    internal BasicBinaryData Sha256(SourceSpan span) => FromOwnedBytes(SHA256.HashData(bytes.Span), span);
 
-    private ReadOnlySpan<byte> Range(long offset, long length, SourceSpan span)
+    internal bool ContentEquals(BasicBinaryData other) => bytes.Span.SequenceEqual(other.bytes.Span);
+
+    private ReadOnlyMemory<byte> Range(long offset, long length, SourceSpan span)
     {
-        if (offset < 0 || length < 0 || offset > bytes.LongLength || length > bytes.LongLength - offset)
+        if (offset < 0 || length < 0 || offset > bytes.Length || length > bytes.Length - offset)
             throw new BasicException(span, "Binary data range is outside the payload.");
-        return bytes.AsSpan((int)offset, (int)length);
+        return bytes.Slice((int)offset, (int)length);
     }
 
-    internal long ByteAt(long offset, SourceSpan span) => Range(offset, 1, span)[0];
-    internal long Int32At(long offset, SourceSpan span) => BinaryPrimitives.ReadInt32LittleEndian(Range(offset, 4, span));
-    internal BasicBinaryData Slice(long offset, long length, SourceSpan span) => FromOwnedBytes(Range(offset, length, span).ToArray(), span);
+    internal long ByteAt(long offset, SourceSpan span) => Range(offset, 1, span).Span[0];
+    internal long Int32At(long offset, SourceSpan span) => BinaryPrimitives.ReadInt32LittleEndian(Range(offset, 4, span).Span);
+    // Immutable payloads allow a slice to share its parent's storage safely.
+    internal BasicBinaryData Slice(long offset, long length, SourceSpan span) => new(Range(offset, length, span), DefaultMimeType, span);
     internal string Utf8Text(SourceSpan span)
     {
-        try { return new UTF8Encoding(false, true).GetString(bytes); }
+        try { return new UTF8Encoding(false, true).GetString(bytes.Span); }
         catch (DecoderFallbackException) { throw new BasicException(span, "Binary data is not valid UTF-8."); }
     }
 
-    internal static BasicBinaryData Decode(string base64, string mimeType, SourceSpan span)
+    internal static BasicBinaryData Decode(string base64, string mimeType, SourceSpan span) =>
+        Decode(base64, mimeType, MaxBytes, SizeLimitMessage, span);
+
+    private static BasicBinaryData Decode(string base64, string mimeType, int limit, string sizeLimitMessage, SourceSpan span)
     {
-        if (base64.Length > 4L * ((MaxBytes + 2L) / 3L))
-            throw new BasicException(span, "BinaryData is limited to 64 MiB.");
+        if (base64.Length > 4L * ((limit + 2L) / 3L))
+            throw new BasicException(span, sizeLimitMessage);
         byte[] data;
         try { data = Convert.FromBase64String(base64); }
         catch (FormatException) { throw new BasicException(span, "BinaryData requires valid Base64 data."); }
-        if (data.Length > MaxBytes)
-            throw new BasicException(span, "BinaryData is limited to 64 MiB.");
+        if (data.Length > limit)
+            throw new BasicException(span, sizeLimitMessage);
         return new BasicBinaryData(data, mimeType, span);
     }
 
     internal static BasicBinaryData Read(string path, string? mimeType, SourceSpan span)
     {
-        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-        if (input.Length > MaxBytes)
-            throw new BasicException(span, "BinaryData files are limited to 64 MiB.");
-        var data = new byte[(int)input.Length];
+        using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
+        long length = input.Length;
+        if (length > MaxBytes)
+            throw new BasicException(span, "BinaryData files are limited to 256 MiB.");
+        var data = new byte[(int)length];
         input.ReadExactly(data);
         if (input.ReadByte() != -1)
             throw new BasicException(span, "The binary file changed while being read.");
@@ -113,7 +130,7 @@ internal sealed class BasicBinaryData
             using (var output = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 ownsTemporary = true;
-                output.Write(bytes);
+                output.Write(bytes.Span);
             }
             File.Move(temporary, fullPath, overwrite: true);
             ownsTemporary = false;
@@ -138,10 +155,16 @@ internal sealed class BasicBinaryData
         if (!MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase) &&
             !MimeType.Equals(DefaultMimeType, StringComparison.OrdinalIgnoreCase))
             throw new BasicException(span, "BinaryData does not describe an image.");
+        if (bytes.Length > MaxMediaBytes)
+            throw new BasicException(span, "Canvas images must be non-empty and at most 64 MiB.");
         var canvas = new BasicUiCanvas(1, 1, span);
         try
         {
-            canvas.LoadBinary(bytes, span);
+            // Retain the existing no-copy path for complete byte arrays. A slice
+            // passes only its bounded range to the raster decoder.
+            var data = MemoryMarshal.TryGetArray(bytes, out var segment) && segment.Array is { } array &&
+                segment.Offset == 0 && segment.Count == array.Length ? array : bytes.ToArray();
+            canvas.LoadBinary(data, span);
             return canvas;
         }
         catch
@@ -168,7 +191,7 @@ internal sealed class BasicBinaryData
             : content.Mime.ValueKind == JsonValueKind.String
                 ? content.Mime.GetString()!
                 : throw new BasicException(span, "MCP binary MIME type must be a string.");
-        return Decode(content.Data.GetString()!, mimeType, span);
+        return Decode(content.Data.GetString()!, mimeType, MaxMediaBytes, "MCP binary media is limited to 64 MiB.", span);
     }
 
     internal static void CheckMcpIndex(long index, SourceSpan span)

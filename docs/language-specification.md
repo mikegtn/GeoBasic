@@ -946,6 +946,7 @@ Character positions and lengths count UTF-16 code units, matching the underlying
 | Trim | (String) → String | Removes leading and trailing whitespace |
 | UCase, LCase | (String) → String | Culture-independent upper or lower case |
 | InStr | (String, String) → Integer | First ordinal match position, or 0 |
+| InStrAny | (String, String, Integer) → Integer | First position of any specified UTF-16 code unit at or after the one-based start, or 0 |
 | Replace | (String, String, String) → String | Replaces every ordinal occurrence |
 | CharCode | (String) → Integer | Numeric value of a single UTF-16 code unit |
 | CharFromCode | (Integer) → String | Creates a String containing a single UTF-16 code unit |
@@ -953,7 +954,7 @@ Character positions and lengths count UTF-16 code units, matching the underlying
 | CharIsDigit | (String) → Boolean | Tests whether a code unit is a Unicode decimal digit |
 | CharIsWhitespace | (String) → Boolean | Tests whether a code unit is Unicode whitespace |
 
-A requested substring length must be non-negative. Left and Right clamp length to the available text. Mid requires a start of at least 1 and clamps its length to the remaining text; a start beyond the end returns an empty string. InStr returns 1 for an empty search string. Replace requires a nonempty search string. Len on a Nothing array reference is a runtime error.
+A requested substring length must be non-negative. Left and Right clamp length to the available text. Mid requires a start of at least 1 and clamps its length to the remaining text; a start beyond the end returns an empty string. InStr returns 1 for an empty search string. InStrAny requires a start of at least 1 and returns 0 if no character matches, the character set is empty or the start is beyond the text. Replace requires a nonempty search string. Len on a Nothing array reference is a runtime error.
 
 CharFromCode accepts an Integer in the range 0–65535 and returns the corresponding UTF-16 code unit. CharCode and the three classification routines require a String containing exactly one UTF-16 code unit. They support individual surrogate code units, which are neither letters, decimal digits nor whitespace. These routines perform no file operations.
 
@@ -1464,7 +1465,7 @@ The transport and discovery model follow the [MCP C# SDK transport documentation
 
 MCP tool results may include image and audio content and embedded resource blobs alongside text and structured JSON. Resource reads and prompt messages may also contain binary data. `MCPBinaryCount(result)` counts binary items in a complete `JsonValue` returned by Call, ReadResource or GetPrompt. `MCPBinary(result [, index])` extracts one item, using zero-based binary item order and defaulting to index zero. Both operations work on the result already received. CallBinary and ReadResourceBinary provide the equivalent invocation-and-extraction shorthand. Extraction rejects invalid media and out-of-range indexes. Both routines raise a language exception when the tool result indicates failure.
 
-`New BinaryData(base64 As String, mimeType As String)` creates an immutable reference to decoded bytes. The standard routine `ReadBinary(path As String [, mimeType As String])` reads a local file and defaults its MIME type to `application/octet-stream`. A binary value is limited to 64 MiB.
+`New BinaryData(base64 As String, mimeType As String)` creates an immutable reference to decoded bytes. The standard routine `ReadBinary(path As String [, mimeType As String])` reads a local file and defaults its MIME type to `application/octet-stream`. A general-purpose binary value is limited to 256 MiB. MCP binary extraction and encoded canvas image ingestion each retain their 64 MiB limits.
 
 The following standard library routines construct immutable binary payloads with the MIME type `application/octet-stream`.
 
@@ -1477,12 +1478,13 @@ The following standard library routines construct immutable binary payloads with
 | BinaryUtf8 | (String) → BinaryData | Encodes valid Unicode text as UTF-8 without a byte-order mark |
 | BinaryConcat | (BinaryData[]) → BinaryData | Concatenates the array's payloads in order |
 | BinarySha256 | (BinaryData) → BinaryData | Computes the raw 32-byte SHA-256 digest |
+| BinaryEquals | (BinaryData, BinaryData) → Boolean | Compares the bytes of two payloads independently of MIME type |
 | BinaryByteAt | (BinaryData, Integer) → Integer | Reads an unsigned byte at a zero-based offset |
 | BinaryInt32At | (BinaryData, Integer) → Integer | Reads a signed little-endian 32-bit integer at a zero-based offset |
-| BinarySlice | (BinaryData, Integer, Integer) → BinaryData | Copies the specified byte range |
+| BinarySlice | (BinaryData, Integer, Integer) → BinaryData | Returns the specified immutable byte range |
 | BinaryUtf8Text | (BinaryData) → String | Decodes strict UTF-8 text |
 
-Out-of-range numeric arguments, invalid Unicode sequences and Nothing binary arguments raise errors. BinaryConcat accepts an allocated array of BinaryData references, creates an empty payload for an empty array and rejects Nothing elements. The combined payload cannot exceed 64 MiB. The source values remain unchanged. All seven routines operate in memory and are permitted within Transaction.
+Out-of-range numeric arguments, invalid Unicode sequences and Nothing binary arguments raise errors. BinaryConcat accepts an allocated array of BinaryData references, creates an empty payload for an empty array and rejects Nothing elements. The combined payload cannot exceed 256 MiB. BinarySlice can share the original immutable storage without copying. The source values remain unchanged. These routines operate in memory and are permitted within Transaction.
 
 | BinaryData member | Type or signature | Meaning |
 |---|---|---|

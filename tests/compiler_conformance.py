@@ -580,6 +580,11 @@ For i = 1 To 3
 Next
 '''.replace("\n", "\r\n"), ["4x", "9", "2.5", "1", "1", "2", "3"])
         compare(runtime, compilers, directory, "literal-boundaries", 'Print .5\rPrint 001E+2\rPrint -0009223372036854775808\rPrint Nothing\rPrint ""\rPrint """"\r', ["0.5", "100", "-9223372036854775808", "Nothing", "", '"'])
+        literal = ('GeoBasic "text" é😀 ' * 4096)
+        escaped = literal.replace('"', '""')
+        compare(runtime, compilers, directory, "long-string-and-comments",
+                "'" + "comment " * 4096 + '\r\nDim value = "' + escaped + '"\r\nPrint Len(value)\nPrint Right(value, 3)\n',
+                [str(len(literal.encode("utf-16-le")) // 2), "😀 "])
         compare(runtime, compilers, directory, "unicode-ordinal-names", '''Function ſub() As Integer
     Return 7
 End Function

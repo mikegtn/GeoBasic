@@ -101,9 +101,12 @@ Module CompilerFrontend
                 Return Nothing
             End If
             If character = "'" Then
-                While Me.Peek(0) <> "" And Not Me.AtNewline(Me.Peek(0))
-                    Me.Advance()
-                End While
+                Dim endPosition = InStrAny(Me.Source, CharFromCode(13) & CharFromCode(10), Me.Position)
+                If endPosition = 0 Then
+                    endPosition = Len(Me.Source) + 1
+                End If
+                Me.Column = Me.Column + endPosition - Me.Position
+                Me.Position = endPosition
                 Return Nothing
             End If
 
@@ -141,17 +144,22 @@ Module CompilerFrontend
             End If
             If character = """" Then
                 Me.Advance()
-                Dim value = ""
-                While Me.Peek(0) <> "" And Not Me.AtNewline(Me.Peek(0))
-                    Dim piece = Me.Peek(0)
-                    Me.Advance()
-                    If piece = """" Then
-                        If Me.Peek(0) <> """" Then
-                            Return New Token("String", value, span)
+                Dim contentStart = Me.Position
+                Dim delimiters = """" & CharFromCode(13) & CharFromCode(10)
+                Dim endPosition = InStrAny(Me.Source, delimiters, contentStart)
+                Dim escaped = False
+                While endPosition > 0 And Mid(Me.Source, endPosition, 1) = """"
+                    If Mid(Me.Source, endPosition + 1, 1) <> """" Then
+                        Dim value = Mid(Me.Source, contentStart, endPosition - contentStart)
+                        If escaped Then
+                            value = Replace(value, """" & """", """")
                         End If
-                        Me.Advance()
+                        Me.Column = Me.Column + endPosition + 1 - Me.Position
+                        Me.Position = endPosition + 1
+                        Return New Token("String", value, span)
                     End If
-                    value = value & piece
+                    escaped = True
+                    endPosition = InStrAny(Me.Source, delimiters, endPosition + 2)
                 End While
                 CompilerSyntax.Fail(span, "Unterminated string literal.")
             End If

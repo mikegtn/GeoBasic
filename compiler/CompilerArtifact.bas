@@ -24,7 +24,7 @@ Module CompilerArtifact
         Dim payloadLength = artifact.Length - 32
         Dim payload = BinarySlice(artifact, 0, payloadLength)
         Dim digest = BinarySlice(artifact, payloadLength, 32)
-        If BinarySha256(payload).Base64 <> digest.Base64 Then
+        If Not BinaryEquals(BinarySha256(payload), digest) Then
             Throw "Bytecode checksum does not match."
         End If
         If BinaryUtf8Text(BinarySlice(artifact, 0, 4)) <> "BLBC" Then
@@ -130,7 +130,7 @@ Module CompilerArtifact
         If expectedLength <> actualLength Then
             Return False
         End If
-        If BinarySlice(expected, wanted.StartOffset, expectedLength).Base64 = BinarySlice(actual, found.StartOffset, actualLength).Base64 Then
+        If BinaryEquals(BinarySlice(expected, wanted.StartOffset, expectedLength), BinarySlice(actual, found.StartOffset, actualLength)) Then
             Return True
         End If
         ' The binary container interprets every nonzero flag byte as True.
@@ -145,7 +145,7 @@ Module CompilerArtifact
             If expectedLength <> actualLength Then
                 Return False
             End If
-            If BinarySlice(expected, expectedOffset, expectedLength).Base64 <> BinarySlice(actual, actualOffset, actualLength).Base64 Then
+            If Not BinaryEquals(BinarySlice(expected, expectedOffset, expectedLength), BinarySlice(actual, actualOffset, actualLength)) Then
                 Return False
             End If
             If (BinaryByteAt(expected, expectedEnd - 1) = 0) <> (BinaryByteAt(actual, actualEnd - 1) = 0) Then
@@ -159,7 +159,7 @@ Module CompilerArtifact
 
     Function VerifyCodeSection(expectedArtifact As BinaryData, actualCode As BinaryData) As Boolean
         Dim expectedCode = CodeSection(expectedArtifact)
-        If expectedCode.Base64 = actualCode.Base64 Then
+        If BinaryEquals(expectedCode, actualCode) Then
             Return True
         End If
         Dim expected = IndexBodies(expectedCode)

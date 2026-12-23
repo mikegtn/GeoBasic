@@ -26,6 +26,7 @@ internal static class StandardLibrary
         ["UCase"] = new("String", "String"),
         ["LCase"] = new("String", "String"),
         ["InStr"] = new("Integer", "String", "String"),
+        ["InStrAny"] = new("Integer", "String", "String", "Integer"),
         ["Replace"] = new("String", "String", "String", "String"),
         ["CharCode"] = new("Integer", "String"),
         ["CharFromCode"] = new("String", "Integer"),
@@ -162,6 +163,7 @@ internal static class StandardLibrary
                 "UCASE" => Text(arguments[0]).ToUpperInvariant(),
                 "LCASE" => Text(arguments[0]).ToLowerInvariant(),
                 "INSTR" => InStr(Text(arguments[0]), Text(arguments[1])),
+                "INSTRANY" => InStrAny(Text(arguments[0]), Text(arguments[1]), (long)arguments[2]!, span),
                 "REPLACE" => Replace(name, Text(arguments[0]), Text(arguments[1]), Text(arguments[2]), span),
                 "CHARCODE" => (long)SingleCharacter(Text(arguments[0]), span),
                 "CHARFROMCODE" => CharacterFromCode((long)arguments[0]!, span),
@@ -265,6 +267,18 @@ internal static class StandardLibrary
     }
 
     internal static long InStr(string text, string search) => (long)text.IndexOf(search, StringComparison.Ordinal) + 1;
+
+    internal static long InStrAny(string text, string characters, long start, SourceSpan span)
+    {
+        if (start < 1)
+            throw new BasicException(span, "InStrAny start position must be at least 1.");
+        if (start > text.Length || characters.Length == 0)
+            return 0;
+        int offset = (int)(start - 1);
+        int match = text.AsSpan(offset).IndexOfAny(characters.AsSpan());
+        return match < 0 ? 0 : start + match;
+    }
+
     internal static string FormatInteger(long value) => value.ToString(Culture);
     internal static string FormatDouble(double value) => value.ToString(Culture);
     internal static string FormatBoolean(bool value) => value.ToString();
@@ -319,6 +333,8 @@ internal static class StandardLibrary
                 result = VmValue.FromObject(Mid(text, arguments[1].IntegerValue, arguments[2].IntegerValue, span)); return true;
             case "INSTR" when arguments.Length == 2:
                 result = VmValue.FromInteger(InStr(text, Text(arguments[1].ToObject()))); return true;
+            case "INSTRANY" when arguments.Length == 3:
+                result = VmValue.FromInteger(InStrAny(text, Text(arguments[1].ToObject()), arguments[2].IntegerValue, span)); return true;
             case "REPLACE" when arguments.Length == 3:
                 result = VmValue.FromObject(Replace(name, text, Text(arguments[1].ToObject()), Text(arguments[2].ToObject()), span)); return true;
             case "SPLIT" when arguments.Length == 2:

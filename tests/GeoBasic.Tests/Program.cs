@@ -73,6 +73,18 @@ if (args is ["--distribution-conformance"])
     return 0;
 }
 
+if (args is ["--compiler-primitives"])
+{
+    CompilerPrimitiveTests.BinaryCapacity();
+    CompilerPrimitiveTests.McpMediaCapacity();
+    CompilerPrimitiveTests.BinaryEncodingAndHashing();
+    CompilerPrimitiveTests.BinaryEqualityAndSlices();
+    CompilerPrimitiveTests.CharacterAndPathOperations();
+    CompilerPrimitiveTests.PrimitiveFailures();
+    Console.WriteLine("PASS compiler primitives and binary capacity");
+    return 0;
+}
+
 var tests = new (string Name, string Source, string? Output, string? Error)[]
 {
     ("exception handling keywords are reserved", "Dim Finally = 0", null, "identifier"),
@@ -1635,6 +1647,9 @@ var integrationTests = new (string Name, Action Run)[]
     ("interactive module cache persists until reset", ModuleTests.SessionModuleCache),
     ("structured line and directory operations", ExtendedLibraryTests.TextFiles),
     ("binary encoding, concatenation and hashing", CompilerPrimitiveTests.BinaryEncodingAndHashing),
+    ("256 MiB binary payloads and file boundaries", CompilerPrimitiveTests.BinaryCapacity),
+    ("unchanged MCP binary media capacity", CompilerPrimitiveTests.McpMediaCapacity),
+    ("binary equality and immutable slices", CompilerPrimitiveTests.BinaryEqualityAndSlices),
     ("character classification and absolute path resolution", CompilerPrimitiveTests.CharacterAndPathOperations),
     ("binary and character primitive failures", CompilerPrimitiveTests.PrimitiveFailures),
     ("compiler routines check and compile files without executing them", ExtendedLibraryTests.CompilerRoutines),

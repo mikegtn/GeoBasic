@@ -25,7 +25,8 @@ internal static class BinaryLibrary
         ["BinaryByteAt"] = new("Integer", "BinaryData", "Integer"),
         ["BinaryInt32At"] = new("Integer", "BinaryData", "Integer"),
         ["BinarySlice"] = new("BinaryData", "BinaryData", "Integer", "Integer"),
-        ["BinaryUtf8Text"] = new("String", "BinaryData")
+        ["BinaryUtf8Text"] = new("String", "BinaryData"),
+        ["BinaryEquals"] = new("Boolean", "BinaryData", "BinaryData")
     };
 
     internal static bool IsBuiltIn(string name) =>
@@ -76,6 +77,8 @@ internal static class BinaryLibrary
                 "BINARYINT32AT" => data.Int32At((long)args[1]!, span),
                 "BINARYSLICE" => data.Slice((long)args[1]!, (long)args[2]!, span),
                 "BINARYUTF8TEXT" => data.Utf8Text(span),
+                "BINARYEQUALS" => data.ContentEquals(args[1] as BasicBinaryData ??
+                    throw new BasicException(span, "BinaryEquals requires two BinaryData values.")),
                 _ => throw new InvalidOperationException($"Unknown binary reader '{name}'.")
             };
         }
@@ -116,7 +119,7 @@ internal static class BinaryLibrary
             case "BINARYUTF8":
                 string text = (string)value!;
                 if (Utf8.GetByteCount(text) > BasicBinaryData.MaxBytes)
-                    throw new BasicException(span, "BinaryData is limited to 64 MiB.");
+                    throw new BasicException(span, BasicBinaryData.SizeLimitMessage);
                 return BasicBinaryData.FromOwnedBytes(Utf8.GetBytes(text), span);
             case "BINARYCONCAT":
                 return BasicBinaryData.Concatenate(value as BasicArray ??

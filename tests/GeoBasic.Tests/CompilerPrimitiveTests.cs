@@ -1,4 +1,5 @@
 using GeoBasic.Core;
+using System.Text.Json;
 
 internal static class CompilerPrimitiveTests
 {
@@ -36,6 +37,105 @@ internal static class CompilerPrimitiveTests
         WithBothExecutionModes(source, $"27\n{bytes}\napplication/octet-stream\nungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=\nAAAAAAAA8D8=\n0\n/w==\n255\n-2147483648\né😀\n0\nTrue");
     }
 
+    public static void BinaryCapacity()
+    {
+        const int mib = 1024 * 1024;
+        const int limit = 256 * mib;
+        var span = new SourceSpan(1, 1);
+        var bytes = new byte[mib];
+        bytes[0] = 0x73;
+        bytes[^1] = 0xe6;
+        var part = BasicBinaryData.FromOwnedBytes(bytes, span);
+        var parts = BasicArray.FromValues("BinaryData", Enumerable.Repeat<object?>(part, 256).ToArray(), span);
+        var payload = BasicBinaryData.Concatenate(parts, span);
+        if (payload.Length != limit || payload.ByteAt(0, span) != 0x73 ||
+            payload.ByteAt(limit - 1, span) != 0xe6)
+            throw new InvalidOperationException("The 256 MiB binary payload was not preserved.");
+
+        var directory = Directory.CreateTempSubdirectory("geobasic-binary-capacity-");
+        try
+        {
+            var path = Path.Combine(directory.FullName, "boundary.bin");
+            payload.Save(path, span);
+            if (new FileInfo(path).Length != limit)
+                throw new InvalidOperationException("Saving a 256 MiB payload changed its length.");
+            var restored = BasicBinaryData.Read(path, null, span);
+            if (restored.Length != limit || restored.ByteAt(mib - 1, span) != 0xe6 ||
+                restored.ByteAt(limit - 1, span) != 0xe6 || !payload.ContentEquals(restored))
+                throw new InvalidOperationException("Reading a 256 MiB payload changed its bytes.");
+
+            using (var output = File.OpenWrite(path)) output.SetLength(limit + 1L);
+            try
+            {
+                BasicBinaryData.Read(path, null, span);
+                throw new InvalidOperationException("An input file above 256 MiB was accepted.");
+            }
+            catch (BasicException error) when (error.Message.Contains("256 MiB", StringComparison.Ordinal)) { }
+        }
+        finally { directory.Delete(recursive: true); }
+
+        try
+        {
+            using var canvas = payload.ToCanvas(span);
+            throw new InvalidOperationException("A canvas accepted encoded input above the 64 MiB limit.");
+        }
+        catch (BasicException error) when (error.Message.Contains("64 MiB", StringComparison.Ordinal)) { }
+
+        WithBothExecutionModes("""
+            Dim text = "x"
+            For i As Integer = 1 To 20
+                text = text & text
+            Next i
+            Dim part = BinaryUtf8(text)
+            Dim parts = New BinaryData[65]
+            For i As Integer = 0 To 64
+                parts[i] = part
+            Next i
+            Dim payload = BinaryConcat(parts)
+            Print payload.Length
+            Print BinaryUtf8Text(BinarySlice(payload, payload.Length - 1, 1))
+            """, $"{65 * mib}\nx");
+    }
+
+    public static void McpMediaCapacity()
+    {
+        // With no Base64 padding, this length encodes two bytes above the
+        // 64 MiB media cap while satisfying the initial encoded-length check.
+        const int limit = 64 * 1024 * 1024;
+        const int encodedLength = 4 * ((limit + 2) / 3);
+        var prefix = "{\"content\":[{\"type\":\"image\",\"data\":\""u8;
+        var suffix = "\"}]}"u8;
+        var json = new byte[prefix.Length + encodedLength + suffix.Length];
+        prefix.CopyTo(json);
+        json.AsSpan(prefix.Length, encodedLength).Fill((byte)'A');
+        suffix.CopyTo(json.AsSpan(prefix.Length + encodedLength));
+        using var document = JsonDocument.Parse(json);
+        var result = JsonValue.FromElement(document.RootElement);
+        try
+        {
+            BasicBinaryData.FromMcpContent(result, 0, new SourceSpan(1, 1));
+            throw new InvalidOperationException("MCP binary extraction accepted media above the 64 MiB limit.");
+        }
+        catch (BasicException error) when (error.Message.Contains("64 MiB", StringComparison.Ordinal)) { }
+    }
+
+    public static void BinaryEqualityAndSlices()
+    {
+        WithBothExecutionModes("""
+            Dim payload = BinaryUtf8("0123456789")
+            Dim view = BinarySlice(payload, 2, 5)
+            Dim subview = BinarySlice(view, 1, 3)
+            Print BinaryUtf8Text(subview)
+            Print BinaryEquals(subview, BinaryUtf8("345"))
+            Print BinaryEquals(subview, New BinaryData("MzQ1", "text/plain"))
+            Print BinaryEquals(subview, BinaryUtf8("346"))
+            Print BinaryEquals(subview, BinaryUtf8("3456"))
+            Print BinaryEquals(BinarySlice(view, 5, 0), BinaryUtf8(""))
+            Print BinaryUtf8Text(payload)
+            Print BinarySha256(subview).Base64 = BinarySha256(BinaryUtf8("345")).Base64
+            """, "345\nTrue\nTrue\nFalse\nFalse\nTrue\n0123456789\nTrue");
+    }
+
     public static void CharacterAndPathOperations()
     {
         WithBothExecutionModes("""
@@ -51,10 +151,16 @@ internal static class CompilerPrimitiveTests
                 Print CharIsLetter(CharFromCode(0))
                 Print CharIsDigit("x")
                 Print CharIsWhitespace("x")
+                Print InStrAny("abcde", "ex", 2)
+                Print InStrAny("abcde", "ac", 2)
+                Print InStrAny("abc", "a", 2)
+                Print InStrAny("abc", "", 1)
+                Print InStrAny("abc", "a", 4)
+                Print InStrAny("a😀b", CharFromCode(56832), 1)
                 Print FullPath(".")
                 Print FullPath("subfolder/file.bas", FullPath("."))
             End Transaction
-            """, $"955\nλ\n0\n65535\n55357\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\n{Path.GetFullPath(".")}\n{Path.GetFullPath("subfolder/file.bas", Path.GetFullPath("."))}");
+            """, $"955\nλ\n0\n65535\n55357\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\n5\n3\n0\n0\n0\n3\n{Path.GetFullPath(".")}\n{Path.GetFullPath("subfolder/file.bas", Path.GetFullPath("."))}");
     }
 
     public static void PrimitiveFailures()
@@ -70,6 +176,8 @@ internal static class CompilerPrimitiveTests
             "Print BinaryByteAt(BinaryByte(1), -1)",
             "Print BinaryInt32At(BinaryByte(1), 0)",
             "Print BinarySlice(BinaryByte(1), 1, 1).Length",
+            "Dim part As BinaryData\nPrint BinaryEquals(part, BinaryByte(1))",
+            "Dim part As BinaryData\nPrint BinaryEquals(BinaryByte(1), part)",
             "Dim part As BinaryData\nPrint BinarySha256(part).Length",
             "Dim parts = New BinaryData[1]\nPrint BinaryConcat(parts).Length",
             "Dim parts As BinaryData[]\nPrint BinaryConcat(parts).Length",
@@ -80,6 +188,7 @@ internal static class CompilerPrimitiveTests
             "Print CharIsWhitespace(\"  \")",
             "Print CharFromCode(-1)",
             "Print CharFromCode(65536)",
+            "Print InStrAny(\"abc\", \"a\", 0)",
             "Print FullPath(\"\")", "Print FullPath(\"file.bas\", \"relative\")"
         })
         {
@@ -91,7 +200,8 @@ internal static class CompilerPrimitiveTests
             "Print BinaryByte(1.0).Length", "Print BinaryInt32().Length", "Print BinaryInt64(\"x\").Length",
             "Print BinaryDouble(\"x\").Length", "Print BinaryUtf8(0).Length", "Print BinaryConcat(New Integer[1]).Length",
             "Print BinarySha256(\"x\").Length", "Print CharCode(3)", "Print CharFromCode(\"x\")",
-            "Print CharIsLetter(True)", "Print FullPath(3)", "Print FullPath(\"file.bas\", 2)", "Print FullPath(\"a\", \"b\", \"c\")"
+            "Print CharIsLetter(True)", "Print InStrAny(\"abc\", \"a\", 1.5)", "Print BinaryEquals(\"a\", BinaryByte(1))",
+            "Print FullPath(3)", "Print FullPath(\"file.bas\", 2)", "Print FullPath(\"a\", \"b\", \"c\")"
         })
         {
             try
@@ -108,8 +218,8 @@ internal static class CompilerPrimitiveTests
                 text = text & text
             Next i
             Dim part = BinaryUtf8(text)
-            Dim parts = New BinaryData[65]
-            For i As Integer = 0 To 64
+            Dim parts = New BinaryData[257]
+            For i As Integer = 0 To 256
                 parts[i] = part
             Next i
             Print BinaryConcat(parts).Length

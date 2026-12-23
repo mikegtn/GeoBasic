@@ -62,6 +62,38 @@ python tests/compiler_conformance.py --runtime $runtime
 
 The comparison checks the entire bytecode file, disassembled instructions and execution results against the reference compiler. It exercises invalid inputs, existing output files, source-less compiled modules, module-store resolution, import precedence and altered compiled instructions. It runs the development compiler from both source and bootstrap-compiled bytecode, and compares compilation of every repository example without executing their external operations.
 
+To test the old capacity boundary and the new container limit, run the larger opt-in fixtures.
+
+```powershell
+python tests/compiler_capacity.py --runtime $runtime --artifact-mib 70
+python tests/compiler_capacity.py --runtime $runtime --artifact-mib 255 --oversize-output
+```
+
+The capacity test compares both named module and linked program artifacts byte for byte, verifies them using the runtime and executes the consumer after removing the module source. It also checks that oversized inputs and outputs are rejected while preserving an existing destination file.
+
+## Compiler performance
+
+```powershell
+python tests/benchmark_compiler.py --runtime $runtime --runs 3 --json compiler-benchmark.json
+```
+
+The benchmark uses the same runtime and source files for both compilers. It pre-builds the GeoBasic compiler, launches a fresh process for each timed compile and alternates the order of the two compilers. Recorded times include process startup, loading and verification of the compiler bytecode where applicable, compilation and output writing. Each sample is checked for artifact equality. The JSON report records individual samples, median timings, input and output sizes and host information.
+
+The milestone 43 baseline measured on 23 December 2026 used Windows 11 x64, an Intel Core Ultra 7 356H and three timed samples per compiler and workload. All 48 timed artifacts matched their reference artifacts byte for byte.
+
+| Workload | C# compiler | GeoBasic compiler | GeoBasic / C# |
+| --- | ---: | ---: | ---: |
+| Procedural example | 0.34 s | 1.05 s | 3.12× |
+| Generic interfaces | 0.50 s | 1.39 s | 2.78× |
+| Source modules | 0.44 s | 0.99 s | 2.25× |
+| Compiled modules | 0.34 s | 0.89 s | 2.63× |
+| 1,000 generated statements | 0.26 s | 1.94 s | 7.31× |
+| 5,000 generated statements | 0.39 s | 4.61 s | 11.82× |
+| 70 MiB literal-heavy artifact | 0.63 s | 1.73 s | 2.74× |
+| Compiler source | 0.52 s | 7.58 s | 14.62× |
+
+These are elapsed medians for this machine and the supplied workloads. The larger ratios occur in programs containing many syntax nodes. The large literal workload exercises the binary container with relatively few declarations and expressions.
+
 ## Language coverage
 
 The compiler supports the following language features.
@@ -76,4 +108,4 @@ The compiler supports the following language features.
 
 The compiler checks types and scopes independently. Source and compiled modules are linked into a standalone program. A named module builds an artifact with its original declaration metadata and ordinary compiled routine bodies, preserving generic templates for specialization by importing programs. Compiled imports are validated against their checksums and re-emitted instruction bodies.
 
-Its output uses the existing in-memory `BinaryData` representation, which has a 64 MiB payload limit. The reference C# compiler remains the primary CLI compiler during milestone 43 development and provides the independent comparison for language conformance.
+The compiler supports the same 256 MiB container limit as the reference compiler, including the header and SHA-256 digest. It uses immutable binary slices and direct byte comparison when validating imported modules. The reference C# compiler remains the primary CLI compiler during milestone 43 development and provides the independent comparison for language conformance.

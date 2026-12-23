@@ -95,6 +95,14 @@
     "category": "Strings"
   },
   {
+    "name": "InStrAny",
+    "kind": "routine",
+    "parameters": ["text As String", "characters As String", "start As Integer"],
+    "type": "Integer",
+    "description": "First ordinal position of any specified character at or after the one-based start, or 0.",
+    "category": "Strings"
+  },
+  {
     "name": "Replace",
     "kind": "routine",
     "parameters": [
@@ -1110,7 +1118,7 @@
     "kind": "routine",
     "parameters": ["parts As BinaryData[]"],
     "type": "BinaryData",
-    "description": "Concatenates an array of BinaryData payloads in array order, subject to the 64 MiB limit.",
+    "description": "Concatenates an array of BinaryData payloads in array order, subject to the 256 MiB limit.",
     "category": "Binary data"
   },
   {
@@ -1119,6 +1127,14 @@
     "parameters": ["data As BinaryData"],
     "type": "BinaryData",
     "description": "Computes the raw 32-byte SHA-256 digest of a binary payload.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryEquals",
+    "kind": "routine",
+    "parameters": ["left As BinaryData", "right As BinaryData"],
+    "type": "Boolean",
+    "description": "Compares the bytes of two binary payloads, independently of their MIME types.",
     "category": "Binary data"
   },
   {
@@ -1142,7 +1158,7 @@
     "kind": "routine",
     "parameters": ["data As BinaryData", "offset As Integer", "length As Integer"],
     "type": "BinaryData",
-    "description": "Copies the specified byte range from a binary payload.",
+    "description": "Returns the specified immutable byte range from a binary payload.",
     "category": "Binary data"
   },
   {
