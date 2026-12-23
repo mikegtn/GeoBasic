@@ -61,7 +61,7 @@ internal sealed partial class BasicUiCanvas : IDisposable
         }
     }
 
-    internal object ReadMember(string name, SourceSpan span)
+    internal object? ReadMember(string name, SourceSpan span)
     {
         lock (gate)
         {
@@ -71,6 +71,8 @@ internal sealed partial class BasicUiCanvas : IDisposable
                 "WIDTH" => (long)target.Width,
                 "HEIGHT" => (long)target.Height,
                 "REVISION" => revision,
+                "ISWEBPAGE" => webUrl is not null || webHtml is not null,
+                "WEBURL" => webUrl,
                 _ => throw new BasicException(span, $"UICanvas has no property '{name}'.")
             };
         }
@@ -111,6 +113,9 @@ internal sealed partial class BasicUiCanvas : IDisposable
                     arguments.Length == 5 ? Positive(arguments[4], MaxCoordinate, "Image height", span) : null, span);
                 return null;
             case "LOAD": Load((string)arguments[0]!, span); return null;
+            case "LOADWEBPAGE": LoadWebPage((string)arguments[0]!, span); return null;
+            case "LOADHTML": LoadHtml((string)arguments[0]!, span); return null;
+            case "CLOSEWEBPAGE": CloseWebPage(span); return null;
             case "SAVE": Save((string)arguments[0]!, span); return null;
             case "RESIZE":
                 Resize((long)arguments[0]!, (long)arguments[1]!, arguments.Length < 3 || (bool)arguments[2]!, span);
@@ -296,6 +301,8 @@ internal sealed partial class BasicUiCanvas : IDisposable
 
     private void MarkChanged()
     {
+        webUrl = null;
+        webHtml = null;
         revision = Interlocked.Increment(ref lastRevision);
         png = null;
     }
@@ -414,6 +421,8 @@ internal sealed partial class BasicUiCanvas : IDisposable
             bitmap?.Dispose();
             bitmap = null;
             png = null;
+            webUrl = null;
+            webHtml = null;
             transforms.Clear();
         }
     }

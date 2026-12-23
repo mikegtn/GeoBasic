@@ -64,9 +64,9 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 115);
+    assert.equal(builtinList.length, 118);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
-        'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize']) {
+        'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
@@ -199,6 +199,56 @@ test('MCP server descriptors, constructor and named tool results have typed edit
     const signature = ls.signatureAt(source, all, 8, 'Dim server = New MCPServer("https://example.invalid/mcp", ');
     assert.equal(signature.symbol.parameters[1], 'headers As Dictionary(Of String,String)');
     assert.equal(ls.signatureAt(source, all, 8, 'railinfo.getStationData(').symbol.type, 'String');
+});
+
+test('web canvas and binary MCP results have typed editor support', () => {
+    const source = ls.parseDocument([
+        'Dim server = New MCPServer("https://example.invalid/mcp")',
+        'Dim result = server.Call("map")',
+        'Dim image = MCPBinary(result)',
+        'Dim direct = server.CallBinary("map")',
+        'Dim canvas = image.ToCanvas()',
+        'Dim file = ReadBinary("map.png")',
+        'Dim raw = New BinaryData("", "application/octet-stream")',
+        'canvas.LoadHtml("<p>Hello</p>")'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 7;
+    const complete = before => names(ls.completionSymbols(source, all, line, before));
+    const signature = before => ls.signatureAt(source, all, line, before).symbol;
+    for (const variable of ['image', 'direct', 'file', 'raw']) {
+        assert.equal(ls.hoverSymbol(source, all, line, variable).type, 'BinaryData');
+    }
+    assert.equal(ls.hoverSymbol(source, all, line, 'canvas').type, 'UICanvas');
+    assert.equal(ls.hoverSymbol(source, all, line, 'canvas.WebUrl').type, 'String?');
+    assert.equal(ls.hoverSymbol(source, all, line, 'canvas.IsWebPage').type, 'Boolean');
+    assert.ok(complete('image.').includes('Base64'));
+    assert.ok(complete('server.').includes('ReadResourceBinary'));
+    assert.ok(complete('canvas.').includes('LoadWebPage'));
+    assert.deepEqual(signature('canvas.LoadHtml(').parameters, ['html As String']);
+    assert.deepEqual(signature('New BinaryData(').parameters, ['base64 As String', 'mimeType As String']);
+    assert.equal(signature('MCPBinary(result, ').parameters.at(-1), 'index As Integer');
+    assert.equal(signature('server.CallBinary("map", ParseJson("{}"), ').parameters.at(-1), 'index As Integer');
+});
+
+test('binary data is a known native reference for generic receiver inference', () => {
+    const source = ls.parseDocument([
+        'Function Identity(Of T As Class)(value As T) As T',
+        '    Return value',
+        'End Function',
+        'Function StructValue(Of T As Structure)(value As T) As T',
+        '    Return value',
+        'End Function',
+        'Function Constructible(Of T As New)(value As T) As T',
+        '    Return value',
+        'End Function',
+        'Dim image As BinaryData',
+        'Print image'
+    ].join('\n'), entryPath);
+    const complete = names(ls.completionSymbols(source, [source], 10, 'image.'));
+    assert.ok(complete.includes('Identity'));
+    assert.ok(!complete.includes('StructValue'));
+    assert.ok(!complete.includes('Constructible'));
 });
 
 test('abstract UI elements, event properties, constructors and binding overloads resolve', () => {

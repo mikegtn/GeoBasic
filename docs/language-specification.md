@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.40**
+**Language version 0.41**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -31,6 +31,8 @@ Version 0.38 introduces the toolkit-neutral UICanvas drawing and image surface, 
 Version 0.39 introduces the optional Map module with geographic layers, coordinate transformations, native rendering and interactive Leaflet export.
 
 Version 0.40 adds standalone native executables and a shared compiled-module store.
+
+Version 0.41 adds live web presentation in UICanvas, typed binary MCP media and toolkit-native control styling.
 
 ## 1. Source text
 
@@ -69,6 +71,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | Duration | Immutable signed interval, with 100 ns precision | Zero |
 | CsvTable | Reference to an immutable rectangular table of text fields | Nothing |
 | JsonValue | Reference to an immutable JSON value | Nothing |
+| BinaryData | Reference to immutable bytes with a MIME type | Nothing |
 | Exception | Reference to an immutable runtime error value | Nothing |
 | HttpResponse | Reference to an immutable HTTP response | Nothing |
 | API | Inheritable native authenticated API client | Nothing |
@@ -810,7 +813,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.40. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.41. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1393,8 +1396,10 @@ An MCPServer is a reference value whose server capabilities and tool schemas are
 | ListResources | () → MCPResource[] | Method form of resource discovery |
 | Call | (String [, JsonValue]) → JsonValue | Calls a tool and returns its complete MCP result |
 | CallText | (String [, JsonValue]) → String | Calls a tool and returns its text or structured result as JSON text |
+| CallBinary | (String [, JsonValue] [, Integer]) → BinaryData | Calls a tool and extracts a binary media item |
 | GetPrompt | (String [, JsonValue]) → JsonValue | Retrieves an advertised prompt with optional argument object |
 | ReadResource | (String) → JsonValue | Reads a resource by URI |
+| ReadResourceBinary | (String [, Integer]) → BinaryData | Reads a resource and extracts a binary media item |
 | Close | () → Sub | Closes the client connection |
 
 The optional arguments for Call, CallText and GetPrompt are JSON objects. Tool descriptors contain read-only properties Name and Description of type String and InputSchema of type JsonValue. Prompt descriptors contain Name and Description of type String and Arguments of type JsonValue. Resource descriptors contain Name, Description, Uri and MimeType of type String. Skills and ListSkills are aliases for prompt discovery, which is the MCP standard mechanism for reusable prompt templates. Resource discovery and reading can also expose instruction documents published by a server.
@@ -1417,6 +1422,22 @@ End Try
 MCP operations are synchronous on the calling execution and can participate in Async and Wait, including discovery through the List methods. Each connection serialises its own operations, while independent connections can run concurrently. Requests have a 60-second default deadline. A worker cancellation or a Wait timeout cancels a pending MCP request cooperatively. The client is closed explicitly or by its owning runtime when execution finishes. The editor can complete standard connection and descriptor members without contacting the remote server. Dynamic names and schemas are discovered during execution. GeoBasic performs client-initiated operations and does not provide model sampling, elicitation or unsolicited server-message handlers.
 
 The transport and discovery model follow the [MCP C# SDK transport documentation](https://github.com/modelcontextprotocol/csharp-sdk/blob/main/docs/concepts/transports/transports.md) and the [MCP specification](https://modelcontextprotocol.io/specification/).
+
+#### Binary media
+
+MCP tool results may include image and audio content and embedded resource blobs alongside text and structured JSON. Resource reads and prompt messages may also contain binary data. `MCPBinaryCount(result)` counts binary items in a complete `JsonValue` returned by Call, ReadResource or GetPrompt. `MCPBinary(result [, index])` extracts one item, using zero-based binary item order and defaulting to index zero. Both operations work on the result already received. CallBinary and ReadResourceBinary provide the equivalent invocation-and-extraction shorthand. Extraction rejects invalid media and out-of-range indexes. Both routines raise a language exception when the tool result indicates failure.
+
+`New BinaryData(base64 As String, mimeType As String)` creates an immutable reference to decoded bytes. The standard routine `ReadBinary(path As String [, mimeType As String])` reads a local file and defaults its MIME type to `application/octet-stream`. A binary value is limited to 64 MiB.
+
+| BinaryData member | Type or signature | Meaning |
+|---|---|---|
+| MimeType | String | Media type |
+| Length | Integer | Number of decoded bytes |
+| Base64 | String | Base64 encoded bytes |
+| Save | (path As String) → Void | Writes the original bytes |
+| ToCanvas | () → UICanvas | Decodes a supported raster image into a new canvas |
+
+To send binary data to a tool, construct a JsonValue using the advertised argument schema and the binary value's Base64 and MimeType properties. BinaryData creation and local extraction from existing JSON are permitted within Transaction. File reads and writes, ToCanvas and remote MCP operations are excluded. BinaryData starts as Nothing when declared without an initialiser and supports reference identity comparisons.
 
 ### Abstract user interfaces
 
@@ -1523,6 +1544,8 @@ Number denotes Integer or Double. Coordinates are pixels in the current drawing 
 |---|---|---|
 | Width, Height | property (read-only) | Integer |
 | Revision | property (read-only) | Integer |
+| IsWebPage | property (read-only) | Boolean |
+| WebUrl | property (read-only) | String? |
 | Clear | color As String | Void |
 | DrawLine | x1, y1, x2, y2 As Number, color As String [, strokeWidth As Number] | Void |
 | DrawRectangle, DrawEllipse | x, y, width, height As Number, color As String [, fill As Boolean [, strokeWidth As Number]] | Void |
@@ -1532,6 +1555,9 @@ Number denotes Integer or Double. Coordinates are pixels in the current drawing 
 | DrawImage | source As UICanvas, x, y As Number [, width, height As Number] | Void |
 | Resize | width, height As Integer [, resample As Boolean] | Void |
 | Load, Save | path As String | Void |
+| LoadWebPage | url As String | Void |
+| LoadHtml | html As String | Void |
+| CloseWebPage | () | Void |
 | Translate, Scale | x, y As Number | Void |
 | Rotate | degrees As Number | Void |
 | PushTransform, PopTransform, ResetTransform | () | Void |
@@ -1543,6 +1569,14 @@ Line and shape strokes default to one pixel, and fill defaults to False. Polygon
 Translate, Scale and Rotate concatenate the drawing transform for subsequent operations. For example, translate followed by scale scales local coordinates while retaining the translation. PushTransform and PopTransform save and restore transforms; ResetTransform restores the identity. Clear affects the entire raster independently of the transform. Resize defaults to resampling the whole image. Resample False retains original pixel scale and crops or extends the raster with transparent pixels. Resize retains the drawing transform. Load decodes a raster image, applies stored EXIF orientation where present, replaces the raster dimensions and resets drawing transforms. Save selects PNG, JPEG or WebP using the extension and atomically replaces the target image; JPEG composites transparent pixels on white. Relative paths use the process working directory.
 
 The surface is limited to 8,192 pixels on any edge and 8,388,608 pixels in total. Encoded input images are bounded to 64 MiB, coordinate arrays to 100,000 points and saved transform depth to 256. A failed image load leaves the previous surface intact. The Revision identifies image changes and each immutable PNG snapshot is cached for unchanged contents. The execution owns native canvas resources. Canvas creation, drawing, mutation, cloning and file operations are excluded within Transaction; read-only properties and GetPixel may inspect the current raster. The shared renderer uses [SkiaSharp](https://github.com/mono/SkiaSharp) independently of UI toolkit rendering.
+
+#### Live web presentation
+
+`LoadWebPage` accepts an absolute HTTP, HTTPS or file URL. `LoadHtml` accepts an inline document of up to 500 KB in UTF-8. Both change the canvas presentation, including Revision, and retain its backing raster. After attaching the canvas and showing or refreshing the containing window, the native embedded web client renders the document, handles input, links and scripts, and sizes itself to the control. `IsWebPage` indicates the presentation mode. `WebUrl` returns the initial requested URL, or Nothing for an inline document or raster. User navigation within the client does not change the GeoBasic property. `CloseWebPage` restores the retained raster. Subsequent raster drawing also returns to raster presentation. Raster inspection and export continue to operate on the backing image. Web presentation changes are excluded inside Transaction.
+
+The Windows adapter uses Microsoft Edge WebView2, GTK uses WebKitGTK 6.0 and Qt uses Qt WebEngine. Tk uses the optional `tkwry` native child web client (0.1.9 or later), which provides WebView2 on Windows, WKWebView on macOS and WebKitGTK 4.1 on Linux under X11 or XWayland. Each graphical adapter requires its corresponding installed engine. If a web engine is unavailable, the adapter reports a language error when displaying a web canvas. The Headless adapter carries the presentation state for tests. Browser input remains within the embedded client. Raster click coordinates are available when the raster is displayed.
+
+For example, `canvas.LoadHtml(view.LeafletHtml())` displays a Map module's interactive Leaflet export in a native window. Large HTML exports can be saved to disk and opened through a file URL.
 
 #### Collection controls
 

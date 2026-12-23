@@ -979,6 +979,32 @@
     "category": "JSON values"
   },
   {
+    "name": "ReadBinary",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "overloads": [["path As String", "mimeType As String"]],
+    "type": "BinaryData",
+    "description": "Reads a bounded binary file with an optional MIME type (application/octet-stream by default).",
+    "category": "Binary data"
+  },
+  {
+    "name": "MCPBinaryCount",
+    "kind": "routine",
+    "parameters": ["result As JsonValue"],
+    "type": "Integer",
+    "description": "Counts binary media in a complete MCP tool or resource result.",
+    "category": "MCP"
+  },
+  {
+    "name": "MCPBinary",
+    "kind": "routine",
+    "parameters": ["result As JsonValue"],
+    "overloads": [["result As JsonValue", "index As Integer"]],
+    "type": "BinaryData",
+    "description": "Extracts the first binary media item, or the item at the specified zero-based index, from an MCP result already received.",
+    "category": "MCP"
+  },
+  {
     "name": "ReadJson",
     "kind": "routine",
     "parameters": [

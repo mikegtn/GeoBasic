@@ -960,7 +960,7 @@ async function canvasSmoke(extension) {
         await vscode.window.showTextDocument(doc);
         const at = (line, fragment) => new vscode.Position(line, lines[line].indexOf(fragment) + fragment.length);
         const members = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(8, 'control.Canvas.'));
-        for (const method of ['DrawPolygon', 'DrawImage', 'Resize', 'PushTransform', 'Save'])
+        for (const method of ['DrawPolygon', 'DrawImage', 'Resize', 'PushTransform', 'Save', 'LoadWebPage', 'LoadHtml', 'CloseWebPage'])
             assert.ok(members.items.some(item => item.label === method), method);
         const constructor = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(1, 'UICanvas('));
         assert.ok(constructor.signatures.some(signature => signature.label.includes('width As Integer')));
@@ -1230,6 +1230,7 @@ async function run() {
     const mcpCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', mcpDoc.uri,
         at(2, 'Dim tools = railinfo.'.length));
     assert.ok(mcpCompletion.items.some(item => item.label === 'ListTools' && item.kind === vscode.CompletionItemKind.Function));
+    assert.ok(mcpCompletion.items.some(item => item.label === 'CallBinary' && item.kind === vscode.CompletionItemKind.Function));
     const toolCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', mcpDoc.uri,
         at(3, 'Print tools[0].'.length));
     assert.ok(toolCompletion.items.some(item => item.label === 'InputSchema' && item.kind === vscode.CompletionItemKind.Property));

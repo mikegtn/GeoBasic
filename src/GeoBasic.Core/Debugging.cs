@@ -341,6 +341,9 @@ public static partial class Interpreter
                     return DescribeNativeMcpFields(name, type, resource.Name,
                         DescribeValue("Name", "String", resource.Name), DescribeValue("Description", "String", resource.Description),
                         DescribeValue("Uri", "String", resource.Uri), DescribeValue("MimeType", "String", resource.MimeType));
+                case BasicBinaryData binary:
+                    return DescribeNativeMcpFields(name, type, $"{binary.MimeType} ({binary.Length} bytes)",
+                        DescribeValue("MimeType", "String", binary.MimeType), DescribeValue("Length", "Integer", binary.Length));
                 case BasicUiWindow window:
                     return DescribeUiFields(name, type, (string)window.ReadMember("Title", default), UiBindings.WindowType,
                         property => window.ReadMember(property, default), ["Title", "Width", "Height", "Root", "Backend", "IsOpen"]);
@@ -356,7 +359,7 @@ public static partial class Interpreter
                             "RowIndex", "ColumnIndex", "ColumnName", "OldText", "OldValue", "X", "Y", "CanvasRevision"]);
                 case BasicUiCanvas canvas:
                     return DescribeUiFields(name, type, UiBindings.CanvasType, UiBindings.CanvasType,
-                        property => canvas.ReadMember(property, default), ["Width", "Height", "Revision"]);
+                        property => canvas.ReadMember(property, default), ["Width", "Height", "Revision", "IsWebPage", "WebUrl"]);
                 case BasicMapView map:
                     return DescribeMapFields(name, type, map, MapBindings.ViewType,
                         ["Canvas", "Longitude", "Latitude", "Zoom", "Projection", "Basemap", "Attribution", "Background", "LayerCount", "Layers", "Selection"]);

@@ -6,11 +6,11 @@ import queue
 import sys
 import threading
 
-from PySide6.QtCore import QRect, QSize, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QPainter, QPixmap, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox,
                               QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                              QListWidget, QMenuBar, QVBoxLayout,
+                              QListWidget, QMenuBar, QSizePolicy, QVBoxLayout,
                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QWidget)
 from UiBridgeCommon import assemble_secret, fit_image, logical_point, secret_paste, token_matches, valid_secret
 
@@ -36,29 +36,59 @@ class CanvasWidget(QWidget):
         self.click = click
         self.image = QPixmap()
         self.image_model = None
+        self.browser = None
+        self.browser_layout = QVBoxLayout(self)
+        self.browser_layout.setContentsMargins(0, 0, 0, 0)
+        self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
     def set_image(self, control):
         model = (control.get('canvasRevision', 0), control.get('canvasPng'),
-                 control.get('canvasWidth', 0), control.get('canvasHeight', 0))
+                 control.get('canvasWidth', 0), control.get('canvasHeight', 0),
+                 control.get('canvasWebUrl'), control.get('canvasWebHtml'))
         if model == self.image_model:
             return
         image = QPixmap()
-        if model[1] and not image.loadFromData(base64.b64decode(model[1]), 'PNG'):
-            raise ValueError('Invalid Canvas PNG')
+        url, html = model[4:]
+        if url is not None or html is not None:
+            if self.browser is None:
+                try:
+                    from PySide6.QtWebEngineWidgets import QWebEngineView
+                except ImportError as error:
+                    raise RuntimeError('Qt canvas web pages require PySide6 QtWebEngineWidgets (PySide6-WebEngine or PySide6-Addons, depending on the PySide6 version).') from error
+                self.browser = QWebEngineView(self)
+                self.browser_layout.addWidget(self.browser)
+                self.browser.show()
+            if url is not None:
+                self.browser.load(QUrl(url))
+            else:
+                self.browser.setHtml(html)
+        else:
+            if model[1] and not image.loadFromData(base64.b64decode(model[1]), 'PNG'):
+                raise ValueError('Invalid Canvas PNG')
+            self.release_browser()
         self.image, self.image_model = image, model
         self.updateGeometry()
         self.update()
 
     def sizeHint(self):
-        return QSize(*(self.image_model[2:] if self.image_model else (1, 1)))
+        return QSize(*(self.image_model[2:4] if self.image_model else (1, 1)))
 
     def minimumSizeHint(self):
         return QSize(1, 1)
 
+    def release_browser(self):
+        if self.browser is None:
+            return
+        self.browser.stop()
+        self.browser.hide()
+        self.browser_layout.removeWidget(self.browser)
+        self.browser.deleteLater()
+        self.browser = None
+
     def canvas_rect(self):
         if self.image.isNull():
             return None
-        return fit_image(*self.image_model[2:], self.width(), self.height())
+        return fit_image(*self.image_model[2:4], self.width(), self.height())
 
     def paintEvent(self, event):
         rect = self.canvas_rect()
@@ -70,7 +100,7 @@ class CanvasWidget(QWidget):
 
     def mousePressEvent(self, event):
         if self.isEnabled() and event.button() == Qt.MouseButton.LeftButton and self.image_model:
-            point = logical_point(self.canvas_rect(), *self.image_model[2:], event.position().x(), event.position().y())
+            point = logical_point(self.canvas_rect(), *self.image_model[2:4], event.position().x(), event.position().y())
             if point is not None:
                 self.click(*point, self.image_model[0])
                 event.accept()
@@ -125,7 +155,6 @@ class QtBridge:
         self.closing = False
         self.commands = queue.Queue()
         self.layout = QBoxLayout(QBoxLayout.Direction.TopToBottom, root)
-        self.layout.setContentsMargins(8, 8, 8, 8)
         self.timer = QTimer(root)
         self.timer.setInterval(15)
         self.timer.timeout.connect(self.poll)
@@ -177,6 +206,7 @@ class QtBridge:
             widget.clicked.connect(lambda value: self.input_change(ident, 'checked', bool(value)))
         elif kind == 'ListBox':
             widget = QListWidget(parent)
+            widget.setAlternatingRowColors(True)
             widget.itemSelectionChanged.connect(lambda: self.input_change(ident, 'selectedIndex', self.list_selection(widget)))
         elif kind == 'ComboBox':
             widget = QComboBox(parent)
@@ -188,6 +218,7 @@ class QtBridge:
             widget.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
             widget.setSelectionMode(QAbstractItemView.SelectionMode.SingleSelection)
             widget.setSelectionBehavior(QAbstractItemView.SelectionBehavior.SelectRows)
+            widget.setAlternatingRowColors(True)
             widget.verticalHeader().hide()
             widget.horizontalHeader().setStretchLastSection(True)
             widget.itemSelectionChanged.connect(lambda: self.input_change(ident, 'selectedIndex', self.table_selection(widget)))
@@ -499,6 +530,8 @@ class QtBridge:
         if node['kind'] == 'DataGrid' and node['editor'] is not None:
             node['editor'].reject()
         widget = node['widget']
+        if node['kind'] == 'Canvas' and widget.browser is not None:
+            widget.release_browser()
         for child_id, child in list(self.nodes.items()):
             if child['widget'].parentWidget() is widget:
                 self.destroy_node(child_id)
@@ -535,6 +568,7 @@ class QtBridge:
         if not self.closing:
             self.closing = True
             self.timer.stop()
+            self.release_browsers()
             self.output(dict(type='event', kind='Close'))
             QApplication.instance().quit()
 
@@ -542,8 +576,15 @@ class QtBridge:
         if not self.closing:
             self.closing = True
             self.timer.stop()
+            self.release_browsers()
             self.root.close()
             QApplication.instance().quit()
+
+    def release_browsers(self):
+        for node in self.nodes.values():
+            if node['kind'] == 'Canvas':
+                node['widget'].release_browser()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
 
     def read_commands(self):
         try:
@@ -714,6 +755,9 @@ class QtBridge:
 
 def main():
     try:
+        # Qt WebEngine can be loaded after the application starts when OpenGL
+        # contexts are shared. Raster-only programs need no WebEngine dependency.
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
         app = QApplication([sys.argv[0]])
         app.setApplicationName('GeoBasic')
         root = Window()

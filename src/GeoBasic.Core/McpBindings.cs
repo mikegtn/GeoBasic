@@ -7,8 +7,9 @@ internal static class McpBindings
     internal const string ToolType = "MCPTool";
     internal const string PromptType = "MCPPrompt";
     internal const string ResourceType = "MCPResource";
+    internal const string BinaryType = "BinaryData";
     internal const string HeadersType = "Dictionary(Of String,String)";
-    internal static readonly string[] TypeNames = [ServerType, ToolType, PromptType, ResourceType];
+    internal static readonly string[] TypeNames = [ServerType, ToolType, PromptType, ResourceType, BinaryType];
 
     internal static string? CanonicalType(string name) =>
         TypeNames.FirstOrDefault(type => type.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -26,6 +27,8 @@ internal static class McpBindings
         (ToolType, "INPUTSCHEMA") => "JsonValue",
         (PromptType, "ARGUMENTS") => "JsonValue",
         (ResourceType, "URI" or "MIMETYPE") => "String",
+        (BinaryType, "MIMETYPE" or "BASE64") => "String",
+        (BinaryType, "LENGTH") => "Integer",
         _ => null
     };
 }
@@ -67,6 +70,9 @@ public static partial class Interpreter
                 (BasicMcpResource resource, "DESCRIPTION") => resource.Description,
                 (BasicMcpResource resource, "URI") => resource.Uri,
                 (BasicMcpResource resource, "MIMETYPE") => resource.MimeType,
+                (BasicBinaryData binary, "MIMETYPE") => binary.MimeType,
+                (BasicBinaryData binary, "LENGTH") => binary.Length,
+                (BasicBinaryData binary, "BASE64") => binary.Base64,
                 _ => throw new InvalidOperationException($"Unresolved MCP member '{name}'.")
             };
         }
@@ -96,6 +102,15 @@ public static partial class Interpreter
                     return server.GetPrompt((string)arguments[0]!, arguments.Length == 2 ? (JsonValue?)arguments[1] : null, span, ActiveCancellation);
                 case "READRESOURCE":
                     return server.ReadResource((string)arguments[0]!, span, ActiveCancellation);
+                case "CALLBINARY":
+                    JsonValue? input = arguments.Length > 1 ? arguments[1] as JsonValue : null;
+                    long index = arguments.Length > 1 && arguments[^1] is long value ? value : 0L;
+                    BasicBinaryData.CheckMcpIndex(index, span);
+                    return BasicBinaryData.FromMcpContent(server.Call((string)arguments[0]!, input, span, ActiveCancellation), index, span);
+                case "READRESOURCEBINARY":
+                    long resourceIndex = arguments.Length == 2 ? (long)arguments[1]! : 0L;
+                    BasicBinaryData.CheckMcpIndex(resourceIndex, span);
+                    return BasicBinaryData.FromMcpContent(server.ReadResource((string)arguments[0]!, span, ActiveCancellation), resourceIndex, span);
                 default:
                     bool namedArguments = arguments.Length == 1 && arguments[0] is JsonValue json &&
                         json.Element.ValueKind == System.Text.Json.JsonValueKind.Object;
@@ -103,6 +118,20 @@ public static partial class Interpreter
                         JsonValue.Parse(System.Text.Encoding.UTF8.GetBytes(SerializeTypedJson(argument, span)))).ToArray();
                     return server.InvokeNamed(name, jsonArguments, namedArguments, span, ActiveCancellation);
             }
+        }
+
+        private object? CallBinaryMethod(BasicBinaryData binary, string name, object?[] arguments, SourceSpan span)
+        {
+            if (InTransaction)
+                RejectTransactionEffect("BinaryData." + name, span);
+            if (name.Equals("Save", StringComparison.OrdinalIgnoreCase))
+            {
+                binary.Save((string)arguments[0]!, span);
+                return null;
+            }
+            if (name.Equals("ToCanvas", StringComparison.OrdinalIgnoreCase))
+                return nativeLifetime.Track(binary.ToCanvas(span));
+            throw new InvalidOperationException($"Unresolved BinaryData method '{name}'.");
         }
     }
 }

@@ -1,12 +1,14 @@
 using System.Collections.Concurrent;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
 using System.Text;
 using SkiaSharp;
 
 namespace GeoBasic.Core;
 
 /// <summary>Native Windows controls on an independent STA message-loop thread.</summary>
+[SupportedOSPlatform("windows")]
 internal sealed class Win32UiBackend : IUiBackend
 {
     private const string ClassName = "GeoBasic.NativeWindow";
@@ -48,6 +50,7 @@ internal sealed class Win32UiBackend : IUiBackend
     private int disposed;
     private CellEditor? cellEditor;
     private SecretEditor? secretEditor;
+    private WindowsUiAppearance? appearance;
 
     private sealed record WorkItem(Action Execute, TaskCompletionSource Completion);
     private sealed record Placement(UiControlSnapshot Element, int X, int Y, int Width, int Height, bool Enabled, bool Visible);
@@ -86,6 +89,9 @@ internal sealed class Win32UiBackend : IUiBackend
         public string? CanvasPng { get; set; }
         public long CanvasRevision { get; set; }
         public CanvasBitmap? Canvas { get; set; }
+        public string? CanvasWebUrl { get; set; }
+        public string? CanvasWebHtml { get; set; }
+        public WindowsWebView? WebView { get; set; }
     }
 
     public void Open(UiWindowSnapshot window)
@@ -103,6 +109,7 @@ internal sealed class Win32UiBackend : IUiBackend
     public UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (failure is { } error) throw new InvalidOperationException(error.Message, error);
         if (Volatile.Read(ref disposed) != 0) return null;
         bool received;
         UiBackendEvent? item;
@@ -117,6 +124,7 @@ internal sealed class Win32UiBackend : IUiBackend
             received = false;
             item = null;
         }
+        if (failure is { } failed) throw new InvalidOperationException(failed.Message, failed);
         if (!received)
         {
             if (failure is not null) throw new InvalidOperationException("The Windows UI thread stopped unexpectedly.", failure);
@@ -137,7 +145,7 @@ internal sealed class Win32UiBackend : IUiBackend
         {
             var window = Volatile.Read(ref handle);
             if (window != 0 && !DestroyWindow(window)) throw new Win32Exception(Marshal.GetLastWin32Error());
-        });
+        }, allowClosed: true);
         if (uiThread is { IsAlive: true } && !ReferenceEquals(Thread.CurrentThread, uiThread) &&
             !uiThread.Join(TimeSpan.FromSeconds(5)))
             throw new InvalidOperationException("The Windows UI thread did not close within five seconds.");
@@ -173,9 +181,14 @@ internal sealed class Win32UiBackend : IUiBackend
     private void ThreadMain(UiWindowSnapshot initial)
     {
         activeBackend = this;
+        bool comInitialised = false;
         try
         {
-            var commonControls = new CommonControls { Size = (uint)Marshal.SizeOf<CommonControls>(), Classes = 1 };
+            int comResult = CoInitializeEx(0, 2); // COINIT_APARTMENTTHREADED
+            if (comResult < 0) Marshal.ThrowExceptionForHR(comResult);
+            comInitialised = true;
+            appearance = new WindowsUiAppearance();
+            var commonControls = new CommonControls { Size = (uint)Marshal.SizeOf<CommonControls>(), Classes = 0x40ff };
             if (!InitCommonControlsEx(ref commonControls))
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             nint module = GetModuleHandleW(null);
@@ -185,7 +198,7 @@ internal sealed class Win32UiBackend : IUiBackend
                 Procedure = Procedure,
                 Instance = module,
                 Cursor = LoadCursorW(0, (nint)32512),
-                Background = (nint)6, // COLOR_WINDOW + 1
+                Background = (nint)16, // COLOR_BTNFACE + 1
                 Class = ClassName
             };
             if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
@@ -223,7 +236,7 @@ internal sealed class Win32UiBackend : IUiBackend
                 if (ProcessCellEditorKey(ref message)) continue;
                 if (cellEditor is { } editor && IsDialogMessageW(editor.Window, ref message)) continue;
                 var current = Volatile.Read(ref handle);
-                if (current != 0 && IsDialogMessageW(current, ref message)) continue;
+                if (current != 0 && !WebViewOwnsMessage(message.Window) && IsDialogMessageW(current, ref message)) continue;
                 TranslateMessage(ref message);
                 DispatchMessageW(ref message);
             }
@@ -245,17 +258,23 @@ internal sealed class Win32UiBackend : IUiBackend
                 else item.Completion.TrySetException(failure);
             }
             events.CompleteAdding();
+            appearance?.Dispose();
+            appearance = null;
             activeBackend = null;
+            if (comInitialised) CoUninitialize();
         }
     }
 
-    private void RunOnUiThread(Action execute, bool modal = false)
+    private bool WebViewOwnsMessage(nint window) =>
+        controls.Values.Any(control => control.WebView is not null && IsChild(control.Handle, window));
+
+    private void RunOnUiThread(Action execute, bool modal = false, bool allowClosed = false)
     {
         if (ReferenceEquals(Thread.CurrentThread, uiThread)) { execute(); return; }
         var window = Volatile.Read(ref handle);
         if (window == 0)
         {
-            if (failure is not null) throw new InvalidOperationException("The Windows UI thread failed.", failure);
+            if (!allowClosed && failure is { } error) throw new InvalidOperationException(error.Message, error);
             return;
         }
         var completion = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -299,6 +318,12 @@ internal sealed class Win32UiBackend : IUiBackend
             case 0x0005: // WM_SIZE
                 if (snapshot is not null && !updating && Volatile.Read(ref handle) != 0) ApplyLayout(snapshot);
                 return 0;
+            case 0x0003: // WM_MOVE
+                foreach (var moved in controls.Values) moved.WebView?.NotifyPositionChanged();
+                return 0;
+            case 0x001a: // WM_SETTINGCHANGE
+                RefreshSystemFont();
+                return DefWindowProcW(window, message, wParam, lParam);
             case 0x0111: // WM_COMMAND
                 if (updating) return 0;
                 int notification = (int)((unchecked((ulong)wParam) >> 16) & 0xffff);
@@ -361,6 +386,7 @@ internal sealed class Win32UiBackend : IUiBackend
             case 0x0002: // WM_DESTROY
                 if (secretEditor is { } secret) CloseSecretEditor(secret);
                 CloseCellEditor();
+                foreach (var closing in controls.Values) closing.WebView?.Dispose();
                 controls.Clear();
                 byHandle.Clear();
                 nativeMenu = 0; // DestroyWindow owns the attached menu.
@@ -391,7 +417,7 @@ internal sealed class Win32UiBackend : IUiBackend
 
     private static (int Width, int Height) ClientDimensions(UiWindowSnapshot window)
     {
-        Rect bounds = new() { Right = window.Width, Bottom = window.Height };
+        Rect bounds = new() { Right = Scale(window.Width), Bottom = Scale(window.Height) };
         if (!AdjustWindowRectEx(ref bounds, WindowStyle, HasMenu(window), 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
         return (bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
     }
@@ -406,8 +432,10 @@ internal sealed class Win32UiBackend : IUiBackend
             ApplyMenu(parent, window);
             if (!GetClientRect(parent, out var rect)) return;
             var placements = new List<Placement>();
-            Arrange(window.Root, Padding, Padding, Math.Max(0, rect.Right - 2 * Padding),
-                Math.Max(0, rect.Bottom - 2 * Padding), true, true, placements);
+            int logicalWidth = appearance?.Unscale(rect.Right) ?? rect.Right;
+            int logicalHeight = appearance?.Unscale(rect.Bottom) ?? rect.Bottom;
+            Arrange(window.Root, Padding, Padding, Math.Max(0, logicalWidth - 2 * Padding),
+                Math.Max(0, logicalHeight - 2 * Padding), true, true, placements);
             var ids = placements.Select(item => item.Element.Id).ToHashSet();
             foreach (var control in controls.Values.Where(control => !ids.Contains(control.Id)).ToArray())
             {
@@ -418,12 +446,20 @@ internal sealed class Win32UiBackend : IUiBackend
                 deliveredCheck.TryRemove(control.Id, out _);
                 deliveredSelection.TryRemove(control.Id, out _);
                 pendingSelections.Remove(control.Id);
+                control.WebView?.Dispose();
                 DestroyWindow(control.Handle);
             }
 
             nint previousControl = 0;
-            foreach (var placement in placements)
+            foreach (var logical in placements)
             {
+                int x = Scale(logical.X), y = Scale(logical.Y);
+                var placement = logical with
+                {
+                    X = x, Y = y,
+                    Width = Scale(logical.X + logical.Width) - x,
+                    Height = Scale(logical.Y + logical.Height) - y
+                };
                 if (!controls.TryGetValue(placement.Element.Id, out var control))
                 {
                     control = CreateControl(parent, placement);
@@ -533,15 +569,20 @@ internal sealed class Win32UiBackend : IUiBackend
             "ListBox" => 0x00200101, // WS_VSCROLL | LBS_NOINTEGRALHEIGHT | LBS_NOTIFY
             "ComboBox" => 0x00200403, // WS_VSCROLL | CBS_NOINTEGRALHEIGHT | CBS_DROPDOWNLIST
             "DataGrid" => 0x0000800d, // LVS_NOSORTHEADER | LVS_SHOWSELALWAYS | LVS_SINGLESEL | LVS_REPORT
+            "Canvas" => 0x02000000, // WS_CLIPCHILDREN protects the windowed browser surface.
             _ => 0
         }));
         uint extendedStyle = element.Kind is "TextBox" or "ListBox" or "DataGrid" ? 0x00000200u : 0; // WS_EX_CLIENTEDGE
         var control = CreateWindowExW(extendedStyle, nativeClass, element.Text, style, placement.X, placement.Y,
             placement.Width, placement.Height, parent, 0, GetModuleHandleW(null), 0);
         if (control == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-        SendMessageW(control, 0x0030, GetStockObject(17), 1); // WM_SETFONT / DEFAULT_GUI_FONT
+        SendMessageW(control, 0x0030, SystemFont, 1); // WM_SETFONT
         if (element.Kind == "TextBox") SendMessageW(control, 0x00c5, 1_000_000, 0); // EM_SETLIMITTEXT
-        if (element.Kind == "DataGrid") SendMessageW(control, ListViewFirst + 54, 0, 0x21); // LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES
+        if (element.Kind == "DataGrid")
+        {
+            SetWindowTheme(control, "Explorer", null);
+            SendMessageW(control, ListViewFirst + 54, 0, 0x10021); // LVS_EX_DOUBLEBUFFER | LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES
+        }
         return new NativeControl(element.Id, element.Kind, control);
     }
 
@@ -576,18 +617,77 @@ internal sealed class Win32UiBackend : IUiBackend
             control.LastCheck = element.Checked;
         }
         if (IsSelectionControl(element.Kind)) ApplySelectionControl(control, placement);
-        if (element.Kind == "Canvas") ApplyCanvas(control, element);
         EnableWindow(control.Handle, placement.Enabled);
         // The combobox's window height also specifies the dropdown list height.
-        int height = element.Kind == "ComboBox" ? Math.Max(160, placement.Height + 120) : placement.Height;
+        int height = element.Kind == "ComboBox" ? Math.Max(Scale(160), placement.Height + Scale(120)) : placement.Height;
         SetWindowPos(control.Handle, previousControl, placement.X, placement.Y, placement.Width, height,
             0x0010 | (placement.Visible ? 0x0040u : 0x0080u)); // SWP_NOACTIVATE / SHOW/HIDEWINDOW
+        if (element.Kind == "Canvas") ApplyCanvas(control, element);
     }
 
     private static bool IsSelectionControl(string kind) => kind is "ListBox" or "ComboBox" or "DataGrid";
 
-    private static void ApplyCanvas(NativeControl control, UiControlSnapshot element)
+    private static int Scale(int value) => activeBackend?.appearance?.Scale(value) ?? value;
+    private static nint SystemFont => activeBackend?.appearance?.Font ?? GetStockObject(17);
+
+    private void RefreshSystemFont()
     {
+        if (appearance is null) return;
+        nint previous = appearance.ReplaceFont();
+        try
+        {
+            foreach (var control in controls.Values)
+                if (control.Kind != "Canvas") SendMessageW(control.Handle, 0x0030, SystemFont, 1);
+            foreach (nint dialog in new[] { cellEditor?.Window ?? 0, secretEditor?.Window ?? 0 })
+                if (dialog != 0)
+                    EnumChildWindows(dialog, (child, _) => { SendMessageW(child, 0x0030, SystemFont, 1); return true; }, 0);
+        }
+        finally { WindowsUiAppearance.ReleaseFont(previous); }
+    }
+
+    private void ApplyCanvas(NativeControl control, UiControlSnapshot element)
+    {
+        if (element.CanvasWebUrl is not null || element.CanvasWebHtml is not null)
+        {
+            if (control.WebView is null)
+            {
+                var browser = new WindowsWebView(control.Handle, error =>
+                {
+                    failure = error;
+                    PostMessageW(handle, 0x0010, 0, 0);
+                });
+                try
+                {
+                    control.WebView = browser;
+                    browser.Navigate(element.CanvasWebUrl, element.CanvasWebHtml);
+                }
+                catch
+                {
+                    control.WebView = null;
+                    browser.Dispose();
+                    throw;
+                }
+            }
+            else if (control.CanvasRevision != element.CanvasRevision || control.CanvasWebUrl != element.CanvasWebUrl ||
+                control.CanvasWebHtml != element.CanvasWebHtml)
+                control.WebView.Navigate(element.CanvasWebUrl, element.CanvasWebHtml);
+            control.WebView.SetVisible(control.Visible);
+            ResizeWebView(control);
+            control.Canvas = null;
+            control.CanvasPng = null;
+            control.CanvasWebUrl = element.CanvasWebUrl;
+            control.CanvasWebHtml = element.CanvasWebHtml;
+            control.CanvasRevision = element.CanvasRevision;
+            InvalidateRect(control.Handle, 0, false);
+            return;
+        }
+        if (control.WebView is not null)
+        {
+            control.WebView.Dispose();
+            control.WebView = null;
+            control.CanvasWebUrl = null;
+            control.CanvasWebHtml = null;
+        }
         if (control.CanvasRevision == element.CanvasRevision && control.CanvasPng == element.CanvasPng) return;
         CanvasBitmap? bitmap = null;
         if (element.CanvasPng is not null)
@@ -616,6 +716,12 @@ internal sealed class Win32UiBackend : IUiBackend
         control.CanvasPng = element.CanvasPng;
         control.CanvasRevision = element.CanvasRevision;
         InvalidateRect(control.Handle, 0, false);
+    }
+
+    private static void ResizeWebView(NativeControl control)
+    {
+        if (control.WebView is { } browser && GetClientRect(control.Handle, out var client))
+            browser.Resize(client.Left, client.Top, client.Right, client.Bottom);
     }
 
     private static Rect CanvasBounds(Rect client, CanvasBitmap bitmap)
@@ -658,7 +764,16 @@ internal sealed class Win32UiBackend : IUiBackend
                 switch (message)
                 {
                     case 0x0014: return 1; // WM_ERASEBKGND; WM_PAINT fills the entire client.
-                    case 0x0005: InvalidateRect(window, 0, false); return 0; // WM_SIZE
+                    case 0x0005: // WM_SIZE
+                        ResizeWebView(canvas);
+                        InvalidateRect(window, 0, false);
+                        return 0;
+                    case 0x0003: // WM_MOVE
+                        canvas.WebView?.NotifyPositionChanged();
+                        return 0;
+                    case 0x0007: // WM_SETFOCUS
+                        canvas.WebView?.Focus();
+                        return 0;
                     case 0x000f: // WM_PAINT
                         nint dc = BeginPaint(window, out var paint);
                         try { if (dc != 0) PaintCanvas(canvas, dc); }
@@ -879,7 +994,7 @@ internal sealed class Win32UiBackend : IUiBackend
 
         const uint style = 0x80c80000; // WS_POPUP | WS_CAPTION | WS_SYSMENU
         const uint extendedStyle = 0x00010001; // WS_EX_CONTROLPARENT | WS_EX_DLGMODALFRAME
-        var bounds = new Rect { Right = 440, Bottom = 134 };
+        var bounds = new Rect { Right = Scale(440), Bottom = Scale(134) };
         if (!AdjustWindowRectEx(ref bounds, style, false, extendedStyle) || !GetWindowRect(handle, out var owner))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top;
@@ -924,9 +1039,9 @@ internal sealed class Win32UiBackend : IUiBackend
         int x, int y, int width, int height, int id)
     {
         nint child = CreateWindowExW(extendedStyle, type, text, (uint)(ChildStyle | 0x10000000 | style),
-            x, y, width, height, dialog, id, GetModuleHandleW(null), 0);
+            Scale(x), Scale(y), Scale(width), Scale(height), dialog, id, GetModuleHandleW(null), 0);
         if (child == 0) throw new Win32Exception(Marshal.GetLastWin32Error());
-        SendMessageW(child, 0x0030, GetStockObject(17), 1); // WM_SETFONT
+        SendMessageW(child, 0x0030, SystemFont, 1); // WM_SETFONT
         return child;
     }
 
@@ -1011,7 +1126,7 @@ internal sealed class Win32UiBackend : IUiBackend
         bool cells = request.IndividualCells && request.Tokens.Count > 0;
         int rows = cells ? (request.Tokens.Count + columns - 1) / columns : 1;
         int statusTop = inputTop + rows * cellHeight + 6;
-        var bounds = new Rect { Right = panelWidth, Bottom = statusTop + 70 };
+        var bounds = new Rect { Right = Scale(panelWidth), Bottom = Scale(statusTop + 70) };
         if (!AdjustWindowRectEx(ref bounds, style, false, exStyle) || !GetWindowRect(owner, out var ownerBounds))
             throw new Win32Exception(Marshal.GetLastWin32Error());
         int width = bounds.Right - bounds.Left, height = bounds.Bottom - bounds.Top;
@@ -1642,6 +1757,8 @@ internal sealed class Win32UiBackend : IUiBackend
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern nint GetModuleHandleW(string? name);
+    [DllImport("ole32.dll")] private static extern int CoInitializeEx(nint reserved, uint concurrencyModel);
+    [DllImport("ole32.dll")] private static extern void CoUninitialize();
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll")] private static extern nuint GlobalSize(nint memory);
     [DllImport("kernel32.dll")] private static extern nint GlobalLock(nint memory);
@@ -1693,6 +1810,8 @@ internal sealed class Win32UiBackend : IUiBackend
     [DllImport("user32.dll")] private static extern bool DrawMenuBar(nint window);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] private static extern int MessageBoxW(nint owner, string text, string title, uint flags);
     [DllImport("user32.dll")] private static extern bool EnumThreadWindows(uint thread, EnumWindowProcedure callback, nint parameter);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint window, EnumWindowProcedure callback, nint parameter);
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] private static extern int SetWindowTheme(nint window, string? subAppName, string? subIdList);
     [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(nint window, StringBuilder text, int capacity);
     [DllImport("comdlg32.dll", CharSet = CharSet.Unicode)] private static extern bool GetOpenFileNameW(ref OpenFileName parameters);

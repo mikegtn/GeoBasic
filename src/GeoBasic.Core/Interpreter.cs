@@ -843,7 +843,7 @@ public static partial class Interpreter
                 return error.ReadMember(name);
             if (receiver is BasicHttpResponse response)
                 return response.ReadMember(name, span);
-            if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource)
+            if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource or BasicBinaryData)
                 return ReadMcpMember(receiver, name, span);
             if (receiver is BasicInferenceConversation or BasicInferenceStream)
                 return ReadInferenceMember(receiver, name, span);
@@ -953,7 +953,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicInferenceConversation or BasicInferenceStream or BasicMapView or BasicMapLayer or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicBinaryData or BasicInferenceConversation or BasicInferenceStream or BasicMapView or BasicMapLayer or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -966,6 +966,7 @@ public static partial class Interpreter
             BasicHttpResponse response when prepared.Name.Equals("HeaderValues", StringComparison.OrdinalIgnoreCase) =>
                 response.HeaderValues((string)arguments[0]!, span),
             BasicMcpServer server => CallMcpMethod(server, prepared.Name, arguments, span),
+            BasicBinaryData binary => CallBinaryMethod(binary, prepared.Name, arguments, span),
             BasicInferenceConversation or BasicInferenceStream => CallInferenceMethod(prepared.Receiver, prepared.Name, arguments, span),
             BasicDatabase database => CallDatabaseMethod(database, prepared.Name, arguments, span),
             DatabaseValue value => CallDatabaseValueMethod(value, prepared.Name, span),
@@ -1030,6 +1031,8 @@ public static partial class Interpreter
                 return new BasicErrorValue((string)arguments[0]!);
             if (typeName.Equals(McpBindings.ServerType, StringComparison.OrdinalIgnoreCase))
                 return CreateMcpServer(arguments, span);
+            if (typeName.Equals(McpBindings.BinaryType, StringComparison.OrdinalIgnoreCase))
+                return BasicBinaryData.Decode((string)arguments[0]!, (string)arguments[1]!, span);
             if (UiBindings.IsType(typeName))
                 return CreateUiInstance(typeName, arguments, span);
             if (DatabaseBindings.IsType(typeName))
@@ -1536,6 +1539,7 @@ public static partial class Interpreter
         BasicMcpTool => McpBindings.ToolType,
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
+        BasicBinaryData => McpBindings.BinaryType,
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,
@@ -1582,6 +1586,7 @@ public static partial class Interpreter
         BasicMcpTool => McpBindings.ToolType,
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
+        BasicBinaryData => McpBindings.BinaryType,
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,

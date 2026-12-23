@@ -51,6 +51,14 @@ if (args is ["--map-conformance"])
     return 0;
 }
 
+if (args is ["--m41-conformance"])
+{
+    UiCanvasTests.RunWeb();
+    McpTests.BinaryMedia();
+    Console.WriteLine("PASS web canvas and binary MCP media (source and bytecode)");
+    return 0;
+}
+
 if (args is ["--distribution-conformance"])
 {
     ModuleStoreTests.Run();
@@ -1738,9 +1746,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("MCP discovery, named tool calls and resources", McpTests.DiscoveryAndCalls),
     ("MCP asynchronous waiting and connection lifetime", McpTests.WaitingAndLifetime),
     ("MCP native type and argument validation", McpTests.Validation),
+    ("MCP binary tool and resource media", McpTests.BinaryMedia),
     ("UI model, events and data binding", UiTests.ModelAndBinding),
     ("Rich UI menus, layouts, collection binding, selection and dialogs", UiTests.RichControls),
     ("toolkit-neutral canvas raster, transforms, image loading and saving", UiCanvasTests.Run),
+    ("toolkit-neutral web canvas presentation", UiCanvasTests.RunWeb),
     ("canvas controls, coordinates, secret dialogs and input masks", UiCanvasSecretTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),

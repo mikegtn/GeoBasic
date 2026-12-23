@@ -13,6 +13,44 @@ internal static class UiCanvasTests
         ConcurrentSnapshots();
     }
 
+    internal static void RunWeb()
+    {
+        using var canvas = new BasicUiCanvas(16, 16, Span);
+        Call(canvas, "Clear", "red");
+        var raster = canvas.GetPresentationSnapshot();
+        Require(raster.Png is not null && raster.WebUrl is null && raster.WebHtml is null,
+            "A new raster must have only its PNG presentation.");
+        Call(canvas, "LoadWebPage", "https://example.com/index.html");
+        var page = canvas.GetPresentationSnapshot();
+        Require(page.WebUrl == "https://example.com/index.html" && page.WebHtml is null && page.Png is null &&
+            page.Revision > raster.Revision && page.Width == 16 && page.Height == 16,
+            "Canvas must publish only the requested live webpage.");
+        Require(canvas.GetPresentationSnapshot() == page, "An unchanged canvas must keep its presentation revision.");
+        Require((bool)canvas.ReadMember("IsWebPage", Span)!, "The web property must report a live presentation.");
+        Require((string?)canvas.ReadMember("WebUrl", Span) == page.WebUrl, "The canvas must expose the requested URL.");
+        Pixel(canvas, 2, 2, "#FFFF0000");
+        Reject(() => Call(canvas, "LoadWebPage", "javascript:alert(1)"));
+        Reject(() => Call(canvas, "LoadHtml", "broken\0document"));
+        Require(canvas.GetPresentationSnapshot() == page, "An invalid navigation must preserve the previous presentation.");
+
+        Call(canvas, "LoadHtml", "<html><title>GeoBasic</title></html>");
+        var html = canvas.GetPresentationSnapshot();
+        Require(html.WebHtml == "<html><title>GeoBasic</title></html>" && html.WebUrl is null &&
+            html.Png is null && html.Revision > page.Revision, "Inline HTML must replace the previous page.");
+        Require(canvas.ReadMember("WebUrl", Span) is null, "Inline HTML has no requested URL.");
+        Call(canvas, "CloseWebPage");
+        var restored = canvas.GetPresentationSnapshot();
+        Require(restored.Revision > html.Revision && restored.Png == raster.Png && restored.WebUrl is null &&
+            restored.WebHtml is null && !(bool)canvas.ReadMember("IsWebPage", Span)!,
+            "Closing the web page must restore the original drawing.");
+        Call(canvas, "CloseWebPage");
+        Require(canvas.GetPresentationSnapshot() == restored, "Closing an already closed page must be idempotent.");
+        Call(canvas, "LoadHtml", "<html></html>");
+        Call(canvas, "Clear", "blue");
+        Require(!(bool)canvas.ReadMember("IsWebPage", Span)!, "Drawing must switch the presentation to raster.");
+        Pixel(canvas, 0, 0, "#FF0000FF");
+    }
+
     private static void DrawAndTransform()
     {
         using var canvas = new BasicUiCanvas(120, 100, Span);

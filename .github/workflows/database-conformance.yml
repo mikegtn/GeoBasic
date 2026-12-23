@@ -9,6 +9,8 @@ on:
       - 'src/GeoBasic.Cli/**'
       - 'tests/GeoBasic.Tests/**'
       - 'tests/linker_conformance.py'
+      - 'tests/gtk_ui_bridge.py'
+      - 'tests/ui_toolkit_conformance.py'
       - 'GeoBasic.sln'
   pull_request:
     paths:
@@ -17,6 +19,8 @@ on:
       - 'src/GeoBasic.Cli/**'
       - 'tests/GeoBasic.Tests/**'
       - 'tests/linker_conformance.py'
+      - 'tests/gtk_ui_bridge.py'
+      - 'tests/ui_toolkit_conformance.py'
       - 'GeoBasic.sln'
 
 permissions:
@@ -91,6 +95,8 @@ jobs:
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --api-conformance
       - name: Verify portable canvas and secret dialog semantics
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --ui-canvas-conformance
+      - name: Verify web canvas semantics and binary MCP media
+        run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --m41-conformance
       - name: Verify optional Map module, geospatial rendering and browser export
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --map-conformance
       - name: Verify central compiled module installation and dependency validation
@@ -99,3 +105,24 @@ jobs:
         run: dotnet publish src/GeoBasic.Cli -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o "$RUNNER_TEMP/geobasic-native"
       - name: Verify standalone Linux executable linking
         run: python3 tests/linker_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic"
+
+  gtk-web:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Install GTK 4 and WebKitGTK
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 xvfb xauth
+      - name: Verify native GTK widgets and live WebKit canvas
+        run: |
+          /usr/bin/python3 -c "import gi; gi.require_version('WebKit', '6.0'); from gi.repository import WebKit"
+          xvfb-run -a /usr/bin/python3 tests/gtk_ui_bridge.py
+          dotnet build src/GeoBasic.Cli -c Release
+          GEOBASIC_GTK_PYTHON=/usr/bin/python3 xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll --backend GTK --form web

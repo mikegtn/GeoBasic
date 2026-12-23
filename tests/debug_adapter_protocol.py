@@ -513,6 +513,32 @@ def ui_collection_inspection(runtime, directory, source, program):
         adapter.close()
 
 
+def web_binary_inspection(runtime, directory, source, program):
+    adapter = Client(runtime, directory)
+    try:
+        adapter.launch(program)
+        assert adapter.breakpoints(source, [4])[0]["verified"]
+        adapter.request("configurationDone")
+        adapter.event("stopped")
+        frame = adapter.stack()[0]
+        variables = adapter.variables(frame)
+        def fields(name):
+            children = adapter.request("variables", {
+                "variablesReference": variables[name]["variablesReference"],
+            })["variables"]
+            return {child["name"]: child for child in children}
+        binary = fields("image")
+        assert binary["Length"]["value"] == "3", binary
+        assert binary["MimeType"]["value"] == "application/octet-stream", binary
+        canvas = fields("canvas")
+        assert canvas["WebUrl"]["value"] == "https://example.invalid/", canvas
+        assert canvas["IsWebPage"]["value"] == "True", canvas
+        adapter.resume()
+        assert "3\n" in adapter.completed()
+    finally:
+        adapter.close()
+
+
 def editable_ui_inspection(runtime, directory, source, program):
     adapter = Client(runtime, directory)
     try:
@@ -1014,6 +1040,16 @@ window.Close()
         ui_collection_inspection(runtime, directory, ui_program, ui_program)
         ui_collection_inspection(runtime, directory, ui_program, compiled)
         print("PASS UI collection data and selection inspection in source and bytecode")
+        web_media = write(directory, "web-media.bas", """Dim image = New BinaryData("AQID", "application/octet-stream")
+Dim canvas = New UICanvas(20, 20)
+canvas.LoadWebPage("https://example.invalid/")
+Print image.Length
+""")
+        compiled = web_media.with_suffix(".blc")
+        compile_file(runtime, web_media, compiled)
+        web_binary_inspection(runtime, directory, web_media, web_media)
+        web_binary_inspection(runtime, directory, web_media, compiled)
+        print("PASS binary media and web canvas inspection in source and bytecode")
         editable = write(directory, "ui-editable.bas", """Dim db = New Database("SQLite", ":memory:")
 db.Open()
 Dim schema = New DBTable("stations").Column("id", "Integer").Column("platforms", "Integer").PrimaryKey("id")
@@ -1207,7 +1243,7 @@ Print "resumed"
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} waiting and debugging in source and bytecode")
-        print("48/48 DAP protocol smoke tests passed")
+        print("50/50 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

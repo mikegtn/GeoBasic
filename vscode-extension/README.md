@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.32.0.vsix
+code --install-extension .\geobasic-0.33.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. The Windows MSIX installer provides a self-contained CLI with an execution alias. Its central compiled-module store is shared with the bundled extension runtime.
@@ -17,7 +17,7 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 115 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 118 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures.
@@ -101,6 +101,8 @@ The native `API` class provides constructor hints, typed completion and document
 
 The native `MCPServer`, `MCPTool`, `MCPPrompt` and `MCPResource` types support highlighting, typed member completion and signature help. The editor supplies the static discovery and invocation members, and recognises named tool calls as String-returning methods. Dynamic tool names and argument schemas are discovered by the running program from its configured server.
 
+`BinaryData`, `MCPBinary`, `MCPBinaryCount`, `ReadBinary`, `MCPServer.CallBinary` and `MCPServer.ReadResourceBinary` provide typed help for binary media. `BinaryData.ToCanvas()` is inferred as a UICanvas, so image data received from MCP immediately exposes drawing and display methods.
+
 ## User interfaces
 
 `UIWindow`, `UIElement` and `UIEvent` provide typed completion, constructor and method signatures, and contextual help for the abstract UI API. `UIElement.Bind` exposes its one-way and two-way binding forms through signature help. Window and element properties can be inspected while debugging. UI descriptions can be saved and edited as XML files and loaded through `UIWindow.LoadFile`. Select Windows, Tk, GTK (GNOME) or Qt (KDE) when constructing a window.
@@ -108,6 +110,8 @@ The native `MCPServer`, `MCPTool`, `MCPPrompt` and `MCPResource` types support h
 Completion, signature help and debugging also cover MenuBar, Grid, ListBox, ComboBox and DataGrid properties through UIElement, native ShowDialog calls, BindItems and BindRows collection projections, and selection events. The Python adapters require the corresponding toolkit in the runtime's Python environment. Set `GEOBASIC_PYTHON`, `GEOBASIC_GTK_PYTHON` or `GEOBASIC_QT_PYTHON` in the environment inherited by VS Code to select the appropriate Python executable.
 
 `New UICanvas(width, height)` provides a toolkit-neutral drawing surface. Assign it to a Canvas element's `Canvas` property and call `window.Refresh()` after drawing. The editor supports drawing, transformation, image I/O and pixel inspection signatures, including inferred types for cloned canvases and the Canvas property. UIEvent exposes nullable logical `X`, `Y` and `CanvasRevision` values for canvas clicks. The native debugger exposes canvas dimensions and revision.
+
+Web presentation is available through `LoadWebPage(url)`, `LoadHtml(html)` and `CloseWebPage()`. Completion and debugger inspection include `IsWebPage` and nullable `WebUrl`.
 
 `UIWindow.ShowSecret(title, message [, mask [, individualCells [, conceal]]])` returns a String? value with Nothing indicating cancellation. Editor help describes the mask tokens, optional separate cells and concealment. The Password, Secret and MFA kinds are also supported by ShowDialog.
 

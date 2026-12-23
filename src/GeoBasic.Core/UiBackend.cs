@@ -9,7 +9,8 @@ public sealed record UiControlSnapshot(long Id, string Kind, string Name, string
     IReadOnlyList<string>? Items = null, IReadOnlyList<string>? Columns = null,
     IReadOnlyList<IReadOnlyList<string>>? Rows = null, int SelectedIndex = -1, long SelectionRevision = 0,
     IReadOnlyList<int>? EditableColumns = null, long GridRevision = 0,
-    string? CanvasPng = null, long CanvasRevision = 0, int CanvasWidth = 0, int CanvasHeight = 0);
+    string? CanvasPng = null, long CanvasRevision = 0, int CanvasWidth = 0, int CanvasHeight = 0,
+    string? CanvasWebUrl = null, string? CanvasWebHtml = null);
 
 /// <summary>The complete state supplied to a UI toolkit adapter.</summary>
 public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);
@@ -67,7 +68,7 @@ public static class UiBackends
         Factories["Qt"] = PythonUiBackend.Qt;
         Factories["KDE"] = PythonUiBackend.Qt;
         if (OperatingSystem.IsWindows())
-            Factories["Windows"] = () => new Win32UiBackend();
+            Factories["Windows"] = () => OperatingSystem.IsWindows() ? new Win32UiBackend() : throw new PlatformNotSupportedException();
     }
 
     public static IReadOnlyList<string> Names => Factories.Keys.Order(StringComparer.OrdinalIgnoreCase).ToArray();

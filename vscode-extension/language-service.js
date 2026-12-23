@@ -95,7 +95,8 @@ const types = {
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
     HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup.',
     API: 'Native, inheritable authenticated API client. Configure Endpoint and optional authentication and headers, discover OpenAPI or MCP, and call HTTP methods. Derived classes may override the protected Call method and add domain-specific methods.',
-    MCPServer: 'Connection to a remote Model Context Protocol server. Discover tools, prompts (Skills) and resources, then invoke named tools or use Call and CallText. Calls can be scheduled with Async or Wait.',
+    MCPServer: 'Connection to a remote Model Context Protocol server. Discover tools, prompts (Skills) and resources, then invoke tools and retrieve text, structured results or binary media. Calls can be scheduled with Async or Wait.',
+    BinaryData: 'Immutable binary media with a MIME type. Read or save bytes, use their Base64 representation in JSON arguments, or decode an image into a UICanvas.',
     MCPTool: 'Read-only description of an advertised MCP tool, including its name, description and input schema.',
     MCPPrompt: 'Read-only description of a server-advertised reusable MCP prompt.',
     MCPResource: 'Read-only description of an MCP resource offered by a server.',
@@ -103,7 +104,7 @@ const types = {
     InferenceStream: 'Live inference text stream. Read returns a nullable text delta; Result is available after successful completion. Close releases the response.',
     UIWindow: 'Backend-independent UI window with XML markup, an element tree and events. Select Native, Windows, Tk, GTK (GNOME), Qt (KDE) or Headless as the backend.',
     UIElement: 'A backend-independent control, Grid or stack container, menu, ListBox, ComboBox, DataGrid or Canvas. Supports properties, child elements and data binding.',
-    UICanvas: 'Toolkit-neutral raster drawing surface for pictures, graphs and maps. Draw shapes, text and other canvases, load or save images, transform coordinates and attach it to a Canvas element.',
+    UICanvas: 'Toolkit-neutral drawing and web presentation surface for pictures, graphs and maps. Draw or load images, or display a live web page or inline HTML using the selected toolkit’s web client.',
     MapView: 'Geographic map created by Map.Create or Map.Attach from Import Map. Draws multiple GeoJSON layers and optional raster basemaps on a UICanvas. Supports projection, navigation, feature selection and standalone Leaflet HTML export.',
     MapLayer: 'A named feature layer of a MapView, returned by AddGeoJson, LoadGeoJson or Layer. Supports visibility, opacity, layer-wide styles and individual feature styles.',
     UIEvent: 'Read-only event returned by UIWindow.NextEvent or UIElement.ProposeEdit. CellEdit events describe a proposed database cell change, including its original value and projected column.',
@@ -746,7 +747,7 @@ function knownArgumentKind(actual, current) {
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
     if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
-        'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'uiwindow', 'uielement', 'uievent',
+        'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'binarydata', 'uiwindow', 'uielement', 'uievent',
         'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
     if (name === 'integer?' || name === 'string?') return 'nullable';
@@ -982,9 +983,18 @@ function mcpMembers(type) {
             routine('ListResources', [], 'MCPResource[]', 'Discovers resource descriptors.'),
             routine('Call', ['name As String'], 'JsonValue', 'Invokes an advertised MCP tool and returns its complete result.', argumentsOverload),
             routine('CallText', ['name As String'], 'String', 'Invokes an advertised MCP tool and returns text or JSON text.', argumentsOverload),
+            routine('CallBinary', ['name As String'], 'BinaryData', 'Invokes an MCP tool and returns its first binary media item, or the item at the supplied zero-based index.', [['name As String', 'arguments As JsonValue'], ['name As String', 'index As Integer'], ['name As String', 'arguments As JsonValue', 'index As Integer']]),
             routine('GetPrompt', ['name As String'], 'JsonValue', 'Retrieves an advertised MCP prompt.', argumentsOverload),
             routine('ReadResource', ['uri As String'], 'JsonValue', 'Reads a resource by URI.'),
+            routine('ReadResourceBinary', ['uri As String'], 'BinaryData', 'Reads the first binary media item in a resource, or the item at the supplied zero-based index.', [['uri As String', 'index As Integer']]),
             routine('Close', [], '', 'Closes the MCP connection.')
+        ];
+        case 'binarydata': return [
+            property('MimeType', 'String', 'Media type of the binary data.'),
+            property('Length', 'Integer', 'Number of bytes.'),
+            property('Base64', 'String', 'Base64 representation suitable for a JSON argument.'),
+            routine('Save', ['path As String'], '', 'Writes the original bytes to a file.'),
+            routine('ToCanvas', [], 'UICanvas', 'Decodes a supported raster image from the original bytes.')
         ];
         case 'mcptool': return [...metadata, property('InputSchema', 'JsonValue', 'JSON schema describing tool arguments.')];
         case 'mcpprompt': return [...metadata, property('Arguments', 'JsonValue', 'Prompt argument descriptors.')];
@@ -1161,7 +1171,9 @@ function uiMembers(type) {
             const filled = parameters => [[...parameters, 'fill As Boolean'], [...parameters, 'fill As Boolean', 'strokeWidth As Number']];
             return [
                 property('Width', 'Integer', 'Raster width in pixels.'), property('Height', 'Integer', 'Raster height in pixels.'),
-                property('Revision', 'Integer', 'Unique revision of the current raster contents.'),
+                property('Revision', 'Integer', 'Unique revision of the current canvas presentation.'),
+                property('IsWebPage', 'Boolean', 'Whether the canvas has a web page or inline HTML presentation.'),
+                property('WebUrl', 'String?', 'Requested web page URL when set, or Nothing.'),
                 routine('Clear', ['color As String'], '', 'Fills the entire canvas, ignoring the drawing transform.'),
                 routine('DrawLine', line, '', 'Draws a line in the current coordinate system.', withStroke(line)),
                 routine('DrawRectangle', shape, '', 'Draws an outlined or filled rectangle.', filled(shape)),
@@ -1171,6 +1183,9 @@ function uiMembers(type) {
                 routine('DrawText', text, '', 'Draws text at the given baseline using the requested size and optional font family.', [[...text, 'font As String']]),
                 routine('DrawImage', image, '', 'Draws another canvas at its natural or specified size.', [[...image, 'width As Number', 'height As Number']]),
                 routine('Load', ['path As String'], '', 'Loads an image, replacing the raster and its dimensions.'),
+                routine('LoadWebPage', ['url As String'], '', 'Displays a live web page with the selected UI backend’s web client.'),
+                routine('LoadHtml', ['html As String'], '', 'Displays inline HTML with the selected UI backend’s web client.'),
+                routine('CloseWebPage', [], '', 'Closes the web presentation and restores the canvas raster.'),
                 routine('Save', ['path As String'], '', 'Exports the raster to PNG, JPEG or WebP.'),
                 routine('Resize', ['width As Integer', 'height As Integer'], '', 'Resizes the raster, optionally retaining original pixel scale.', [['width As Integer', 'height As Integer', 'resample As Boolean']]),
                 routine('Translate', ['x As Number', 'y As Number'], '', 'Translates the coordinates used for subsequent drawing.'),
@@ -1679,6 +1694,8 @@ function signatureAt(doc, all, line, source) {
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'MCPServer')) {
         symbol = { name: 'New MCPServer', kind: 'routine', type: 'MCPServer', parameters: ['url As String'],
             overloads: [['url As String', 'headers As Dictionary(Of String,String)']], description: types.MCPServer };
+    } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'BinaryData')) {
+        symbol = { name: 'New BinaryData', kind: 'routine', type: 'BinaryData', parameters: ['base64 As String', 'mimeType As String'], description: types.BinaryData };
     } else if (call.constructor && symbol?.kind === 'type' && sameName(symbol.name, 'UIWindow')) {
         symbol = { name: 'New UIWindow', kind: 'routine', type: 'UIWindow', parameters: ['title As String'],
             overloads: [['title As String', 'backend As String']], description: types.UIWindow };

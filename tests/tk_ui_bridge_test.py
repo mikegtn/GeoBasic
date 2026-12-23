@@ -2,7 +2,9 @@
 
 from pathlib import Path
 import sys
+import tempfile
 import textwrap
+import time
 import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
@@ -93,6 +95,60 @@ class TkUiBridgeTest(unittest.TestCase):
         self.apply()
         self.assertIsNone(node['picture'])
         self.assertIsNone(node['canvas_rect'])
+
+    def test_web_canvas_uses_native_client_or_reports_missing_dependency(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        description = element(21, 'Canvas', canvasWebUrl='https://example.com/', canvasRevision=8,
+                              canvasWidth=80, canvasHeight=80)
+        self.snapshot['root']['children'] = [description]
+        try:
+            from tkwry import WebView
+        except ImportError:
+            with self.assertRaisesRegex(RuntimeError, 'optional tkwry native web client'):
+                self.apply()
+        else:
+            description.update(canvasWebUrl=None,
+                               canvasWebHtml='<title>Initial</title><script>document.title="Script executed"</script>')
+            self.apply()
+            node = self.bridge.nodes[21]
+            browser = node['browser']
+            self.root.deiconify()
+            self.assertTrue(browser.wait_until_ready(10), str(browser.creation_error))
+            titles = []
+            browser.set_on_title_changed(titles.append)
+            browser.load_html('<title>Initial</title><script>document.title="Script executed"</script>')
+            deadline = time.monotonic() + 10
+            while 'Script executed' not in titles and time.monotonic() < deadline:
+                self.root.update()
+                time.sleep(0.02)
+            self.assertIn('Script executed', titles, str(self.messages))
+            self.apply()
+            self.assertIs(node['browser'], browser)
+            if sys.platform == 'win32':
+                import ctypes
+                handle = ctypes.c_void_p(node['browser_host'].winfo_id())
+                description['enabled'] = False
+                self.apply()
+                self.assertFalse(ctypes.windll.user32.IsWindowEnabled(handle))
+                description['enabled'] = True
+                self.apply()
+                self.assertTrue(ctypes.windll.user32.IsWindowEnabled(handle))
+            with tempfile.TemporaryDirectory() as folder:
+                page = Path(folder) / 'page.html'
+                page.write_text('<title>Local file</title>', encoding='utf-8')
+                description.update(canvasRevision=9, canvasWebHtml=None, canvasWebUrl=page.as_uri())
+                self.apply()
+                deadline = time.monotonic() + 10
+                while 'Local file' not in titles and time.monotonic() < deadline:
+                    self.root.update()
+                    time.sleep(0.02)
+                self.assertIn('Local file', titles)
+        description.update(canvasWebUrl=None, canvasWebHtml=None, canvasRevision=10, canvasPng=png,
+                           canvasWidth=4, canvasHeight=2)
+        self.apply()
+        node = self.bridge.nodes[21]
+        self.assertIsNone(node['browser'])
+        self.assertIsNotNone(node['picture'])
 
     def test_masked_secret_dialog_keeps_invalid_cells_private(self):
         self.root.deiconify()

@@ -199,7 +199,7 @@ def test_canvas_and_secret():
     picture = control(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2, width=80, height=80)
     model = dict(title='Canvas', width=300, height=200, root=control(1, 'StackPanel', children=[picture]))
     bridge.apply(model, show=True)
-    widget = bridge.nodes[21]['widget']
+    widget = bridge.nodes[21]['input']
     assert isinstance(widget, Gtk.Picture)
     texture = widget.get_paintable()
     assert texture.get_width() == 4 and texture.get_height() == 2
@@ -213,6 +213,35 @@ def test_canvas_and_secret():
     picture.update(canvasPng=None, canvasRevision=0, canvasWidth=0, canvasHeight=0)
     bridge.apply(model)
     assert widget.get_paintable() is None
+    assert not messages
+
+    picture.update(canvasRevision=9, canvasWebHtml='<title>Initial</title><script>document.title="Script executed"</script>')
+    try:
+        gi.require_version('WebKit', '6.0')
+        from gi.repository import WebKit
+    except (ImportError, ValueError):
+        try:
+            bridge.apply(model)
+        except RuntimeError as error:
+            assert 'WebKitGTK 6.0' in str(error)
+        else:
+            raise AssertionError('GTK must report the missing native web client')
+    else:
+        bridge.apply(model)
+        browser = bridge.nodes[21]['browser']
+        assert isinstance(browser, WebKit.WebView)
+        deadline = time.monotonic() + 10
+        context = GLib.MainContext.default()
+        while browser.get_title() != 'Script executed' and time.monotonic() < deadline:
+            while context.pending():
+                context.iteration(False)
+            time.sleep(0.01)
+        assert browser.get_title() == 'Script executed'
+        bridge.apply(model)
+        assert bridge.nodes[21]['browser'] is browser
+    picture.update(canvasPng=png, canvasRevision=10, canvasWidth=4, canvasHeight=2, canvasWebHtml=None)
+    bridge.apply(model)
+    assert bridge.nodes[21]['browser'] is None and widget.get_paintable() is not None
     assert not messages
 
     tokens = [dict(kind='Digit'), dict(kind='Literal', literal='/'), dict(kind='Letter')]

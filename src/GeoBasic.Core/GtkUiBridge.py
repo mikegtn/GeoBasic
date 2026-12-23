@@ -85,6 +85,7 @@ class GtkBridge:
             factory.connect('setup', lambda _, item: item.set_child(gtk.Label(xalign=0)))
             factory.connect('bind', lambda _, item: item.get_child().set_text(item.get_item().get_string()))
             native_input = gtk.ListView.new(selection, factory)
+            native_input.add_css_class('view')
             widget = self.scrollable(native_input)
         elif kind == 'ComboBox':
             widget = gtk.DropDown.new_from_strings([])
@@ -108,16 +109,20 @@ class GtkBridge:
         elif kind == 'MenuBar':
             widget = gtk.PopoverMenuBar.new_from_model(self.gio.Menu.new())
         elif kind == 'Canvas':
-            widget = gtk.Picture()
-            widget.set_can_shrink(True)
+            widget = gtk.Stack()
+            native_input = gtk.Picture()
+            native_input.set_can_shrink(True)
             if hasattr(gtk, 'ContentFit'):
-                widget.set_content_fit(gtk.ContentFit.CONTAIN)
+                native_input.set_content_fit(gtk.ContentFit.CONTAIN)
             else:
-                widget.set_keep_aspect_ratio(True)
+                native_input.set_keep_aspect_ratio(True)
             gesture = gtk.GestureClick()
             gesture.set_button(1)
             gesture.connect('pressed', lambda _, count, x, y: self.canvas_click(ident, x, y))
-            widget.add_controller(gesture)
+            native_input.add_controller(gesture)
+            widget.add_named(native_input, 'raster')
+            widget.set_hexpand(True)
+            widget.set_vexpand(True)
         else:
             raise ValueError('Unknown GTK control kind: ' + kind)
 
@@ -125,6 +130,8 @@ class GtkBridge:
                     selection_revision=0, selection_ack=0)
         if kind == 'DataGrid':
             node.update(editable_columns=(), grid_revision=0, focus_column=-1, editor=None)
+        elif kind == 'Canvas':
+            node.update(browser=None)
         self.nodes[ident] = node
         return node
 
@@ -132,8 +139,8 @@ class GtkBridge:
         node = self.nodes.get(ident)
         if node is None or not node['widget'].is_sensitive() or not node['model'] or not node['model'][1]:
             return
-        width, height = node['model'][2:]
-        widget = node['widget']
+        width, height = node['model'][2:4]
+        widget = node['input']
         rect = fit_image(width, height, widget.get_width(), widget.get_height())
         point = logical_point(rect, width, height, x, y)
         if point is not None:
@@ -141,16 +148,39 @@ class GtkBridge:
 
     def update_canvas(self, node, control):
         model = (control.get('canvasRevision', 0), control.get('canvasPng'),
-                 control.get('canvasWidth', 0), control.get('canvasHeight', 0))
+                 control.get('canvasWidth', 0), control.get('canvasHeight', 0),
+                 control.get('canvasWebUrl'), control.get('canvasWebHtml'))
         if node['model'] == model:
             return
-        texture = self.gdk.Texture.new_from_bytes(self.glib.Bytes.new(base64.b64decode(model[1]))) if model[1] else None
-        node['widget'].set_paintable(texture)
+        url, html = model[4:]
+        if url is not None or html is not None:
+            if node['browser'] is None:
+                import gi
+                try:
+                    gi.require_version('WebKit', '6.0')
+                    from gi.repository import WebKit
+                except (ImportError, ValueError) as error:
+                    raise RuntimeError('GTK canvas web pages require the WebKitGTK 6.0 typelib (GTK 4).') from error
+                node['browser'] = WebKit.WebView()
+                node['widget'].add_named(node['browser'], 'browser')
+            browser = node['browser']
+            browser.load_uri(url) if url is not None else browser.load_html(html, None)
+            node['widget'].set_visible_child(browser)
+            node['input'].set_paintable(None)
+        else:
+            if node['browser'] is not None:
+                node['browser'].stop_loading()
+                node['widget'].remove(node['browser'])
+                node['browser'] = None
+            texture = self.gdk.Texture.new_from_bytes(self.glib.Bytes.new(base64.b64decode(model[1]))) if model[1] else None
+            node['input'].set_paintable(texture)
+            node['widget'].set_visible_child(node['input'])
         node['model'] = model
 
     def scrollable(self, native_input):
         widget = self.gtk.ScrolledWindow()
         widget.set_policy(self.gtk.PolicyType.AUTOMATIC, self.gtk.PolicyType.AUTOMATIC)
+        widget.set_has_frame(True)
         widget.set_min_content_height(90)
         widget.set_child(native_input)
         widget.set_vexpand(True)
@@ -441,6 +471,8 @@ class GtkBridge:
         if node is not None:
             if node['kind'] == 'DataGrid' and node['editor'] is not None:
                 node['editor'].destroy()
+            if node['kind'] == 'Canvas' and node['browser'] is not None:
+                node['browser'].stop_loading()
             self.detach(node['widget'])
 
     def reconcile(self, control, parent, seen, enabled=True):

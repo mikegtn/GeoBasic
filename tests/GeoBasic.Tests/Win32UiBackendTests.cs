@@ -1,4 +1,7 @@
 using System.Runtime.InteropServices;
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
 using GeoBasic.Core;
 using SkiaSharp;
 
@@ -31,6 +34,15 @@ internal static class Win32UiBackendTests
         nint listHandle = Child(owner, "LISTBOX");
         nint comboHandle = Child(owner, "COMBOBOX");
         nint tableHandle = Child(owner, "SysListView32");
+        nint font = SendMessageW(listHandle, 0x0031, 0, 0); // WM_GETFONT
+        Require(font != 0 && SendMessageW(comboHandle, 0x0031, 0, 0) == font &&
+            SendMessageW(tableHandle, 0x0031, 0, 0) == font, "Native controls did not share the system UI font.");
+        var gridModule = new StringBuilder(512);
+        nint classModule = nint.Size == 8 ? GetClassLongPtrW(tableHandle, -16) : (nint)GetClassLongW(tableHandle, -16);
+        Require(GetModuleFileNameW(classModule, gridModule, gridModule.Capacity) != 0 &&
+            System.Diagnostics.FileVersionInfo.GetVersionInfo(gridModule.ToString()).FileMajorPart >= 6,
+            "The native grid did not use visual-style-capable Common Controls v6.");
+        Require((SendMessageW(tableHandle, 0x1037, 0, 0) & 0x10000) != 0, "Native grid did not enable double buffering.");
         Require(SendMessageW(listHandle, 0x018b, 0, 0) == 3, "Wrong ListBox count.");
         Require(SendMessageW(comboHandle, 0x0146, 0, 0) == 2, "Wrong ComboBox count.");
         Require(SendMessageW(tableHandle, 0x1004, 0, 0) == 2, "Wrong DataGrid row count.");
@@ -99,7 +111,8 @@ internal static class Win32UiBackendTests
 
         Require(RespondToDialog(backend, "Confirm", "Confirm selection?", 6) == "Yes", "Unexpected confirmation response.");
         Require(RespondToDialog(backend, "Message", "Selection saved", 1) == "OK", "Unexpected message response.");
-        string fileToOpen = typeof(Win32UiBackendTests).Assembly.Location;
+        string fileToOpen = Path.Combine(AppContext.BaseDirectory, "GeoBasic.Tests.dll");
+        if (!File.Exists(fileToOpen)) fileToOpen = Environment.ProcessPath!;
         Require(string.Equals(RespondToDialog(backend, "OpenFile", fileToOpen, 1), fileToOpen, StringComparison.OrdinalIgnoreCase),
             "Open file dialog did not return the selected path.");
         string fileToSave = Path.Combine(Path.GetTempPath(), "GeoBasic-" + Guid.NewGuid().ToString("N") + ".txt");
@@ -110,6 +123,7 @@ internal static class Win32UiBackendTests
         CancelDialog(backend, "Confirm");
         CancelDialog(backend, "OpenFile");
         VerifyCanvas(backend, window, owner, root);
+        VerifyWebPage(backend, window, owner, root);
         VerifySecretDialogs(backend, owner);
         backend.Close();
         Console.WriteLine("PASS native Win32 menus, layouts, selection controls, editable data grid, canvas, secret dialogs and cancellation");
@@ -170,6 +184,95 @@ internal static class Win32UiBackendTests
             if (memory != 0) DeleteDC(memory);
             if (target != 0) ReleaseDC(control, target);
         }
+    }
+
+    private static void VerifyWebPage(IUiBackend backend, UiWindowSnapshot window, nint owner, UiControlSnapshot root)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        try { WindowsWebView.CheckRuntime(); }
+        catch (InvalidOperationException error)
+        {
+            Console.WriteLine("SKIP native WebView2 fixture: " + error.Message);
+            return;
+        }
+
+        using var socket = new TcpListener(IPAddress.Loopback, 0);
+        socket.Start();
+        int port = ((IPEndPoint)socket.LocalEndpoint).Port;
+        socket.Stop();
+        using var server = new HttpListener();
+        string baseUrl = $"http://127.0.0.1:{port}/";
+        server.Prefixes.Add(baseUrl);
+        server.Start();
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var inlineRendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var listener = Task.Run(async () =>
+        {
+            try
+            {
+                while (server.IsListening)
+                {
+                    var request = await server.GetContextAsync();
+                    string path = request.Request.Url?.AbsolutePath ?? "";
+                    string body = path == "/webpage"
+                        ? "<html><body><script>location.href='/rendered';</script></body></html>"
+                        : "<html><body>GeoBasic native browser fixture</body></html>";
+                    var bytes = Encoding.UTF8.GetBytes(body);
+                    request.Response.ContentType = "text/html; charset=utf-8";
+                    request.Response.ContentLength64 = bytes.Length;
+                    await request.Response.OutputStream.WriteAsync(bytes);
+                    request.Response.Close();
+                    if (path == "/rendered") rendered.TrySetResult();
+                    if (path == "/inline") inlineRendered.TrySetResult();
+                }
+            }
+            catch (Exception error) when (!server.IsListening && error is HttpListenerException or ObjectDisposedException) { }
+        });
+
+        var canvas = Control(21, "Canvas") with { CanvasRevision = 10, CanvasWebUrl = baseUrl + "webpage" };
+        void Apply(UiControlSnapshot value) => backend.Update(window with { Root = root with { Children = [value] } });
+        try
+        {
+            Apply(canvas);
+            rendered.Task.WaitAsync(TimeSpan.FromSeconds(30)).GetAwaiter().GetResult();
+            nint control = Child(owner, "GeoBasic.Canvas");
+            Require(HasBrowserChild(control), "URL navigation did not create an interactive native browser child.");
+            Apply(canvas with
+            {
+                CanvasRevision = 11,
+                CanvasWebUrl = null,
+                CanvasWebHtml = $"<html><body><script>location.href='{baseUrl}inline';</script></body></html>"
+            });
+            inlineRendered.Task.WaitAsync(TimeSpan.FromSeconds(15)).GetAwaiter().GetResult();
+            Require(HasBrowserChild(control), "Inline HTML did not retain the native browser.");
+            Apply(canvas with { CanvasRevision = 12, CanvasWebUrl = null, CanvasWidth = 40, CanvasHeight = 20, CanvasPng = CanvasImage(SKColors.Green) });
+            Require(!HasBrowserChild(control), "Restoring the raster canvas retained its browser child.");
+            Require(GetClientRect(control, out var bounds) && CanvasPixel(control, bounds.Right / 2, bounds.Bottom / 2) == 0x008000,
+                "Raster content was not restored after the webpage.");
+            // Closing while the asynchronous controller is starting must also be safe.
+            Apply(canvas with { CanvasRevision = 13 });
+            Apply(canvas with { CanvasRevision = 14, CanvasWebUrl = null });
+            Require(backend.NextEvent(TimeSpan.FromMilliseconds(250), default) is null, "Obsolete web initialization generated an event.");
+            Console.WriteLine("PASS native WebView2 URL, interactive JavaScript, inline HTML, raster restoration and cancellation");
+        }
+        finally
+        {
+            server.Stop();
+            listener.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+        }
+    }
+
+    private static bool HasBrowserChild(nint canvas)
+    {
+        bool found = false;
+        EnumChildWindows(canvas, (window, _) =>
+        {
+            var name = new StringBuilder(128);
+            GetClassNameW(window, name, name.Capacity);
+            if (name.ToString().StartsWith("Chrome_", StringComparison.Ordinal)) found = true;
+            return !found;
+        }, 0);
+        return found;
     }
 
     private static void VerifySecretDialogs(IUiBackend backend, nint owner)
@@ -471,6 +574,9 @@ internal static class Win32UiBackendTests
 
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindowW(string className, string title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint FindWindowExW(nint parent, nint after, string type, string? name);
+    private delegate bool EnumWindowCallback(nint window, nint parameter);
+    [DllImport("user32.dll")] private static extern bool EnumChildWindows(nint parent, EnumWindowCallback callback, nint parameter);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetClassNameW(nint window, StringBuilder name, int capacity);
     [DllImport("user32.dll")] private static extern nint GetMenu(nint window);
     [DllImport("user32.dll")] private static extern nint GetSubMenu(nint menu, int position);
     [DllImport("user32.dll")] private static extern int GetMenuItemCount(nint menu);
@@ -488,6 +594,9 @@ internal static class Win32UiBackendTests
     [DllImport("gdi32.dll")] private static extern uint GetPixel(nint dc, int x, int y);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")] private static extern nint GetClassLongPtrW(nint window, int index);
+    [DllImport("user32.dll")] private static extern uint GetClassLongW(nint window, int index);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern uint GetModuleFileNameW(nint module, StringBuilder name, int capacity);
     [DllImport("user32.dll")] private static extern nint GetDlgItem(nint dialog, int id);
     [DllImport("user32.dll")] private static extern nint SendMessageW(nint window, uint message, nint wParam, nint lParam);
     [DllImport("user32.dll")] private static extern bool PostMessageW(nint window, uint message, nint wParam, nint lParam);

@@ -491,12 +491,13 @@ internal sealed partial class BasicUiElement
         {
             IReadOnlyList<string>? headings = Kind != "DataGrid" ? null :
                 columns.Length > 0 ? columns : Enumerable.Range(1, data?.Columns ?? 0).Select(index => $"Column {index}").ToArray();
-            var image = canvas?.GetPngSnapshot(default);
+            var image = canvas?.GetPresentationSnapshot();
             return new UiControlSnapshot(Id, Kind, Name, text, enabled, visible, isChecked,
                 orientation, width, height, children.Select(child => child.Snapshot()).ToArray(),
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
                 headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
-                EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0);
+                EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0,
+                image?.WebUrl, image?.WebHtml);
         }
     }
 }

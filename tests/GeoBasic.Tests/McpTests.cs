@@ -7,6 +7,127 @@ using GeoBasic.Core;
 
 internal static class McpTests
 {
+    private const string ImagePng = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==";
+
+    public static void BinaryMedia()
+    {
+        foreach (bool legacy in new[] { false, true })
+        foreach (bool compiled in new[] { false, true })
+        {
+            using var server = new LoopbackMcpServer(legacy);
+            var directory = Directory.CreateTempSubdirectory("geobasic-mcp-media-");
+            try
+            {
+                var path = Path.Combine(directory.FullName, "map.png");
+                string source = $$"""
+                    Function Identity(Of T As Class)(value As T) As T
+                        Return value
+                    End Function
+                    Dim headers = New Dictionary(Of String,String)()
+                    headers["Authorization"] = HttpBearerAuth("local-test")
+                    Dim server = New MCPServer("{{server.Url}}", headers)
+                    Print server.ListTools().Length
+                    Dim result = server.Call("media")
+                    Print result.JsonGet("content").JsonAt(0).JsonGet("text").JsonString()
+                    Print MCPBinaryCount(result)
+                    Dim image As BinaryData = MCPBinary(result)
+                    Print image.MimeType
+                    Print image.Length
+                    Print image.Base64
+                    Dim drawing As UICanvas = image.ToCanvas()
+                    Print drawing.Width
+                    Print drawing.Height
+                    Print MCPBinary(result, 1).MimeType
+                    Print MCPBinary(result, 2).Base64
+                    image.Save("{{path}}")
+                    Dim fromFile = ReadBinary("{{path}}", "image/png")
+                    Print fromFile.Base64 = image.Base64
+                    Dim fromBase64 = New BinaryData(image.Base64, image.MimeType)
+                    Print fromBase64.Length = image.Length
+                    Dim absent As BinaryData
+                    Print absent = Nothing
+                    Print Identity(image) = image
+                    Print image.Identity() = image
+                    Print fromBase64 = image
+                    Dim images = New List(Of BinaryData)()
+                    images.Add(image)
+                    Print images[0].Length = image.Length
+                    Dim args = JsonObject().JsonSet("image", JsonFromString(image.Base64))
+                    args = args.JsonSet("mimeType", JsonFromString(image.MimeType))
+                    Print server.CallText("upload", args)
+                    Print server.CallBinary("media", JsonObject(), 1).MimeType
+                    Dim resource = server.ReadResourceBinary("skill://media", 1)
+                    Print resource.Base64
+                    Print resource.MimeType
+                    Print MCPBinaryCount(ParseJson("{""content"":[{""type"":""text"",""text"":""text only""}]}"))
+                    Try
+                        Print MCPBinaryCount(ParseJson("{""isError"":true,""content"":[]}"))
+                    Catch error
+                        Print "MCP error rejected"
+                    End Try
+                    Try
+                        Dim broken = MCPBinary(ParseJson("{""content"":[{""type"":""image"",""data"":17}]}"))
+                    Catch error
+                        Print "malformed block rejected"
+                    End Try
+                    Try
+                        Print MCPBinary(result, 3)
+                    Catch error
+                        Print "index rejected"
+                    End Try
+                    Try
+                        Dim broken = New BinaryData("??", "image/png")
+                    Catch error
+                        Print "base64 rejected"
+                    End Try
+                    Try
+                        Dim broken = New BinaryData("YQ==", "wrong")
+                    Catch error
+                        Print "MIME rejected"
+                    End Try
+                    Try
+                        Dim text = New BinaryData("YQ==", "text/plain")
+                        Dim badImage = text.ToCanvas()
+                    Catch error
+                        Print "nonimage rejected"
+                    End Try
+                    Try
+                        Transaction
+                            image.Save("{{path}}")
+                        End Transaction
+                    Catch error
+                        Print "write rejected"
+                    End Try
+                    Try
+                        Transaction
+                            Dim read = ReadBinary("{{path}}")
+                        End Transaction
+                    Catch error
+                        Print "read rejected"
+                    End Try
+                    Try
+                        Transaction
+                            Dim call = server.CallBinary("media")
+                        End Transaction
+                    Catch error
+                        Print "MCP rejected"
+                    End Try
+                    server.Close()
+                    """;
+                var lines = Run(source, compiled);
+                string[] expected = ["5", "Map preview", "3", "image/png", Convert.FromBase64String(ImagePng).Length.ToString(),
+                    ImagePng, "1", "1", "audio/wav", "AAEC", "True", "True", "True", "True", "True", "False", "True", "uploaded", "audio/wav", "AQI=",
+                    "application/octet-stream", "0", "MCP error rejected", "malformed block rejected", "index rejected",
+                    "base64 rejected", "MIME rejected", "nonimage rejected", "write rejected", "read rejected", "MCP rejected"];
+                Require(lines.SequenceEqual(expected), string.Join(" | ", lines));
+                Require(File.ReadAllBytes(path).SequenceEqual(Convert.FromBase64String(ImagePng)), "MCP image bytes changed on save.");
+                Require(server.ToolCalls == 3, "Extracting mixed MCP media invoked the tool again.");
+                server.Verify(legacy ? 1 : 0);
+            }
+            finally { directory.Delete(recursive: true); }
+        }
+    }
+
     internal static void ApiBridge()
     {
         using var server = new LoopbackMcpServer(legacy: true);
@@ -318,6 +439,15 @@ internal static class McpTests
                             reply = Body("""{"resultType":"complete","content":[{"type":"text","text":"seven"}]}""");
                         }
                         else if (tool == "structured") reply = Body("""{"resultType":"complete","content":[],"structuredContent":{"count":42}}""");
+                        else if (tool == "media")
+                            reply = Body($$$"""{"resultType":"complete","content":[{"type":"text","text":"Map preview"},{"type":"image","data":"{{{ImagePng}}}","mimeType":"image/png"},{"type":"audio","data":"AQI=","mimeType":"audio/wav"},{"type":"resource","resource":{"uri":"skill://bytes","blob":"AAEC","mimeType":"application/octet-stream"}}]}""");
+                        else if (tool == "upload")
+                        {
+                            var args = invocation.GetProperty("arguments");
+                            Require(args.GetProperty("image").GetString() == ImagePng && args.GetProperty("mimeType").GetString() == "image/png",
+                                "MCP binary upload changed its Base64 or MIME type.");
+                            reply = Body("""{"resultType":"complete","content":[{"type":"text","text":"uploaded"}]}""");
+                        }
                         else if (tool == "protocol-error") reply = Fail(-32602);
                         else reply = Body("""{"resultType":"complete","content":[{"type":"text","text":"fixture failure"}],"isError":true}""");
                         break;
@@ -331,7 +461,9 @@ internal static class McpTests
                         reply = Body("""{"resultType":"complete","resources":[{"name":"guide","uri":"skill://guide","mimeType":"text/plain"}],"ttlMs":0,"cacheScope":"private"}""");
                         break;
                     case "resources/read":
-                        reply = Body("""{"resultType":"complete","contents":[{"uri":"skill://guide","text":"example guide","mimeType":"text/plain"}],"ttlMs":0,"cacheScope":"private"}""");
+                        reply = rpc.GetProperty("params").GetProperty("uri").GetString() == "skill://media"
+                            ? Body("""{"resultType":"complete","contents":[{"uri":"skill://media","blob":"AAEC","mimeType":"application/octet-stream"},{"uri":"skill://audio","blob":"AQI="}],"ttlMs":0,"cacheScope":"private"}""")
+                            : Body("""{"resultType":"complete","contents":[{"uri":"skill://guide","text":"example guide","mimeType":"text/plain"}],"ttlMs":0,"cacheScope":"private"}""");
                         break;
                     default: throw new InvalidOperationException($"Unexpected MCP method {method}.");
                 }

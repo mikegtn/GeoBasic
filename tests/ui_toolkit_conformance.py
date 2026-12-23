@@ -399,6 +399,35 @@ End Try
 CANVAS_EXPECTED = ["#FFFF0000", "#FF0000FF", "120", "60", "True", "60"]
 
 
+WEB_PROGRAM = """
+Dim backend = ReadLine()
+Dim address = ReadLine()
+Dim window = New UIWindow("Web canvas", backend)
+window.LoadFile("ui-canvas.xml")
+Dim surface = New UICanvas(120, 60)
+surface.Clear("red")
+surface.LoadHtml("<html><title>Inline</title><body>GeoBasic</body></html>")
+window.Find("drawing").Canvas = surface
+Try
+    window.Show()
+    Dim ignored = window.NextEvent(Seconds(1))
+    Print surface.IsWebPage
+    surface.LoadWebPage(address)
+    window.Refresh()
+    ignored = window.NextEvent(Seconds(1))
+    Print surface.WebUrl <> Nothing
+    surface.CloseWebPage()
+    window.Refresh()
+    Print surface.IsWebPage
+    Print surface.GetPixel(10, 10)
+Finally
+    window.Close()
+End Try
+"""
+
+WEB_EXPECTED = ["True", "True", "False", "#FFFF0000"]
+
+
 MAP_PROGRAM = """
 Import Map
 Dim window = New UIWindow("Map conformance", ReadLine())
@@ -470,7 +499,7 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True)
     parser.add_argument("--backend", action="append",
                         help="Backend to exercise; repeat to select several")
-    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "spreadsheet", "canvas", "map", "both", "all"], default="both")
+    parser.add_argument("--form", choices=["basic", "rich", "database", "editable", "records", "spreadsheet", "canvas", "web", "map", "both", "all"], default="both")
     args = parser.parse_args()
     runtime = args.runtime.resolve(strict=True)
     command = ["dotnet", str(runtime)] if runtime.suffix == ".dll" else [str(runtime)]
@@ -489,6 +518,8 @@ def main():
     }
     if args.form == "all":
         selected_forms = forms
+    elif args.form == "web":
+        selected_forms = {"web": ("ui-canvas.xml", WEB_PROGRAM, WEB_EXPECTED)}
     elif args.form == "both":
         selected_forms = {name: forms[name] for name in ("basic", "rich")}
     else:
@@ -496,6 +527,8 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="geobasic-toolkit-") as directory:
         directory = Path(directory)
+        webpage = directory / "web.html"
+        webpage.write_text("<html><title>Local page</title><body>GeoBasic</body></html>", encoding="utf-8")
         for form, (markup, program_text, expected) in selected_forms.items():
             shutil.copyfile(examples / markup, directory / markup)
             source = directory / f"{form}.bas"
@@ -511,6 +544,8 @@ def main():
                     formats = (".xlsx", ".ods") if form == "spreadsheet" else (None,)
                     for format in formats:
                         inputs = backend + "\n"
+                        if form == "web":
+                            inputs += webpage.as_uri() + "\n"
                         if format:
                             workbook = directory / f"{backend}-{program.suffix[1:]}{format}"
                             create_workbook(workbook)

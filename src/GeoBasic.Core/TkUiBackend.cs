@@ -25,7 +25,7 @@ internal sealed class TkUiBackend : PythonUiBackend
         import threading
 
         import tkinter as tk
-        from tkinter import filedialog, messagebox, ttk
+        from tkinter import filedialog, font, messagebox, ttk
         from UiBridgeCommon import assemble_secret, logical_point, secret_paste, token_matches, valid_secret
 
         def emit(message):
@@ -34,6 +34,16 @@ internal sealed class TkUiBackend : PythonUiBackend
         class TkBridge:
             def __init__(self, root, output=emit):
                 self.root = root
+                self.style = ttk.Style(root)
+                # The native ttk theme supplies colors and metrics for modern
+                # controls; align classic Tk widgets with that same palette.
+                line_height = font.nametofont('TkDefaultFont', root=root).metrics('linespace')
+                row_height = self.style.lookup('Treeview', 'rowheight')
+                if not row_height or root.winfo_pixels(row_height) < line_height + 4:
+                    self.style.configure('Treeview', rowheight=line_height + 4)
+                background = self.style.lookup('TFrame', 'background')
+                if background:
+                    root.configure(background=background)
                 self.output = output
                 self.nodes = {}
                 self.selection_counters = {}
@@ -42,6 +52,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                 self.menu = None
                 self.menu_model = None
                 self.cell_editor = None
+                self.web_session = None
                 self.updating = False
                 self.closing = False
                 self.poll_id = None
@@ -121,7 +132,16 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['widget'] = ttk.Checkbutton(frame, variable=node['variable'],
                                                      command=lambda: self.checkbox_change(ident))
                 elif kind == 'ListBox':
-                    node['widget'] = tk.Listbox(frame, selectmode='browse', exportselection=False)
+                    options = dict(font='TkDefaultFont')
+                    for attribute, color, state in (
+                            ('background', 'fieldbackground', ()),
+                            ('foreground', 'foreground', ()),
+                            ('selectbackground', 'background', ('selected',)),
+                            ('selectforeground', 'foreground', ('selected',))):
+                        value = self.style.lookup('Treeview', color, state)
+                        if value:
+                            options[attribute] = value
+                    node['widget'] = tk.Listbox(frame, selectmode='browse', exportselection=False, **options)
                     node['widget'].bind('<<ListboxSelect>>', lambda _: self.selection_change(ident))
                 elif kind == 'ComboBox':
                     node['widget'] = ttk.Combobox(frame, state='readonly')
@@ -139,9 +159,14 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['widget'].bind('<Insert>', lambda _: self.grid_record_action(ident, 'RowInsert'))
                     node['widget'].bind('<Delete>', lambda _: self.grid_record_action(ident, 'RowDelete'))
                 elif kind == 'Canvas':
-                    node['widget'] = tk.Canvas(frame, highlightthickness=0, borderwidth=0, width=1, height=1)
+                    options = {}
+                    background = self.style.lookup('TFrame', 'background')
+                    if background:
+                        options['background'] = background
+                    node['widget'] = tk.Canvas(frame, highlightthickness=0, borderwidth=0, width=1, height=1, **options)
                     node['image_item'] = node['widget'].create_image(0, 0, anchor='nw')
-                    node.update(picture=None, scaled=None, rendered=None, canvas_rect=None, canvas_size=(0, 0))
+                    node.update(picture=None, scaled=None, rendered=None, canvas_rect=None,
+                                canvas_size=(0, 0), browser=None, browser_host=None)
                     node['widget'].bind('<Configure>', lambda event: self.paint_canvas(node, event.width, event.height))
                     node['widget'].bind('<Button-1>', lambda event: self.canvas_click(ident, event))
                 else:
@@ -168,19 +193,75 @@ internal sealed class TkUiBackend : PythonUiBackend
 
             def update_canvas(self, node, control):
                 model = (control.get('canvasRevision', 0), control.get('canvasPng'),
-                         control.get('canvasWidth', 0), control.get('canvasHeight', 0))
+                         control.get('canvasWidth', 0), control.get('canvasHeight', 0),
+                         control.get('canvasWebUrl'), control.get('canvasWebHtml'))
+                url, html = model[4:]
+                web = url is not None or html is not None
+                width = control['width'] or model[2] or 1
+                height = control['height'] or model[3] or 1
+                widget = node['widget']
+                if web:
+                    if node['browser'] is None:
+                        try:
+                            from tkwry import WebSession, WebView
+                        except ImportError as error:
+                            raise RuntimeError('Tk canvas web pages require the optional tkwry native web client (0.1.9 or later).') from error
+                        host = tk.Frame(node['frame'], width=width, height=height, borderwidth=0)
+                        try:
+                            if self.web_session is None:
+                                if sys.platform == 'win32':
+                                    directory = os.path.join(os.environ['LOCALAPPDATA'], 'GeoBasic', 'TkWebView2')
+                                elif sys.platform == 'darwin':
+                                    directory = os.path.expanduser('~/Library/Application Support/GeoBasic/TkWebView')
+                                else:
+                                    directory = os.path.join(os.environ.get('XDG_DATA_HOME') or
+                                                             os.path.expanduser('~/.local/share'), 'geobasic', 'tk-webview')
+                                os.makedirs(directory, exist_ok=True)
+                                self.web_session = WebSession(data_directory=directory)
+                            def failed(error):
+                                if not self.closing:
+                                    self.output(dict(type='error', message='Tk native web client failed to initialise: ' + str(error)))
+                            node['browser'] = WebView(host, url=url, html=html, focused=False,
+                                                      session=self.web_session, on_creation_failed=failed)
+                        except Exception:
+                            host.destroy()
+                            raise
+                        node['browser_host'] = host
+                        widget.grid_remove()
+                        host.grid(row=0, column=0, sticky='nsew')
+                    elif node['model'] != model:
+                        if url is not None:
+                            node['browser'].load_url(url)
+                        else:
+                            node['browser'].load_html(html)
+                    node['browser_host'].configure(width=width, height=height)
+                    if sys.platform == 'win32':
+                        # Native child windows inherit the enabled state of
+                        # their Win32 parent even though Tk frames lack State.
+                        import ctypes
+                        ctypes.windll.user32.EnableWindow(ctypes.c_void_p(node['browser_host'].winfo_id()),
+                                                         int(node['enabled']))
+                    node['canvas_rect'] = None
+                    node['picture'] = node['scaled'] = None
+                    node['model'] = model
+                    return
+                self.release_browser(node)
                 if node['model'] != model:
                     node['model'] = model
-                    node['canvas_size'] = model[2:]
+                    node['canvas_size'] = model[2:4]
                     node['picture'] = tk.PhotoImage(master=node['widget'], data=model[1]) if model[1] else None
                     node['rendered'] = None
                     node['scaled'] = None
-                widget = node['widget']
-                width = control['width'] or model[2] or 1
-                height = control['height'] or model[3] or 1
                 if int(widget.cget('width')) != width or int(widget.cget('height')) != height:
                     widget.configure(width=width, height=height)
                 self.paint_canvas(node, widget.winfo_width(), widget.winfo_height())
+
+            def release_browser(self, node):
+                if node.get('browser') is not None:
+                    node['browser'].destroy()
+                    node['browser_host'].destroy()
+                    node['browser'] = node['browser_host'] = None
+                    node['widget'].grid()
 
             def paint_canvas(self, node, area_width, area_height):
                 widget, picture = node['widget'], node['picture']
@@ -544,6 +625,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                 node = self.nodes.pop(ident, None)
                 if node is None:
                     return
+                self.release_browser(node)
                 frame = node['frame']
                 for child_id, child in list(self.nodes.items()):
                     if child['parent'] is node['content']:
@@ -724,6 +806,11 @@ internal sealed class TkUiBackend : PythonUiBackend
                     if self.poll_id is not None:
                         self.root.after_cancel(self.poll_id)
                         self.poll_id = None
+                    for node in self.nodes.values():
+                        self.release_browser(node)
+                    if self.web_session is not None:
+                        self.web_session.close()
+                        self.web_session = None
                     self.root.destroy()
 
             def read_commands(self):

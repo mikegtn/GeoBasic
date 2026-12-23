@@ -1512,6 +1512,15 @@ public static class TypeChecker
                         return result;
                     }
                     RejectGenericArguments(call);
+                    if (receiverType == McpBindings.BinaryType)
+                    {
+                        var types = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
+                        if (NameIs(member.Name, "Save") && types.Length == 1 && types[0] == StringType)
+                            return VoidType;
+                        if (NameIs(member.Name, "ToCanvas") && types.Length == 0)
+                            return UiBindings.CanvasType;
+                        throw new BasicException(member.Span, "BinaryData supports Save(String) and ToCanvas().");
+                    }
                     if (UiBindings.IsType(receiverType))
                         return UiBindings.CheckCall(receiverType, member.Name,
                             call.Arguments.Select(argument => CheckValue(argument, context)).ToArray(),
@@ -1608,6 +1617,21 @@ public static class TypeChecker
                 return noArgumentResult;
             }
 
+            if (operation is "CALLBINARY" or "READRESOURCEBINARY")
+            {
+                var types = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
+                bool valid = types.Length > 0 && types[0] == StringType &&
+                    (types.Length == 1 || (operation == "CALLBINARY"
+                        ? (types.Length == 2 && (types[1] == JsonValueType || types[1] == NothingType || types[1] == IntegerType)) ||
+                            (types.Length == 3 && (types[1] == JsonValueType || types[1] == NothingType) && types[2] == IntegerType)
+                        : types.Length == 2 && types[1] == IntegerType));
+                if (!valid)
+                    throw new BasicException(call.Span, operation == "CALLBINARY"
+                        ? "CallBinary expects (String), (String, JsonValue), (String, Integer) or (String, JsonValue, Integer)."
+                        : "ReadResourceBinary expects (String) or (String, Integer).");
+                return McpBindings.BinaryType;
+            }
+
             bool optionalArguments = operation is "CALL" or "CALLTEXT" or "GETPROMPT";
             if (optionalArguments || operation == "READRESOURCE")
             {
@@ -1692,6 +1716,8 @@ public static class TypeChecker
                 return ExceptionPropertyType(name) is not null;
             if (receiverType == HttpResponseType)
                 return HttpResponsePropertyType(name) is not null || NameIs(name, "HeaderValues");
+            if (receiverType == McpBindings.BinaryType)
+                return McpBindings.PropertyType(receiverType, name) is not null || NameIs(name, "Save") || NameIs(name, "ToCanvas");
             if (McpBindings.IsType(receiverType))
                 return McpBindings.PropertyType(receiverType, name) is not null;
             if (InferenceBindings.IsType(receiverType))
@@ -1757,6 +1783,14 @@ public static class TypeChecker
                 if (creation.Arguments.Count == 2)
                     RequireAssignable(McpBindings.HeadersType, CheckValue(creation.Arguments[1], context), creation.Arguments[1].Span, "MCPServer headers");
                 return McpBindings.ServerType;
+            }
+            if (NameIs(creation.TypeName, McpBindings.BinaryType))
+            {
+                if (creation.Arguments.Count != 2)
+                    throw new BasicException(creation.Span, "BinaryData expects Base64 and MIME type arguments.");
+                RequireAssignable(StringType, CheckValue(creation.Arguments[0], context), creation.Arguments[0].Span, "BinaryData Base64");
+                RequireAssignable(StringType, CheckValue(creation.Arguments[1], context), creation.Arguments[1].Span, "BinaryData MIME type");
+                return McpBindings.BinaryType;
             }
             if (McpBindings.IsType(creation.TypeName))
                 throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; it is produced by MCP server discovery.");

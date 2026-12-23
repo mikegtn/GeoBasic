@@ -9,13 +9,14 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import unittest
 
 os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 BRIDGE = Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core' / 'QtUiBridge.py'
 sys.path.insert(0, str(BRIDGE.parent))
 
-from PySide6.QtCore import QPoint, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QTimer
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox
 
@@ -44,6 +45,7 @@ def window(**properties):
 class QtBridgeTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
         cls.app = QApplication([])
         cls.app.setQuitOnLastWindowClosed(False)
 
@@ -58,7 +60,12 @@ class QtBridgeTests(unittest.TestCase):
     def tearDown(self):
         self.bridge.close()
         self.root.deleteLater()
+        QCoreApplication.sendPostedEvents(None, QEvent.Type.DeferredDelete)
         self.app.processEvents()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.app.shutdown()
 
     def widget(self, ident):
         return self.bridge.nodes[ident]['widget']
@@ -86,6 +93,48 @@ class QtBridgeTests(unittest.TestCase):
         self.update()
         self.assertTrue(widget.image.isNull())
         self.assertIsNone(widget.canvas_rect())
+        self.assertEqual(self.messages, [])
+
+    def test_web_canvas_switches_between_native_browser_and_raster(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        description = control(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2)
+        self.snapshot['root']['children'] = [description]
+        self.update()
+        widget = self.widget(21)
+        description.update(canvasPng=None, canvasRevision=9,
+                           canvasWebHtml='<title>Initial</title><script>document.title="Script executed"</script>')
+        try:
+            from PySide6.QtWebEngineWidgets import QWebEngineView
+        except ImportError:
+            with self.assertRaisesRegex(RuntimeError, 'PySide6 QtWebEngineWidgets'):
+                self.update()
+            self.assertFalse(widget.image.isNull())
+        else:
+            self.update()
+            browser = widget.browser
+            self.assertIsInstance(browser, QWebEngineView)
+            self.assertTrue(widget.image.isNull())
+            for _ in range(100):
+                if browser.title() == 'Script executed':
+                    break
+                QTest.qWait(50)
+            self.assertEqual(browser.title(), 'Script executed')
+            self.update()
+            self.assertIs(widget.browser, browser)
+            with tempfile.TemporaryDirectory() as folder:
+                page = Path(folder) / 'page.html'
+                page.write_text('<title>Local file</title>', encoding='utf-8')
+                description.update(canvasRevision=10, canvasWebHtml=None, canvasWebUrl=page.as_uri())
+                self.update()
+                for _ in range(100):
+                    if browser.title() == 'Local file':
+                        break
+                    QTest.qWait(50)
+                self.assertEqual(browser.title(), 'Local file')
+        description.update(canvasRevision=11, canvasWebHtml=None, canvasWebUrl=None, canvasPng=png)
+        self.update()
+        self.assertIsNone(widget.browser)
+        self.assertFalse(widget.image.isNull())
         self.assertEqual(self.messages, [])
 
     def test_masked_secret_dialog_keeps_invalid_cells_private(self):
@@ -333,7 +382,7 @@ class QtBridgeTests(unittest.TestCase):
             dict(command='close', id=4),
         ]
         process = subprocess.run(
-            [sys.executable, '-u', '-c', BRIDGE.read_text(encoding='utf-8')],
+            [sys.executable, '-u', str(BRIDGE)],
             cwd=BRIDGE.parent,
             input=''.join(json.dumps(request) + '\n' for request in requests),
             capture_output=True, text=True, encoding='utf-8', timeout=10,

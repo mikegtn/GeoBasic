@@ -32,7 +32,6 @@ internal sealed partial class BasicUiCanvas
 
     internal void Load(string path, SourceSpan span)
     {
-        SKBitmap? replacement = null;
         try
         {
             // Inspect dimensions before allocating any decoded raster. Read a
@@ -42,6 +41,21 @@ internal sealed partial class BasicUiCanvas
                 throw new BasicException(span, "Canvas image files must be non-empty and at most 64 MiB.");
             var data = new byte[(int)stream.Length];
             stream.ReadExactly(data);
+            LoadBinary(data, span);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            throw new BasicException(span, "Unable to load the canvas image: " + error.Message);
+        }
+    }
+
+    internal void LoadBinary(byte[] data, SourceSpan span)
+    {
+        SKBitmap? replacement = null;
+        try
+        {
+            if (data.LongLength is <= 0 or > MaxImageBytes)
+                throw new BasicException(span, "Canvas images must be non-empty and at most 64 MiB.");
             using var encoded = SKData.CreateCopy(data);
             using var codec = SKCodec.Create(encoded);
             if (codec is null)

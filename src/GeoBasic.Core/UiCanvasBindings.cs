@@ -19,6 +19,9 @@ internal static class UiCanvasBindings
         ["DrawText"] = [new("Void", "String", Number, Number, Number, "String"), new("Void", "String", Number, Number, Number, "String", "String")],
         ["DrawImage"] = [new("Void", UiBindings.CanvasType, Number, Number), new("Void", UiBindings.CanvasType, Number, Number, Number, Number)],
         ["Load"] = [new("Void", "String")],
+        ["LoadWebPage"] = [new("Void", "String")],
+        ["LoadHtml"] = [new("Void", "String")],
+        ["CloseWebPage"] = [new("Void")],
         ["Save"] = [new("Void", "String")],
         ["Resize"] = [new("Void", "Integer", "Integer"), new("Void", "Integer", "Integer", "Boolean")],
         ["Translate"] = [new("Void", Number, Number)],
@@ -35,7 +38,13 @@ internal static class UiCanvasBindings
     [new("Void", Number, Number, Number, Number, "String"), new("Void", Number, Number, Number, Number, "String", "Boolean"),
         new("Void", Number, Number, Number, Number, "String", "Boolean", Number)];
 
-    internal static string? PropertyType(string property) => property.ToUpperInvariant() is "WIDTH" or "HEIGHT" or "REVISION" ? "Integer" : null;
+    internal static string? PropertyType(string property) => property.ToUpperInvariant() switch
+    {
+        "WIDTH" or "HEIGHT" or "REVISION" => "Integer",
+        "ISWEBPAGE" => "Boolean",
+        "WEBURL" => "String?",
+        _ => null
+    };
     internal static bool HasMethod(string name) => Methods.ContainsKey(name);
 
     internal static string CheckCall(string member, string[] arguments, SourceSpan span)
