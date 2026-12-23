@@ -49,6 +49,18 @@ dotnet run --project src/GeoBasic.Cli -- disassemble fleet.blc
 
 A named module can also be compiled to a .blc file. Named imports prefer a local .blc module, then a local .bas module, followed by the central compiled-module store. Quoted import paths select the specified file directly. A compiled module retains its relative dependencies, while an ordinary compiled program contains the full linked dependency graph. Use `geobasic symbols <module.blc>` to inspect the declarations and imports in a compiled module as JSON.
 
+### Graphical compiler
+
+Run the graphical compiler from this checkout using the current runtime.
+
+```powershell
+dotnet run --project src/GeoBasic.Cli -- run examples/compiler-gui.bas
+```
+
+Choose a `.bas` source file and optionally specify a `.blc` destination. An empty destination uses the source filename with a `.blc` extension. **Check source** validates syntax, types and imports. **Compile to bytecode** creates the compiled program or module after checking it. Compiler errors appear in the output panel with their source locations, and an existing bytecode destination requires confirmation before compilation.
+
+The application is written entirely in GeoBasic and uses the native UI and the `CheckFile` and `CompileFile` library routines in this checkout.
+
 ### Optimised bytecode execution
 
 GeoBasic prepares an in-memory execution plan after checking the program metadata and verifying its bytecode. The plan caches local variable bindings and routine targets, predecodes numeric operators and omits empty scopes. The VM also reuses routine frames and stores primitive operands and numeric locals directly. Existing version 1 `.blc` files use the same persisted instructions and verification rules.
@@ -1067,7 +1079,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.40](docs/GeoBook-0.40.pdf) is the language handbook and technical reference for GeoBasic 0.40.
+[The GeoBook 0.42](docs/GeoBook-0.42.pdf) is the third edition of the language handbook, covering milestones 1–42. [Appendix A](docs/GeoBook-0.42-Appendix-A.pdf) is also available separately as a technical reference. The [0.40 edition](docs/GeoBook-0.40.pdf) remains available for that version.
 
 ## Project layout
 
@@ -1078,6 +1090,6 @@ The [language specification](docs/language-specification.md) defines the grammar
 | `vscode-extension` | VS Code language support and debugger integration |
 | `tests/GeoBasic.Tests` | Automated executable language-conformance tests |
 | `examples` | Example BASIC programs |
-| `docs` | Language specification and The GeoBook |
+| `docs` | Language specification, The GeoBook and its technical reference appendix |
 
 The VS Code extension packages the GeoBasic runtime. Python-backed UI toolkits are installed separately. Packaging the extension uses the VS Code extension manager (`vsce`).

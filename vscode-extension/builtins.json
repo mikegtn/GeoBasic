@@ -258,6 +258,27 @@
     "category": "Input, files and dates"
   },
   {
+    "name": "CheckFile",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "",
+    "description": "Checks the syntax and types of a source or compiled file without executing it.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "CompileFile",
+    "kind": "routine",
+    "parameters": [
+      "sourcePath As String",
+      "outputPath As String"
+    ],
+    "type": "",
+    "description": "Compiles a .bas program or module to a .blc file without executing it.",
+    "category": "Input, files and dates"
+  },
+  {
     "name": "HttpGet",
     "kind": "routine",
     "parameters": [

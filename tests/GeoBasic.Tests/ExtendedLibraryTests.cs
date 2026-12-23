@@ -24,6 +24,109 @@ internal static class ExtendedLibraryTests
         });
     }
 
+    public static void CompilerRoutines()
+    {
+        WithDirectory(directory =>
+        {
+            var library = Path.Combine(directory, "Helpers.bas");
+            var libraryArtifact = Path.ChangeExtension(library, ".blc");
+            var source = Path.Combine(directory, "source program.bas");
+            var artifact = Path.ChangeExtension(source, ".blc");
+            File.WriteAllText(library, "Module Helpers\nFunction Answer() As Integer\nReturn 42\nEnd Function\nEnd Module");
+            File.WriteAllText(source, "Import Helpers\nPrint Helpers.Answer()");
+
+            var caller = Path.Combine(directory, "compiler.bas");
+            var compiledCaller = Path.ChangeExtension(caller, ".blc");
+            File.WriteAllText(caller, $"""
+                CheckFile({Quote(library)})
+                CompileFile({Quote(library)}, {Quote(libraryArtifact)})
+                CheckFile({Quote(libraryArtifact)})
+                CheckFile({Quote(source)})
+                CompileFile({Quote(source)}, {Quote(artifact)})
+                CheckFile({Quote(artifact)})
+                Print "compiled"
+                """);
+            BasicEngine.CompileFile(caller, compiledCaller);
+            foreach (var entry in new[] { caller, compiledCaller })
+            {
+                File.Delete(libraryArtifact);
+                File.Delete(artifact);
+                using var output = new StringWriter();
+                BasicEngine.RunFile(entry, output);
+                ExpectOutput(output, "compiled");
+                using var programOutput = new StringWriter();
+                BasicEngine.RunFile(artifact, programOutput);
+                ExpectOutput(programOutput, "42");
+            }
+        });
+    }
+
+    public static void CompilerFailuresAndTransactions()
+    {
+        WithDirectory(directory =>
+        {
+            var library = Path.Combine(directory, "Helpers.bas");
+            var source = Path.Combine(directory, "source.bas");
+            var artifact = Path.ChangeExtension(source, ".blc");
+            var missing = Path.Combine(directory, "missing.bas");
+            var blocked = Path.Combine(directory, "blocked.blc");
+            File.WriteAllText(library, "Module Helpers\nFunction Answer() As Integer\nReturn 42\nEnd Function\nEnd Module");
+            File.WriteAllText(source, "Import Helpers\nPrint Helpers.Answer()");
+            BasicEngine.CompileFile(source, artifact);
+            var original = File.ReadAllBytes(artifact);
+            File.WriteAllText(library, "Module Helpers\nFunction Answer() As Integer\nReturn \"bad\"\nEnd Function\nEnd Module");
+
+            var caller = Path.Combine(directory, "compiler.bas");
+            var compiledCaller = Path.ChangeExtension(caller, ".blc");
+            File.WriteAllText(caller, $"""
+                Try
+                    CheckFile({Quote(source)})
+                Catch err
+                    Print err.Source = {Quote(library)}
+                    Print err.Line
+                    Print err.Column > 0
+                    Print InStr(err.Message, "Integer") > 0
+                End Try
+                Try
+                    CompileFile({Quote(source)}, {Quote(artifact)})
+                Catch err
+                    Print err.Source = {Quote(library)}
+                    Print err.Line
+                    Print err.Column > 0
+                    Print InStr(err.Message, "Integer") > 0
+                End Try
+                Try
+                    CheckFile({Quote(missing)})
+                Catch err
+                    Print InStr(err.Message, "CheckFile") > 0
+                End Try
+                Try
+                    Transaction
+                        CheckFile({Quote(artifact)})
+                    End Transaction
+                Catch err
+                    Print InStr(err.Message, "Transaction") > 0
+                End Try
+                Try
+                    Transaction
+                        CompileFile({Quote(source)}, {Quote(blocked)})
+                    End Transaction
+                Catch err
+                    Print InStr(err.Message, "Transaction") > 0
+                End Try
+                """);
+            BasicEngine.CompileFile(caller, compiledCaller);
+            foreach (var entry in new[] { caller, compiledCaller })
+            {
+                using var output = new StringWriter();
+                BasicEngine.RunFile(entry, output);
+                ExpectOutput(output, "True\n3\nTrue\nTrue\nTrue\n3\nTrue\nTrue\nTrue\nTrue\nTrue");
+                if (!original.SequenceEqual(File.ReadAllBytes(artifact)) || File.Exists(blocked))
+                    throw new InvalidOperationException("A failed or rejected compilation modified the output.");
+            }
+        });
+    }
+
     public static void CsvRoundTrip()
     {
         WithDirectory(directory =>

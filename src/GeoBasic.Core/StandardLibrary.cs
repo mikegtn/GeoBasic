@@ -42,6 +42,8 @@ internal static class StandardLibrary
         ["ReadText"] = new("String", "String"),
         ["WriteText"] = new("Void", "String", "String"),
         ["FileExists"] = new("Boolean", "String"),
+        ["CheckFile"] = new("Void", "String"),
+        ["CompileFile"] = new("Void", "String", "String"),
         ["Today"] = new("String"),
         ["Now"] = new("String")
     };
@@ -55,7 +57,8 @@ internal static class StandardLibrary
     internal static bool IsExternalOperation(string name)
     {
         string operation = name.ToUpperInvariant();
-        return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" ||
+        return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
+            "CHECKFILE" or "COMPILEFILE" ||
             StructuredFileLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
@@ -166,6 +169,8 @@ internal static class StandardLibrary
                 "READTEXT" => File.ReadAllText(Text(arguments[0]), Utf8),
                 "WRITETEXT" => WriteText(Text(arguments[0]), Text(arguments[1])),
                 "FILEEXISTS" => File.Exists(Text(arguments[0])),
+                "CHECKFILE" => CheckFile(Text(arguments[0])),
+                "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
                 "NOW" => DateTime.UtcNow.ToString("O", Culture),
                 _ => throw new InvalidOperationException($"Unknown built-in routine '{name}'.")
@@ -362,6 +367,18 @@ internal static class StandardLibrary
     {
         byte[] encoded = Utf8.GetBytes(text);
         File.WriteAllBytes(path, encoded);
+        return null;
+    }
+
+    private static object? CheckFile(string path)
+    {
+        BasicEngine.CheckFile(path);
+        return null;
+    }
+
+    private static object? CompileFile(string sourcePath, string outputPath)
+    {
+        BasicEngine.CompileFile(sourcePath, outputPath);
         return null;
     }
 }

@@ -1044,10 +1044,14 @@ Combinatorial arguments must satisfy 0 ≤ k ≤ n, with n nonnegative. A count 
 | ReadText | (String) → String | Reads a text file |
 | WriteText | (String, String) → Sub | Creates or replaces a UTF-8 text file |
 | FileExists | (String) → Boolean | Tests whether a file exists |
+| CheckFile | (String) → Sub | Checks a source or compiled file without executing it |
+| CompileFile | (String, String) → Sub | Compiles a source file to bytecode without executing it |
 | Today | () → String | Local date in yyyy-MM-dd form |
 | Now | () → String | UTC date and time in ISO 8601 round-trip form |
 
-ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. Only WriteText has no return value. Today and Now return formatted Strings.
+ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. Today and Now return formatted Strings.
+
+CheckFile(path) checks a source or compiled file and resolves its imports using the normal compiler rules. CompileFile(sourcePath, outputPath) compiles a .bas program or named module to the specified .blc file using the same compiler as the CLI. Both routines have no return value. Neither runs the target program, and compilation replaces an existing output only after successful encoding. Compiler diagnostics raised by either routine retain the original source file, line and column in the caught Exception. I/O errors are reported as language exceptions at the call site. Both routines perform file operations and are excluded from Transaction blocks.
 
 ### HTTP requests
 

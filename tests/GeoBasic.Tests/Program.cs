@@ -1634,6 +1634,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("interactive incomplete dependency recovery", ModuleTests.SessionIncompleteDependencyRecovery),
     ("interactive module cache persists until reset", ModuleTests.SessionModuleCache),
     ("structured line and directory operations", ExtendedLibraryTests.TextFiles),
+    ("compiler routines check and compile files without executing them", ExtendedLibraryTests.CompilerRoutines),
+    ("compiler routines preserve diagnostics and reject transactional effects", ExtendedLibraryTests.CompilerFailuresAndTransactions),
     ("CSV file roundtrip with multiline quoted fields", ExtendedLibraryTests.CsvRoundTrip),
     ("immutable JSON file roundtrip", ExtendedLibraryTests.JsonRoundTrip),
     ("native temporal types in imported module", ExtendedLibraryTests.ModuleTemporalTypes),
