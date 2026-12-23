@@ -79,6 +79,7 @@ if (args is ["--compiler-primitives"])
     CompilerPrimitiveTests.McpMediaCapacity();
     CompilerPrimitiveTests.BinaryEncodingAndHashing();
     CompilerPrimitiveTests.BinaryEqualityAndSlices();
+    CompilerPrimitiveTests.BinaryPacking();
     CompilerPrimitiveTests.CharacterAndPathOperations();
     CompilerPrimitiveTests.PrimitiveFailures();
     StringNativeTests.CharacterPrimitiveParity();
@@ -1651,6 +1652,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("256 MiB binary payloads and file boundaries", CompilerPrimitiveTests.BinaryCapacity),
     ("unchanged MCP binary media capacity", CompilerPrimitiveTests.McpMediaCapacity),
     ("binary equality and immutable slices", CompilerPrimitiveTests.BinaryEqualityAndSlices),
+    ("batch binary packing and file-size boundary", CompilerPrimitiveTests.BinaryPacking),
     ("character classification and absolute path resolution", CompilerPrimitiveTests.CharacterAndPathOperations),
     ("binary and character primitive failures", CompilerPrimitiveTests.PrimitiveFailures),
     ("compiler routines check and compile files without executing them", ExtendedLibraryTests.CompilerRoutines),
@@ -1668,6 +1670,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("bytecode receiver error evaluation order", BytecodeTests.EvaluationOrder),
     ("named compiled module preference and quoted exact imports", BytecodeTests.ImportPreference),
     ("bytecode instruction listing and mismatch validation", BytecodeTests.InstructionValidation),
+    ("bytecode repeated Unicode source names and malformed UTF-8", BytecodeTests.InstructionSourceNames),
     ("bytecode exception region validation", BytecodeTests.ExceptionRegionValidation),
     ("bytecode Async instruction validation", BytecodeTests.AsyncInstructionValidation),
     ("optimized execution and fallback semantic parity", OptimizedExecutionTests.ExecutionParity),

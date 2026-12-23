@@ -18,27 +18,28 @@ internal static class BinaryLibrary
         ["BinarySha256"] = "BinaryData"
     };
 
-    private sealed record ReadSignature(string Result, params string[] Parameters);
+    private sealed record TypedSignature(string Result, params string[] Parameters);
 
-    private static readonly Dictionary<string, ReadSignature> ReadSignatures = new(StringComparer.OrdinalIgnoreCase)
+    private static readonly Dictionary<string, TypedSignature> TypedSignatures = new(StringComparer.OrdinalIgnoreCase)
     {
         ["BinaryByteAt"] = new("Integer", "BinaryData", "Integer"),
         ["BinaryInt32At"] = new("Integer", "BinaryData", "Integer"),
         ["BinarySlice"] = new("BinaryData", "BinaryData", "Integer", "Integer"),
         ["BinaryUtf8Text"] = new("String", "BinaryData"),
-        ["BinaryEquals"] = new("Boolean", "BinaryData", "BinaryData")
+        ["BinaryEquals"] = new("Boolean", "BinaryData", "BinaryData"),
+        ["BinaryPack"] = new("BinaryData", "String", "Integer", "Integer[]", "Double[]", "String?[]")
     };
 
     internal static bool IsBuiltIn(string name) =>
-        EncodingSignatures.ContainsKey(name) || ReadSignatures.ContainsKey(name) || name.ToUpperInvariant() is "READBINARY" or "MCPBINARY" or "MCPBINARYCOUNT";
+        EncodingSignatures.ContainsKey(name) || TypedSignatures.ContainsKey(name) || name.ToUpperInvariant() is "READBINARY" or "MCPBINARY" or "MCPBINARYCOUNT";
 
     internal static string CheckCall(string name, IReadOnlyList<string> types, SourceSpan span)
     {
-        if (ReadSignatures.TryGetValue(name, out var reader))
+        if (TypedSignatures.TryGetValue(name, out var signature))
         {
-            if (types.SequenceEqual(reader.Parameters))
-                return reader.Result;
-            throw new BasicException(span, $"{name} expects ({string.Join(", ", reader.Parameters)}).");
+            if (types.SequenceEqual(signature.Parameters))
+                return signature.Result;
+            throw new BasicException(span, $"{name} expects ({string.Join(", ", signature.Parameters)}).");
         }
         if (EncodingSignatures.TryGetValue(name, out var expected))
         {
@@ -68,7 +69,12 @@ internal static class BinaryLibrary
 
     internal static object Invoke(string name, IReadOnlyList<object?> args, SourceSpan span)
     {
-        if (ReadSignatures.ContainsKey(name))
+        if (name.Equals("BinaryPack", StringComparison.OrdinalIgnoreCase))
+            return Pack((string)args[0]!, (long)args[1]!,
+                PackArray(args[2], "Integer", "integers", span),
+                PackArray(args[3], "Double", "numbers", span),
+                PackArray(args[4], "String?", "strings", span), span);
+        if (TypedSignatures.ContainsKey(name))
         {
             var data = args[0] as BasicBinaryData ?? throw new BasicException(span, $"{name} requires a BinaryData value.");
             return name.ToUpperInvariant() switch
@@ -91,6 +97,120 @@ internal static class BinaryLibrary
         if (name.Equals("MCPBinaryCount", StringComparison.OrdinalIgnoreCase))
             return BasicBinaryData.CountMcpContent(result, span);
         return BasicBinaryData.FromMcpContent(result, args.Count == 2 ? (long)args[1]! : 0L, span);
+    }
+
+    private static BasicArray PackArray(object? value, string type, string parameter, SourceSpan span) =>
+        value is BasicArray array && array.ElementType.Equals(type, StringComparison.OrdinalIgnoreCase)
+            ? array : throw new BasicException(span, $"BinaryPack expects an allocated {type}[] for '{parameter}'.");
+
+    // Pack homogeneous records from three typed streams. Strings are nullable
+    // UTF-8 values with a signed little-endian byte length (-1 for Nothing).
+    private static BasicBinaryData Pack(string layout, long records, BasicArray integers,
+        BasicArray numbers, BasicArray strings, SourceSpan span)
+    {
+        if (layout.Length == 0)
+            throw new BasicException(span, "BinaryPack requires a nonempty layout.");
+        if (records < 0)
+            throw new BasicException(span, "BinaryPack expects a non-negative record count.");
+
+        int integerFields = 0, numberFields = 0, stringFields = 0;
+        long fixedBytes = 0;
+        foreach (char field in layout)
+        {
+            switch (field)
+            {
+                case 'b': integerFields++; fixedBytes++; break;
+                case 'i': integerFields++; fixedBytes += sizeof(int); break;
+                case 'q': integerFields++; fixedBytes += sizeof(long); break;
+                case 'd': numberFields++; fixedBytes += sizeof(double); break;
+                case 's': stringFields++; fixedBytes += sizeof(int); break;
+                default: throw new BasicException(span, $"BinaryPack layout contains an unknown field '{field}'.");
+            }
+        }
+
+        // Every nonempty record consumes at least one array element. Reject
+        // impossible counts before multiplying field widths or allocating.
+        if (records > BasicArray.MaxLength || integers.Length != integerFields * records ||
+            numbers.Length != numberFields * records || strings.Length != stringFields * records)
+            throw new BasicException(span, "BinaryPack array lengths must match the layout and record count.");
+
+        long length = fixedBytes * records;
+        if (length > BasicBinaryData.MaxBytes)
+            throw new BasicException(span, BasicBinaryData.SizeLimitMessage);
+
+        // Read every mutable array element exactly once. Primitive VM storage
+        // provides typed accessors, and string references are immutable.
+        var integerValues = new long[(int)integers.Length];
+        for (int i = 0; i < integerValues.Length; i++)
+            integerValues[i] = integers.ReadIntegerAt(i);
+        var numberValues = new double[(int)numbers.Length];
+        for (int i = 0; i < numberValues.Length; i++)
+            numberValues[i] = numbers.ReadDoubleAt(i);
+        var textValues = new string?[(int)strings.Length];
+        var textLengths = new int[textValues.Length];
+        for (int i = 0; i < textValues.Length; i++)
+        {
+            var text = (string?)strings.ReadVmValueAt(i, copy: false).ToObject();
+            textValues[i] = text;
+            if (text is null)
+            {
+                textLengths[i] = -1;
+                continue;
+            }
+            if (text.Length > BasicBinaryData.MaxBytes - length)
+                throw new BasicException(span, BasicBinaryData.SizeLimitMessage);
+            try { textLengths[i] = Utf8.GetByteCount(text); }
+            catch (EncoderFallbackException)
+            { throw new BasicException(span, "BinaryPack strings must contain valid UTF-16."); }
+            length += textLengths[i];
+            if (length > BasicBinaryData.MaxBytes)
+                throw new BasicException(span, BasicBinaryData.SizeLimitMessage);
+        }
+
+        var result = new byte[(int)length];
+        int offset = 0, integerIndex = 0, numberIndex = 0, stringIndex = 0;
+        for (int record = 0; record < records; record++)
+        {
+            foreach (char field in layout)
+            {
+                switch (field)
+                {
+                    case 'b':
+                        long byteValue = integerValues[integerIndex++];
+                        if (byteValue is < byte.MinValue or > byte.MaxValue)
+                            throw new BasicException(span, "BinaryPack byte fields require an Integer between 0 and 255.");
+                        result[offset++] = (byte)byteValue;
+                        break;
+                    case 'i':
+                        long intValue = integerValues[integerIndex++];
+                        if (intValue is < int.MinValue or > int.MaxValue)
+                            throw new BasicException(span, "BinaryPack int32 fields require an Integer in the signed 32-bit range.");
+                        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(offset), (int)intValue);
+                        offset += sizeof(int);
+                        break;
+                    case 'q':
+                        BinaryPrimitives.WriteInt64LittleEndian(result.AsSpan(offset), integerValues[integerIndex++]);
+                        offset += sizeof(long);
+                        break;
+                    case 'd':
+                        BinaryPrimitives.WriteDoubleLittleEndian(result.AsSpan(offset), numberValues[numberIndex++]);
+                        offset += sizeof(double);
+                        break;
+                    case 's':
+                        int textLength = textLengths[stringIndex];
+                        BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(offset), textLength);
+                        offset += sizeof(int);
+                        if (textLength > 0)
+                        {
+                            Utf8.GetBytes(textValues[stringIndex].AsSpan(), result.AsSpan(offset, textLength));
+                            offset += textLength;
+                        }
+                        stringIndex++;
+                        break;
+                }
+            }
+        }
+        return BasicBinaryData.FromOwnedBytes(result, span);
     }
 
     private static BasicBinaryData Encode(string operation, object? value, SourceSpan span)

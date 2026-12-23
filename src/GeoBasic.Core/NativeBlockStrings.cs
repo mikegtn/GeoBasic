@@ -131,10 +131,11 @@ internal sealed partial class NativeBlock
                     }
                     result = ValueType.Integer;
                     return true;
-                case "INSTRANY":
+                case "INSTRANY": case "INSTRNOTANY":
                     Arguments(ValueType.String, ValueType.String, ValueType.Integer);
                     Span();
-                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.InStrAny)));
+                    il.Emit(OpCodes.Call, LibraryMethod(name.Equals("InStrAny", StringComparison.OrdinalIgnoreCase)
+                        ? nameof(StandardLibrary.InStrAny) : nameof(StandardLibrary.InStrNotAny)));
                     result = ValueType.Integer;
                     return true;
                 case "CHARCODE":

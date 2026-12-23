@@ -136,6 +136,146 @@ internal static class CompilerPrimitiveTests
             """, "345\nTrue\nTrue\nFalse\nFalse\nTrue\n0123456789\nTrue");
     }
 
+    public static void BinaryPacking()
+    {
+        WithBothExecutionModes("""
+            Dim integers = New Integer[9]
+            integers[0] = 255
+            integers[1] = -2147483648
+            integers[2] = -9223372036854775808
+            integers[3] = 0
+            integers[4] = 2147483647
+            integers[5] = 9223372036854775807
+            integers[6] = 17
+            integers[7] = -1
+            integers[8] = 72623859790382856
+            Dim numbers = New Double[3]
+            numbers[0] = -0.0
+            numbers[1] = 1.25
+            numbers[2] = -3.5
+            Dim strings = New String?[3]
+            strings[1] = "é😀"
+            strings[2] = ""
+            Dim packed As BinaryData
+            Transaction
+                packed = BinaryPack("bsiqd", 3, integers, numbers, strings)
+            End Transaction
+            Dim expected = New List(Of BinaryData)()
+            For n As Integer = 0 To 2
+                expected.Add(BinaryByte(integers[n * 3]))
+                If strings[n] = Nothing Then
+                    expected.Add(BinaryInt32(-1))
+                Else
+                    Dim encoded = BinaryUtf8(ToStr(strings[n]))
+                    expected.Add(BinaryInt32(encoded.Length))
+                    expected.Add(encoded)
+                End If
+                expected.Add(BinaryInt32(integers[n * 3 + 1]))
+                expected.Add(BinaryInt64(integers[n * 3 + 2]))
+                expected.Add(BinaryDouble(numbers[n]))
+            Next n
+            Print BinaryEquals(packed, BinaryConcat(expected.ToArray()))
+            Print packed.Length
+            Print BinaryPack("bsiqd", 0, New Integer[0], New Double[0], New String?[0]).Length
+            """, "True\n81\n0");
+
+        BinaryPackFailures();
+        const int mib = 1024 * 1024;
+        var span = new SourceSpan(1, 1);
+        var text = new string('a', mib - sizeof(int));
+        var emptyIntegers = BasicArray.CreatePrimitiveDefaultArray("Integer", 0, span);
+        var emptyNumbers = BasicArray.CreatePrimitiveDefaultArray("Double", 0, span);
+        BasicArray Texts(int count) => BasicArray.FromValues("String?", Enumerable.Repeat<object?>(text, count).ToArray(), span);
+        var boundary = (BasicBinaryData)BinaryLibrary.Invoke("BinaryPack", ["s", 256L, emptyIntegers, emptyNumbers, Texts(256)], span);
+        if (boundary.Length != BasicBinaryData.MaxBytes || boundary.Int32At(0, span) != mib - sizeof(int) ||
+            boundary.ByteAt(boundary.Length - 1, span) != (byte)'a')
+            throw new InvalidOperationException("BinaryPack changed the exactly 256 MiB payload.");
+        try
+        {
+            BinaryLibrary.Invoke("BinaryPack", ["s", 257L, emptyIntegers, emptyNumbers, Texts(257)], span);
+            throw new InvalidOperationException("BinaryPack accepted an oversized payload.");
+        }
+        catch (BasicException error) when (error.Message == BasicBinaryData.SizeLimitMessage) { }
+    }
+
+    private static void BinaryPackFailures()
+    {
+        WithBothExecutionModes("""
+            Dim integers = New Integer[1]
+            Dim numbers = New Double[0]
+            Dim strings = New String?[0]
+            Try
+                Print BinaryPack("", 0, New Integer[0], numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            Try
+                Print BinaryPack("B", 1, integers, numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            Try
+                Print BinaryPack("b", -1, integers, numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            Try
+                Print BinaryPack("b", 9223372036854775807, integers, numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            Try
+                Print BinaryPack("q", 0, integers, numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            integers[0] = 256
+            Try
+                Print BinaryPack("b", 1, integers, numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            integers[0] = 2147483648
+            Try
+                Print BinaryPack("i", 1, integers, numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            strings = New String?[1]
+            strings[0] = CharFromCode(55296)
+            Try
+                Print BinaryPack("s", 1, New Integer[0], numbers, strings).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            Dim absent As Integer[]
+            Try
+                Print BinaryPack("b", 1, absent, numbers, New String?[0]).Length
+            Catch problem
+                Print problem.Message
+            End Try
+            """, "BinaryPack requires a nonempty layout.\nBinaryPack layout contains an unknown field 'B'.\n" +
+            "BinaryPack expects a non-negative record count.\nBinaryPack array lengths must match the layout and record count.\n" +
+            "BinaryPack array lengths must match the layout and record count.\nBinaryPack byte fields require an Integer between 0 and 255.\n" +
+            "BinaryPack int32 fields require an Integer in the signed 32-bit range.\nBinaryPack strings must contain valid UTF-16.\n" +
+            "BinaryPack expects an allocated Integer[] for 'integers'.");
+
+        foreach (var invalid in new[]
+        {
+            "Print BinaryPack(\"i\", 1.0, New Integer[1], New Double[0], New String?[0]).Length",
+            "Print BinaryPack(\"i\", 1, New Double[1], New Double[0], New String?[0]).Length",
+            "Print BinaryPack(\"s\", 1, New Integer[0], New Double[0], New String[1]).Length"
+        })
+        {
+            try
+            {
+                BasicEngine.Check(invalid);
+                throw new InvalidOperationException($"Expected a signature error for {invalid}.");
+            }
+            catch (BasicException) { }
+        }
+    }
+
     public static void CharacterAndPathOperations()
     {
         WithBothExecutionModes("""
@@ -157,10 +297,21 @@ internal static class CompilerPrimitiveTests
                 Print InStrAny("abc", "", 1)
                 Print InStrAny("abc", "a", 4)
                 Print InStrAny("a😀b", CharFromCode(56832), 1)
+                Print InStrNotAny("abcde", "abc", 1)
+                Print InStrNotAny("abc", "abc", 1)
+                Print InStrNotAny("abc", "", 2)
+                Print InStrNotAny("abc", "a", 4)
+                Print InStrNotAny("a😀b", "a" & CharFromCode(55357), 1)
+                Print InStrNotAny("a😀b", CharFromCode(56832), 3)
+                Print InStrNotAny("", "", 1)
+                Print InStrNotAny("abc", "a", 9223372036854775807)
+                Print InStrNotAny("A", "a", 1)
+                Print InStrNotAny("a" & CharFromCode(0) & "b", "ab", 1)
+                Print InStrNotAny("alpha9_!", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", 1)
                 Print FullPath(".")
                 Print FullPath("subfolder/file.bas", FullPath("."))
             End Transaction
-            """, $"955\nλ\n0\n65535\n55357\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\n5\n3\n0\n0\n0\n3\n{Path.GetFullPath(".")}\n{Path.GetFullPath("subfolder/file.bas", Path.GetFullPath("."))}");
+            """, $"955\nλ\n0\n65535\n55357\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\n5\n3\n0\n0\n0\n3\n4\n0\n2\n0\n3\n4\n0\n0\n1\n2\n8\n{Path.GetFullPath(".")}\n{Path.GetFullPath("subfolder/file.bas", Path.GetFullPath("."))}");
     }
 
     public static void PrimitiveFailures()
@@ -189,6 +340,8 @@ internal static class CompilerPrimitiveTests
             "Print CharFromCode(-1)",
             "Print CharFromCode(65536)",
             "Print InStrAny(\"abc\", \"a\", 0)",
+            "Print InStrNotAny(\"abc\", \"a\", 0)",
+            "Print InStrNotAny(\"abc\", \"a\", -1)",
             "Print FullPath(\"\")", "Print FullPath(\"file.bas\", \"relative\")"
         })
         {
@@ -201,6 +354,7 @@ internal static class CompilerPrimitiveTests
             "Print BinaryDouble(\"x\").Length", "Print BinaryUtf8(0).Length", "Print BinaryConcat(New Integer[1]).Length",
             "Print BinarySha256(\"x\").Length", "Print CharCode(3)", "Print CharFromCode(\"x\")",
             "Print CharIsLetter(True)", "Print InStrAny(\"abc\", \"a\", 1.5)", "Print BinaryEquals(\"a\", BinaryByte(1))",
+            "Print InStrNotAny(\"abc\", \"a\", 1.5)", "Print InStrNotAny(\"abc\", 1, 1)",
             "Print FullPath(3)", "Print FullPath(\"file.bas\", 2)", "Print FullPath(\"a\", \"b\", \"c\")"
         })
         {

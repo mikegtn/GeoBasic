@@ -1,3 +1,4 @@
+using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,6 +16,7 @@ internal static class BytecodeFile
     internal const int MaxFileLength = 256 * 1024 * 1024;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
     private static readonly JsonSerializerOptions MetadataOptions = CreateMetadataOptions();
+    private static readonly JsonSerializerOptions MetadataReadOptions = CreateMetadataOptions(reading: true);
 
     public static void Write(string path, BytecodeArtifact artifact)
     {
@@ -124,37 +126,36 @@ internal static class BytecodeFile
             if (!digest.AsSpan().SequenceEqual(bytes.AsSpan(payloadLength)))
                 throw new InvalidDataException("Bytecode checksum does not match.");
 
-            using var stream = new MemoryStream(bytes, 0, payloadLength, writable: false);
-            using var reader = new BinaryReader(stream, Utf8, leaveOpen: false);
-            if (!reader.ReadBytes(Magic.Length).AsSpan().SequenceEqual(Magic))
+            var reader = new PayloadReader(bytes.AsSpan(0, payloadLength));
+            if (!reader.ReadBytes(Magic.Length).SequenceEqual(Magic))
                 throw new InvalidDataException("Unrecognised GeoBasic bytecode header.");
             if (reader.ReadInt32() != FormatVersion)
                 throw new InvalidDataException("Unsupported GeoBasic bytecode format version.");
 
             var kind = (BytecodeArtifactKind)reader.ReadByte();
-            int metadataLength = ReadCount(reader, remainingBytes: true);
-            byte[] metadata = ReadBytes(reader, metadataLength);
-            var syntax = JsonSerializer.Deserialize<ProgramSyntax>(metadata, MetadataOptions)
+            int metadataLength = reader.ReadCount();
+            var metadata = reader.ReadBytes(metadataLength);
+            var syntax = SourceSpanConverter.ReadMetadata(metadata)
                 ?? throw new InvalidDataException("Missing source metadata.");
             ValidateKind(kind, syntax);
 
-            int bodyCount = ReadCount(reader, remainingBytes: true);
+            int bodyCount = reader.ReadCount();
             var bodies = new List<BytecodeBody>();
             var keys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (int index = 0; index < bodyCount; index++)
             {
-                var key = ReadString(reader) ?? throw new InvalidDataException("Missing bytecode body key.");
+                var key = reader.ReadString() ?? throw new InvalidDataException("Missing bytecode body key.");
                 if (!keys.Add(key))
                     throw new InvalidDataException($"Duplicate bytecode body '{key}'.");
-                int instructionCount = ReadCount(reader, remainingBytes: true);
+                int instructionCount = reader.ReadCount();
                 var instructions = new List<Instruction>();
                 for (int instructionIndex = 0; instructionIndex < instructionCount; instructionIndex++)
-                    instructions.Add(ReadInstruction(reader, instructionCount));
+                    instructions.Add(ReadInstruction(ref reader, instructionCount));
                 ValidateTransactionRegions(instructions);
                 bodies.Add(new BytecodeBody(key, instructions));
             }
 
-            if (stream.Position != stream.Length)
+            if (reader.Remaining != 0)
                 throw new InvalidDataException("Unexpected trailing bytecode data.");
             return new BytecodeArtifact(kind, syntax, new BytecodeProgram(bodies));
         }
@@ -181,7 +182,7 @@ internal static class BytecodeFile
         }
     }
 
-    private static Instruction ReadInstruction(BinaryReader reader, int count)
+    private static Instruction ReadInstruction(ref PayloadReader reader, int count)
     {
         var code = (OpCode)reader.ReadByte();
         if (!Enum.IsDefined(code))
@@ -191,13 +192,13 @@ internal static class BytecodeFile
         if (line < 1 || column < 1)
             throw new InvalidDataException("Invalid source location in bytecode.");
 
-        var span = new SourceSpan(line, column) { SourceName = ReadString(reader) };
-        var text = ReadString(reader);
-        var type = ReadString(reader);
+        var span = new SourceSpan(line, column) { SourceName = reader.ReadSourceName() };
+        var text = reader.ReadString();
+        var type = reader.ReadString();
         int operand = reader.ReadInt32();
         long integer = reader.ReadInt64();
         double number = reader.ReadDouble();
-        bool flag = reader.ReadBoolean();
+        bool flag = reader.ReadByte() != 0;
 
         if (code is OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext or
             OpCode.ForEachTest or OpCode.ForEachNext or
@@ -264,14 +265,6 @@ internal static class BytecodeFile
         }
     }
 
-    private static int ReadCount(BinaryReader reader, bool remainingBytes)
-    {
-        int length = reader.ReadInt32();
-        if (length < 0 || remainingBytes && length > reader.BaseStream.Length - reader.BaseStream.Position)
-            throw new InvalidDataException("Invalid bytecode length.");
-        return length;
-    }
-
     private static void WriteString(BinaryWriter writer, string? text)
     {
         if (text is null)
@@ -285,28 +278,71 @@ internal static class BytecodeFile
         writer.Write(bytes);
     }
 
-    private static string? ReadString(BinaryReader reader)
+    // Decode directly from the checksummed payload. Source names repeat across long
+    // runs of instructions, so reuse the last strictly decoded name when bytes match.
+    private ref struct PayloadReader(ReadOnlySpan<byte> payload)
     {
-        int length = reader.ReadInt32();
-        if (length == -1)
-            return null;
-        if (length < 0 || length > reader.BaseStream.Length - reader.BaseStream.Position)
-            throw new InvalidDataException("Invalid bytecode string length.");
-        return Utf8.GetString(ReadBytes(reader, length));
+        private ReadOnlySpan<byte> remaining = payload;
+        private ReadOnlySpan<byte> lastSourceBytes;
+        private string? lastSourceName;
+
+        public readonly int Remaining => remaining.Length;
+
+        public ReadOnlySpan<byte> ReadBytes(int length)
+        {
+            if ((uint)length > (uint)remaining.Length)
+                throw new EndOfStreamException("Unexpected end of bytecode.");
+            var result = remaining[..length];
+            remaining = remaining[length..];
+            return result;
+        }
+
+        public byte ReadByte() => ReadBytes(1)[0];
+        public int ReadInt32() => BinaryPrimitives.ReadInt32LittleEndian(ReadBytes(sizeof(int)));
+        public long ReadInt64() => BinaryPrimitives.ReadInt64LittleEndian(ReadBytes(sizeof(long)));
+        public double ReadDouble() => BitConverter.Int64BitsToDouble(ReadInt64());
+
+        public int ReadCount()
+        {
+            int length = ReadInt32();
+            if (length < 0 || length > Remaining)
+                throw new InvalidDataException("Invalid bytecode length.");
+            return length;
+        }
+
+        private int ReadStringLength()
+        {
+            int length = ReadInt32();
+            if (length < -1 || length > Remaining)
+                throw new InvalidDataException("Invalid bytecode string length.");
+            return length;
+        }
+
+        public string? ReadString()
+        {
+            int length = ReadStringLength();
+            return length == -1 ? null : Utf8.GetString(ReadBytes(length));
+        }
+
+        public string? ReadSourceName()
+        {
+            int length = ReadStringLength();
+            if (length == -1)
+                return null;
+            var bytes = ReadBytes(length);
+            if (lastSourceName is null || !bytes.SequenceEqual(lastSourceBytes))
+            {
+                lastSourceName = Utf8.GetString(bytes);
+                lastSourceBytes = bytes;
+            }
+            return lastSourceName;
+        }
     }
 
-    private static byte[] ReadBytes(BinaryReader reader, int length)
+    private static JsonSerializerOptions CreateMetadataOptions(bool reading = false)
     {
-        byte[] bytes = reader.ReadBytes(length);
-        if (bytes.Length != length)
-            throw new EndOfStreamException("Unexpected end of bytecode.");
-        return bytes;
-    }
-
-    private static JsonSerializerOptions CreateMetadataOptions()
-    {
-        var resolver = new DefaultJsonTypeInfoResolver();
-        resolver.Modifiers.Add(info =>
+        IJsonTypeInfoResolver resolver = reading ? BytecodeMetadataContext.Default : new DefaultJsonTypeInfoResolver();
+        resolver = resolver.WithAddedModifier(info =>
         {
             if (info.Type == typeof(Stmt))
                 SetDerivedTypes(info, typeof(DimStmt), typeof(AssignStmt), typeof(PrintStmt), typeof(ExprStmt),
@@ -328,6 +364,8 @@ internal static class BytecodeFile
             RespectRequiredConstructorParameters = true
         };
         options.Converters.Add(new LiteralValueConverter());
+        if (reading)
+            options.Converters.Add(new SourceSpanConverter());
         return options;
     }
 
@@ -336,6 +374,72 @@ internal static class BytecodeFile
         info.PolymorphismOptions = new JsonPolymorphismOptions { TypeDiscriminatorPropertyName = "$kind" };
         foreach (var type in types)
             info.PolymorphismOptions.DerivedTypes.Add(new JsonDerivedType(type, type.Name));
+    }
+
+    private sealed class SourceSpanConverter : JsonConverter<SourceSpan>
+    {
+        // Metadata decoding is synchronous. Scope the cache to this read on the
+        // current thread and release it even when malformed metadata is rejected.
+        [ThreadStatic] private static byte[]? lastSourceBytes;
+        [ThreadStatic] private static string? lastSourceName;
+
+        internal static ProgramSyntax? ReadMetadata(ReadOnlySpan<byte> metadata)
+        {
+            try
+            {
+                return JsonSerializer.Deserialize<ProgramSyntax>(metadata, MetadataReadOptions);
+            }
+            finally
+            {
+                lastSourceBytes = null;
+                lastSourceName = null;
+            }
+        }
+
+        private static string? ReadSourceName(ref Utf8JsonReader reader)
+        {
+            if (reader.TokenType == JsonTokenType.Null)
+                return null;
+            // The serialized spelling includes any JSON escapes. Cache by exact
+            // spelling and limit temporary copies of unusually large names.
+            if (reader.HasValueSequence || reader.ValueSpan.Length > 4096)
+                return reader.GetString();
+            if (lastSourceBytes is null || !reader.ValueSpan.SequenceEqual(lastSourceBytes))
+            {
+                lastSourceName = reader.GetString();
+                lastSourceBytes = reader.ValueSpan.ToArray();
+            }
+            return lastSourceName;
+        }
+
+        public override SourceSpan Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            // Source spans are ubiquitous in the syntax tree. Both compilers
+            // write this property order, so decode it directly when possible.
+            var probe = reader;
+            if (probe.TokenType == JsonTokenType.StartObject &&
+                probe.Read() && probe.TokenType == JsonTokenType.PropertyName && probe.ValueTextEquals("Line"u8) &&
+                probe.Read() && probe.TokenType == JsonTokenType.Number && probe.TryGetInt32(out int line) &&
+                probe.Read() && probe.TokenType == JsonTokenType.PropertyName && probe.ValueTextEquals("Column"u8) &&
+                probe.Read() && probe.TokenType == JsonTokenType.Number && probe.TryGetInt32(out int column) &&
+                probe.Read() && probe.TokenType == JsonTokenType.PropertyName && probe.ValueTextEquals("SourceName"u8) &&
+                probe.Read() && probe.TokenType is JsonTokenType.String or JsonTokenType.Null)
+            {
+                string? sourceName = ReadSourceName(ref probe);
+                if (probe.Read() && probe.TokenType == JsonTokenType.EndObject)
+                {
+                    reader = probe;
+                    return new SourceSpan(line, column) { SourceName = sourceName };
+                }
+            }
+
+            // Accept the same noncanonical property ordering and apply the same
+            // required-member and type validation as earlier runtime versions.
+            return JsonSerializer.Deserialize<SourceSpan>(ref reader, MetadataOptions);
+        }
+
+        public override void Write(Utf8JsonWriter writer, SourceSpan value, JsonSerializerOptions options) =>
+            JsonSerializer.Serialize(writer, value, MetadataOptions);
     }
 
     // Literal values require an explicit tag: a Double whose value is 1 must remain
@@ -388,3 +492,37 @@ internal static class BytecodeFile
         }
     }
 }
+
+// Keep the existing metadata writer and its exact property ordering. The reader
+// has a closed set of syntax node types and can use generated JSON contracts.
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(ProgramSyntax))]
+[JsonSerializable(typeof(DimStmt))]
+[JsonSerializable(typeof(AssignStmt))]
+[JsonSerializable(typeof(PrintStmt))]
+[JsonSerializable(typeof(ExprStmt))]
+[JsonSerializable(typeof(ReturnStmt))]
+[JsonSerializable(typeof(IfStmt))]
+[JsonSerializable(typeof(WhileStmt))]
+[JsonSerializable(typeof(ForStmt))]
+[JsonSerializable(typeof(ForEachStmt))]
+[JsonSerializable(typeof(TryStmt))]
+[JsonSerializable(typeof(ThrowStmt))]
+[JsonSerializable(typeof(AsyncStmt))]
+[JsonSerializable(typeof(TransactionStmt))]
+[JsonSerializable(typeof(LiteralExpr))]
+[JsonSerializable(typeof(NameExpr))]
+[JsonSerializable(typeof(MemberExpr))]
+[JsonSerializable(typeof(CallExpr))]
+[JsonSerializable(typeof(NewExpr))]
+[JsonSerializable(typeof(UnaryExpr))]
+[JsonSerializable(typeof(BinaryExpr))]
+[JsonSerializable(typeof(NewArrayExpr))]
+[JsonSerializable(typeof(IndexExpr))]
+[JsonSerializable(typeof(BaseExpr))]
+[JsonSerializable(typeof(CastExpr))]
+[JsonSerializable(typeof(BuiltinNameExpr))]
+[JsonSerializable(typeof(FieldDecl))]
+[JsonSerializable(typeof(PropertyDecl))]
+[JsonSerializable(typeof(RoutineDecl))]
+internal sealed partial class BytecodeMetadataContext : JsonSerializerContext;

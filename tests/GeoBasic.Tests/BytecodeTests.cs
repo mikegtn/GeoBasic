@@ -339,6 +339,30 @@ internal static class BytecodeTests
         });
     }
 
+    public static void InstructionSourceNames()
+    {
+        WithDirectory(directory =>
+        {
+            var source = Write(directory, "café.bas", "Print 42\nPrint 43");
+            var artifact = Path.Combine(directory, "main.blc");
+            BasicEngine.CompileFile(source, artifact);
+            var decoded = BytecodeFile.Read(artifact);
+            var instructions = decoded.Code.Bodies.Single().Instructions;
+            if (instructions.Count < 2 || instructions.Any(instruction => instruction.Span.SourceName != source))
+                throw new InvalidOperationException("Expected the Unicode source name on each instruction.");
+            if (decoded.Syntax.Statements.Any(statement => statement.Span.SourceName != source))
+                throw new InvalidOperationException("Expected the Unicode source name in syntax metadata.");
+
+            byte[] bytes = File.ReadAllBytes(artifact);
+            int offset = MainInstructionOperandOffset(bytes, 1, sourceName: true);
+            // The following source name has the same length as the previous one,
+            // but contains malformed UTF-8. A valid checksum must not hide it.
+            bytes[offset + sizeof(int)] = 0xff;
+            WriteModifiedArtifact(artifact, bytes);
+            ExpectError(() => BasicEngine.CheckFile(artifact), "Invalid GeoBasic bytecode");
+        });
+    }
+
     public static void ExceptionRegionValidation()
     {
         WithDirectory(directory =>
@@ -403,7 +427,7 @@ internal static class BytecodeTests
         });
     }
 
-    private static int MainInstructionOperandOffset(byte[] bytes, int target = 0)
+    private static int MainInstructionOperandOffset(byte[] bytes, int target = 0, bool sourceName = false)
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
@@ -424,6 +448,8 @@ internal static class BytecodeTests
             reader.ReadByte(); // opcode
             reader.ReadInt32(); // source line
             reader.ReadInt32(); // source column
+            if (instruction == target && sourceName)
+                return checked((int)stream.Position);
             for (int index = 0; index < 3; index++)
             {
                 int stringLength = reader.ReadInt32();

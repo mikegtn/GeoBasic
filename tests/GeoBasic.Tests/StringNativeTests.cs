@@ -143,7 +143,9 @@ internal static class StringNativeTests
             ("CharIsDigit", ["٣"]), ("CharIsDigit", ["λ"]),
             ("CharIsWhitespace", ["\u00a0"]), ("CharIsWhitespace", ["x"]),
             ("InStrAny", ["a😀b", "\ude00", 1L]),
-            ("InStrAny", ["abc", "", 1L]), ("InStrAny", ["abc", "a", 4L])
+            ("InStrAny", ["abc", "", 1L]), ("InStrAny", ["abc", "a", 4L]),
+            ("InStrNotAny", ["a😀b", "a\ud83d", 1L]), ("InStrNotAny", ["abc", "", 2L]),
+            ("InStrNotAny", ["abc", "cba", 1L]), ("InStrNotAny", ["abc", "b", 4L])
         ];
         foreach (var (name, arguments) in cases)
         {
@@ -157,7 +159,7 @@ internal static class StringNativeTests
         [
             ("CharCode", ["😀"]), ("CharFromCode", [-1L]), ("CharFromCode", [65536L]),
             ("CharIsLetter", [""]), ("CharIsDigit", ["xx"]), ("CharIsWhitespace", ["  "]),
-            ("InStrAny", ["abc", "a", 0L])
+            ("InStrAny", ["abc", "a", 0L]), ("InStrNotAny", ["abc", "a", 0L])
         ];
         foreach (var (name, arguments) in invalid)
         {
@@ -182,7 +184,7 @@ internal static class StringNativeTests
                     checksum = checksum + 4
                 End If
                 Dim text = "λ٣ 😀"
-                Return checksum + text.InStrAny(value, 1) * 10
+                Return checksum + text.InStrAny(value, 1) * 10 + text.InStrNotAny(value, 1) * 100
             End Function
             Print Measure("λ", 955)
             Print Measure("٣", 51)
@@ -201,7 +203,7 @@ internal static class StringNativeTests
                 Print problem.Line
             End Try
             """;
-        const string expectedOutput = "966\n73\n194\n65585\nExpected a String containing exactly one UTF-16 code unit.\n5\nCharFromCode expects an Integer between 0 and 65535.\n3";
+        const string expectedOutput = "1166\n173\n294\n65685\nExpected a String containing exactly one UTF-16 code unit.\n5\nCharFromCode expects an Integer between 0 and 65535.\n3";
         Verify(source, expectedOutput);
         Verify("""
             Function CharCode(text As String) As Integer
@@ -242,7 +244,7 @@ internal static class StringNativeTests
         var block = NativeBlock.TryCompileRoutine(syntax.Routines.Single(), _ => null, StandardLibrary.IsBuiltIn) ??
             throw new InvalidOperationException("Expected native character and delimiter operations.");
         var context = new NativeBlockContext([new Cell("String", "λ"), new Cell("Integer", 955L)], [], block.Locations);
-        if (!block.TryInvoke(context, out var result) || !context.Entered || result.IntegerValue != 966)
+        if (!block.TryInvoke(context, out var result) || !context.Entered || result.IntegerValue != 1166)
             throw new InvalidOperationException("Native character routine returned an incorrect result.");
         CheckTarget(syntax, "Measure", "directClass");
 

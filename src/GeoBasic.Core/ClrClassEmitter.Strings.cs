@@ -82,10 +82,11 @@ internal sealed partial class ClrClassEmitter
                 }
                 result = typeof(long);
                 break;
-            case "INSTRANY":
+            case "INSTRANY": case "INSTRNOTANY":
                 EmitArgumentsOfTypes(typeof(string), typeof(string), typeof(long));
                 Span();
-                il.Emit(OpCodes.Call, StringRuntimeMethod(nameof(ClrStringRuntime.InStrAny)));
+                il.Emit(OpCodes.Call, StringRuntimeMethod(name.Equals("InStrAny", StringComparison.OrdinalIgnoreCase)
+                    ? nameof(ClrStringRuntime.InStrAny) : nameof(ClrStringRuntime.InStrNotAny)));
                 result = typeof(long);
                 break;
             case "CHARCODE":

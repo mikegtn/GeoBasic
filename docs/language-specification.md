@@ -947,6 +947,7 @@ Character positions and lengths count UTF-16 code units, matching the underlying
 | UCase, LCase | (String) → String | Culture-independent upper or lower case |
 | InStr | (String, String) → Integer | First ordinal match position, or 0 |
 | InStrAny | (String, String, Integer) → Integer | First position of any specified UTF-16 code unit at or after the one-based start, or 0 |
+| InStrNotAny | (String, String, Integer) → Integer | First position of a UTF-16 code unit outside the specified set at or after the one-based start, or 0 |
 | Replace | (String, String, String) → String | Replaces every ordinal occurrence |
 | CharCode | (String) → Integer | Numeric value of a single UTF-16 code unit |
 | CharFromCode | (Integer) → String | Creates a String containing a single UTF-16 code unit |
@@ -954,7 +955,7 @@ Character positions and lengths count UTF-16 code units, matching the underlying
 | CharIsDigit | (String) → Boolean | Tests whether a code unit is a Unicode decimal digit |
 | CharIsWhitespace | (String) → Boolean | Tests whether a code unit is Unicode whitespace |
 
-A requested substring length must be non-negative. Left and Right clamp length to the available text. Mid requires a start of at least 1 and clamps its length to the remaining text; a start beyond the end returns an empty string. InStr returns 1 for an empty search string. InStrAny requires a start of at least 1 and returns 0 if no character matches, the character set is empty or the start is beyond the text. Replace requires a nonempty search string. Len on a Nothing array reference is a runtime error.
+A requested substring length must be non-negative. Left and Right clamp length to the available text. Mid requires a start of at least 1 and clamps its length to the remaining text; a start beyond the end returns an empty string. InStr returns 1 for an empty search string. InStrAny and InStrNotAny require a start of at least 1. Both return 0 when the start is beyond the text or no qualifying code unit exists. For an empty character set, InStrAny returns 0 and InStrNotAny returns the start if it is within the text. Replace requires a nonempty search string. Len on a Nothing array reference is a runtime error.
 
 CharFromCode accepts an Integer in the range 0–65535 and returns the corresponding UTF-16 code unit. CharCode and the three classification routines require a String containing exactly one UTF-16 code unit. They support individual surrogate code units, which are neither letters, decimal digits nor whitespace. These routines perform no file operations.
 
@@ -1477,6 +1478,7 @@ The following standard library routines construct immutable binary payloads with
 | BinaryDouble | (Double) → BinaryData | Encodes an IEEE 754 Double in eight little-endian bytes |
 | BinaryUtf8 | (String) → BinaryData | Encodes valid Unicode text as UTF-8 without a byte-order mark |
 | BinaryConcat | (BinaryData[]) → BinaryData | Concatenates the array's payloads in order |
+| BinaryPack | (String, Integer, Integer[], Double[], String?[]) → BinaryData | Encodes repeated record layouts from typed arrays |
 | BinarySha256 | (BinaryData) → BinaryData | Computes the raw 32-byte SHA-256 digest |
 | BinaryEquals | (BinaryData, BinaryData) → Boolean | Compares the bytes of two payloads independently of MIME type |
 | BinaryByteAt | (BinaryData, Integer) → Integer | Reads an unsigned byte at a zero-based offset |
@@ -1485,6 +1487,8 @@ The following standard library routines construct immutable binary payloads with
 | BinaryUtf8Text | (BinaryData) → String | Decodes strict UTF-8 text |
 
 Out-of-range numeric arguments, invalid Unicode sequences and Nothing binary arguments raise errors. BinaryConcat accepts an allocated array of BinaryData references, creates an empty payload for an empty array and rejects Nothing elements. The combined payload cannot exceed 256 MiB. BinarySlice can share the original immutable storage without copying. The source values remain unchanged. These routines operate in memory and are permitted within Transaction.
+
+BinaryPack accepts a nonempty, case-sensitive layout and a non-negative record count. Each record repeats the layout in order. The field codes `b`, `i` and `q` consume Integer values and encode an unsigned byte, a signed 32-bit integer and a signed 64-bit integer respectively. The field code `d` consumes a Double and encodes eight IEEE 754 bytes. The field code `s` consumes a nullable String and encodes its signed 32-bit UTF-8 byte length followed by the bytes, or a length of −1 for Nothing. All numeric fields use little-endian order. Each of the three input arrays must be allocated and contain exactly the values required by its field codes across all records. Zero records produce an empty payload when all three arrays are empty. The packed payload is limited to 256 MiB.
 
 | BinaryData member | Type or signature | Meaning |
 |---|---|---|

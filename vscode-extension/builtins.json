@@ -103,6 +103,14 @@
     "category": "Strings"
   },
   {
+    "name": "InStrNotAny",
+    "kind": "routine",
+    "parameters": ["text As String", "characters As String", "start As Integer"],
+    "type": "Integer",
+    "description": "First ordinal position of a UTF-16 code unit outside the specified set at or after the one-based start, or 0.",
+    "category": "Strings"
+  },
+  {
     "name": "Replace",
     "kind": "routine",
     "parameters": [
@@ -1119,6 +1127,14 @@
     "parameters": ["parts As BinaryData[]"],
     "type": "BinaryData",
     "description": "Concatenates an array of BinaryData payloads in array order, subject to the 256 MiB limit.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryPack",
+    "kind": "routine",
+    "parameters": ["layout As String", "records As Integer", "integers As Integer[]", "numbers As Double[]", "strings As String?[]"],
+    "type": "BinaryData",
+    "description": "Encodes repeated layouts of little-endian numeric and length-prefixed UTF-8 fields from typed arrays, up to 256 MiB.",
     "category": "Binary data"
   },
   {

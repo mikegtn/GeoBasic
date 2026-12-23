@@ -927,135 +927,6 @@ Module CompilerBackend
         Return ProgramMetadata(tree, quoted)
     End Function
 
-    Class EncodingCache
-        Public Opcodes As BinaryData[]
-        Public SmallIntegers As BinaryData[]
-        Public Strings As Dictionary(Of String, BinaryData)
-        Public NullString As BinaryData
-        Public LastSource As String
-        Public SourceData As BinaryData
-        Public LastLine As Integer
-        Public LineData As BinaryData
-        Public Flags As BinaryData[]
-        Public ZeroDouble As BinaryData
-        Public ZeroTails As BinaryData[]
-        Public ZeroNumericTails As BinaryData[]
-
-        Public Sub New()
-            Me.Opcodes = New BinaryData[55]
-            For code As Integer = 0 To Me.Opcodes.Length - 1
-                Me.Opcodes[code] = BinaryByte(code)
-            Next code
-            Me.SmallIntegers = New BinaryData[256]
-            For value As Integer = 0 To Me.SmallIntegers.Length - 1
-                Me.SmallIntegers[value] = BinaryInt32(value)
-            Next value
-            Me.Strings = New Dictionary(Of String, BinaryData)()
-            Me.NullString = BinaryInt32(-1)
-            Me.Flags = New BinaryData[2]
-            Me.Flags[0] = BinaryByte(0)
-            Me.Flags[1] = BinaryByte(1)
-            Me.ZeroDouble = BinaryDouble(0.0)
-            Me.ZeroTails = New BinaryData[2]
-            Me.ZeroNumericTails = New BinaryData[2]
-            Dim tail = New BinaryData[4]
-            tail[0] = Me.SmallIntegers[0]
-            tail[1] = BinaryInt64(0)
-            tail[2] = Me.ZeroDouble
-            For flag As Integer = 0 To 1
-                tail[3] = Me.Flags[flag]
-                Me.ZeroTails[flag] = BinaryConcat(tail)
-                Me.ZeroNumericTails[flag] = BinarySlice(Me.ZeroTails[flag], 4, 17)
-            Next flag
-            Me.LastLine = -1
-        End Sub
-    End Class
-
-    Function EncodeString(value As String) As BinaryData
-        Dim fields = New BinaryData[2]
-        fields[1] = BinaryUtf8(value)
-        fields[0] = BinaryInt32(fields[1].Length)
-        Return BinaryConcat(fields)
-    End Function
-
-    Function EncodedInt32(cache As EncodingCache, value As Integer) As BinaryData
-        If value >= 0 And value < cache.SmallIntegers.Length Then
-            Return cache.SmallIntegers[value]
-        End If
-        Return BinaryInt32(value)
-    End Function
-
-    Sub AppendString(parts As List(Of BinaryData), value As String?, cache As EncodingCache)
-        If value = Nothing Then
-            parts.Add(cache.NullString)
-        Else
-            Dim text = ToStr(value)
-            If Len(text) <= 2048 Then
-                If cache.Strings.ContainsKey(text) Then
-                    parts.Add(cache.Strings[text])
-                    Return
-                End If
-                Dim encoded = EncodeString(text)
-                If cache.Strings.Count < 4096 Then
-                    cache.Strings.Add(text, encoded)
-                End If
-                parts.Add(encoded)
-            Else
-                ' Keep large literals as separate length and data fragments to
-                ' avoid copying their entire payload into a cached value.
-                Dim data = BinaryUtf8(text)
-                parts.Add(BinaryInt32(data.Length))
-                parts.Add(data)
-            End If
-        End If
-    End Sub
-
-    Sub AppendInstruction(parts As List(Of BinaryData), item As Instruction, cache As EncodingCache)
-        parts.Add(cache.Opcodes[ToInt(item.Code)])
-        Dim span = item.Span
-        If cache.LastLine <> span.Line Then
-            cache.LastLine = span.Line
-            cache.LineData = EncodedInt32(cache, span.Line)
-        End If
-        parts.Add(cache.LineData)
-        parts.Add(EncodedInt32(cache, span.Column))
-        If cache.SourceData = Nothing Or cache.LastSource <> span.SourceName Then
-            cache.LastSource = span.SourceName
-            cache.SourceData = EncodeString(span.SourceName)
-        End If
-        parts.Add(cache.SourceData)
-        If item.Text = Nothing Then
-            parts.Add(cache.NullString)
-        Else
-            AppendString(parts, item.Text, cache)
-        End If
-        If item.TypeName = Nothing Then
-            parts.Add(cache.NullString)
-        Else
-            AppendString(parts, item.TypeName, cache)
-        End If
-
-        Dim flag As Integer
-        If item.Flag Then
-            flag = 1
-        End If
-        ' The emitter leaves the Double field at positive zero for every opcode
-        ' except PushDouble. Encode literal Doubles individually to preserve bits.
-        If item.Code <> InstructionCode.PushDouble And item.DoubleValue = 0.0 And item.IntegerValue = 0 Then
-            If item.Operand = 0 Then
-                parts.Add(cache.ZeroTails[flag])
-            Else
-                parts.Add(EncodedInt32(cache, item.Operand))
-                parts.Add(cache.ZeroNumericTails[flag])
-            End If
-            Return
-        End If
-        parts.Add(EncodedInt32(cache, item.Operand))
-        parts.Add(BinaryInt64(item.IntegerValue))
-        parts.Add(BinaryDouble(item.DoubleValue))
-        parts.Add(cache.Flags[flag])
-    End Sub
-
     Function CreateBody(name As String, nodes As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation, first As Integer) As Body
         Dim emitter = New BodyEmitter()
         emitter.EmitBody(nodes, span, first)
@@ -1147,29 +1018,53 @@ Module CompilerBackend
         Return bodies
     End Function
 
-    Sub AppendBody(parts As List(Of BinaryData), body As Body, cache As EncodingCache)
-        AppendString(parts, body.Name, cache)
+    Sub AppendBody(parts As List(Of BinaryData), body As Body)
+        Dim name = BinaryUtf8(body.Name)
+        parts.Add(BinaryInt32(name.Length))
+        parts.Add(name)
         parts.Add(BinaryInt32(body.Instructions.Count))
-        ' Consolidate instruction fields in batches so large bodies do not retain
-        ' a separate BinaryData object for every encoded field until publication.
-        Dim fragments = New List(Of BinaryData)()
-        For Each item In body.Instructions
-            AppendInstruction(fragments, item, cache)
-            If fragments.Count >= 8192 Then
-                parts.Add(BinaryConcat(fragments.ToArray()))
-                fragments.Clear()
+        ' Pack each bounded batch in BLBC v1 field order. Separate typed streams
+        ' preserve nullable strings and the exact bits of every Double value.
+        Dim integers As Integer[]
+        Dim numbers As Double[]
+        Dim strings As String?[]
+        Dim batchSize = 512
+        Dim previousCount = 0
+        For start As Integer = 0 To body.Instructions.Count - 1 Step batchSize
+            Dim count = body.Instructions.Count - start
+            If count > batchSize Then
+                count = batchSize
             End If
-        Next item
-        If fragments.Count > 0 Then
-            parts.Add(BinaryConcat(fragments.ToArray()))
-        End If
+            If count <> previousCount Then
+                integers = New Integer[count * 6]
+                numbers = New Double[count]
+                strings = New String?[count * 3]
+                previousCount = count
+            End If
+            For record As Integer = 0 To count - 1
+                Dim item = body.Instructions[start + record]
+                Dim span = item.Span
+                Dim integerIndex = record * 6
+                Dim stringIndex = record * 3
+                integers[integerIndex] = ToInt(item.Code)
+                integers[integerIndex + 1] = span.Line
+                integers[integerIndex + 2] = span.Column
+                strings[stringIndex] = span.SourceName
+                strings[stringIndex + 1] = item.Text
+                strings[stringIndex + 2] = item.TypeName
+                integers[integerIndex + 3] = item.Operand
+                integers[integerIndex + 4] = item.IntegerValue
+                numbers[record] = item.DoubleValue
+                integers[integerIndex + 5] = ToInt(item.Flag)
+            Next record
+            parts.Add(BinaryPack("biisssiqdb", count, integers, numbers, strings))
+        Next start
     End Sub
 
     Sub AppendCode(parts As List(Of BinaryData), bodies As List(Of Body))
-        Dim cache = New EncodingCache()
         parts.Add(BinaryInt32(bodies.Count))
         For Each body In bodies
-            AppendBody(parts, body, cache)
+            AppendBody(parts, body)
         Next body
     End Sub
 

@@ -44,6 +44,16 @@ Module CompilerFrontend
     End Function
 
     Function WordEnd(source As String, position As Integer) As Integer
+        ' The usual ASCII identifier can be scanned in a single string operation.
+        ' Continue with the Unicode character rules when the run encounters a
+        ' possible non-ASCII identifier character.
+        position = InStrNotAny(source, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", position)
+        If position = 0 Then
+            Return Len(source) + 1
+        End If
+        If CharCode(Mid(source, position, 1)) < 128 Then
+            Return position
+        End If
         While IsWordPart(Mid(source, position, 1))
             position = position + 1
         End While
@@ -51,9 +61,10 @@ Module CompilerFrontend
     End Function
 
     Function DigitEnd(source As String, position As Integer) As Integer
-        While IsAsciiDigit(Mid(source, position, 1))
-            position = position + 1
-        End While
+        position = InStrNotAny(source, "0123456789", position)
+        If position = 0 Then
+            Return Len(source) + 1
+        End If
         Return position
     End Function
 
@@ -62,16 +73,32 @@ Module CompilerFrontend
         Return InStr(words, "|" & key & "|") > 0
     End Function
 
+    Function NumberEnd(source As String, start As Integer, span As CompilerSyntax.SourceLocation) As Integer
+        Dim position = DigitEnd(source, start)
+        If Mid(source, position, 1) = "." And IsAsciiDigit(Mid(source, position + 1, 1)) Then
+            position = DigitEnd(source, position + 1)
+        End If
+        Dim suffix = Mid(source, position, 1)
+        If suffix = "e" Or suffix = "E" Then
+            position = position + 1
+            Dim sign = Mid(source, position, 1)
+            If sign = "+" Or sign = "-" Then
+                position = position + 1
+            End If
+            If Not IsAsciiDigit(Mid(source, position, 1)) Then
+                CompilerSyntax.Fail(span, "Expected decimal digits in the exponent.")
+            End If
+            position = DigitEnd(source, position)
+        End If
+        Return position
+    End Function
+
     Class Lexer
         Private Source As String
         Private SourceName As String
         Private Position As Integer
         Private Line As Integer
         Private Column As Integer
-        Private CR As String
-        Private LF As String
-        Private LineDelimiters As String
-        Private StringDelimiters As String
 
         Public Sub New(source As String, sourceName As String)
             Me.Source = source
@@ -79,121 +106,112 @@ Module CompilerFrontend
             Me.Position = 1
             Me.Line = 1
             Me.Column = 1
-            Me.CR = CharFromCode(13)
-            Me.LF = CharFromCode(10)
-            Me.LineDelimiters = Me.CR & Me.LF
-            Me.StringDelimiters = """" & Me.LineDelimiters
-        End Sub
-
-        Private Function Peek(offset As Integer) As String
-            Return Mid(Me.Source, Me.Position + offset, 1)
-        End Function
-
-        Private Sub Advance()
-            Me.Position = Me.Position + 1
-            Me.Column = Me.Column + 1
         End Sub
 
         Public Function Scan() As List(Of Token)
             Dim tokens = New List(Of Token)()
-            Dim sourceLength = Len(Me.Source)
-            While Me.Position <= sourceLength
-                Dim nextToken = Me.ScanToken()
-                If nextToken <> Nothing Then
-                    tokens.Add(nextToken)
+            Dim source = Me.Source
+            Dim sourceName = Me.SourceName
+            Dim sourceLength = Len(source)
+            Dim position = Me.Position
+            Dim line = Me.Line
+            Dim column = Me.Column
+            Dim cr = CharFromCode(13)
+            Dim lf = CharFromCode(10)
+            Dim tab = CharFromCode(9)
+            Dim spaces = " " & tab
+            Dim lineDelimiters = cr & lf
+            Dim stringDelimiters = """" & lineDelimiters
+            While position <= sourceLength
+                Dim character = Mid(source, position, 1)
+                If character = " " Or character = tab Then
+                    Dim whitespaceStart = position
+                    position = InStrNotAny(source, spaces, position)
+                    If position = 0 Then
+                        position = sourceLength + 1
+                    End If
+                    column = column + position - whitespaceStart
+                    character = Mid(source, position, 1)
+                End If
+                If position <= sourceLength Then
+                    Dim start = position
+                    If character = cr Or character = lf Then
+                        tokens.Add(New Token("NewLine", lf, New CompilerSyntax.SourceLocation(sourceName, line, column)))
+                        position = position + 1
+                        If character = cr And Mid(source, position, 1) = lf Then
+                            position = position + 1
+                        End If
+                        line = line + 1
+                        column = 1
+                    Else
+                        If character = "'" Then
+                            position = InStrAny(source, lineDelimiters, position)
+                            If position = 0 Then
+                                position = sourceLength + 1
+                            End If
+                            column = column + position - start
+                        Else
+                            If CharIsWhitespace(character) Then
+                                position = position + 1
+                                column = column + 1
+                            Else
+                                Dim span = New CompilerSyntax.SourceLocation(sourceName, line, column)
+                                Dim kind = "Symbol"
+                                Dim value = character
+                                If IsWordStart(character) Then
+                                    kind = "Word"
+                                    position = WordEnd(source, start + 1)
+                                    value = Mid(source, start, position - start)
+                                Else
+                                    If IsAsciiDigit(character) Or (character = "." And IsAsciiDigit(Mid(source, start + 1, 1))) Then
+                                        kind = "Number"
+                                        position = NumberEnd(source, start, span)
+                                        value = Mid(source, start, position - start)
+                                    Else
+                                        If character = """" Then
+                                            kind = "String"
+                                            Dim contentStart = start + 1
+                                            Dim closing = InStrAny(source, stringDelimiters, contentStart)
+                                            Dim escaped = False
+                                            While closing > 0 And Mid(source, closing, 1) = """" And Mid(source, closing + 1, 1) = """"
+                                                escaped = True
+                                                closing = InStrAny(source, stringDelimiters, closing + 2)
+                                            End While
+                                            If closing = 0 Or Mid(source, closing, 1) <> """" Then
+                                                CompilerSyntax.Fail(span, "Unterminated string literal.")
+                                            End If
+                                            value = Mid(source, contentStart, closing - contentStart)
+                                            If escaped Then
+                                                value = Replace(value, """" & """", """")
+                                            End If
+                                            position = closing + 1
+                                        Else
+                                            If InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
+                                                CompilerSyntax.Fail(span, "Unexpected character '" & character & "'.")
+                                            End If
+                                            position = start + 1
+                                            Dim following = Mid(source, position, 1)
+                                            If (character = "<" And (following = "=" Or following = ">")) Or (character = ">" And following = "=") Then
+                                                value = character & following
+                                                position = position + 1
+                                            End If
+                                        End If
+                                    End If
+                                End If
+                                tokens.Add(New Token(kind, value, span))
+                                column = column + position - start
+                            End If
+                        End If
+                    End If
                 End If
             End While
-            tokens.Add(New Token("End", "", New CompilerSyntax.SourceLocation(Me.SourceName, Me.Line, Me.Column)))
+            Me.Position = position
+            Me.Line = line
+            Me.Column = column
+            tokens.Add(New Token("End", "", New CompilerSyntax.SourceLocation(sourceName, line, column)))
             Return tokens
         End Function
-
-        Private Function ScanToken() As Token
-            Dim character = Me.Peek(0)
-            If character = Me.CR Or character = Me.LF Then
-                Dim newlineSpan = New CompilerSyntax.SourceLocation(Me.SourceName, Me.Line, Me.Column)
-                If character = Me.CR And Me.Peek(1) = Me.LF Then
-                    Me.Advance()
-                End If
-                Me.Advance()
-                Me.Line = Me.Line + 1
-                Me.Column = 1
-                Return New Token("NewLine", Me.LF, newlineSpan)
-            End If
-            If character = " " Or CharIsWhitespace(character) Then
-                Me.Advance()
-                Return Nothing
-            End If
-            If character = "'" Then
-                Dim endPosition = InStrAny(Me.Source, Me.LineDelimiters, Me.Position)
-                If endPosition = 0 Then
-                    endPosition = Len(Me.Source) + 1
-                End If
-                Me.Column = Me.Column + endPosition - Me.Position
-                Me.Position = endPosition
-                Return Nothing
-            End If
-
-            Dim span = New CompilerSyntax.SourceLocation(Me.SourceName, Me.Line, Me.Column)
-            Dim start = Me.Position
-            If IsWordStart(character) Then
-                Me.Position = WordEnd(Me.Source, start + 1)
-                Me.Column = Me.Column + Me.Position - start
-                Return New Token("Word", Mid(Me.Source, start, Me.Position - start), span)
-            End If
-            If IsAsciiDigit(character) Or (character = "." And IsAsciiDigit(Me.Peek(1))) Then
-                Dim endPosition = DigitEnd(Me.Source, start)
-                If Mid(Me.Source, endPosition, 1) = "." And IsAsciiDigit(Mid(Me.Source, endPosition + 1, 1)) Then
-                    endPosition = DigitEnd(Me.Source, endPosition + 1)
-                End If
-                Dim suffix = Mid(Me.Source, endPosition, 1)
-                If suffix = "e" Or suffix = "E" Then
-                    endPosition = endPosition + 1
-                    Dim sign = Mid(Me.Source, endPosition, 1)
-                    If sign = "+" Or sign = "-" Then
-                        endPosition = endPosition + 1
-                    End If
-                    If Not IsAsciiDigit(Mid(Me.Source, endPosition, 1)) Then
-                        CompilerSyntax.Fail(span, "Expected decimal digits in the exponent.")
-                    End If
-                    endPosition = DigitEnd(Me.Source, endPosition)
-                End If
-                Me.Position = endPosition
-                Me.Column = Me.Column + endPosition - start
-                Return New Token("Number", Mid(Me.Source, start, Me.Position - start), span)
-            End If
-            If character = """" Then
-                Me.Advance()
-                Dim contentStart = Me.Position
-                Dim endPosition = InStrAny(Me.Source, Me.StringDelimiters, contentStart)
-                Dim escaped = False
-                While endPosition > 0 And Mid(Me.Source, endPosition, 1) = """"
-                    If Mid(Me.Source, endPosition + 1, 1) <> """" Then
-                        Dim value = Mid(Me.Source, contentStart, endPosition - contentStart)
-                        If escaped Then
-                            value = Replace(value, """" & """", """")
-                        End If
-                        Me.Column = Me.Column + endPosition + 1 - Me.Position
-                        Me.Position = endPosition + 1
-                        Return New Token("String", value, span)
-                    End If
-                    escaped = True
-                    endPosition = InStrAny(Me.Source, Me.StringDelimiters, endPosition + 2)
-                End While
-                CompilerSyntax.Fail(span, "Unterminated string literal.")
-            End If
-            If InStr("()[]{}+-*/\&,=<>.?", character) > 0 Then
-                Me.Advance()
-                Dim following = Me.Peek(0)
-                If (character = "<" And (following = "=" Or following = ">")) Or (character = ">" And following = "=") Then
-                    Me.Advance()
-                End If
-                Return New Token("Symbol", Mid(Me.Source, start, Me.Position - start), span)
-            End If
-            CompilerSyntax.Fail(span, "Unexpected character '" & character & "'.")
-            Return Nothing
-        End Function
     End Class
-
     Function Precedence(token As Token) As Integer
         Dim op = token.Key
         If op = "OR" Then
