@@ -74,8 +74,6 @@ Module CompilerSemantic
 
         Public Sub New(parent As Scope)
             Me.ParentScope = parent
-            Me.Variables = New Dictionary(Of String, String)()
-            Me.ReadOnlyNames = New Dictionary(Of String, Boolean)()
             If parent <> Nothing Then
                 Me.InCatch = parent.InCatch
                 Me.InFinally = parent.InFinally
@@ -84,6 +82,9 @@ Module CompilerSemantic
 
         Public Sub Declare(name As String, valueType As String, span As CompilerSyntax.SourceLocation)
             Dim key = CompilerSyntax.NameKey(name)
+            If Me.Variables = Nothing Then
+                Me.Variables = New Dictionary(Of String, String)()
+            End If
             If Me.Variables.ContainsKey(key) Then
                 CompilerSyntax.Fail(span, "Variable '" & name & "' is already declared in this scope.")
             End If
@@ -92,12 +93,15 @@ Module CompilerSemantic
 
         Public Sub DeclareReadOnly(name As String, valueType As String, span As CompilerSyntax.SourceLocation)
             Me.Declare(name, valueType, span)
+            If Me.ReadOnlyNames = Nothing Then
+                Me.ReadOnlyNames = New Dictionary(Of String, Boolean)()
+            End If
             Me.ReadOnlyNames.Add(CompilerSyntax.NameKey(name), True)
         End Sub
 
         Public Function Exists(name As String) As Boolean
             Dim key = CompilerSyntax.NameKey(name)
-            If Me.Variables.ContainsKey(key) Then
+            If Me.Variables <> Nothing And Me.Variables.ContainsKey(key) Then
                 Return True
             End If
             If Me.ParentScope <> Nothing Then
@@ -108,8 +112,8 @@ Module CompilerSemantic
 
         Public Function IsReadOnly(name As String) As Boolean
             Dim key = CompilerSyntax.NameKey(name)
-            If Me.Variables.ContainsKey(key) Then
-                Return Me.ReadOnlyNames.ContainsKey(key)
+            If Me.Variables <> Nothing And Me.Variables.ContainsKey(key) Then
+                Return Me.ReadOnlyNames <> Nothing And Me.ReadOnlyNames.ContainsKey(key)
             End If
             If Me.ParentScope <> Nothing Then
                 Return Me.ParentScope.IsReadOnly(name)
@@ -119,7 +123,7 @@ Module CompilerSemantic
 
         Public Function Lookup(name As String, span As CompilerSyntax.SourceLocation) As String
             Dim key = CompilerSyntax.NameKey(name)
-            If Me.Variables.ContainsKey(key) Then
+            If Me.Variables <> Nothing And Me.Variables.ContainsKey(key) Then
                 Return Me.Variables[key]
             End If
             If Me.ParentScope <> Nothing Then
@@ -520,9 +524,13 @@ Module CompilerSemantic
         End Sub
 
         Private Sub CheckResolvedAccess(member As ResolvedMember, span As CompilerSyntax.SourceLocation)
+            Dim access = MemberAccess(member.Declaration)
+            If access = 0 Then
+                Return
+            End If
             Dim key = CompilerSyntax.NameKey(member.OwnerName)
             If Me.Classes.ContainsKey(key) Then
-                Me.CheckAccess(Me.Classes[key], MemberAccess(member.Declaration), MemberName(member.Declaration), span)
+                Me.CheckAccess(Me.Classes[key], access, MemberName(member.Declaration), span)
             End If
         End Sub
 
@@ -1276,9 +1284,9 @@ Module CompilerSemantic
                             node.ValueType = "String"
                             Return "String"
                         End If
-                    End If
-                    If Not Me.Classes.ContainsKey(key) And Not Me.Interfaces.ContainsKey(key) And Not Me.Records.ContainsKey(key) Then
-                        CompilerSyntax.Fail(node.Span, "Member is read-only or is not a class field.")
+                        ' The receiver and member have already been resolved.
+                        node.ValueType = Me.ReadResolvedMember(node, member)
+                        Return node.ValueType
                     End If
                 Else
                     If node.Kind <> "IndexExpr" Then
@@ -1362,6 +1370,12 @@ Module CompilerSemantic
                 End If
             End If
             Dim receiverType = Me.CheckReceiverType(node.Left, locals)
+            ' Declared class and interface members cannot overlap native or
+            ' collection properties because those type names are reserved.
+            Dim member = Me.ResolveReferenceMember(receiverType, node.Text)
+            If member <> Nothing Then
+                Return Me.ReadResolvedMember(node, member)
+            End If
             If IsArrayType(receiverType) Then
                 If key = "LEN" Then
                     node.NullableArrayLength = True
@@ -1413,19 +1427,19 @@ Module CompilerSemantic
                     Return Me.CanonicalType(field.TypeName, field.Span)
                 End If
             End If
-            Dim member = Me.ResolveReferenceMember(receiverType, node.Text)
-            If member <> Nothing Then
-                Me.CheckResolvedAccess(member, node.Span)
-                If Me.IsWriteOnlyApiProperty(member.Declaration) Then
-                    CompilerSyntax.Fail(node.Span, "Property 'AuthToken' is write-only.")
-                End If
-                If node.Left.Kind = "BaseExpr" And MemberVirtualKind(member.Declaration) = 3 Then
-                    CompilerSyntax.Fail(node.Span, "Cannot access an abstract base member.")
-                End If
-                Return Me.MemberValueType(member.Declaration, node.Span)
-            End If
             CompilerSyntax.Fail(node.Span, "Type '" & receiverType & "' has no field or property '" & node.Text & "'.")
             Return ""
+        End Function
+
+        Private Function ReadResolvedMember(node As CompilerSyntax.Expression, member As ResolvedMember) As String
+            Me.CheckResolvedAccess(member, node.Span)
+            If Me.IsWriteOnlyApiProperty(member.Declaration) Then
+                CompilerSyntax.Fail(node.Span, "Property 'AuthToken' is write-only.")
+            End If
+            If node.Left.Kind = "BaseExpr" And MemberVirtualKind(member.Declaration) = 3 Then
+                CompilerSyntax.Fail(node.Span, "Cannot access an abstract base member.")
+            End If
+            Return Me.MemberValueType(member.Declaration, node.Span)
         End Function
 
         Private Function IsWriteOnlyApiProperty(member As CompilerSyntax.ClassMember) As Boolean
@@ -1952,16 +1966,16 @@ Module CompilerSemantic
     End Class
 
     Sub CheckProgram(tree As CompilerSyntax.ProgramTree)
-        Dim checker = New Checker()
         Dim context = New CompilerGeneric.Context(tree)
         If Not context.HasTemplates Then
-            checker.Check(tree)
+            Dim ordinaryChecker = New Checker()
+            ordinaryChecker.Check(tree)
             Return
         End If
         context.Prepare()
         While True
             context.Refresh()
-            checker = New Checker()
+            Dim checker = New Checker()
             checker.SetGenericContext(context)
             Try
                 checker.Check(tree)

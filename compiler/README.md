@@ -161,6 +161,41 @@ The three-sample phase profile yielded the following median internal timings on 
 
 The profile measured phase timings within instrumented compiler copies. The separate elapsed-time benchmark includes uninstrumented compilation and process startup.
 
+### Larger syntax-intensive programs
+
+The next optimisation pass scans tokens into bounded typed buffers before constructing syntax objects. The parser dispatches on the token's existing normalised key and avoids repeating case conversion at each grammar alternative. The lexer retains the Unicode character rules, original token spelling, UTF-16 columns and exact source locations across buffer boundaries.
+
+The linker memoizes successful type name rewrites within a module when no generic type parameters are in scope. Semantic checking reuses resolved class and interface members, avoids a second traversal of assignment receivers and creates lexical symbol dictionaries on demand. Metadata serialization reuses the encoded source-location suffix, emits the fixed syntax discriminators directly and uses arrays of known size for joined JSON sequences. The writer continues to emit the same portable bytecode representation.
+
+Runtime scopes store up to four bindings inline, preserving case-insensitive lookup, shadowing and declaration order. Larger scopes use a dictionary. An isolated experiment reduced elapsed self-compilation time by approximately 6%. Collection locking and constructor dispatch alternatives were also tested and excluded after they increased elapsed time on one or more of the large workloads.
+
+The paired three-sample comparison against `98163a5` used the same fixed source snapshot and alternated both compiler revisions and their C# reference runtimes. All 60 timed artifacts were identical.
+
+| Workload | GeoBasic before | GeoBasic after | C# after | GeoBasic time change |
+| --- | ---: | ---: | ---: | ---: |
+| Procedural example | 0.520 s | 0.552 s | 0.184 s | +6.1% |
+| Generic interfaces | 0.598 s | 0.610 s | 0.189 s | +2.0% |
+| 5,000 statements | 2.128 s | 1.824 s | 0.260 s | −14.3% |
+| 70 MiB artifact | 1.465 s | 1.239 s | 0.562 s | −15.4% |
+| Fixed compiler source | 3.458 s | 2.659 s | 0.403 s | −23.1% |
+
+Seven additional paired samples measured procedural compilation at 509 / 517 ms and generic-interface compilation at 572 / 587 ms before and after. The C# controls also increased from 171 to 174 ms and 191 to 195 ms respectively. The relative performance of the two compilers on these small fixtures remained close to the preceding revision, with overlapping ranges of elapsed times. The internal phase profile of the procedural example measured 526 / 522 ms in total elapsed process time.
+
+The separate three-sample profile of the same fixed targets measured internal phase timings as follows.
+
+| Phase | Generated 5,000 statements before/after | Fixed compiler source before/after |
+| --- | ---: | ---: |
+| Lexing (dependency lexing for self-compilation) | 615 / 383 ms | 941 / 532 ms |
+| Parsing (dependency parsing for self-compilation) | 302 / 293 ms | 579 / 537 ms |
+| Semantic checking | 170 / 165 ms | 479 / 300 ms |
+| Metadata serialization | 239 / 161 ms | 482 / 394 ms |
+| Instruction encoding | 123 / 126 ms | 172 / 185 ms |
+| Total internal compilation | 1,678 / 1,348 ms | 3,103 / 2,415 ms |
+
+Lexing, semantic checking and metadata construction accounted for the largest improvements. The C# compiler remains approximately 6.6 times faster for the fixed compiler source and seven times faster for the generated statements in the uninstrumented paired comparison.
+
+On the 16-logical-processor test machine, three additional pairs compiled the fixed compiler source with both implementations and produced identical artifacts. Median process CPU time was 391 ms for C# across 397 ms of elapsed time, and 3,016 ms for GeoBasic across 2,727 ms of elapsed time. Both implementations consumed approximately one logical processor on average, with occasional use of additional runtime threads. Compilation phases and imported source modules currently run in sequence. Independent module lexing and parsing could use more processors if imports, diagnostics and linked declaration order are reconciled deterministically.
+
 ## Language coverage
 
 The compiler supports the following language features.

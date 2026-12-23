@@ -73,7 +73,7 @@ def compare(runtime, compilers, directory, name, source, expected, *, unordered=
     print(f"PASS {name}")
 
 
-def rejects(runtime, compilers, directory, name, source, diagnostic, diagnostic_source=None):
+def rejects(runtime, compilers, directory, name, source, diagnostic, diagnostic_source=None, *, diagnostic_position=None):
     path = directory / f"{name}.bas"
     path.write_text(source, encoding="utf-8")
     diagnostic_source = diagnostic_source or path
@@ -82,6 +82,8 @@ def rejects(runtime, compilers, directory, name, source, diagnostic, diagnostic_
         result = compile_with(runtime, compiler, path, destination, success=False)
         location = re.search(r"error: (.+?):([1-9]\d*):([1-9]\d*):", result.stderr)
         assert location and Path(location[1]).samefile(diagnostic_source), result.stderr
+        if diagnostic_position is not None:
+            assert (int(location[2]), int(location[3])) == diagnostic_position, result.stderr
         assert diagnostic.casefold() in result.stderr.casefold(), result.stderr
         assert not destination.exists(), (name, "failed compile created bytecode")
 
@@ -621,6 +623,17 @@ Print CAFÉ
 Print ſub()
 ''', ["1", "2", "3", "7"])
         compare(runtime, compilers, directory, "batched-output", "Print 1\n" * 1000, ["1"] * 1000)
+        # The first 512 tokens end with an escaped string and newline. The next
+        # batch must preserve Unicode spelling, mixed newlines and source spans.
+        batch = "Dim café١ = 0\r\n" + "".join(
+            "\tcafé١ = café١ + 1 ' comment" + ("\r", "\n", "\r\n")[index % 3]
+            for index in range(84)
+        ) + 'Print "edge ""🚂"""\r\n'
+        compare(runtime, compilers, directory, "lexer-batch-boundary",
+                batch + "Dim ſ = 2\nPrint café١ + ſ\n", ['edge "🚂"', "86"])
+        error_batch = "Dim café١ = 0\n" + "café١ = café١ + 1\n" * 84 + 'Print "edge ""🚂"""\n'
+        rejects(runtime, compilers, directory, "lexer-batch-error", error_batch + "Print 1e+\n",
+                "exponent", diagnostic_position=(87, 7))
         rejects(runtime, compilers, directory, "type-mismatch", 'Dim amount As Integer = "four"\n', "Integer")
         rejects(runtime, compilers, directory, "unknown-variable", 'Print unknownValue\n', "unknownValue")
         rejects(runtime, compilers, directory, "unterminated-string", 'Print "unfinished\n', "string")

@@ -270,6 +270,7 @@ Module CompilerLinker
         Private LocalRoutines As Dictionary(Of String, Boolean)
         Private LocalEnums As Dictionary(Of String, Boolean)
         Private ActiveTypes As List(Of String)
+        Private RewrittenTypes As Dictionary(Of String, String)
 
         Public Sub New(unit As SourceUnit, knownModules As Dictionary(Of String, SourceUnit), builtins As CompilerLibrary.Catalog)
             Me.Unit = unit
@@ -278,6 +279,7 @@ Module CompilerLinker
             Me.LocalRoutines = New Dictionary(Of String, Boolean)()
             Me.LocalEnums = New Dictionary(Of String, Boolean)()
             Me.ActiveTypes = New List(Of String)()
+            Me.RewrittenTypes = New Dictionary(Of String, String)()
             For Each routine In unit.Tree.Routines
                 Dim key = CompilerSyntax.NameKey(routine.Name)
                 If Me.LocalRoutines.ContainsKey(key) Then
@@ -323,6 +325,21 @@ Module CompilerLinker
             If name = "" Then
                 Return ""
             End If
+            ' Import visibility and the module qualifier are fixed for this unit.
+            ' Open type parameters can change the interpretation of a name, so
+            ' only memoize successful rewrites outside template scopes.
+            If Me.ActiveTypes.Count = 0 Then
+                If Me.RewrittenTypes.ContainsKey(name) Then
+                    Return Me.RewrittenTypes[name]
+                End If
+                Dim rewritten = Me.ResolveType(name, span)
+                Me.RewrittenTypes.Add(name, rewritten)
+                Return rewritten
+            End If
+            Return Me.ResolveType(name, span)
+        End Function
+
+        Private Function ResolveType(name As String, span As CompilerSyntax.SourceLocation) As String
             If Right(name, 2) = "[]" Then
                 Return Me.RewriteType(Left(name, Len(name) - 2), span) & "[]"
             End If

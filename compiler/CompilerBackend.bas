@@ -598,17 +598,28 @@ Module CompilerBackend
     ' Metadata is JSON. The discriminator is the first property of each expression
     ' and statement, and numeric literals retain their lexical type. The general
     ' JSON library escapes strings and formats numeric values.
-    Function Quote(value As String, quoted As Dictionary(Of String, String)) As String
+    Class MetadataStrings
+        Public Quotes As Dictionary(Of String, String)
+        Public LastSourceName As String?
+        Public LastSourceSuffix As String
+
+        Public Sub New()
+            Me.Quotes = New Dictionary(Of String, String)()
+        End Sub
+    End Class
+
+    Function Quote(value As String, quoted As MetadataStrings) As String
         ' Kinds, paths and identifiers recur throughout a syntax tree. Cache their
         ' exact JSON representation for this document, bounding memory retained
         ' for unusually large or distinct source strings.
+        Dim quotes = quoted.Quotes
         If Len(value) <= 2048 Then
-            If quoted.ContainsKey(value) Then
-                Return quoted[value]
+            If quotes.ContainsKey(value) Then
+                Return quotes[value]
             End If
             Dim encoded = JsonText(JsonFromString(value))
-            If quoted.Count < 4096 Then
-                quoted.Add(value, encoded)
+            If quotes.Count < 4096 Then
+                quotes.Add(value, encoded)
             End If
             Return encoded
         End If
@@ -622,59 +633,66 @@ Module CompilerBackend
         Return "false"
     End Function
 
-    Function NullableNameJson(value As String, quoted As Dictionary(Of String, String)) As String
+    Function NullableNameJson(value As String, quoted As MetadataStrings) As String
         If value = "" Then
             Return "null"
         End If
         Return Quote(value, quoted)
     End Function
 
-    Function SpanJson(span As CompilerSyntax.SourceLocation, quoted As Dictionary(Of String, String)) As String
-        Return "{""Line"":" & ToStr(span.Line) & ",""Column"":" & ToStr(span.Column) & ",""SourceName"":" & Quote(span.SourceName, quoted) & "}"
+    Function SpanJson(span As CompilerSyntax.SourceLocation, quoted As MetadataStrings) As String
+        ' Consecutive syntax nodes commonly come from the same source file.
+        ' Reuse the complete source-name field, with its original JSON escaping.
+        Dim sourceName = span.SourceName
+        If quoted.LastSourceName <> sourceName Then
+            quoted.LastSourceName = sourceName
+            quoted.LastSourceSuffix = ",""SourceName"":" & Quote(sourceName, quoted) & "}"
+        End If
+        Return "{""Line"":" & ToStr(span.Line) & ",""Column"":" & ToStr(span.Column) & quoted.LastSourceSuffix
     End Function
 
-    Function NameJson(name As String, span As CompilerSyntax.SourceLocation, quoted As Dictionary(Of String, String)) As String
+    Function NameJson(name As String, span As CompilerSyntax.SourceLocation, quoted As MetadataStrings) As String
         Return "{""$kind"":""NameExpr"",""Name"":" & Quote(name, quoted) & ",""Span"":" & SpanJson(span, quoted) & "}"
     End Function
 
-    Function LiteralJson(node As CompilerSyntax.Expression, quoted As Dictionary(Of String, String)) As String
-        If node.ValueType = "Nothing" Then
+    Function LiteralJson(node As CompilerSyntax.Expression, quoted As MetadataStrings) As String
+        Dim valueType = node.ValueType
+        If valueType = "Nothing" Then
             Return "null"
         End If
-        Dim prefix = "{""type"":" & Quote(node.ValueType, quoted) & ",""value"":"
-        If node.ValueType = "Integer" Then
-            Return prefix & ToStr(node.IntegerValue) & "}"
+        If valueType = "Integer" Then
+            Return "{""type"":""Integer"",""value"":" & ToStr(node.IntegerValue) & "}"
         End If
-        If node.ValueType = "Double" Then
-            Return prefix & JsonText(JsonFromDbl(node.DoubleValue)) & "}"
+        If valueType = "Double" Then
+            Return "{""type"":""Double"",""value"":" & JsonText(JsonFromDbl(node.DoubleValue)) & "}"
         End If
-        If node.ValueType = "Boolean" Then
-            Return prefix & BooleanJson(node.BooleanValue) & "}"
+        If valueType = "Boolean" Then
+            Return "{""type"":""Boolean"",""value"":" & BooleanJson(node.BooleanValue) & "}"
         End If
-        If node.ValueType = "String" Then
-            Return prefix & Quote(node.Text, quoted) & "}"
+        If valueType = "String" Then
+            Return "{""type"":""String"",""value"":" & Quote(node.Text, quoted) & "}"
         End If
         CompilerSyntax.Fail(node.Span, "Unsupported literal type: " & node.ValueType)
         Return ""
     End Function
 
-    Function ExpressionsJson(nodes As List(Of CompilerSyntax.Expression), quoted As Dictionary(Of String, String)) As String
-        Dim items = New List(Of String)()
-        For Each node In nodes
-            items.Add(ExpressionJson(node, quoted))
-        Next node
-        Return "[" & Join(items.ToArray(), ",") & "]"
+    Function ExpressionsJson(nodes As List(Of CompilerSyntax.Expression), quoted As MetadataStrings) As String
+        Dim items = New String[nodes.Count]
+        For index As Integer = 0 To nodes.Count - 1
+            items[index] = ExpressionJson(nodes[index], quoted)
+        Next index
+        Return "[" & Join(items, ",") & "]"
     End Function
 
-    Function NamesJson(names As List(Of String), quoted As Dictionary(Of String, String)) As String
-        Dim items = New List(Of String)()
-        For Each name In names
-            items.Add(Quote(name, quoted))
-        Next name
-        Return "[" & Join(items.ToArray(), ",") & "]"
+    Function NamesJson(names As List(Of String), quoted As MetadataStrings) As String
+        Dim items = New String[names.Count]
+        For index As Integer = 0 To names.Count - 1
+            items[index] = Quote(names[index], quoted)
+        Next index
+        Return "[" & Join(items, ",") & "]"
     End Function
 
-    Function TemplateFields(parameters As List(Of String), constraints As Dictionary(Of String, List(Of String)), quoted As Dictionary(Of String, String)) As String
+    Function TemplateFields(parameters As List(Of String), constraints As Dictionary(Of String, List(Of String)), quoted As MetadataStrings) As String
         Dim result = ""
         If parameters <> Nothing Then
             result = ",""TypeParameters"":" & NamesJson(parameters, quoted)
@@ -689,46 +707,48 @@ Module CompilerBackend
         Return result
     End Function
 
-    Function ExpressionJson(node As CompilerSyntax.Expression, quoted As Dictionary(Of String, String)) As String
+    Function ExpressionJson(node As CompilerSyntax.Expression, quoted As MetadataStrings) As String
         If node = Nothing Then
             Return "null"
         End If
-        If node.Kind = "NameExpr" Then
+        Dim kind = node.Kind
+        If kind = "NameExpr" Then
             Return NameJson(node.Text, node.Span, quoted)
         End If
-        Dim prefix = "{""$kind"":" & Quote(node.Kind, quoted)
+        ' The supported syntax discriminator values below are fixed ASCII names.
+        Dim prefix = "{""$kind"":""" & kind & """"
         Dim suffix = ",""Span"":" & SpanJson(node.Span, quoted) & "}"
-        If node.Kind = "BuiltinNameExpr" Then
+        If kind = "BuiltinNameExpr" Then
             Return prefix & ",""Name"":" & Quote(node.Text, quoted) & suffix
         End If
-        If node.Kind = "BaseExpr" Then
+        If kind = "BaseExpr" Then
             Return prefix & suffix
         End If
-        If node.Kind = "LiteralExpr" Then
+        If kind = "LiteralExpr" Then
             Return prefix & ",""Value"":" & LiteralJson(node, quoted) & suffix
         End If
-        If node.Kind = "UnaryExpr" Then
+        If kind = "UnaryExpr" Then
             Return prefix & ",""Operator"":" & Quote(UCase(node.Text), quoted) & ",""Operand"":" & ExpressionJson(node.Left, quoted) & suffix
         End If
-        If node.Kind = "BinaryExpr" Then
+        If kind = "BinaryExpr" Then
             Return prefix & ",""Left"":" & ExpressionJson(node.Left, quoted) & ",""Operator"":" & Quote(UCase(node.Text), quoted) & ",""Right"":" & ExpressionJson(node.Right, quoted) & suffix
         End If
-        If node.Kind = "MemberExpr" Then
+        If kind = "MemberExpr" Then
             Return prefix & ",""Receiver"":" & ExpressionJson(node.Left, quoted) & ",""Name"":" & Quote(node.Text, quoted) & suffix
         End If
-        If node.Kind = "IndexExpr" Then
+        If kind = "IndexExpr" Then
             Return prefix & ",""Receiver"":" & ExpressionJson(node.Left, quoted) & ",""Index"":" & ExpressionJson(node.Right, quoted) & suffix
         End If
-        If node.Kind = "NewExpr" Then
+        If kind = "NewExpr" Then
             Return prefix & ",""Arguments"":" & ExpressionsJson(node.Arguments, quoted) & ",""TypeName"":" & Quote(node.Text, quoted) & suffix
         End If
-        If node.Kind = "NewArrayExpr" Then
+        If kind = "NewArrayExpr" Then
             Return prefix & ",""ElementType"":" & Quote(node.Text, quoted) & ",""Length"":" & ExpressionJson(node.Left, quoted) & suffix
         End If
-        If node.Kind = "CastExpr" Then
+        If kind = "CastExpr" Then
             Return prefix & ",""Value"":" & ExpressionJson(node.Left, quoted) & ",""TypeName"":" & Quote(node.Text, quoted) & ",""IsTry"":" & BooleanJson(node.IsTryCast) & suffix
         End If
-        If node.Kind = "CallExpr" Then
+        If kind = "CallExpr" Then
             Dim calleeJson As String
             If node.Left = Nothing Then
                 calleeJson = NameJson(node.Text, node.Span, quoted)
@@ -745,49 +765,50 @@ Module CompilerBackend
         Return ""
     End Function
 
-    Function StatementsJson(nodes As List(Of CompilerSyntax.Statement), quoted As Dictionary(Of String, String)) As String
+    Function StatementsJson(nodes As List(Of CompilerSyntax.Statement), quoted As MetadataStrings) As String
         If nodes = Nothing Then
             Return "null"
         End If
-        Dim items = New List(Of String)()
-        For Each node In nodes
-            items.Add(StatementJson(node, quoted))
-        Next node
-        Return "[" & Join(items.ToArray(), ",") & "]"
+        Dim items = New String[nodes.Count]
+        For index As Integer = 0 To nodes.Count - 1
+            items[index] = StatementJson(nodes[index], quoted)
+        Next index
+        Return "[" & Join(items, ",") & "]"
     End Function
 
-    Function StatementJson(node As CompilerSyntax.Statement, quoted As Dictionary(Of String, String)) As String
-        Dim prefix = "{""$kind"":" & Quote(node.Kind, quoted)
+    Function StatementJson(node As CompilerSyntax.Statement, quoted As MetadataStrings) As String
+        Dim kind = node.Kind
+        Dim prefix = "{""$kind"":""" & kind & """"
         Dim suffix = ",""Span"":" & SpanJson(node.Span, quoted) & "}"
-        If node.Kind = "DimStmt" Then
+        If kind = "DimStmt" Then
             Return prefix & ",""Name"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted) & ",""Initializer"":" & ExpressionJson(node.Value, quoted) & suffix
         End If
-        If node.Kind = "AssignStmt" Then
+        If kind = "AssignStmt" Then
             Return prefix & ",""Target"":" & ExpressionJson(node.Target, quoted) & ",""Value"":" & ExpressionJson(node.Value, quoted) & suffix
         End If
-        If node.Kind = "PrintStmt" Or node.Kind = "ReturnStmt" Or node.Kind = "ThrowStmt" Then
+        If kind = "PrintStmt" Or kind = "ReturnStmt" Or kind = "ThrowStmt" Then
             Return prefix & ",""Value"":" & ExpressionJson(node.Value, quoted) & suffix
         End If
-        If node.Kind = "ExprStmt" Then
+        If kind = "ExprStmt" Then
             Return prefix & ",""Expression"":" & ExpressionJson(node.Value, quoted) & suffix
         End If
-        If node.Kind = "IfStmt" Then
+        If kind = "IfStmt" Then
             Return prefix & ",""Condition"":" & ExpressionJson(node.Value, quoted) & ",""Then"":" & StatementsJson(node.Body, quoted) & ",""Else"":" & StatementsJson(node.ElseBody, quoted) & suffix
         End If
-        If node.Kind = "WhileStmt" Then
+        If kind = "WhileStmt" Then
             Return prefix & ",""Condition"":" & ExpressionJson(node.Value, quoted) & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
         End If
-        If node.Kind = "ForStmt" Then
+        If kind = "ForStmt" Then
             Dim fields = ",""Variable"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted)
             fields = fields & ",""Start"":" & ExpressionJson(node.Value, quoted) & ",""End"":" & ExpressionJson(node.Limit, quoted) & ",""Step"":" & ExpressionJson(node.StepValue, quoted)
             Return prefix & fields & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
         End If
-        If node.Kind = "ForEachStmt" Then
+        If kind = "ForEachStmt" Then
             Dim fields = ",""Variable"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted)
             fields = fields & ",""Collection"":" & ExpressionJson(node.Value, quoted)
             Return prefix & fields & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
         End If
-        If node.Kind = "TryStmt" Then
+        If kind = "TryStmt" Then
             Dim catchJson = "null"
             If node.CatchSpan <> Nothing Then
                 catchJson = "{""Variable"":" & NullableNameJson(node.CatchName, quoted) & ",""Body"":" & StatementsJson(node.CatchBody, quoted) & ",""Span"":" & SpanJson(node.CatchSpan, quoted) & "}"
@@ -798,10 +819,10 @@ Module CompilerBackend
             End If
             Return prefix & ",""Body"":" & StatementsJson(node.Body, quoted) & ",""Catch"":" & catchJson & ",""Finally"":" & finallyJson & suffix
         End If
-        If node.Kind = "TransactionStmt" Then
+        If kind = "TransactionStmt" Then
             Return prefix & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
         End If
-        If node.Kind = "AsyncStmt" Then
+        If kind = "AsyncStmt" Then
             Dim result = prefix & ",""Sender"":" & ExpressionJson(node.Value, quoted) & ",""ResultType"":" & Quote(node.DeclaredType, quoted) & ",""Handler"":" & ExpressionJson(node.Target, quoted)
             If node.IsWait Then
                 result = result & ",""IsWait"":true"
@@ -815,7 +836,7 @@ Module CompilerBackend
         Return ""
     End Function
 
-    Function RoutineJson(routine As CompilerSyntax.Routine, quoted As Dictionary(Of String, String)) As String
+    Function RoutineJson(routine As CompilerSyntax.Routine, quoted As MetadataStrings) As String
         Dim parameters = New List(Of String)()
         For Each parameter In routine.Parameters
             parameters.Add("{""Name"":" & Quote(parameter.Name, quoted) & ",""TypeName"":" & Quote(parameter.TypeName, quoted) & ",""Span"":" & SpanJson(parameter.Span, quoted) & "}")
@@ -827,18 +848,18 @@ Module CompilerBackend
         Return result & ",""Span"":" & SpanJson(routine.Span, quoted) & "}"
     End Function
 
-    Function FieldJson(field As CompilerSyntax.FieldDeclaration, quoted As Dictionary(Of String, String)) As String
+    Function FieldJson(field As CompilerSyntax.FieldDeclaration, quoted As MetadataStrings) As String
         Return "{""TypeName"":" & Quote(field.TypeName, quoted) & ",""Name"":" & Quote(field.Name, quoted) & ",""Access"":" & ToStr(field.Access) & ",""VirtualKind"":" & ToStr(field.VirtualKind) & ",""Span"":" & SpanJson(field.Span, quoted) & "}"
     End Function
 
-    Function PropertyJson(member As CompilerSyntax.PropertyDeclaration, quoted As Dictionary(Of String, String)) As String
+    Function PropertyJson(member As CompilerSyntax.PropertyDeclaration, quoted As MetadataStrings) As String
         Dim result = "{""TypeName"":" & Quote(member.TypeName, quoted) & ",""IsReadOnly"":" & BooleanJson(member.IsReadOnly)
         result = result & ",""Getter"":" & StatementsJson(member.Getter, quoted) & ",""Setter"":" & StatementsJson(member.Setter, quoted)
         result = result & ",""Name"":" & Quote(member.Name, quoted) & ",""Access"":" & ToStr(member.Access) & ",""VirtualKind"":" & ToStr(member.VirtualKind)
         Return result & ",""Span"":" & SpanJson(member.Span, quoted) & "}"
     End Function
 
-    Function MembersJson(declarations As List(Of CompilerSyntax.ClassMember), quoted As Dictionary(Of String, String)) As String
+    Function MembersJson(declarations As List(Of CompilerSyntax.ClassMember), quoted As MetadataStrings) As String
         Dim members = New List(Of String)()
         For Each member In declarations
             Dim kind As String
@@ -860,20 +881,20 @@ Module CompilerBackend
         Return "[" & Join(members.ToArray(), ",") & "]"
     End Function
 
-    Function ClassJson(declaration As CompilerSyntax.ClassDeclaration, quoted As Dictionary(Of String, String)) As String
+    Function ClassJson(declaration As CompilerSyntax.ClassDeclaration, quoted As MetadataStrings) As String
         Dim result = "{""Name"":" & Quote(declaration.Name, quoted) & ",""Members"":" & MembersJson(declaration.Members, quoted)
         result = result & TemplateFields(declaration.TypeParameters, declaration.TypeConstraints, quoted)
         result = result & ",""IsAbstract"":" & BooleanJson(declaration.IsAbstract) & ",""BaseTypeName"":" & NullableNameJson(declaration.BaseTypeName, quoted)
         Return result & ",""Interfaces"":" & NamesJson(declaration.Interfaces, quoted) & ",""Span"":" & SpanJson(declaration.Span, quoted) & "}"
     End Function
 
-    Function InterfaceJson(declaration As CompilerSyntax.InterfaceDeclaration, quoted As Dictionary(Of String, String)) As String
+    Function InterfaceJson(declaration As CompilerSyntax.InterfaceDeclaration, quoted As MetadataStrings) As String
         Dim result = "{""Name"":" & Quote(declaration.Name, quoted) & ",""Members"":" & MembersJson(declaration.Members, quoted)
         result = result & TemplateFields(declaration.TypeParameters, declaration.TypeConstraints, quoted)
         Return result & ",""BaseInterfaces"":" & NamesJson(declaration.BaseInterfaces, quoted) & ",""Span"":" & SpanJson(declaration.Span, quoted) & "}"
     End Function
 
-    Function RecordJson(declaration As CompilerSyntax.RecordDeclaration, quoted As Dictionary(Of String, String)) As String
+    Function RecordJson(declaration As CompilerSyntax.RecordDeclaration, quoted As MetadataStrings) As String
         Dim fields = New List(Of String)()
         For Each field In declaration.Fields
             fields.Add(FieldJson(field, quoted))
@@ -881,7 +902,7 @@ Module CompilerBackend
         Return "{""Name"":" & Quote(declaration.Name, quoted) & ",""Fields"":[" & Join(fields.ToArray(), ",") & "],""Span"":" & SpanJson(declaration.Span, quoted) & "}"
     End Function
 
-    Function EnumJson(declaration As CompilerSyntax.EnumDeclaration, quoted As Dictionary(Of String, String)) As String
+    Function EnumJson(declaration As CompilerSyntax.EnumDeclaration, quoted As MetadataStrings) As String
         Dim members = New List(Of String)()
         For Each member In declaration.Members
             members.Add("{""Name"":" & Quote(member.Name, quoted) & ",""Value"":" & ToStr(member.Value) & ",""Span"":" & SpanJson(member.Span, quoted) & "}")
@@ -889,7 +910,7 @@ Module CompilerBackend
         Return "{""Name"":" & Quote(declaration.Name, quoted) & ",""Members"":[" & Join(members.ToArray(), ",") & "],""Span"":" & SpanJson(declaration.Span, quoted) & "}"
     End Function
 
-    Function ProgramMetadata(tree As CompilerSyntax.ProgramTree, quoted As Dictionary(Of String, String)) As String
+    Function ProgramMetadata(tree As CompilerSyntax.ProgramTree, quoted As MetadataStrings) As String
         Dim classes = New List(Of String)()
         For Each declaration In tree.Classes
             classes.Add(ClassJson(declaration, quoted))
@@ -914,16 +935,30 @@ Module CompilerBackend
         For Each declaration In tree.Imports
             imports.Add("{""Target"":" & Quote(declaration.Target, quoted) & ",""IsPath"":" & BooleanJson(declaration.IsPath) & ",""Span"":" & SpanJson(declaration.Span, quoted) & "}")
         Next declaration
-        Dim result = "{""Classes"":[" & Join(classes.ToArray(), ",") & "],""Routines"":[" & Join(routines.ToArray(), ",") & "]"
-        result = result & ",""Statements"":" & StatementsJson(tree.Statements, quoted)
-        result = result & ",""Records"":[" & Join(records.ToArray(), ",") & "],""Enums"":[" & Join(enums.ToArray(), ",") & "]"
-        result = result & ",""Interfaces"":[" & Join(interfaces.ToArray(), ",") & "],""ModuleName"":" & NullableNameJson(tree.ModuleName, quoted)
-        result = result & ",""Imports"":[" & Join(imports.ToArray(), ",") & "]"
-        Return result & ",""Span"":" & SpanJson(tree.Span, quoted) & "}"
+        ' Assemble complete sections once instead of repeatedly copying the tree JSON.
+        Dim parts = New String[17]
+        parts[0] = "{""Classes"":["
+        parts[1] = Join(classes.ToArray(), ",")
+        parts[2] = "],""Routines"":["
+        parts[3] = Join(routines.ToArray(), ",")
+        parts[4] = "],""Statements"":"
+        parts[5] = StatementsJson(tree.Statements, quoted)
+        parts[6] = ",""Records"":["
+        parts[7] = Join(records.ToArray(), ",")
+        parts[8] = "],""Enums"":["
+        parts[9] = Join(enums.ToArray(), ",")
+        parts[10] = "],""Interfaces"":["
+        parts[11] = Join(interfaces.ToArray(), ",")
+        parts[12] = "],""ModuleName"":" & NullableNameJson(tree.ModuleName, quoted)
+        parts[13] = ",""Imports"":["
+        parts[14] = Join(imports.ToArray(), ",")
+        parts[15] = "],""Span"":" & SpanJson(tree.Span, quoted)
+        parts[16] = "}"
+        Return Join(parts, "")
     End Function
 
     Function ProgramJson(tree As CompilerSyntax.ProgramTree) As String
-        Dim quoted = New Dictionary(Of String, String)()
+        Dim quoted = New MetadataStrings()
         Return ProgramMetadata(tree, quoted)
     End Function
 

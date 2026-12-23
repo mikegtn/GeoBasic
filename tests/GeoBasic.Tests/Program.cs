@@ -319,6 +319,32 @@ var tests = new (string Name, string Source, string? Output, string? Error)[]
         Next
         Print total
         """, "9", null),
+    ("small and larger lexical scopes preserve case-insensitive bindings and shadowing", """
+        Function Total(a As Integer, b As Integer, c As Integer, d As Integer, e As Integer, f As Integer) As Integer
+            Dim v1 = a + B
+            Dim v2 = c + D
+            Dim v3 = e + F
+            Dim v4 = v1 + v2 + v3
+            Dim v5 = 100
+            Try
+                If v4 > 0 Then
+                    Dim v5 = v4 + 1
+                    v4 = v5 + 1
+                    Dim inner1 As Integer = 1
+                    Dim inner2 As Integer = 2
+                    Dim inner3 As Integer = 3
+                    Dim inner4 As Integer = 4
+                    Dim inner5 As Integer = 5
+                    v4 = v4 + INNER1 + inner2 + Inner3 + inner4 + inner5
+                End If
+            Finally
+                v4 = v4 + 1
+            End Try
+            Return V4 + v5
+        End Function
+        Print Total(1, 2, 3, 4, 5, 6)
+        Print Total(10, 2, 3, 4, 5, 6)
+        """, "139\n148", null),
     ("boolean short-circuit and integer arithmetic", """
         Print False And (1 / 0 > 2)
         Print True Or (1 / 0 > 2)

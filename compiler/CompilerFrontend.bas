@@ -31,66 +31,194 @@ Module CompilerFrontend
         End Sub
     End Class
 
-    Function IsAsciiDigit(character As String) As Boolean
-        Return Len(character) = 1 And character >= "0" And character <= "9"
-    End Function
-
-    Function IsWordStart(character As String) As Boolean
-        Return Len(character) = 1 And (character = "_" Or CharIsLetter(character))
-    End Function
-
-    Function IsWordPart(character As String) As Boolean
-        Return Len(character) = 1 And (character = "_" Or CharIsLetter(character) Or CharIsDigit(character))
-    End Function
-
-    Function WordEnd(source As String, position As Integer) As Integer
-        ' The usual ASCII identifier can be scanned in a single string operation.
-        ' Continue with the Unicode character rules when the run encounters a
-        ' possible non-ASCII identifier character.
-        position = InStrNotAny(source, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", position)
-        If position = 0 Then
-            Return Len(source) + 1
-        End If
-        If CharCode(Mid(source, position, 1)) < 128 Then
-            Return position
-        End If
-        While IsWordPart(Mid(source, position, 1))
-            position = position + 1
-        End While
-        Return position
-    End Function
-
-    Function DigitEnd(source As String, position As Integer) As Integer
-        position = InStrNotAny(source, "0123456789", position)
-        If position = 0 Then
-            Return Len(source) + 1
-        End If
-        Return position
-    End Function
-
     Function IsReservedKey(key As String) As Boolean
         Dim words = "|DIM|AS|PRINT|IF|THEN|ELSE|END|WHILE|FOR|TO|STEP|NEXT|EACH|IN|CLASS|SUB|FUNCTION|PUBLIC|PRIVATE|PROPERTY|READONLY|GET|SET|NEW|ME|RETURN|LET|TRUE|FALSE|NOTHING|AND|OR|NOT|MOD|TYPE|ENUM|INTERFACE|INHERITS|IMPLEMENTS|PROTECTED|OVERRIDABLE|OVERRIDES|MYBASE|ABSTRACT|CAST|TRYCAST|MODULE|IMPORT|TRY|CATCH|FINALLY|THROW|STRUCTURE|ASYNC|WAIT|TRANSACTION|"
         Return InStr(words, "|" & key & "|") > 0
     End Function
 
-    Function NumberEnd(source As String, start As Integer, span As CompilerSyntax.SourceLocation) As Integer
-        Dim position = DigitEnd(source, start)
-        If Mid(source, position, 1) = "." And IsAsciiDigit(Mid(source, position + 1, 1)) Then
-            position = DigitEnd(source, position + 1)
-        End If
-        Dim suffix = Mid(source, position, 1)
-        If suffix = "e" Or suffix = "E" Then
-            position = position + 1
-            Dim sign = Mid(source, position, 1)
-            If sign = "+" Or sign = "-" Then
-                position = position + 1
+    Class ScanCursor
+        Public Position As Integer
+        Public Line As Integer
+        Public Column As Integer
+        Public ErrorMessage As String
+
+        Public Sub New(position As Integer, line As Integer, column As Integer)
+            Me.Position = position
+            Me.Line = line
+            Me.Column = column
+        End Sub
+    End Class
+
+    ' Scan a bounded batch into typed buffers before creating syntax objects.
+    ' Keep the cursor local in the hot loop and retain UTF-16 source locations.
+    Function ScanBatch(source As String, cursor As ScanCursor, kinds As String[], values As String[], lines As Integer[], columns As Integer[]) As Integer
+        Dim sourceLength = Len(source)
+        Dim capacity = Len(kinds)
+        Dim position = cursor.Position
+        Dim line = cursor.Line
+        Dim column = cursor.Column
+        Dim cr = CharFromCode(13)
+        Dim lf = CharFromCode(10)
+        Dim tab = CharFromCode(9)
+        Dim spaces = " " & tab
+        Dim lineDelimiters = cr & lf
+        Dim stringDelimiters = """" & lineDelimiters
+        Dim wordCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
+        Dim digits = "0123456789"
+        Dim errorMessage = ""
+        Dim count = 0
+        While position <= sourceLength And count < capacity And errorMessage = ""
+            Dim character = Mid(source, position, 1)
+            If character = " " Or character = tab Then
+                Dim whitespaceStart = position
+                position = InStrNotAny(source, spaces, position)
+                If position = 0 Then
+                    position = sourceLength + 1
+                End If
+                column = column + position - whitespaceStart
+                character = Mid(source, position, 1)
             End If
-            If Not IsAsciiDigit(Mid(source, position, 1)) Then
-                CompilerSyntax.Fail(span, "Expected decimal digits in the exponent.")
+            If position <= sourceLength Then
+                Dim start = position
+                If character = cr Or character = lf Then
+                    kinds[count] = "NewLine"
+                    values[count] = lf
+                    lines[count] = line
+                    columns[count] = column
+                    count = count + 1
+                    position = position + 1
+                    If character = cr And Mid(source, position, 1) = lf Then
+                        position = position + 1
+                    End If
+                    line = line + 1
+                    column = 1
+                Else
+                    If character = "'" Then
+                        position = InStrAny(source, lineDelimiters, position)
+                        If position = 0 Then
+                            position = sourceLength + 1
+                        End If
+                        column = column + position - start
+                    Else
+                        If CharIsWhitespace(character) Then
+                            position = position + 1
+                            column = column + 1
+                        Else
+                            Dim kind = "Symbol"
+                            Dim value = character
+                            If character = "_" Or CharIsLetter(character) Then
+                                kind = "Word"
+                                position = InStrNotAny(source, wordCharacters, start + 1)
+                                If position = 0 Then
+                                    position = sourceLength + 1
+                                Else
+                                    If CharCode(Mid(source, position, 1)) >= 128 Then
+                                        Dim continuing = True
+                                        While position <= sourceLength And continuing
+                                            Dim part = Mid(source, position, 1)
+                                            If part = "_" Or CharIsLetter(part) Or CharIsDigit(part) Then
+                                                position = position + 1
+                                            Else
+                                                continuing = False
+                                            End If
+                                        End While
+                                    End If
+                                End If
+                                value = Mid(source, start, position - start)
+                            Else
+                                Dim numberStart = character >= "0" And character <= "9"
+                                If character = "." Then
+                                    Dim nextCharacter = Mid(source, start + 1, 1)
+                                    numberStart = nextCharacter >= "0" And nextCharacter <= "9"
+                                End If
+                                If numberStart Then
+                                    kind = "Number"
+                                    position = InStrNotAny(source, digits, start)
+                                    If position = 0 Then
+                                        position = sourceLength + 1
+                                    End If
+                                    If Mid(source, position, 1) = "." Then
+                                        Dim fractional = Mid(source, position + 1, 1)
+                                        If fractional >= "0" And fractional <= "9" Then
+                                            position = InStrNotAny(source, digits, position + 1)
+                                            If position = 0 Then
+                                                position = sourceLength + 1
+                                            End If
+                                        End If
+                                    End If
+                                    Dim suffix = Mid(source, position, 1)
+                                    If suffix = "e" Or suffix = "E" Then
+                                        position = position + 1
+                                        Dim sign = Mid(source, position, 1)
+                                        If sign = "+" Or sign = "-" Then
+                                            position = position + 1
+                                        End If
+                                        Dim exponent = Mid(source, position, 1)
+                                        If exponent >= "0" And exponent <= "9" Then
+                                            position = InStrNotAny(source, digits, position)
+                                            If position = 0 Then
+                                                position = sourceLength + 1
+                                            End If
+                                        Else
+                                            errorMessage = "Expected decimal digits in the exponent."
+                                        End If
+                                    End If
+                                    If errorMessage = "" Then
+                                        value = Mid(source, start, position - start)
+                                    End If
+                                Else
+                                    If character = """" Then
+                                        kind = "String"
+                                        Dim contentStart = start + 1
+                                        Dim closing = InStrAny(source, stringDelimiters, contentStart)
+                                        Dim escaped = False
+                                        While closing > 0 And Mid(source, closing, 1) = """" And Mid(source, closing + 1, 1) = """"
+                                            escaped = True
+                                            closing = InStrAny(source, stringDelimiters, closing + 2)
+                                        End While
+                                        If closing = 0 Or Mid(source, closing, 1) <> """" Then
+                                            errorMessage = "Unterminated string literal."
+                                        Else
+                                            value = Mid(source, contentStart, closing - contentStart)
+                                            If escaped Then
+                                                value = Replace(value, """" & """", """")
+                                            End If
+                                            position = closing + 1
+                                        End If
+                                    Else
+                                        If InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
+                                            errorMessage = "Unexpected character '" & character & "'."
+                                        Else
+                                            position = start + 1
+                                            If character = "<" Or character = ">" Then
+                                                Dim following = Mid(source, position, 1)
+                                                If following = "=" Or (character = "<" And following = ">") Then
+                                                    value = character & following
+                                                    position = position + 1
+                                                End If
+                                            End If
+                                        End If
+                                    End If
+                                End If
+                            End If
+                            If errorMessage = "" Then
+                                kinds[count] = kind
+                                values[count] = value
+                                lines[count] = line
+                                columns[count] = column
+                                count = count + 1
+                                column = column + position - start
+                            End If
+                        End If
+                    End If
+                End If
             End If
-            position = DigitEnd(source, position)
-        End If
-        Return position
+        End While
+        cursor.Position = position
+        cursor.Line = line
+        cursor.Column = column
+        cursor.ErrorMessage = errorMessage
+        Return count
     End Function
 
     Class Lexer
@@ -110,105 +238,25 @@ Module CompilerFrontend
 
         Public Function Scan() As List(Of Token)
             Dim tokens = New List(Of Token)()
-            Dim source = Me.Source
-            Dim sourceName = Me.SourceName
-            Dim sourceLength = Len(source)
-            Dim position = Me.Position
-            Dim line = Me.Line
-            Dim column = Me.Column
-            Dim cr = CharFromCode(13)
-            Dim lf = CharFromCode(10)
-            Dim tab = CharFromCode(9)
-            Dim spaces = " " & tab
-            Dim lineDelimiters = cr & lf
-            Dim stringDelimiters = """" & lineDelimiters
-            While position <= sourceLength
-                Dim character = Mid(source, position, 1)
-                If character = " " Or character = tab Then
-                    Dim whitespaceStart = position
-                    position = InStrNotAny(source, spaces, position)
-                    If position = 0 Then
-                        position = sourceLength + 1
-                    End If
-                    column = column + position - whitespaceStart
-                    character = Mid(source, position, 1)
+            Dim cursor = New ScanCursor(Me.Position, Me.Line, Me.Column)
+            Dim batchSize = 512
+            Dim kinds = New String[batchSize]
+            Dim values = New String[batchSize]
+            Dim lines = New Integer[batchSize]
+            Dim columns = New Integer[batchSize]
+            While cursor.Position <= Len(Me.Source)
+                Dim count = ScanBatch(Me.Source, cursor, kinds, values, lines, columns)
+                If cursor.ErrorMessage <> "" Then
+                    CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.Column), cursor.ErrorMessage)
                 End If
-                If position <= sourceLength Then
-                    Dim start = position
-                    If character = cr Or character = lf Then
-                        tokens.Add(New Token("NewLine", lf, New CompilerSyntax.SourceLocation(sourceName, line, column)))
-                        position = position + 1
-                        If character = cr And Mid(source, position, 1) = lf Then
-                            position = position + 1
-                        End If
-                        line = line + 1
-                        column = 1
-                    Else
-                        If character = "'" Then
-                            position = InStrAny(source, lineDelimiters, position)
-                            If position = 0 Then
-                                position = sourceLength + 1
-                            End If
-                            column = column + position - start
-                        Else
-                            If CharIsWhitespace(character) Then
-                                position = position + 1
-                                column = column + 1
-                            Else
-                                Dim span = New CompilerSyntax.SourceLocation(sourceName, line, column)
-                                Dim kind = "Symbol"
-                                Dim value = character
-                                If IsWordStart(character) Then
-                                    kind = "Word"
-                                    position = WordEnd(source, start + 1)
-                                    value = Mid(source, start, position - start)
-                                Else
-                                    If IsAsciiDigit(character) Or (character = "." And IsAsciiDigit(Mid(source, start + 1, 1))) Then
-                                        kind = "Number"
-                                        position = NumberEnd(source, start, span)
-                                        value = Mid(source, start, position - start)
-                                    Else
-                                        If character = """" Then
-                                            kind = "String"
-                                            Dim contentStart = start + 1
-                                            Dim closing = InStrAny(source, stringDelimiters, contentStart)
-                                            Dim escaped = False
-                                            While closing > 0 And Mid(source, closing, 1) = """" And Mid(source, closing + 1, 1) = """"
-                                                escaped = True
-                                                closing = InStrAny(source, stringDelimiters, closing + 2)
-                                            End While
-                                            If closing = 0 Or Mid(source, closing, 1) <> """" Then
-                                                CompilerSyntax.Fail(span, "Unterminated string literal.")
-                                            End If
-                                            value = Mid(source, contentStart, closing - contentStart)
-                                            If escaped Then
-                                                value = Replace(value, """" & """", """")
-                                            End If
-                                            position = closing + 1
-                                        Else
-                                            If InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
-                                                CompilerSyntax.Fail(span, "Unexpected character '" & character & "'.")
-                                            End If
-                                            position = start + 1
-                                            Dim following = Mid(source, position, 1)
-                                            If (character = "<" And (following = "=" Or following = ">")) Or (character = ">" And following = "=") Then
-                                                value = character & following
-                                                position = position + 1
-                                            End If
-                                        End If
-                                    End If
-                                End If
-                                tokens.Add(New Token(kind, value, span))
-                                column = column + position - start
-                            End If
-                        End If
-                    End If
-                End If
+                For index As Integer = 0 To count - 1
+                    tokens.Add(New Token(kinds[index], values[index], New CompilerSyntax.SourceLocation(Me.SourceName, lines[index], columns[index])))
+                Next index
             End While
-            Me.Position = position
-            Me.Line = line
-            Me.Column = column
-            tokens.Add(New Token("End", "", New CompilerSyntax.SourceLocation(sourceName, line, column)))
+            Me.Position = cursor.Position
+            Me.Line = cursor.Line
+            Me.Column = cursor.Column
+            tokens.Add(New Token("End", "", New CompilerSyntax.SourceLocation(Me.SourceName, Me.Line, Me.Column)))
             Return tokens
         End Function
     End Class
@@ -434,12 +482,12 @@ Module CompilerFrontend
         Public Function ParseProgram(sourceName As String) As CompilerSyntax.ProgramTree
             Dim tree = New CompilerSyntax.ProgramTree(sourceName)
             Me.SkipLines()
-            If Me.At("Module") Then
+            If Me.CurrentToken.Key = "MODULE" Then
                 tree.Span = Me.Take().Span
                 tree.ModuleName = Me.Identifier().Text
                 Me.EndLine()
             End If
-            While Me.At("Import")
+            While Me.CurrentToken.Key = "IMPORT"
                 Dim head = Me.Take()
                 Dim isPath = Me.CurrentToken.Kind = "String"
                 Dim importTarget As String
@@ -452,22 +500,23 @@ Module CompilerFrontend
                 tree.Imports.Add(New CompilerSyntax.ImportDeclaration(importTarget, isPath, head.Span))
             End While
             While Not Me.AtEnd() And Not (tree.ModuleName <> "" And Me.AtPair("End", "Module"))
-                If Me.At("Sub") Or Me.At("Function") Then
+                Dim key = Me.CurrentToken.Key
+                If key = "SUB" Or key = "FUNCTION" Then
                     tree.Routines.Add(Me.ParseRoutine(0, False, False))
                 Else
-                    If Me.At("Class") Or Me.At("Abstract") Then
+                    If key = "CLASS" Or key = "ABSTRACT" Then
                         tree.Classes.Add(Me.ParseClass())
                     Else
-                        If Me.At("Enum") Then
+                        If key = "ENUM" Then
                             tree.Enums.Add(Me.ParseEnum())
                         Else
-                            If Me.At("Type") Then
+                            If key = "TYPE" Then
                                 tree.Records.Add(Me.ParseRecord())
                             Else
-                                If Me.At("Interface") Then
+                                If key = "INTERFACE" Then
                                     tree.Interfaces.Add(Me.ParseInterface())
                                 Else
-                                    If Me.At("Import") Or Me.At("Module") Then
+                                    If key = "IMPORT" Or key = "MODULE" Then
                                         Me.Diagnose("Module and Import declarations must precede other declarations and statements.")
                                     End If
                                     If tree.ModuleName <> "" Then
@@ -699,7 +748,7 @@ Module CompilerFrontend
                         Me.Diagnose("Expected an integer literal for the enum value.")
                     End If
                     Dim literal = Me.Take()
-                    If InStr(literal.Text, ".") > 0 Or InStr(UCase(literal.Text), "E") > 0 Then
+                    If InStrAny(literal.Text, ".eE", 1) > 0 Then
                         CompilerSyntax.Fail(literal.Span, "Enum values must be signed 64-bit integer literals.")
                     End If
                     Try
@@ -766,23 +815,25 @@ Module CompilerFrontend
             Return result
         End Function
 
-        Private Function BlockFinished(keyword As String, allowElse As Boolean) As Boolean
-            If allowElse And Me.At("Else") Then
+        Private Function BlockFinished(keywordKey As String, allowElse As Boolean) As Boolean
+            Dim key = Me.CurrentToken.Key
+            If allowElse And key = "ELSE" Then
                 Return True
             End If
-            If CompilerSyntax.NameKey(keyword) = "NEXT" Then
-                Return Me.At("Next")
+            If keywordKey = "NEXT" Then
+                Return key = "NEXT"
             End If
-            If CompilerSyntax.NameKey(keyword) = "TRY" Then
-                Return Me.At("Catch") Or Me.At("Finally") Or Me.AtPair("End", "Try")
+            If keywordKey = "TRY" And (key = "CATCH" Or key = "FINALLY") Then
+                Return True
             End If
-            Return Me.AtPair("End", keyword)
+            Return key = "END" And Me.Position + 1 < Me.Tokens.Count And Me.Tokens[Me.Position + 1].Key = keywordKey
         End Function
 
         Private Function ParseBlock(keyword As String, allowElse As Boolean) As List(Of CompilerSyntax.Statement)
             Dim statements = New List(Of CompilerSyntax.Statement)()
             Me.SkipLines()
-            While Not Me.BlockFinished(keyword, allowElse)
+            Dim keywordKey = CompilerSyntax.NameKey(keyword)
+            While Not Me.BlockFinished(keywordKey, allowElse)
                 If Me.AtEnd() Then
                     Me.Diagnose("Expected end of " & keyword & " block.")
                 End If
@@ -793,7 +844,9 @@ Module CompilerFrontend
 
         Private Function ParseStatement() As CompilerSyntax.Statement
             Dim head = Me.CurrentToken
-            If Me.Match("Dim") Then
+            Dim key = head.Key
+            If key = "DIM" Then
+                Me.Advance()
                 Dim declaration = New CompilerSyntax.Statement("DimStmt", head.Span)
                 declaration.Name = Me.Identifier().Text
                 If Me.Match("As") Then
@@ -808,13 +861,15 @@ Module CompilerFrontend
                 Me.EndLine()
                 Return declaration
             End If
-            If Me.Match("Print") Then
+            If key = "PRINT" Then
+                Me.Advance()
                 Dim output = New CompilerSyntax.Statement("PrintStmt", head.Span)
                 output.Value = Me.ParseExpression(1)
                 Me.EndLine()
                 Return output
             End If
-            If Me.Match("Return") Then
+            If key = "RETURN" Then
+                Me.Advance()
                 Dim returned = New CompilerSyntax.Statement("ReturnStmt", head.Span)
                 If Not Me.AtLineEnd() Then
                     returned.Value = Me.ParseExpression(1)
@@ -822,7 +877,8 @@ Module CompilerFrontend
                 Me.EndLine()
                 Return returned
             End If
-            If Me.Match("Throw") Then
+            If key = "THROW" Then
+                Me.Advance()
                 Dim raised = New CompilerSyntax.Statement("ThrowStmt", head.Span)
                 If Not Me.AtLineEnd() Then
                     raised.Value = Me.ParseExpression(1)
@@ -830,20 +886,24 @@ Module CompilerFrontend
                 Me.EndLine()
                 Return raised
             End If
-            If Me.Match("Async") Then
+            If key = "ASYNC" Then
+                Me.Advance()
                 Return Me.ParseAsync(head, False)
             End If
-            If Me.Match("Wait") Then
+            If key = "WAIT" Then
+                Me.Advance()
                 Return Me.ParseAsync(head, True)
             End If
-            If Me.Match("Transaction") Then
+            If key = "TRANSACTION" Then
+                Me.Advance()
                 Dim transactionBlock = New CompilerSyntax.Statement("TransactionStmt", head.Span)
                 Me.EndLine()
                 transactionBlock.Body = Me.ParseBlock("Transaction", False)
                 Me.CloseBlock("Transaction")
                 Return transactionBlock
             End If
-            If Me.Match("Try") Then
+            If key = "TRY" Then
+                Me.Advance()
                 Dim attempt = New CompilerSyntax.Statement("TryStmt", head.Span)
                 Me.EndLine()
                 attempt.Body = Me.ParseBlock("Try", False)
@@ -881,7 +941,8 @@ Module CompilerFrontend
                 Me.CloseBlock("Try")
                 Return attempt
             End If
-            If Me.Match("If") Then
+            If key = "IF" Then
+                Me.Advance()
                 Dim conditional = New CompilerSyntax.Statement("IfStmt", head.Span)
                 conditional.Value = Me.ParseExpression(1)
                 Me.Expect("Then")
@@ -895,7 +956,8 @@ Module CompilerFrontend
                 Me.CloseBlock("If")
                 Return conditional
             End If
-            If Me.Match("While") Then
+            If key = "WHILE" Then
+                Me.Advance()
                 Dim loop = New CompilerSyntax.Statement("WhileStmt", head.Span)
                 loop.Value = Me.ParseExpression(1)
                 Me.EndLine()
@@ -903,7 +965,8 @@ Module CompilerFrontend
                 Me.CloseBlock("While")
                 Return loop
             End If
-            If Me.Match("For") Then
+            If key = "FOR" Then
+                Me.Advance()
                 Dim kind = "ForStmt"
                 If Me.Match("Each") Then
                     kind = "ForEachStmt"
@@ -938,7 +1001,10 @@ Module CompilerFrontend
                 Return loop
             End If
 
-            Dim explicitLet = Me.Match("Let")
+            Dim explicitLet = key = "LET"
+            If explicitLet Then
+                Me.Advance()
+            End If
             Dim target = Me.ParsePostfix()
             If Me.Match("=") Then
                 If target.Kind <> "NameExpr" And target.Kind <> "MemberExpr" And target.Kind <> "IndexExpr" Then
@@ -1002,7 +1068,8 @@ Module CompilerFrontend
         End Function
 
         Private Function ParseUnary() As CompilerSyntax.Expression
-            If Me.At("+") Or Me.At("-") Or Me.At("Not") Then
+            Dim key = Me.CurrentToken.Key
+            If key = "+" Or key = "-" Or key = "NOT" Then
                 Dim operation = Me.Take()
                 ' Preserve the original parser's minimum Integer literal.
                 If operation.Text = "-" And Me.CurrentToken.Kind = "Number" Then
@@ -1042,7 +1109,9 @@ Module CompilerFrontend
         Private Function ParsePostfix() As CompilerSyntax.Expression
             Dim result = Me.ParsePrimary()
             While True
-                If Me.Match(".") Then
+                Dim key = Me.CurrentToken.Key
+                If key = "." Then
+                    Me.Advance()
                     Dim name As Token
                     If (result.Kind = "BaseExpr" And Me.At("New")) Or Me.At("Type") Or Me.At("And") Or Me.At("Or") Or Me.At("Not") Or Me.At("In") Or Me.At("Get") Then
                         name = Me.Take()
@@ -1054,7 +1123,7 @@ Module CompilerFrontend
                     member.Left = result
                     result = member
                 Else
-                    If Me.At("(") Then
+                    If key = "(" Then
                         Dim invocation = New CompilerSyntax.Expression("CallExpr", result.Span)
                         invocation.Text = result.Text
                         invocation.Left = result
@@ -1064,7 +1133,7 @@ Module CompilerFrontend
                         invocation.Arguments = Me.ParseArguments()
                         result = invocation
                     Else
-                        If Me.At("[") Then
+                        If key = "[" Then
                             Dim bracket = Me.Take()
                             Dim indexed = New CompilerSyntax.Expression("IndexExpr", bracket.Span)
                             indexed.Left = result
@@ -1082,6 +1151,7 @@ Module CompilerFrontend
 
         Private Function ParsePrimary() As CompilerSyntax.Expression
             Dim currentToken = Me.CurrentToken
+            Dim key = currentToken.Key
             If currentToken.Kind = "Number" Then
                 Dim ignored = Me.Take()
                 Return Me.ParseNumber(currentToken)
@@ -1093,37 +1163,42 @@ Module CompilerFrontend
                 literal.Text = currentToken.Text
                 Return literal
             End If
-            If Me.At("True") Or Me.At("False") Then
+            If key = "TRUE" Or key = "FALSE" Then
                 Dim ignored = Me.Take()
                 Dim literal = New CompilerSyntax.Expression("LiteralExpr", currentToken.Span)
                 literal.ValueType = "Boolean"
                 literal.BooleanValue = currentToken.Key = "TRUE"
                 Return literal
             End If
-            If Me.Match("Nothing") Then
+            If key = "NOTHING" Then
+                Me.Advance()
                 Dim literal = New CompilerSyntax.Expression("LiteralExpr", currentToken.Span)
                 literal.ValueType = "Nothing"
                 Return literal
             End If
-            If Me.Match("Me") Then
+            If key = "ME" Then
+                Me.Advance()
                 Dim reference = New CompilerSyntax.Expression("NameExpr", currentToken.Span)
                 reference.Text = currentToken.Text
                 Return reference
             End If
-            If Me.Match("MyBase") Then
+            If key = "MYBASE" Then
+                Me.Advance()
                 Return New CompilerSyntax.Expression("BaseExpr", currentToken.Span)
             End If
-            If Me.Match("Cast") Or Me.Match("TryCast") Then
+            If key = "CAST" Or key = "TRYCAST" Then
+                Me.Advance()
                 Me.Expect("(")
                 Dim conversion = New CompilerSyntax.Expression("CastExpr", currentToken.Span)
                 conversion.Left = Me.ParseExpression(1)
                 Me.Expect(",")
                 conversion.Text = Me.ParseTypeName()
-                conversion.IsTryCast = Me.IsToken(currentToken, "TryCast")
+                conversion.IsTryCast = key = "TRYCAST"
                 Me.Expect(")")
                 Return conversion
             End If
-            If Me.Match("New") Then
+            If key = "NEW" Then
+                Me.Advance()
                 Dim typeName = Me.ParseConstructedTypeName()
                 If Me.Match("[") Then
                     Dim array = New CompilerSyntax.Expression("NewArrayExpr", currentToken.Span)
@@ -1137,7 +1212,8 @@ Module CompilerFrontend
                 creation.Arguments = Me.ParseArguments()
                 Return creation
             End If
-            If Me.Match("(") Then
+            If key = "(" Then
+                Me.Advance()
                 Dim enclosed = Me.ParseExpression(1)
                 Me.Expect(")")
                 Return enclosed
@@ -1154,7 +1230,7 @@ Module CompilerFrontend
 
         Private Function ParseNumber(token As Token) As CompilerSyntax.Expression
             Dim literal = New CompilerSyntax.Expression("LiteralExpr", token.Span)
-            If InStr(token.Text, ".") > 0 Or InStr(UCase(token.Text), "E") > 0 Then
+            If InStrAny(token.Text, ".eE", 1) > 0 Then
                 literal.ValueType = "Double"
                 Try
                     literal.DoubleValue = ToDbl(token.Text)

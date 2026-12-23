@@ -20,32 +20,101 @@ public static partial class Interpreter
 
     private sealed class Scope(Scope? parent = null, ClassDecl? declaringClass = null)
     {
+        // Most activations and nested blocks declare only a few names. Keep these
+        // bindings inline and preserve insertion order when a larger scope spills.
+        private const int InlineCapacity = 4;
+        [InlineArray(InlineCapacity)]
+        private struct InlineBindings
+        {
+            private KeyValuePair<string, Cell> element;
+        }
+
+        private InlineBindings inlineBindings;
+        private int inlineCount;
         private Dictionary<string, Cell>? variables;
         private Scope? Parent { get; } = parent;
         public ClassDecl? DeclaringClass { get; } = declaringClass ?? parent?.DeclaringClass;
 
+        private void Add(string name, Cell cell)
+        {
+            if (variables is not null)
+            {
+                variables.Add(name, cell);
+                return;
+            }
+            for (int i = 0; i < inlineCount; i++)
+                if (string.Equals(inlineBindings[i].Key, name, StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException($"An item with the same key has already been added. Key: {name}");
+
+            if (inlineCount < InlineCapacity)
+            {
+                inlineBindings[inlineCount++] = new(name, cell);
+                return;
+            }
+
+            variables = new(InlineCapacity * 2, StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < inlineCount; i++)
+            {
+                var binding = inlineBindings[i];
+                variables.Add(binding.Key, binding.Value);
+            }
+            inlineBindings = default;
+            inlineCount = 0;
+            variables.Add(name, cell);
+        }
+
         public void Declare(string name, string typeName, object? value) =>
-            (variables ??= new(StringComparer.OrdinalIgnoreCase)).Add(name, new Cell(typeName, value));
+            Add(name, new Cell(typeName, value));
 
         public Cell DeclareVmValue(string name, string typeName, VmValue value)
         {
             var cell = new Cell(typeName, value);
-            (variables ??= new(StringComparer.OrdinalIgnoreCase)).Add(name, cell);
+            Add(name, cell);
             return cell;
         }
 
-        public Cell? TryFind(string name) => variables is not null && variables.TryGetValue(name, out var cell)
-            ? cell
-            : Parent?.TryFind(name);
+        public Cell? TryFind(string name)
+        {
+            for (Scope? scope = this; scope is not null; scope = scope.Parent)
+            {
+                if (scope.variables is { } dictionary)
+                {
+                    if (dictionary.TryGetValue(name, out var cell))
+                        return cell;
+                }
+                else
+                {
+                    for (int i = 0; i < scope.inlineCount; i++)
+                    {
+                        var binding = scope.inlineBindings[i];
+                        if (string.Equals(binding.Key, name, StringComparison.OrdinalIgnoreCase))
+                            return binding.Value;
+                    }
+                }
+            }
+            return null;
+        }
+
+        private IEnumerable<KeyValuePair<string, Cell>> LocalVariables()
+        {
+            if (variables is not null)
+            {
+                foreach (var variable in variables)
+                    yield return variable;
+            }
+            else
+            {
+                for (int i = 0; i < inlineCount; i++)
+                    yield return inlineBindings[i];
+            }
+        }
 
         public IEnumerable<KeyValuePair<string, Cell>> VisibleVariables()
         {
             var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             for (Scope? scope = this; scope is not null; scope = scope.Parent)
             {
-                if (scope.variables is null)
-                    continue;
-                foreach (var variable in scope.variables)
+                foreach (var variable in scope.LocalVariables())
                 {
                     if (seen.Add(variable.Key))
                         yield return variable;

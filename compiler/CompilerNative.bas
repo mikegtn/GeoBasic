@@ -4,13 +4,18 @@ Module CompilerNative
     ' Static contracts for runtime-provided objects. Signatures contain the return
     ' type followed by argument types; alternatives represent ordinary overloads.
     Function CanonicalType(typeName As String) As String
+        If InStr(typeName, ".") > 0 Then
+            Return ""
+        End If
         Dim key = CompilerSyntax.NameKey(typeName)
-        Dim types = Split("UIWindow|UIElement|UIEvent|UICanvas|MapView|MapLayer|InferenceConversation|InferenceStream|MCPServer|MCPTool|MCPPrompt|MCPResource|BinaryData|HttpResponse|Database|DBValue|DBExpr|DBWindow|DBQuery|DBColumn|DBTable|DBMigration", "|")
-        For Each candidate In types
-            If CompilerSyntax.NameKey(candidate) = key Then
-                Return candidate
-            End If
-        Next candidate
+        If key = "" Or InStr(key, "|") > 0 Then
+            Return ""
+        End If
+        Dim types = "|UIWindow|UIElement|UIEvent|UICanvas|MapView|MapLayer|InferenceConversation|InferenceStream|MCPServer|MCPTool|MCPPrompt|MCPResource|BinaryData|HttpResponse|Database|DBValue|DBExpr|DBWindow|DBQuery|DBColumn|DBTable|DBMigration|"
+        Dim match = InStr(UCase(types), "|" & key & "|")
+        If match > 0 Then
+            Return Mid(types, match + 1, Len(key))
+        End If
         Return ""
     End Function
 
@@ -19,6 +24,9 @@ Module CompilerNative
     End Function
 
     Function PropertyType(typeName As String, name As String) As String
+        If InStr(typeName, ".") > 0 Then
+            Return ""
+        End If
         Dim typeKey = CompilerSyntax.NameKey(typeName)
         If typeKey = "UIWINDOW" Then
             Dim contracts = New List(Of String)()
