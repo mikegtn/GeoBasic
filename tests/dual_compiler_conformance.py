@@ -3,6 +3,7 @@
 
 import argparse
 import os
+import re
 import subprocess
 import tempfile
 from pathlib import Path
@@ -83,9 +84,12 @@ Print ReadLine()
         invalid.write_text("Print 1e+\n", encoding="utf-8")
         previous = program.read_bytes()
         for executable in (self_hosted, reference):
-            run(executable, "check", invalid, expected_code=1, **kwargs)
+            checked = run(executable, "check", invalid, expected_code=1, **kwargs)
             failure = run(executable, "compile", invalid, program, expected_code=1, **kwargs)
-            assert str(invalid) in failure.stderr and ":1:7:" in failure.stderr, failure.stderr
+            for diagnostic in (checked, failure):
+                location = re.search(r"^(.+?):([1-9]\d*):([1-9]\d*): error:", diagnostic.stderr, re.MULTILINE)
+                assert location and Path(location[1]).samefile(invalid), diagnostic.stderr
+                assert (int(location[2]), int(location[3])) == (1, 7), diagnostic.stderr
             assert program.read_bytes() == previous, "A failed compilation replaced a previously valid artifact."
         print("Invalid source rejected and existing output preserved by both compilers")
 
