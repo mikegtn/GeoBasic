@@ -10,7 +10,7 @@ Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, ch
 code --install-extension .\geobasic-0.35.0.vsix
 ```
 
-The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. On an ARM64 machine, use the native ARM64 .NET runtime for native execution. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. The Windows MSIX installer provides a self-contained CLI with an execution alias. Its central compiled-module store is shared with the bundled extension runtime.
+The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted GeoBasic compiler for source checking and compilation. The extension also includes `runtime/geobasic-cs.dll`, which uses the reference C# compiler. To select the reference compiler, or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an ARM64 machine, use the native ARM64 .NET runtime for native execution. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
 
 ## Editing and running
 

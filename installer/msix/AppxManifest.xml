@@ -42,6 +42,22 @@
                 </uap5:Extension>
             </Extensions>
         </Application>
+        <Application Id="GeoBasicReference" Executable="geobasic-cs.exe" EntryPoint="Windows.FullTrustApplication" desktop4:SupportsMultipleInstances="true">
+            <uap:VisualElements
+                AppListEntry="none"
+                DisplayName="GeoBasic reference compiler"
+                Description="GeoBasic command-line tools with the C# compiler"
+                BackgroundColor="transparent"
+                Square150x150Logo="Assets\Square150x150Logo.png"
+                Square44x44Logo="Assets\Square44x44Logo.png" />
+            <Extensions>
+                <uap5:Extension Category="windows.appExecutionAlias" Executable="geobasic-cs.exe" EntryPoint="Windows.FullTrustApplication">
+                    <uap5:AppExecutionAlias desktop4:Subsystem="console">
+                        <uap5:ExecutionAlias Alias="geobasic-cs.exe" />
+                    </uap5:AppExecutionAlias>
+                </uap5:Extension>
+            </Extensions>
+        </Application>
     </Applications>
     <Capabilities>
         <rescap:Capability Name="runFullTrust" />

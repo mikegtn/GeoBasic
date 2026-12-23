@@ -10,6 +10,8 @@ on:
       - 'tests/GeoBasic.Tests/**'
       - 'tests/linker_conformance.py'
       - 'tests/compiler_conformance.py'
+      - 'tests/dual_compiler_conformance.py'
+      - 'scripts/**'
       - 'compiler/**'
       - 'tests/gtk_ui_bridge.py'
       - 'tests/ui_toolkit_conformance.py'
@@ -22,6 +24,8 @@ on:
       - 'tests/GeoBasic.Tests/**'
       - 'tests/linker_conformance.py'
       - 'tests/compiler_conformance.py'
+      - 'tests/dual_compiler_conformance.py'
+      - 'scripts/**'
       - 'compiler/**'
       - 'tests/gtk_ui_bridge.py'
       - 'tests/ui_toolkit_conformance.py'
@@ -107,12 +111,15 @@ jobs:
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --map-conformance
       - name: Verify central compiled module installation and dependency validation
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --distribution-conformance
-      - name: Publish self-contained Linux launcher
-        run: dotnet publish src/GeoBasic.Cli -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o "$RUNNER_TEMP/geobasic-native"
+      - name: Publish both self-contained Linux compiler commands
+        shell: pwsh
+        run: ./scripts/Publish-Standalone.ps1 -Runtime linux-x64 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'geobasic-native') -ArtifactsDirectory (Join-Path $env:RUNNER_TEMP 'geobasic-native-build')
       - name: Verify standalone Linux executable linking
         run: python3 tests/linker_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic"
+      - name: Verify both released compiler commands
+        run: python3 tests/dual_compiler_conformance.py --self-hosted "$RUNNER_TEMP/geobasic-native/geobasic" --reference "$RUNNER_TEMP/geobasic-native/geobasic-cs"
       - name: Verify the GeoBasic-written compiler against the reference compiler
-        run: python3 tests/compiler_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic"
+        run: python3 tests/compiler_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic-cs"
 
   gtk-web:
     runs-on: ubuntu-24.04

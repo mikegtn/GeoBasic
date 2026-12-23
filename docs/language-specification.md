@@ -36,7 +36,7 @@ Version 0.41 adds live web presentation in UICanvas, typed binary MCP media and 
 
 Version 0.42 adds hardware-aware local model inference, native Arm64 distribution targets for Windows and Linux, and standard library routines for checking and compiling GeoBasic files.
 
-Version 0.43 adds general-purpose binary encoding, reading, hashing, character classification, absolute path and module-location routines. The compiler implemented in GeoBasic can compile its own source, named module artifacts and programs with compiled module imports. The version 1 bytecode format is unchanged. The [compiler development documentation](../compiler/README.md) describes language coverage and verification.
+Version 0.43 adds general-purpose binary encoding, reading, hashing, character classification, absolute path and module-location routines. The compiler implemented in GeoBasic can compile its own source, named module artifacts and programs with compiled module imports. In the release distribution, `geobasic compile` and `geobasic check` for source files use this compiler, while `geobasic-cs` provides the original C# compiler. Both share the runtime and version 1 bytecode format. The [compiler documentation](../compiler/README.md) describes language coverage, bootstrapping and verification.
 
 ## 1. Source text
 

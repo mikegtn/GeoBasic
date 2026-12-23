@@ -1,5 +1,6 @@
 ' Entry points for the compiler implemented in GeoBasic.
 Module Compiler
+    Import CompilerSyntax
     Import CompilerLinker
     Import CompilerFrontend
     Import CompilerSemantic
@@ -23,14 +24,24 @@ Module Compiler
             ' Preserve the module's original metadata while linking a separate tree.
             linkedEntry = CompilerFrontend.ParseUnit(sourceText, source)
         End If
-        Dim linker = New CompilerLinker.Linker()
-        Dim tree = linker.LinkTree(linkedEntry, source)
-        CompilerSemantic.CheckProgram(tree)
-        linker.VerifyImportedModules(tree)
+        Dim tree = LinkChecked(linkedEntry, source)
         If rawTree.ModuleName = "" Then
             CompilerBackend.WriteProgram(tree, output)
         Else
             CompilerBackend.BuildModule(rawTree, tree).Save(output)
         End If
     End Sub
+
+    Sub Check(sourcePath As String)
+        Dim source = FullPath(sourcePath)
+        Dim tree = LinkChecked(CompilerFrontend.ParseUnit(ReadText(source), source), source)
+    End Sub
+
+    Function LinkChecked(entryTree As CompilerSyntax.ProgramTree, sourcePath As String) As CompilerSyntax.ProgramTree
+        Dim linker = New CompilerLinker.Linker()
+        Dim tree = linker.LinkTree(entryTree, sourcePath)
+        CompilerSemantic.CheckProgram(tree)
+        linker.VerifyImportedModules(tree)
+        Return tree
+    End Function
 End Module

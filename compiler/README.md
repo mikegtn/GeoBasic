@@ -2,6 +2,27 @@
 
 This directory contains the self-hosting compiler written in GeoBasic. The existing C# compiler provides the initial bootstrap compiler and the runtime checks generated `.blc` files with its existing bytecode verifier.
 
+## Use the released compilers
+
+GeoBasic 0.43 distributes both `geobasic`, which uses the self-hosted compiler for source-file checking and bytecode compilation, and `geobasic-cs`, which uses the C# reference compiler. Both commands execute the same verified bytecode and support the common runtime and linker commands.
+
+```powershell
+geobasic check main.bas
+geobasic compile main.bas main.blc
+geobasic-cs compile main.bas reference.blc
+geobasic run main.blc
+```
+
+The shared runtime handles `run`, `repl`, debugging, stdin checks and validation of existing `.blc` artifacts. The standard library file-compilation routines retain their runtime implementation. The two-compilers distinction applies to the released CLI's source-file `compile` and `check` commands.
+
+Use the distribution build script to reproduce both native commands for a target architecture. It builds and verifies three identical generations of the non-interactive `command.bas` compiler entry before embedding the artifact in `geobasic`.
+
+```powershell
+pwsh -File scripts/Publish-Standalone.ps1 -Runtime win-x64
+```
+
+The available target RIDs are `win-x64`, `win-arm64`, `linux-x64` and `linux-arm64`.
+
 ## Run the development compiler
 
 Build the 0.43 development runtime from the repository root.
@@ -48,7 +69,8 @@ The reference compiler builds stage 0. Stage 0 compiles the GeoBasic compiler's 
 | `CompilerLibrary.bas`, `CompilerNative.bas`, `CompilerApi.bas` | Native routine, object and API class type contracts. |
 | `CompilerBackend.bas` | Syntax metadata, instruction emission, branch resolution, binary container and checksum. |
 | `Compiler.bas` | Source and output paths, and coordination of the compiler stages. |
-| `main.bas` | Command-line entry point. |
+| `main.bas` | Interactive development compiler entry point. |
+| `command.bas` | Non-interactive command adapter embedded in the released compiler. |
 
 The implementation uses general-purpose binary data routines for little-endian numbers, UTF-8, concatenation and SHA-256. The same routines are available to any GeoBasic program. The bytecode format and native runtime are shared with the original compiler.
 
@@ -210,4 +232,4 @@ The compiler supports the following language features.
 
 The compiler checks types and scopes independently. Source and compiled modules are linked into a standalone program. A named module builds an artifact with its original declaration metadata and ordinary compiled routine bodies, preserving generic templates for specialization by importing programs. Compiled imports are validated against their checksums and re-emitted instruction bodies.
 
-The compiler supports the same 256 MiB container limit as the reference compiler, including the header and SHA-256 digest. It uses immutable binary slices and direct byte comparison when validating imported modules. The reference C# compiler remains the primary CLI compiler during milestone 43 development and provides the independent comparison for language conformance.
+The compiler supports the same 256 MiB container limit as the reference compiler, including the header and SHA-256 digest. It uses immutable binary slices and direct byte comparison when validating imported modules. The reference C# compiler remains the independent bootstrap and language-conformance implementation and is available in the release as `geobasic-cs`.

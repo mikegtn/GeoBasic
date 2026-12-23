@@ -66,7 +66,7 @@
         "geobasic.runtimePath": {
           "type": "string",
           "default": "",
-          "description": "Path to a GeoBasic executable or geobasic.dll. Leave blank to use the bundled runtime with dotnet."
+          "description": "Path to a GeoBasic executable or DLL. Leave blank to use the bundled self-hosted compiler and runtime with dotnet. Set the path to geobasic-cs or geobasic-cs.dll to use the reference compiler."
         },
         "geobasic.checkOnSave": {
           "type": "boolean",

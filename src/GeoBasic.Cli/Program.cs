@@ -11,26 +11,28 @@ if (StandaloneLinker.TryRunEmbedded(Console.Out, Console.In, out int embeddedExi
 if (args.Length == 1 && args[0] == "debug-adapter")
     return DebugAdapter.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
 
+string commandName = typeof(SelfHostedCompiler).Assembly.GetName().Name!;
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
-    Console.WriteLine("""
+    Console.WriteLine($$"""
         GeoBasic 0.43.0
+        Compiler: {{SelfHostedCompiler.Identity}}
 
         Usage:
-          geobasic run <file.bas|file.blc>    Check and execute a BASIC program
-          geobasic check <file.bas|file.blc>  Check syntax and types without running it
-          geobasic compile <file.bas> [file.blc]  Compile a program or module to bytecode
-          geobasic link <program.blc> [output] [--rid RID] [--template PATH]
+          {{commandName}} run <file.bas|file.blc>    Check and execute a BASIC program with the shared runtime
+          {{commandName}} check <file.bas|file.blc>  Check source or verify compiled bytecode without running it
+          {{commandName}} compile <file.bas> [file.blc]  Compile a program or module to bytecode
+          {{commandName}} link <program.blc> [output] [--rid RID] [--template PATH]
                                              Create a standalone native executable
-          geobasic install-module <file.blc> Install a compiled module in the central store
-          geobasic update-module <file.blc>  Replace an installed compiled module
-          geobasic remove-module <name>      Remove an installed module by name
-          geobasic query-modules [--json]    List available modules and locations
-          geobasic disassemble <file.blc>     Display compiled instructions
-          geobasic symbols <file.blc>         Display compiled module declarations as JSON
-          geobasic run -                     Read a program from standard input
-          geobasic repl                      Start an interactive BASIC session
-          geobasic debug-adapter             Run a Debug Adapter Protocol session over standard I/O
+          {{commandName}} install-module <file.blc> Install a compiled module in the central store
+          {{commandName}} update-module <file.blc>  Replace an installed compiled module
+          {{commandName}} remove-module <name>      Remove an installed module by name
+          {{commandName}} query-modules [--json]    List available modules and locations
+          {{commandName}} disassemble <file.blc>     Display compiled instructions
+          {{commandName}} symbols <file.blc>         Display compiled module declarations as JSON
+          {{commandName}} run -                     Read a program from standard input
+          {{commandName}} repl                      Start an interactive BASIC session
+          {{commandName}} debug-adapter             Run a Debug Adapter Protocol session over standard I/O
         """);
     return 0;
 }
@@ -44,7 +46,7 @@ bool linkCommand = args[0] == "link";
 bool moduleCommand = ModuleCommands.IsCommand(args[0]);
 if (!fileCommand && !compileCommand && !linkCommand && !moduleCommand)
 {
-    Console.Error.WriteLine("Invalid GeoBasic command or arguments. Run geobasic --help for usage.");
+    Console.Error.WriteLine($"Invalid GeoBasic command or arguments. Run {commandName} --help for usage.");
     return 2;
 }
 
@@ -58,7 +60,10 @@ try
     if (args[0] == "compile")
     {
         var outputPath = args.Length == 3 ? args[2] : Path.ChangeExtension(args[1], ".blc");
-        BasicEngine.CompileFile(args[1], outputPath);
+        if (SelfHostedCompiler.IsEnabled)
+            SelfHostedCompiler.CompileFile(args[1], outputPath);
+        else
+            BasicEngine.CompileFile(args[1], outputPath);
         Console.WriteLine($"Compiled {Path.GetFullPath(outputPath)}");
     }
     else if (args[0] == "disassemble")
@@ -73,6 +78,8 @@ try
     {
         if (args[1] == "-")
             BasicEngine.Check(Console.In.ReadToEnd());
+        else if (SelfHostedCompiler.IsEnabled && Path.GetExtension(args[1]).Equals(".bas", StringComparison.OrdinalIgnoreCase))
+            SelfHostedCompiler.CheckFile(args[1]);
         else
             BasicEngine.CheckFile(args[1]);
         Console.WriteLine("OK");

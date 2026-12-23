@@ -5,7 +5,8 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <AssemblyName>geobasic</AssemblyName>
+    <GeoBasicCommandName Condition="'$(GeoBasicCommandName)' == ''">geobasic</GeoBasicCommandName>
+    <AssemblyName>$(GeoBasicCommandName)</AssemblyName>
     <RootNamespace>GeoBasic.Cli</RootNamespace>
     <Version>0.43.0</Version>
   </PropertyGroup>
@@ -13,5 +14,17 @@
   <ItemGroup>
     <ProjectReference Include="../GeoBasic.Core/GeoBasic.Core.csproj" />
   </ItemGroup>
+
+  <PropertyGroup Condition="'$(GeoBasicSelfHostedArtifact)' != ''">
+    <DefineConstants>$(DefineConstants);GEOBASIC_SELF_HOSTED</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(GeoBasicSelfHostedArtifact)' != ''">
+    <EmbeddedResource Include="$(GeoBasicSelfHostedArtifact)" LogicalName="GeoBasic.Compiler.blc" />
+  </ItemGroup>
+  <Target Name="ValidateSelfHostedCompilerArtifact" BeforeTargets="PrepareForBuild"
+          Condition="'$(GeoBasicSelfHostedArtifact)' != ''">
+    <Error Condition="!Exists('$(GeoBasicSelfHostedArtifact)')" Text="GeoBasicSelfHostedArtifact must identify a verified compiler/command.bas bytecode artifact." />
+    <Error Condition="'$(GeoBasicCommandName)' != 'geobasic'" Text="The self-hosted compiler must be published as geobasic." />
+  </Target>
 
 </Project>

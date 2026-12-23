@@ -83,7 +83,14 @@ internal sealed partial class StandaloneHost
             !HasFile("e_sqlite3.dll", "libe_sqlite3.so") ||
             !HasFile("libSkiaSharp.dll", "libSkiaSharp.so"))
             throw InvalidHost("The GeoBasic template must be self-contained and embed the native runtime libraries.");
-        CheckAssembly(stream, "geobasic.dll", typeof(StandaloneHost).Assembly.GetName().Version!, "GeoBasic.Cli", "StandaloneLinker");
+        // A release contains two command variants with the same runtime and
+        // linker contract. Validate the bundle's actual, unambiguous CLI identity.
+        bool selfHosted = files.ContainsKey("geobasic.dll");
+        bool reference = files.ContainsKey("geobasic-cs.dll");
+        if (selfHosted == reference)
+            throw InvalidHost("The GeoBasic template must contain exactly one of geobasic.dll or geobasic-cs.dll.");
+        string commandAssembly = selfHosted ? "geobasic.dll" : "geobasic-cs.dll";
+        CheckAssembly(stream, commandAssembly, typeof(StandaloneHost).Assembly.GetName().Version!, "GeoBasic.Cli", "StandaloneLinker");
         CheckAssembly(stream, "GeoBasic.Core.dll", typeof(BasicEngine).Assembly.GetName().Version!, "GeoBasic.Core", "BasicEngine");
     }
 

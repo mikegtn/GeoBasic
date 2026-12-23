@@ -1,9 +1,14 @@
 # GeoBasic installer
 
-The Windows package installs the self-contained GeoBasic compiler, interpreter
-and linker for Windows 11 on x64 or Arm64. The package includes the .NET runtime and registers
-`geobasic.exe` as a command-line execution alias. It also includes the
-optional Math, Inference and Map libraries in the runtime.
+The Windows package installs two self-contained GeoBasic commands for Windows 11
+on x64 or Arm64, including the .NET runtime and the optional Math, Inference and
+Map libraries. Windows registers both command-line execution aliases.
+
+- `geobasic.exe` uses the compiler written in GeoBasic to check and compile source files.
+- `geobasic-cs.exe` uses the original C# reference compiler.
+
+Both commands share the interpreter, bytecode format, module store and standalone
+executable linker.
 
 ## Installing the local build
 
@@ -15,27 +20,28 @@ an appropriate publicly trusted code-signing identity instead. See the
 
 Keep the MSIX and accompanying public certificate together. From an elevated
 PowerShell prompt in the installer directory, trust the GeoBasic certificate.
-For version 0.42.0:
+For version 0.43.0:
 
 ```powershell
-Import-Certificate -FilePath .\GeoBasic-0.42.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath .\GeoBasic-0.43.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 ```
 
 Install the MSIX for the current Windows user from PowerShell, or open it in
 Windows App Installer:
 
 ```powershell
-Add-AppxPackage -Path .\GeoBasic-0.42.0-win-x64.msix
+Add-AppxPackage -Path .\GeoBasic-0.43.0-win-x64.msix
 geobasic --help
+geobasic-cs --help
 geobasic query-modules
 ```
 
-For Windows on Arm, use `GeoBasic-0.42.0-win-arm64.msix` instead. It contains a native Arm64 launcher and requires an Arm64 device.
+For Windows on Arm, use `GeoBasic-0.43.0-win-arm64.msix` instead. It contains native Arm64 launchers and requires an Arm64 device.
 
 New terminal windows can resolve the installation through the Windows application
-execution alias, which can be managed under Settings > Apps > Advanced app
-settings > App execution aliases. If another executable already has that
-command name on PATH, use `Get-Command geobasic -All` to see which one is running.
+execution aliases, which can be managed under Settings > Apps > Advanced app
+settings > App execution aliases. Use `Get-Command geobasic,geobasic-cs -All`
+to see which executables are on the command path.
 
 ### Optional local model inference
 
@@ -62,6 +68,9 @@ geobasic compile main.bas main.blc
 geobasic link main.blc main.exe
 .\main.exe
 ```
+
+Use `geobasic-cs compile main.bas main.blc` to select the reference compiler.
+Both commands produce portable bytecode for the shared runtime.
 
 The linked executable contains GeoBasic and the compiled program, including
 its imported language modules. External files and third-party toolkits used by
@@ -99,9 +108,9 @@ pwsh -File scripts/Build-MSIX.ps1
 pwsh -File scripts/Build-MSIX.ps1 -Runtime win-arm64
 ```
 
-The build publishes the selected self-contained GeoBasic executable, includes
+The build publishes both self-contained GeoBasic executables, includes
 third-party notices, validates the MSIX with MakeAppx, signs it with SignTool,
-and checks its cryptographic signature and unpacked executable. Output and
+and checks its cryptographic signature, unpacked executables and execution aliases. Output and
 verification logs appear under `artifacts/geobasic-<version>/installer` (the Arm64 output is in its `win-arm64` subdirectory). Cross-built packages are validated structurally and cryptographically. Execution tests require a matching host architecture.
 The local development private key is created or reused in the current user's
 personal certificate store. No package is installed and no trust store is
@@ -116,6 +125,10 @@ pwsh -File scripts/Publish-Standalone.ps1 -Runtime linux-x64
 pwsh -File scripts/Publish-Standalone.ps1 -Runtime linux-arm64
 ```
 
-The native executable and notices are written under
+Both native executables and notices are written under
 `artifacts/geobasic-<version>/linker-templates/<rid>`. A different template
 can be selected when linking with `--rid RID --template PATH`.
+Use `-Compiler Reference` or `-Compiler SelfHosted` to publish just one
+compiler. `scripts/Build-SelfHostedCompiler.ps1` builds and verifies three
+byte-identical compiler generations on the build host. Its output can be shared
+across multiple targets using `Publish-Standalone.ps1 -SelfHostedArtifact PATH`.

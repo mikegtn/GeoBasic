@@ -1,14 +1,29 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.42 adds native Arm64 distribution, hardware-aware local inference and programmatic access to the compiler, building on the native web canvases and binary MCP media introduced in 0.41.
+GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.42.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.42.0) for Windows or Linux on x64 and Arm64. The release includes portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the GeoBook and an installation guide.
+Download [GeoBasic 0.43.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.43.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the fourth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-Milestone 43 is in development on `0.43dev`. The [self-hosting compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into verified portable bytecode. Its language support includes inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts. The compiler comparison suite checks bytecode and execution against the reference compiler, including successive self-hosted generations.
+Version 0.43 completes milestone 43. The [self-hosting compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts. The comparison suite checks bytecode and execution against the reference compiler, including successive self-hosted generations.
+
+## Released compiler commands
+
+| Command | Compiler for `compile` and source-file `check` |
+| --- | --- |
+| `geobasic` | GeoBasic self-hosted compiler |
+| `geobasic-cs` | Original C# reference compiler |
+
+Both commands use the same runtime and verified `.blc` format and support execution, interactive sessions, debugging, module management and standalone linking. Bytecode produced by either compiler runs under either executable. Source execution, stdin checking, interactive sessions, debugging and the programmatic `CheckFile` and `CompileFile` routines retain the shared runtime's reference frontend. For example:
+
+```powershell
+geobasic compile main.bas main.blc
+geobasic-cs compile main.bas reference.blc
+geobasic run main.blc
+```
 
 ## Run locally
 
-Install the .NET 10 SDK and use the following commands from the project's root.
+Install the .NET 10 SDK and use the following commands from the project's root. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
 
 ```powershell
 dotnet build GeoBasic.sln
@@ -1085,7 +1100,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.42](docs/GeoBook-0.42.pdf) is the third edition of the language handbook, covering milestones 1–42. [Appendix A](docs/GeoBook-0.42-Appendix-A.pdf) is also available separately as a technical reference, including section A.50 on programmatic checking and compilation. The [0.40 edition](docs/GeoBook-0.40.pdf) remains available for that version.
+[The GeoBook 0.43](docs/GeoBook-0.43.pdf) is the fourth edition of the language handbook, covering milestones 1–43. [Appendix A](docs/GeoBook-0.43-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 

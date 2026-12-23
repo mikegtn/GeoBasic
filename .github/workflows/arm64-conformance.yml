@@ -33,9 +33,11 @@ jobs:
           - os: ubuntu-24.04-arm
             rid: linux-arm64
             executable: geobasic
+            reference: geobasic-cs
           - os: windows-11-arm
             rid: win-arm64
             executable: geobasic.exe
+            reference: geobasic-cs.exe
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     defaults:
@@ -66,11 +68,14 @@ jobs:
       - name: Execute native linker and its linked programs
         run: |
           $binary = Join-Path (Join-Path $env:RUNNER_TEMP 'geobasic-template') '${{ matrix.executable }}'
+          $reference = Join-Path (Join-Path $env:RUNNER_TEMP 'geobasic-template') '${{ matrix.reference }}'
           python tests/native_bundle_conformance.py --runtime $binary --rid ${{ matrix.rid }}
           if ($LASTEXITCODE -ne 0) { throw 'Native bundle verification failed.' }
+          python tests/dual_compiler_conformance.py --self-hosted $binary --reference $reference
+          if ($LASTEXITCODE -ne 0) { throw 'Dual compiler release verification failed.' }
           python tests/linker_conformance.py --runtime $binary
           if ($LASTEXITCODE -ne 0) { throw 'Native linker verification failed.' }
-          python tests/compiler_conformance.py --runtime $binary
+          python tests/compiler_conformance.py --runtime $reference
           if ($LASTEXITCODE -ne 0) { throw 'GeoBasic compiler verification failed.' }
       - name: Verify M42 local inference selections
         run: dotnet run --project tests/GeoBasic.Tests -c Release -- --m42-conformance
@@ -84,6 +89,8 @@ jobs:
           if ($receipt.runtime -ne 'win-arm64' -or !$receipt.executableArchitectureVerified -or
               !$receipt.manifestTargetVerified -or !$receipt.cmsSignatureVerified -or
               !$receipt.extractedExecutableRan -or !$receipt.moduleLifecycleVerified -or
-              !$receipt.standaloneLinkerVerified) {
+              !$receipt.standaloneLinkerVerified -or !$receipt.referenceExecutableArchitectureVerified -or
+              !$receipt.referenceExecutableVersionVerified -or !$receipt.executionAliasesVerified -or
+              !$receipt.dualCompilerParityVerified) {
               throw 'The native ARM64 installer verification is incomplete.'
           }
