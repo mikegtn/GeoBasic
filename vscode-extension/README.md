@@ -7,10 +7,10 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.33.0.vsix
+code --install-extension .\geobasic-0.34.0.vsix
 ```
 
-The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. The Windows MSIX installer provides a self-contained CLI with an execution alias. Its central compiled-module store is shared with the bundled extension runtime.
+The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. On an ARM64 machine, use the native ARM64 .NET runtime for native execution. To use a separately installed GeoBasic executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. The Windows MSIX installer provides a self-contained CLI with an execution alias. Its central compiled-module store is shared with the bundled extension runtime.
 
 ## Editing and running
 
@@ -43,6 +43,10 @@ The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(ext
 Use `Import Math` for numerical and statistical routines such as `Math.Hypot`, `Math.Mean`, `Math.NormalCdf` and `Math.LinearRegression`. Use `Import Inference` for `Inference.Query`, `Inference.Chat` and their endpoint and MCP-enabled variants. Use `Import Map` for geographic maps and coordinate transformations. These modules have completion, hover help and overload signatures without separate `.bas` module files. A matching local file still takes precedence. Text and JSON inference responses retain their existing String and JsonValue member completion.
 
 `Inference.Stream` and `StreamAt` return an `InferenceStream` with `Read()` returning String?, `Result` returning JsonValue, and `Close()`. `Inference.Conversation` and its restore and endpoint variants return an `InferenceConversation` with typed `Ask`, `AskJson`, `AskWithTools`, `Stream`, `History`, `TurnCount` and `Reset` members. `Inference.QueryJson`, `ChatJson`, `Models` and their endpoint variants return JsonValue. Completion, hover help, overload signatures and inferred member types are supported for all these routines.
+
+Local inference is available through `Inference.LocalHardware`, `LocalPrepare`, `LocalModels`, `LocalDownload`, `LocalQuery`, `LocalChat` and `LocalStream`. Signature help exposes optional hardware selection (`Auto`, `CPU`, `GPU` or `NPU`) and the chat and stream token limits. `LocalHardware` discovers execution providers and their status. `LocalPrepare` explicitly downloads and registers available providers, including changes to installed Windows ML components. Omit its argument to prepare all available providers or pass a discovered provider name, such as `WebGpuExecutionProvider`. Registration may need to be repeated when a new inference worker starts. Model discovery includes available hardware variants and cache status. Use `LocalDownload` to cache a model explicitly before generating a response. The local chat result includes the hardware variant and execution provider selected by the backend.
+
+These routines require a Python environment with the Foundry Local SDK (`foundry-local-sdk-winml==1.2.4` on Windows or `foundry-local-sdk==1.2.4` on other supported platforms). Set `GEOBASIC_INFERENCE_PYTHON` to that environment's Python executable before opening VS Code, and optionally set `GEOBASIC_INFERENCE_CACHE` to select the model cache directory. If the SDK is unavailable, the runtime reports the missing backend. Preparing hardware and downloading models remain explicit program operations.
 
 `Map.Create(width, height)` and `Map.Attach(canvas)` return a `MapView`. The editor exposes typed member completion for `AddGeoJson`, `LoadGeoJson`, layer ordering, display projections, basemaps, viewport navigation, coordinate conversion, selection and rendering. `MapLayer` exposes visibility, opacity and style parameters, including per-feature overrides. `Map.Project(x, y, sourceCRS, targetCRS)` returns a `Double[]` coordinate pair. `LeafletHtml()` returns a standalone browser map and `SaveLeaflet(path)` writes it to a file. Runtime debugging can inspect stored map and layer properties.
 

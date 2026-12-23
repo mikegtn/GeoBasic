@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.41**
+**Language version 0.42**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -33,6 +33,8 @@ Version 0.39 introduces the optional Map module with geographic layers, coordina
 Version 0.40 adds standalone native executables and a shared compiled-module store.
 
 Version 0.41 adds live web presentation in UICanvas, typed binary MCP media and toolkit-native control styling.
+
+Version 0.42 adds hardware-aware local model inference and native Arm64 distribution targets for Windows and Linux.
 
 ## 1. Source text
 
@@ -813,7 +815,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.41. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.42. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1096,7 +1098,7 @@ Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpRespons
 
 ### Inference module
 
-`Import Inference` makes the bundled provider-neutral text generation routines available to the importing source unit. All accept explicit credentials supplied by the caller. The `At` variants insert an endpoint As String parameter immediately after provider. The endpoint is the provider's HTTP API base URL. A credential may be empty for a compatible or local service that permits unauthenticated access.
+`Import Inference` makes the bundled provider-neutral text generation routines available to the importing source unit. The HTTP provider routines accept explicit credentials supplied by the caller. The `At` variants insert an endpoint As String parameter immediately after provider. The endpoint is the provider's HTTP API base URL. A credential may be empty for a compatible or local service that permits unauthenticated access. The Local routines use the optional on-device SDK directly.
 
 | Routine | Arguments | Result |
 |---|---|---|
@@ -1164,6 +1166,26 @@ InferenceConversation is a native reference type returned by Conversation or Res
 | Reset | () | Void |
 
 Ask and AskWithTools return the normalised response. AskJson returns the schema-validated JSON value and records its JSON representation as assistant content. Stream commits a turn after successful completion. A failed, cancelled or explicitly abandoned operation leaves the prior history intact. Tool results from completed turns are included as text context in future requests, with their original audit retained in History. Each conversation admits one pending request or stream. Parallel mutation attempts raise an error. History exposes the currently committed snapshot while a turn is pending. History is limited to 10,000 messages and 16 MiB, including future request context. Reset clears committed turns and preserves system instructions. Conversation construction and restoration and read-only properties are local operations. Conversation mutations, streaming and network operations cannot execute in Transaction.
+
+#### Hardware-aware local inference
+
+The Inference module includes local model execution through the optional Microsoft Foundry Local SDK. Windows uses the WinML variant of the SDK for hardware acceleration, with a compatible operating system and installed execution providers. Model aliases identify model families, and the SDK discovers available model variants for the current platform and hardware.
+
+| Routine | Arguments | Result |
+|---|---|---|
+| Inference.LocalHardware | () | JsonValue |
+| Inference.LocalPrepare | [provider As String] | JsonValue |
+| Inference.LocalModels | () | JsonValue |
+| Inference.LocalDownload | model As String [, device As String] | JsonValue |
+| Inference.LocalQuery | model, prompt As String [, device As String] | String |
+| Inference.LocalChat | model As String, messages As JsonValue [, device As String] [, maxTokens As Integer] | JsonValue |
+| Inference.LocalStream | model As String, messages As JsonValue [, device As String] [, maxTokens As Integer] | InferenceStream |
+
+The device selector is case-insensitive and accepts Auto, CPU, GPU or NPU. Auto is the default and selects a compatible variant using the SDK's hardware-aware ranking. Explicit device selection requires a matching compatible variant. Generation considers cached variants only. `LocalDownload` explicitly downloads a compatible model variant and returns its descriptor. `LocalPrepare` explicitly acquires and registers Windows ML execution providers where supported. Its result contains `success`, `status`, `registeredProviders`, `failedProviders` and updated `providers`. `LocalHardware` reports `platform`, `architecture`, `sdkVersion`, `backend`, `providerManagementAvailable` and a `providers` array with name and registration state.
+
+`LocalModels` returns an array of objects with `alias` and `variants` fields. Each variant descriptor contains `alias`, `modelId`, `device`, `executionProvider`, `cached`, `fileSizeMb`, `contextLength`, `task` and `license`. The local chat and completed stream descriptors add `requestedDevice` to the selected variant data.
+
+LocalChat uses the same role/content message schema and normalised result fields as Chat and additionally includes a `local` descriptor identifying the selected model, device and execution provider. LocalQuery constructs a single user message and returns the generated text. LocalChat and LocalStream accept a maximum token count by itself as their third argument. Generation defaults to 512 tokens. LocalStream returns the ordinary InferenceStream, including the local descriptor in Result once successful. All local inference operations are excluded from Transaction and may be scheduled through Async or Wait. Discovery has a two-minute deadline, generation five minutes, and explicit preparation or download thirty minutes. The runtime permits one active local operation per process. Close or complete a stream before opening another local operation. Successful operations retain the local SDK session, while each completed inference unloads the model. Cancellation releases the session and may require provider registration again for a subsequent session. Backend availability depends on the installed SDK and platform. The GeoBasic runtime searches for the optional Python interpreter through `GEOBASIC_INFERENCE_PYTHON`. Model data defaults to the per-user GeoBasic `inference-models` directory and `GEOBASIC_INFERENCE_CACHE` can specify a different absolute cache path.
 
 ### API clients
 
@@ -2305,3 +2327,5 @@ The language version and interpreter version will advance as these features are 
 Version 0.39 provides MapView and MapLayer through existing native object/member bytecode and adds Map to bundled module linking. Compiled modules may return these types without requiring their original source files.
 
 Version 0.40 retains bytecode format 1 and adds installed module resolution at source linking time. An ordinary compiled program remains fully linked; the standalone linker embeds that same verified bytecode in a version-compatible native launcher.
+
+Version 0.42 uses the existing native routine-call bytecode for local inference. A compiled program can call the new routines on the same supported architectures as the interpreted source. Standalone Arm64 launchers preserve the portable bytecode payload format.

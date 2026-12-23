@@ -1,7 +1,7 @@
 # GeoBasic installer
 
 The Windows package installs the self-contained GeoBasic compiler, interpreter
-and linker for Windows 11 x64. The package includes the .NET runtime and registers
+and linker for Windows 11 on x64 or Arm64. The package includes the .NET runtime and registers
 `geobasic.exe` as a command-line execution alias. It also includes the
 optional Math, Inference and Map libraries in the runtime.
 
@@ -15,25 +15,45 @@ an appropriate publicly trusted code-signing identity instead. See the
 
 Keep the MSIX and accompanying public certificate together. From an elevated
 PowerShell prompt in the installer directory, trust the GeoBasic certificate.
-For version 0.40.0:
+For version 0.42.0:
 
 ```powershell
-Import-Certificate -FilePath .\GeoBasic-0.40.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath .\GeoBasic-0.42.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 ```
 
 Install the MSIX for the current Windows user from PowerShell, or open it in
 Windows App Installer:
 
 ```powershell
-Add-AppxPackage -Path .\GeoBasic-0.40.0-win-x64.msix
+Add-AppxPackage -Path .\GeoBasic-0.42.0-win-x64.msix
 geobasic --help
 geobasic query-modules
 ```
+
+For Windows on Arm, use `GeoBasic-0.42.0-win-arm64.msix` instead. It contains a native Arm64 launcher and requires an Arm64 device.
 
 New terminal windows can resolve the installation through the Windows application
 execution alias, which can be managed under Settings > Apps > Advanced app
 settings > App execution aliases. If another executable already has that
 command name on PATH, use `Get-Command geobasic -All` to see which one is running.
+
+### Optional local model inference
+
+Install the Foundry Local WinML Python SDK in a virtual environment on Windows 11
+24H2 or later. Use a Python interpreter for your device's native architecture.
+
+```powershell
+python -m venv .geo-inference
+.\.geo-inference\Scripts\python.exe -m pip install foundry-local-sdk-winml==1.2.4
+$env:GEOBASIC_INFERENCE_PYTHON = (Resolve-Path .\.geo-inference\Scripts\python.exe).Path
+```
+
+Use `Import Inference` with `Inference.LocalHardware()` to discover the local
+execution providers. `Inference.LocalPrepare()` explicitly prepares available
+Windows ML providers, and `Inference.LocalModels()` lists compatible model
+variants. Use `Inference.LocalDownload(model, device)` to download your chosen
+variant before calling `LocalQuery`, `LocalChat` or `LocalStream`. The device can
+be Auto, CPU, GPU or NPU, subject to the model and hardware actually available.
 
 ## Compiling and distributing a program
 
@@ -76,12 +96,13 @@ Windows SDK App Package Management and Signing tools.
 
 ```powershell
 pwsh -File scripts/Build-MSIX.ps1
+pwsh -File scripts/Build-MSIX.ps1 -Runtime win-arm64
 ```
 
-The build publishes the self-contained win-x64 GeoBasic executable, includes
+The build publishes the selected self-contained GeoBasic executable, includes
 third-party notices, validates the MSIX with MakeAppx, signs it with SignTool,
 and checks its cryptographic signature and unpacked executable. Output and
-verification logs appear under `artifacts/geobasic-<version>/installer`.
+verification logs appear under `artifacts/geobasic-<version>/installer` (the Arm64 output is in its `win-arm64` subdirectory). Cross-built packages are validated structurally and cryptographically. Execution tests require a matching host architecture.
 The local development private key is created or reused in the current user's
 personal certificate store. No package is installed and no trust store is
 modified during the build.
@@ -90,7 +111,9 @@ To build a native linker template without creating an installer:
 
 ```powershell
 pwsh -File scripts/Publish-Standalone.ps1 -Runtime win-x64
+pwsh -File scripts/Publish-Standalone.ps1 -Runtime win-arm64
 pwsh -File scripts/Publish-Standalone.ps1 -Runtime linux-x64
+pwsh -File scripts/Publish-Standalone.ps1 -Runtime linux-arm64
 ```
 
 The native executable and notices are written under

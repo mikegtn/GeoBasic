@@ -57,6 +57,26 @@ for (const [suffix, parameters] of [['', prefix], ['At', endpoint]]) {
     inference.push(routine('Models' + suffix, modelParameters, 'JsonValue', 'Discovers and normalises the available provider models, including pagination.'));
 }
 
+const localModel = ['model As String'];
+const localDevice = 'device As String';
+const localQuery = [...localModel, 'prompt As String'];
+const localChat = [...localModel, 'messages As JsonValue'];
+const localChatOverloads = [[...localChat, localDevice], [...localChat, 'maxTokens As Integer'],
+    [...localChat, localDevice, 'maxTokens As Integer']];
+const deviceHelp = 'Choose Auto (default), CPU, GPU or NPU. An explicit device requires a compatible model variant on that device.';
+inference.push(routine('LocalHardware', [], 'JsonValue', 'Discovers the local architecture and inference execution providers, including their availability and registration status.'));
+inference.push(routine('LocalPrepare', [], 'JsonValue', 'Explicitly downloads and registers local hardware execution providers, which can change installed Windows ML components. Omit the provider to prepare all discovered providers or specify an exact name from LocalHardware, such as WebGpuExecutionProvider. Registration may need to be repeated when a new inference worker starts.',
+    [['provider As String']]));
+inference.push(routine('LocalModels', [], 'JsonValue', 'Discovers local model aliases, hardware variants, execution providers and cache status. Requires the local inference backend.'));
+inference.push(routine('LocalDownload', localModel, 'JsonValue', 'Downloads a compatible model variant to the local cache and returns its descriptor. ' + deviceHelp,
+    [[...localModel, localDevice]]));
+inference.push(routine('LocalQuery', localQuery, 'String', 'Runs a prompt locally with the selected cached model. Download the model first using LocalDownload. ' + deviceHelp,
+    [[...localQuery, localDevice]]));
+inference.push(routine('LocalChat', localChat, 'JsonValue', 'Runs role/content messages locally using a cached model. Returns a normalised response with a local hardware and execution-provider descriptor. ' + deviceHelp,
+    localChatOverloads));
+inference.push(routine('LocalStream', localChat, 'InferenceStream', 'Streams a response locally from a cached model. Read returns the next delta or Nothing at completion. ' + deviceHelp,
+    localChatOverloads));
+
 const modules = {
     math: { name: 'Math', fileName: '<GeoBasic>/Math.bas', declarations: math, imports: [], scopes: [], variables: [] },
     inference: { name: 'Inference', fileName: '<GeoBasic>/Inference.bas', declarations: inference, imports: [], scopes: [], variables: [] },

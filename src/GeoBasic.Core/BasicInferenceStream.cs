@@ -14,7 +14,7 @@ internal sealed class BasicInferenceStream : IDisposable
     private const int Closed = 3;
     private const int Expiring = 4;
     private const int TimedOut = 5;
-    private readonly HttpResponseMessage response;
+    private readonly IDisposable response;
     private readonly CancellationTokenSource deadline = new();
     private readonly CancellationToken deadlineToken;
     private readonly Timer expiryTimer;
@@ -22,15 +22,16 @@ internal sealed class BasicInferenceStream : IDisposable
     private readonly Func<InferenceEvent?, SourceSpan, InferenceStreamUpdate> parse;
     private readonly Action<JsonValue>? onComplete;
     private readonly Action? onClosed;
+    private readonly Action? interruptRead;
     private readonly TaskCompletionSource released = new();
     private JsonValue? result;
     private int state;
     private int reading;
     private int expirationThread;
 
-    internal BasicInferenceStream(HttpResponseMessage response, Stream body, TimeSpan remaining,
+    internal BasicInferenceStream(IDisposable response, Stream body, TimeSpan remaining,
         long sizeLimit, Func<InferenceEvent?, SourceSpan, InferenceStreamUpdate> parse,
-        Action<JsonValue>? onComplete, Action? onClosed)
+        Action<JsonValue>? onComplete, Action? onClosed, Action? interruptRead = null)
     {
         this.response = response;
         deadlineToken = deadline.Token;
@@ -38,6 +39,7 @@ internal sealed class BasicInferenceStream : IDisposable
         this.parse = parse;
         this.onComplete = onComplete;
         this.onClosed = onClosed;
+        this.interruptRead = interruptRead;
         // Assign the disabled timer before scheduling it, so even a very short
         // remaining deadline has a fully initialized stream to release.
         expiryTimer = new Timer(_ => Expire(), null, Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
@@ -62,6 +64,9 @@ internal sealed class BasicInferenceStream : IDisposable
         {
             if (Volatile.Read(ref state) != Open) throw TerminalError(span);
             using var readCancellation = CancellationTokenSource.CreateLinkedTokenSource(cancellation, deadlineToken);
+            // The local subprocess pipe can have a synchronous OS read pending;
+            // terminate that transport to wake it promptly on cancellation.
+            using var interruption = interruptRead is null ? default : readCancellation.Token.Register(interruptRead);
             while (true)
             {
                 readCancellation.Token.ThrowIfCancellationRequested();

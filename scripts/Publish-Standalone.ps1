@@ -36,6 +36,7 @@ if ($LASTEXITCODE -ne 0) { throw "GeoBasic native publish failed for $Runtime." 
 $executableName = if ($Runtime.StartsWith('win-')) { 'geobasic.exe' } else { 'geobasic' }
 $executable = Join-Path $publish $executableName
 if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Publish did not create $executableName." }
+& (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $executable -Runtime $Runtime
 $sidecars = @(Get-ChildItem -LiteralPath $publish -Recurse -File | Where-Object {
     $_.FullName -ne $executable -and $_.Extension -ne '.pdb'
 })

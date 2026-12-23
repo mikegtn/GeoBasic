@@ -1,6 +1,6 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.40 introduced standalone executable linking, a central compiled-module store and a Windows MSIX installer. The 0.41 development branch adds native web canvases, binary MCP media and native toolkit styling.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.42 adds native Arm64 distribution and hardware-aware local inference, building on the native web canvases and binary MCP media introduced in 0.41.
 
 ## Run locally
 
@@ -187,7 +187,7 @@ The per-user store is `%LOCALAPPDATA%\GeoBasic\modules` on Windows and `$XDG_DAT
 
 ## Windows MSIX installer
 
-The M40 Windows x64 package targets Windows 11, installs the self-contained executable, and registers the `geobasic.exe` command alias. Native optional libraries are available immediately through named imports. A scoped AppData exemption keeps the module store available to the installed CLI and VS Code, including across package upgrades.
+Windows x64 and Arm64 packages target Windows 11, install a self-contained executable for the selected architecture, and register the `geobasic.exe` command alias. Native optional libraries are available immediately through named imports. A scoped AppData exemption keeps the module store available to the installed CLI and VS Code, including across package upgrades. Portable Linux launchers can also be built for x64 and Arm64.
 
 The locally signed sideload package requires trust in its public signing certificate. See the [installer documentation](installer/README.md) for package creation, certificate trust and installation.
 
@@ -742,6 +742,29 @@ Use `conversation.Ask`, `AskJson` or `AskWithTools` for subsequent turns. `Histo
 
 `Inference.Models(provider, token)` and `Inference.ModelsAt(provider, endpoint, token)` discover available models using the provider's model API, follow continuation cursors where applicable, and return a JSON array of normalised descriptors with the original metadata. The [conversation example](examples/inference-conversation.bas) demonstrates streaming, saving and restoring history, schema-validated replies and model discovery.
 
+### Hardware-aware local inference
+
+GeoBasic can run a model on the local device through Microsoft Foundry Local. On Windows, the WinML edition of the SDK discovers registered execution providers and available model variants. The Foundry runtime executes the selected model on a compatible NPU, GPU or CPU. The model catalogue and hardware drivers determine which variants are available on a particular device. [Foundry Local SDK reference](https://learn.microsoft.com/en-us/azure/foundry-local/reference/reference-sdk-current).
+
+Install the optional Python SDK into a dedicated environment and point `GEOBASIC_INFERENCE_PYTHON` at its interpreter. On Windows 11 24H2 or later, use `python -m pip install foundry-local-sdk-winml==1.2.4`. On supported Linux and macOS environments use `python3 -m pip install foundry-local-sdk==1.2.4`. Use a native Python interpreter for your platform. The SDK API is evolving, so these commands pin the supported version. The runtime uses `GEOBASIC_INFERENCE_CACHE` if set to select its local model cache.
+
+```basic
+Import Inference
+
+Print JsonText(Inference.LocalHardware())
+Print JsonText(Inference.LocalModels())
+
+Dim model = ReadLine()
+Dim device = ReadLine()
+Print JsonText(Inference.LocalDownload(model, device))
+Dim messages = ParseJson("[{""role"":""user"",""content"":""Why do railway gradients matter?""}]")
+Dim answer = Inference.LocalChat(model, messages, device, 100)
+Print answer.JsonGet("text").JsonString()
+Print JsonText(answer.JsonGet("local"))
+```
+
+`Auto` selects a compatible local variant, and explicit `CPU`, `GPU` and `NPU` requests require a matching variant. `LocalDownload` explicitly acquires the model. Once cached, it can be used without a cloud inference service. `LocalPrepare()` explicitly downloads and registers available Windows ML execution providers, or accepts a specific provider name from `LocalHardware()`. Hardware preparation and model downloads can require internet access. Local inference retains its Foundry SDK session between successful operations. Each completed inference unloads the model, and a cancelled or failed session may require preparing its providers again. The chat result exposes the selected device and execution provider. A program can use `LocalQuery` for a text-only result or `LocalStream` to read incremental text using `InferenceStream`.
+
 ## User interfaces
 
 GeoBasic describes windows, containers and controls using toolkit-independent native types. Select a backend through the second argument to `New UIWindow(title, backend)`. The same XML descriptions, data bindings, controls and event handlers work with all four graphical adapters.
@@ -1005,7 +1028,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.33.0.vsix
+code --install-extension vscode-extension/geobasic-0.34.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

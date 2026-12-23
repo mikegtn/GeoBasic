@@ -212,6 +212,32 @@ async function optionalLibrariesSmoke(extension) {
         'End Function',
         'Function Models(token As String) As JsonValue',
         '    Return Inference.Models("OpenAI", token)',
+        'End Function',
+        'Function LocalCatalog() As JsonValue',
+        '    Return Inference.LocalModels()',
+        'End Function',
+        'Function LocalPrompt(model As String) As String',
+        '    Return Inference.LocalQuery(model, "Hello", "Auto")',
+        'End Function',
+        'Function LocalAnswer(model As String, messages As JsonValue) As JsonValue',
+        '    Return Inference.LocalChat(model, messages, "NPU", 64)',
+        'End Function',
+        'Function CacheLocalModel(model As String) As JsonValue',
+        '    Return Inference.LocalDownload(model, "CPU")',
+        'End Function',
+        'Function LocalStreaming(model As String, messages As JsonValue) As String?',
+        '    Dim streamed = Inference.LocalStream(model, messages, "GPU", 64)',
+        '    Try',
+        '        Return streamed.Read()',
+        '    Finally',
+        '        streamed.Close()',
+        '    End Try',
+        'End Function',
+        'Function LocalHardwareStatus() As JsonValue',
+        '    Return Inference.LocalHardware()',
+        'End Function',
+        'Function LocalPrepareProvider(provider As String) As JsonValue',
+        '    Return Inference.LocalPrepare(provider)',
         'End Function'
     ];
     try {
@@ -233,11 +259,21 @@ async function optionalLibrariesSmoke(extension) {
         assert.ok(stream.items.some(item => item.label === 'Result'));
         const modelDiscovery = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(26, 'Inference.Models('));
         assert.ok(modelDiscovery.signatures.some(signature => signature.label.includes('token As String')));
+        const localCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(29, 'Inference.'));
+        for (const routine of ['LocalHardware', 'LocalPrepare', 'LocalModels', 'LocalDownload', 'LocalQuery', 'LocalChat', 'LocalStream'])
+            assert.ok(localCompletion.items.some(item => item.label === routine), routine);
+        const localChat = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri,
+            at(35, 'Inference.LocalChat(model, messages, "NPU", '));
+        assert.ok(localChat.signatures.some(signature => signature.label.includes('device As String, maxTokens As Integer')));
+        const localStream = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri,
+            at(43, 'streamed.'));
+        assert.ok(localStream.items.some(item => item.label === 'Result'));
         execFileSync('dotnet', [runtime, 'compile', program, compiled], { cwd: directory, windowsHide: true });
         for (const entry of [program, compiled]) {
             const result = execFileSync('dotnet', [runtime, 'run', entry], { cwd: directory, windowsHide: true, encoding: 'utf8' });
             assert.deepEqual(result.trim().split(/\r?\n/), ['https://example.invalid/api/', '9', '5', '0']);
         }
+        console.log('GeoBasic VS Code local inference completion and compiled signatures passed');
         console.log('GeoBasic VS Code bundled libraries and inherited API integration passed');
     } finally { await fs.rm(directory, { recursive: true, force: true }); }
 }

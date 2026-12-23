@@ -1,0 +1,85 @@
+name: Native ARM64 conformance
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/arm64-conformance.yml'
+      - 'scripts/**'
+      - 'installer/**'
+      - 'src/GeoBasic.Core/**'
+      - 'src/GeoBasic.Cli/**'
+      - 'tests/**'
+  pull_request:
+    paths:
+      - '.github/workflows/arm64-conformance.yml'
+      - 'scripts/**'
+      - 'installer/**'
+      - 'src/GeoBasic.Core/**'
+      - 'src/GeoBasic.Cli/**'
+      - 'tests/**'
+
+permissions:
+  contents: read
+
+jobs:
+  arm64:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04-arm
+            rid: linux-arm64
+            executable: geobasic
+          - os: windows-11-arm
+            rid: win-arm64
+            executable: geobasic.exe
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+          architecture: arm64
+      - name: Build self-contained native ARM64 runtime and collect notices
+        run: |
+          if ([System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString() -ne 'Arm64') {
+              throw 'The runner must have a native ARM64 operating system.'
+          }
+          $template = Join-Path $env:RUNNER_TEMP 'geobasic-template'
+          $build = Join-Path $env:RUNNER_TEMP 'geobasic-build'
+          ./scripts/Publish-Standalone.ps1 -Runtime ${{ matrix.rid }} -OutputDirectory $template -ArtifactsDirectory $build
+          $binary = Join-Path $template '${{ matrix.executable }}'
+          $wrongRuntime = '${{ matrix.rid }}'.Replace('arm64', 'x64')
+          $rejected = $false
+          try { ./scripts/Assert-NativeExecutable.ps1 -Path $binary -Runtime $wrongRuntime }
+          catch { $rejected = $true }
+          if (!$rejected) { throw 'The architecture check accepted a mismatched executable.' }
+      - name: Execute native linker and its linked programs
+        run: |
+          $binary = Join-Path (Join-Path $env:RUNNER_TEMP 'geobasic-template') '${{ matrix.executable }}'
+          python tests/native_bundle_conformance.py --runtime $binary --rid ${{ matrix.rid }}
+          if ($LASTEXITCODE -ne 0) { throw 'Native bundle verification failed.' }
+          python tests/linker_conformance.py --runtime $binary
+          if ($LASTEXITCODE -ne 0) { throw 'Native linker verification failed.' }
+      - name: Verify M42 local inference selections
+        run: dotnet run --project tests/GeoBasic.Tests -c Release -- --m42-conformance
+      - name: Build and verify the native ARM64 MSIX installer
+        if: runner.os == 'Windows'
+        run: |
+          $template = Join-Path $env:RUNNER_TEMP 'geobasic-template'
+          $installer = Join-Path $env:RUNNER_TEMP 'geobasic-installer'
+          ./scripts/Build-MSIX.ps1 -Runtime win-arm64 -TemplateDirectory $template -OutputDirectory $installer
+          $receipt = Get-Content (Join-Path $installer 'build-receipt.json') -Raw | ConvertFrom-Json
+          if ($receipt.runtime -ne 'win-arm64' -or !$receipt.executableArchitectureVerified -or
+              !$receipt.manifestTargetVerified -or !$receipt.cmsSignatureVerified -or
+              !$receipt.extractedExecutableRan -or !$receipt.moduleLifecycleVerified -or
+              !$receipt.standaloneLinkerVerified) {
+              throw 'The native ARM64 installer verification is incomplete.'
+          }

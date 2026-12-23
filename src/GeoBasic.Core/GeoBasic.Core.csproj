@@ -4,7 +4,7 @@
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
-    <Version>0.41.0</Version>
+    <Version>0.42.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
@@ -22,6 +22,7 @@
     <EmbeddedResource Include="GtkUiBridge.py" LogicalName="GeoBasic.Core.GtkUiBridge.py" />
     <EmbeddedResource Include="QtUiBridge.py" LogicalName="GeoBasic.Core.QtUiBridge.py" />
     <EmbeddedResource Include="UiBridgeCommon.py" LogicalName="GeoBasic.Core.UiBridgeCommon.py" />
+    <EmbeddedResource Include="LocalInferenceBridge.py" LogicalName="GeoBasic.Core.LocalInferenceBridge.py" />
     <EmbeddedResource Include="Leaflet/*.css;Leaflet/*.js;Leaflet/*.html;Leaflet/LICENSE" LogicalName="GeoBasic.Core.Leaflet.%(Filename)%(Extension)" />
     <EmbeddedResource Include="Leaflet/images/*" LogicalName="GeoBasic.Core.Leaflet.images.%(Filename)%(Extension)" />
   </ItemGroup>

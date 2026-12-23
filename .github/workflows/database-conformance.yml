@@ -97,6 +97,8 @@ jobs:
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --ui-canvas-conformance
       - name: Verify web canvas semantics and binary MCP media
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --m41-conformance
+      - name: Verify hardware-aware local inference semantics
+        run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --m42-conformance
       - name: Verify optional Map module, geospatial rendering and browser export
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --map-conformance
       - name: Verify central compiled module installation and dependency validation

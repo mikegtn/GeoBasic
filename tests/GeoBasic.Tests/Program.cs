@@ -59,6 +59,13 @@ if (args is ["--m41-conformance"])
     return 0;
 }
 
+if (args is ["--m42-conformance"])
+{
+    LocalInferenceTests.Run();
+    Console.WriteLine("PASS hardware-aware local inference (source and bytecode)");
+    return 0;
+}
+
 if (args is ["--distribution-conformance"])
 {
     ModuleStoreTests.Run();
@@ -1733,6 +1740,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("Inference live streaming across provider protocols", InferenceStreamingTests.Run),
     ("Inference persistent conversation and stream history", InferenceConversationTests.Run),
     ("Inference structured output and model discovery", InferenceExtensionTests.Run),
+    ("hardware-aware local inference and model lifecycle", LocalInferenceTests.Run),
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),

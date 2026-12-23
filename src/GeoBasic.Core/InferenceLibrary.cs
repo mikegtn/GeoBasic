@@ -31,7 +31,16 @@ internal static partial class InferenceLibrary
         ["Inference.Conversation"] = [["String", "String", "String"], ["String", "String", "String", "String"]],
         ["Inference.ConversationAt"] = [["String", "String", "String", "String"], ["String", "String", "String", "String", "String"]],
         ["Inference.RestoreConversation"] = [["String", "String", "String", "JsonValue"]],
-        ["Inference.RestoreConversationAt"] = [["String", "String", "String", "String", "JsonValue"]]
+        ["Inference.RestoreConversationAt"] = [["String", "String", "String", "String", "JsonValue"]],
+        ["Inference.LocalHardware"] = [[]],
+        ["Inference.LocalPrepare"] = [[], ["String"]],
+        ["Inference.LocalModels"] = [[]],
+        ["Inference.LocalDownload"] = [["String"], ["String", "String"]],
+        ["Inference.LocalQuery"] = [["String", "String"], ["String", "String", "String"]],
+        ["Inference.LocalChat"] = [["String", "JsonValue"], ["String", "JsonValue", "String"],
+            ["String", "JsonValue", "Integer"], ["String", "JsonValue", "String", "Integer"]],
+        ["Inference.LocalStream"] = [["String", "JsonValue"], ["String", "JsonValue", "String"],
+            ["String", "JsonValue", "Integer"], ["String", "JsonValue", "String", "Integer"]]
     };
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name);
@@ -47,14 +56,16 @@ internal static partial class InferenceLibrary
             throw new BasicException(span, $"'{name}' expects {string.Join(" or ", Signatures[name].Select(signature => string.Join(", ", signature)))}.");
         string operation = name.ToUpperInvariant();
         if (IsConversationFactory(operation)) return InferenceBindings.ConversationType;
-        if (operation is "INFERENCE.STREAM" or "INFERENCE.STREAMAT") return InferenceBindings.StreamType;
-        return operation is "INFERENCE.QUERY" or "INFERENCE.QUERYAT" ? "String" : "JsonValue";
+        if (operation is "INFERENCE.STREAM" or "INFERENCE.STREAMAT" or "INFERENCE.LOCALSTREAM") return InferenceBindings.StreamType;
+        return operation is "INFERENCE.QUERY" or "INFERENCE.QUERYAT" or "INFERENCE.LOCALQUERY" ? "String" : "JsonValue";
     }
 
     internal static object Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, CancellationToken cancellation)
     {
         string operation = name.ToUpperInvariant();
         if (IsConversationFactory(operation)) return CreateConversation(name, arguments, span);
+        if (operation.StartsWith("INFERENCE.LOCAL", StringComparison.Ordinal))
+            return InvokeLocal(operation["INFERENCE.LOCAL".Length..], arguments, span, cancellation);
         bool explicitEndpoint = operation.EndsWith("AT", StringComparison.Ordinal);
         bool query = operation.StartsWith("INFERENCE.QUERY", StringComparison.Ordinal);
         bool structured = operation is "INFERENCE.CHATJSON" or "INFERENCE.CHATJSONAT" or "INFERENCE.QUERYJSON" or "INFERENCE.QUERYJSONAT";

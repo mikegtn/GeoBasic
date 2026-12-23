@@ -554,6 +554,53 @@ test('Inference M37 streams, conversations, models and JSON schemas expose typed
     assert.equal(structured.type, 'JsonValue');
 });
 
+test('Inference M42 local model discovery, hardware selection and inference expose typed editor help', () => {
+    const bare = ls.parseDocument('Print Inference.LocalModels()', entryPath);
+    assert.ok(!ls.signatureAt(bare, [bare], 0, 'Inference.LocalModels('));
+    const source = ls.parseDocument([
+        'Import Inference',
+        'Dim models = Inference.LocalModels()',
+        'Dim downloaded = Inference.LocalDownload("phi-4-mini", "CPU")',
+        'Dim reply = Inference.LocalQuery("phi-4-mini", "Question", "Auto")',
+        'Dim messages = ParseJson("[]")',
+        'Dim answer = Inference.LocalChat("phi-4-mini", messages, "NPU", 64)',
+        'Dim streamed = Inference.LocalStream("phi-4-mini", messages, "GPU")',
+        'Dim delta = streamed.Read()',
+        'Dim hardware = Inference.LocalHardware()',
+        'Dim prepared = Inference.LocalPrepare("provider-name")'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const line = 9;
+    const suggestions = names(ls.completionSymbols(source, all, line, 'Inference.'));
+    for (const name of ['LocalHardware', 'LocalPrepare', 'LocalModels', 'LocalDownload', 'LocalQuery', 'LocalChat', 'LocalStream']) {
+        assert.ok(suggestions.includes(name), name);
+        assert.ok(ls.hoverSymbol(source, all, line, 'Inference.' + name).description, name);
+    }
+    for (const name of ['models', 'downloaded', 'answer', 'hardware', 'prepared'])
+        assert.equal(ls.hoverSymbol(source, all, line, name).type, 'JsonValue');
+    assert.equal(ls.hoverSymbol(source, all, line, 'reply').type, 'String');
+    assert.equal(ls.hoverSymbol(source, all, line, 'streamed').type, 'InferenceStream');
+    assert.equal(ls.hoverSymbol(source, all, line, 'delta').type, 'String?');
+    assert.ok(names(ls.completionSymbols(source, all, line, 'streamed.')).includes('Result'));
+    const signature = before => ls.signatureAt(source, all, line, before);
+    assert.deepEqual(signature('Inference.LocalHardware(').symbol.parameters, []);
+    assert.deepEqual(signature('Inference.LocalPrepare("provider-name"').symbol.parameters, ['provider As String']);
+    assert.deepEqual(signature('Inference.LocalModels(').symbol.parameters, []);
+    assert.deepEqual(signature('Inference.LocalDownload("phi-4-mini", ').symbol.parameters,
+        ['model As String', 'device As String']);
+    const query = signature('Inference.LocalQuery("phi-4-mini", "Question", ').symbol;
+    assert.deepEqual(query.parameters, ['model As String', 'prompt As String', 'device As String']);
+    assert.match(query.description, /Auto.*CPU.*GPU.*NPU/);
+    for (const name of ['LocalChat', 'LocalStream']) {
+        const prefix = `Inference.${name}("phi-4-mini", messages, `;
+        assert.equal(signature(prefix + '32').symbol.parameters[2], 'maxTokens As Integer');
+        assert.equal(signature(prefix + '"CPU"').symbol.parameters[2], 'device As String');
+        assert.deepEqual(signature(prefix + '"GPU", 32').symbol.parameters,
+            ['model As String', 'messages As JsonValue', 'device As String', 'maxTokens As Integer']);
+        assert.equal(signature(prefix).signatures.length, 4);
+    }
+});
+
 test('Map optional module, view and layer members provide typed completion and contextual help', () => {
     const bare = ls.parseDocument('Print Map.Project(', entryPath);
     assert.ok(!names(ls.completionSymbols(bare, [bare], 0, 'Print ')).includes('Map'));

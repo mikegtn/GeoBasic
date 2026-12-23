@@ -4,7 +4,9 @@ param(
     [string]$OutputDirectory,
     [string]$TemplateDirectory,
     [string]$SigningThumbprint,
-    [string]$SdkBin
+    [string]$SdkBin,
+    [ValidateSet('win-x64', 'win-arm64')]
+    [string]$Runtime = 'win-x64'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -15,21 +17,34 @@ $root = Split-Path $PSScriptRoot -Parent
 $version = [version]$project.Project.PropertyGroup.Version
 $packageVersion = '{0}.{1}.{2}.0' -f $version.Major, $version.Minor, $version.Build
 $release = Join-Path $root "artifacts/geobasic-$version"
-if (!$OutputDirectory) { $OutputDirectory = Join-Path $release 'installer' }
+$architecture = $Runtime.Substring(4)
+$hostArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+$canRunNative = $hostArchitecture -eq $architecture
+if (!$OutputDirectory) {
+    $OutputDirectory = Join-Path $release 'installer'
+    if ($Runtime -ne 'win-x64') { $OutputDirectory = Join-Path $OutputDirectory $Runtime }
+}
 $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
 New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
 if (!$SdkBin) {
     $sdkRoot = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin'
-    $sdk = Get-ChildItem -LiteralPath $sdkRoot -Directory |
+    $sdkVersions = Get-ChildItem -LiteralPath $sdkRoot -Directory |
         Where-Object { $_.Name -match '^\d+\.\d+\.\d+\.\d+$' } |
-        Sort-Object { [version]$_.Name } -Descending |
-        Where-Object {
-            (Test-Path -LiteralPath (Join-Path $_.FullName 'x64/makeappx.exe')) -and
-            (Test-Path -LiteralPath (Join-Path $_.FullName 'x64/signtool.exe'))
-        } | Select-Object -First 1
-    if (!$sdk) { throw 'Install the Windows SDK or supply -SdkBin.' }
-    $SdkBin = Join-Path $sdk.FullName 'x64'
+        Sort-Object { [version]$_.Name } -Descending
+    $toolArchitectures = @($hostArchitecture, 'x64', 'x86') | Select-Object -Unique
+    foreach ($sdk in $sdkVersions) {
+        foreach ($toolArchitecture in $toolArchitectures) {
+            $candidate = Join-Path $sdk.FullName $toolArchitecture
+            if ((Test-Path -LiteralPath (Join-Path $candidate 'makeappx.exe')) -and
+                (Test-Path -LiteralPath (Join-Path $candidate 'signtool.exe'))) {
+                $SdkBin = $candidate
+                break
+            }
+        }
+        if ($SdkBin) { break }
+    }
+    if (!$SdkBin) { throw 'Install the Windows SDK or supply -SdkBin.' }
 }
 $makeAppx = Join-Path $SdkBin 'makeappx.exe'
 $signTool = Join-Path $SdkBin 'signtool.exe'
@@ -38,13 +53,19 @@ foreach ($tool in @($makeAppx, $signTool)) {
 }
 
 if (!$TemplateDirectory) {
-    $TemplateDirectory = Join-Path $release 'linker-templates/win-x64'
-    & (Join-Path $PSScriptRoot 'Publish-Standalone.ps1') -Runtime 'win-x64' -OutputDirectory $TemplateDirectory
+    $TemplateDirectory = Join-Path $release "linker-templates/$Runtime"
+    & (Join-Path $PSScriptRoot 'Publish-Standalone.ps1') -Runtime $Runtime -OutputDirectory $TemplateDirectory
 }
 $template = Join-Path $TemplateDirectory 'geobasic.exe'
 $notices = Join-Path $TemplateDirectory 'Notices'
 if (!(Test-Path -LiteralPath $template -PathType Leaf) -or !(Test-Path -LiteralPath $notices -PathType Container)) {
     throw 'The template directory must contain the self-contained geobasic.exe and its Notices folder from Publish-Standalone.ps1.'
+}
+& (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $template -Runtime $Runtime
+# Windows PE version resources can be read even when cross-packaging ARM64.
+$fileVersion = [Diagnostics.FileVersionInfo]::GetVersionInfo([IO.Path]::GetFullPath($template))
+if ($fileVersion.FileVersion -ne $packageVersion -or $fileVersion.ProductName -ne 'geobasic') {
+    throw "The template does not identify itself as GeoBasic $version in its PE version resource."
 }
 
 # Only reuse a project-specific development signing identity. The private key
@@ -89,18 +110,23 @@ Copy-Item -LiteralPath (Join-Path $root 'installer/msix/Assets') -Destination $s
 Copy-Item -LiteralPath (Join-Path $root 'installer/README.md') -Destination (Join-Path $stage 'README.md')
 
 $stagedExe = Join-Path $stage 'geobasic.exe'
-$help = & $stagedExe --help | Out-String
-if ($LASTEXITCODE -ne 0 -or $help -notmatch "(?m)^GeoBasic $([regex]::Escape([string]$version))\s*$" -or
-    $help -notmatch '\binstall-module\b' -or $help -notmatch '\blink\b') {
-    throw "The self-contained launcher does not identify itself as GeoBasic $version with M40 commands."
+if ($canRunNative) {
+    $help = & $stagedExe --help | Out-String
+    if ($LASTEXITCODE -ne 0 -or $help -notmatch "(?m)^GeoBasic $([regex]::Escape([string]$version))\s*$" -or
+        $help -notmatch '\binstall-module\b' -or $help -notmatch '\blink\b') {
+        throw "The self-contained launcher does not identify itself as GeoBasic $version with module and link commands."
+    }
+} else {
+    Write-Host "Cross-packaging $Runtime on Windows $hostArchitecture. Native execution tests require a matching host."
 }
 
 $manifest = Get-Content -LiteralPath (Join-Path $root 'installer/msix/AppxManifest.xml') -Raw
 $manifest = $manifest.Replace('@PUBLISHER@', [Security.SecurityElement]::Escape($certificate.Subject))
 $manifest = $manifest.Replace('@VERSION@', $packageVersion)
+$manifest = $manifest.Replace('@ARCHITECTURE@', $architecture)
 [IO.File]::WriteAllText((Join-Path $stage 'AppxManifest.xml'), $manifest, [Text.UTF8Encoding]::new($false))
 
-$package = Join-Path $OutputDirectory "GeoBasic-$version-win-x64.msix"
+$package = Join-Path $OutputDirectory "GeoBasic-$version-$Runtime.msix"
 $publicCertificate = Join-Path $OutputDirectory "GeoBasic-$version-signing.cer"
 $packLog = Join-Path $OutputDirectory 'makeappx-pack.log'
 & $makeAppx pack /d $stage /p $package /o /h SHA256 2>&1 | Out-File -LiteralPath $packLog
@@ -156,70 +182,81 @@ $stagedHash = (Get-FileHash -LiteralPath $stagedExe -Algorithm SHA256).Hash
 $unpackedExe = Join-Path $unpacked 'geobasic.exe'
 $unpackedHash = (Get-FileHash -LiteralPath $unpackedExe -Algorithm SHA256).Hash
 if ($stagedHash -ne $unpackedHash) { throw 'The packaged launcher differs from the published executable.' }
-& $unpackedExe --help
-if ($LASTEXITCODE -ne 0) { throw 'The unpacked launcher did not run.' }
+& (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $unpackedExe -Runtime $Runtime
+[xml]$unpackedManifest = Get-Content -LiteralPath (Join-Path $unpacked 'AppxManifest.xml') -Raw
+if ($unpackedManifest.Package.Identity.ProcessorArchitecture -ne $architecture -or
+    $unpackedManifest.Package.Identity.Version -ne $packageVersion) {
+    throw 'The packaged manifest architecture or version does not match the requested target.'
+}
+if ($canRunNative) {
+    & $unpackedExe --help
+    if ($LASTEXITCODE -ne 0) { throw 'The unpacked launcher did not run.' }
+}
 
 # Exercise M40 entry points without writing to the developer's live module
 # store or registering the MSIX on their machine.
-$smoke = Join-Path $OutputDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
-$moduleSource = Join-Path $smoke 'source'
-$program = Join-Path $smoke 'program'
-New-Item -ItemType Directory -Path $moduleSource, $program -Force | Out-Null
-$originalStore = [Environment]::GetEnvironmentVariable('GEOBASIC_MODULE_STORE')
-try {
-    $env:GEOBASIC_MODULE_STORE = Join-Path $smoke 'modules'
-    $fixtureSource = Join-Path $moduleSource 'PackageProof.bas'
-    $fixtureBytecode = Join-Path $moduleSource 'PackageProof.blc'
-    @'
+if ($canRunNative) {
+    $smoke = Join-Path $OutputDirectory ('smoke-' + [Guid]::NewGuid().ToString('N'))
+    $moduleSource = Join-Path $smoke 'source'
+    $program = Join-Path $smoke 'program'
+    New-Item -ItemType Directory -Path $moduleSource, $program -Force | Out-Null
+    $originalStore = [Environment]::GetEnvironmentVariable('GEOBASIC_MODULE_STORE')
+    try {
+        $env:GEOBASIC_MODULE_STORE = Join-Path $smoke 'modules'
+        $fixtureSource = Join-Path $moduleSource 'PackageProof.bas'
+        $fixtureBytecode = Join-Path $moduleSource 'PackageProof.blc'
+        @'
 Module PackageProof
     Function Value() As Integer
         Return 40
     End Function
 End Module
 '@ | Set-Content -LiteralPath $fixtureSource -Encoding utf8
-    & $unpackedExe compile $fixtureSource $fixtureBytecode
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged module compilation failed.' }
-    & $unpackedExe install-module $fixtureBytecode
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged module installation failed.' }
-    $modules = & $unpackedExe query-modules | Out-String
-    if ($LASTEXITCODE -ne 0 -or $modules -notmatch 'PackageProof' -or $modules -notmatch 'Math') {
-        throw 'Packaged module query failed.'
-    }
-    $programSource = Join-Path $program 'main.bas'
-    $programBytecode = Join-Path $program 'main.blc'
-    $programExe = Join-Path $program 'main.exe'
-    @'
+        & $unpackedExe compile $fixtureSource $fixtureBytecode
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged module compilation failed.' }
+        & $unpackedExe install-module $fixtureBytecode
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged module installation failed.' }
+        $modules = & $unpackedExe query-modules | Out-String
+        if ($LASTEXITCODE -ne 0 -or $modules -notmatch 'PackageProof' -or $modules -notmatch 'Math') {
+            throw 'Packaged module query failed.'
+        }
+        $programSource = Join-Path $program 'main.bas'
+        $programBytecode = Join-Path $program 'main.blc'
+        $programExe = Join-Path $program 'main.exe'
+        @'
 Import PackageProof
 Import Math
 Print PackageProof.Value() + Math.Max(2, 3)
 '@ | Set-Content -LiteralPath $programSource -Encoding utf8
-    $result = & $unpackedExe run $programSource | Out-String
-    if ($LASTEXITCODE -ne 0 -or $result.Trim() -ne '43') { throw 'Packaged module import failed.' }
-    (Get-Content -LiteralPath $fixtureSource -Raw).Replace('Return 40', 'Return 42') |
-        Set-Content -LiteralPath $fixtureSource -Encoding utf8
-    & $unpackedExe compile $fixtureSource $fixtureBytecode
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged module recompilation failed.' }
-    & $unpackedExe update-module $fixtureBytecode
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged module update failed.' }
-    & $unpackedExe compile $programSource $programBytecode
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged program compilation failed.' }
-    & $unpackedExe link $programBytecode $programExe
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged standalone linker failed.' }
-    & $unpackedExe remove-module PackageProof
-    if ($LASTEXITCODE -ne 0) { throw 'Packaged module removal failed.' }
-    $result = & $programExe | Out-String
-    if ($LASTEXITCODE -ne 0 -or $result.Trim() -ne '45') {
-        throw 'Linked executable failed after the installed module was removed.'
+        $result = & $unpackedExe run $programSource | Out-String
+        if ($LASTEXITCODE -ne 0 -or $result.Trim() -ne '43') { throw 'Packaged module import failed.' }
+        (Get-Content -LiteralPath $fixtureSource -Raw).Replace('Return 40', 'Return 42') |
+            Set-Content -LiteralPath $fixtureSource -Encoding utf8
+        & $unpackedExe compile $fixtureSource $fixtureBytecode
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged module recompilation failed.' }
+        & $unpackedExe update-module $fixtureBytecode
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged module update failed.' }
+        & $unpackedExe compile $programSource $programBytecode
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged program compilation failed.' }
+        & $unpackedExe link $programBytecode $programExe
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged standalone linker failed.' }
+        & $unpackedExe remove-module PackageProof
+        if ($LASTEXITCODE -ne 0) { throw 'Packaged module removal failed.' }
+        $result = & $programExe | Out-String
+        if ($LASTEXITCODE -ne 0 -or $result.Trim() -ne '45') {
+            throw 'Linked executable failed after the installed module was removed.'
+        }
+    } finally {
+        [Environment]::SetEnvironmentVariable('GEOBASIC_MODULE_STORE', $originalStore)
     }
-} finally {
-    [Environment]::SetEnvironmentVariable('GEOBASIC_MODULE_STORE', $originalStore)
 }
 
 Copy-Item -LiteralPath (Join-Path $root 'installer/README.md') -Destination (Join-Path $OutputDirectory 'INSTALL.md') -Force
 $receipt = [ordered]@{
     package = $package
     version = $packageVersion
-    runtime = 'win-x64'
+    runtime = $Runtime
+    hostArchitecture = $hostArchitecture
     packageSha256 = (Get-FileHash -LiteralPath $package -Algorithm SHA256).Hash
     bytes = (Get-Item -LiteralPath $package).Length
     executableSha256 = $unpackedHash
@@ -229,11 +266,14 @@ $receipt = [ordered]@{
     certificateExpires = $certificate.NotAfter.ToString('o')
     makeAppxPackValidated = $true
     makeAppxUnpackValidated = $true
+    executableArchitectureVerified = $true
+    executableVersionVerified = $true
+    manifestTargetVerified = $true
     cmsSignatureVerified = $true
     windowsSignatureTrusted = $signatureTrusted
-    extractedExecutableRan = $true
-    moduleLifecycleVerified = $true
-    standaloneLinkerVerified = $true
+    extractedExecutableRan = $canRunNative
+    moduleLifecycleVerified = $canRunNative
+    standaloneLinkerVerified = $canRunNative
     msixInstalled = $false
 }
 $receipt | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $OutputDirectory 'build-receipt.json') -Encoding utf8
