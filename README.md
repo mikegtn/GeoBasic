@@ -4,6 +4,8 @@ GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .N
 
 Download [GeoBasic 0.42.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.42.0) for Windows or Linux on x64 and Arm64. The release includes portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the GeoBook and an installation guide.
 
+Milestone 43 is in development on `0.43dev`. The [compiler written in GeoBasic](compiler/README.md) is the first stage toward a self-hosting compiler. It produces portable bytecode for a growing subset of the language using the existing runtime and bytecode format.
+
 ## Run locally
 
 Install the .NET 10 SDK and use the following commands from the project's root.
@@ -1044,7 +1046,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.34.0.vsix
+code --install-extension vscode-extension/geobasic-0.35.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.

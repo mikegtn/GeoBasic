@@ -9,6 +9,8 @@ on:
       - 'src/GeoBasic.Cli/**'
       - 'tests/GeoBasic.Tests/**'
       - 'tests/linker_conformance.py'
+      - 'tests/compiler_conformance.py'
+      - 'compiler/**'
       - 'tests/gtk_ui_bridge.py'
       - 'tests/ui_toolkit_conformance.py'
       - 'GeoBasic.sln'
@@ -19,6 +21,8 @@ on:
       - 'src/GeoBasic.Cli/**'
       - 'tests/GeoBasic.Tests/**'
       - 'tests/linker_conformance.py'
+      - 'tests/compiler_conformance.py'
+      - 'compiler/**'
       - 'tests/gtk_ui_bridge.py'
       - 'tests/ui_toolkit_conformance.py'
       - 'GeoBasic.sln'
@@ -107,6 +111,8 @@ jobs:
         run: dotnet publish src/GeoBasic.Cli -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o "$RUNNER_TEMP/geobasic-native"
       - name: Verify standalone Linux executable linking
         run: python3 tests/linker_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic"
+      - name: Verify the GeoBasic-written compiler against the reference compiler
+        run: python3 tests/compiler_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic"
 
   gtk-web:
     runs-on: ubuntu-24.04

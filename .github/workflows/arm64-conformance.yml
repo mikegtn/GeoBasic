@@ -10,6 +10,7 @@ on:
       - 'src/GeoBasic.Core/**'
       - 'src/GeoBasic.Cli/**'
       - 'tests/**'
+      - 'compiler/**'
   pull_request:
     paths:
       - '.github/workflows/arm64-conformance.yml'
@@ -18,6 +19,7 @@ on:
       - 'src/GeoBasic.Core/**'
       - 'src/GeoBasic.Cli/**'
       - 'tests/**'
+      - 'compiler/**'
 
 permissions:
   contents: read
@@ -68,6 +70,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Native bundle verification failed.' }
           python tests/linker_conformance.py --runtime $binary
           if ($LASTEXITCODE -ne 0) { throw 'Native linker verification failed.' }
+          python tests/compiler_conformance.py --runtime $binary
+          if ($LASTEXITCODE -ne 0) { throw 'GeoBasic compiler verification failed.' }
       - name: Verify M42 local inference selections
         run: dotnet run --project tests/GeoBasic.Tests -c Release -- --m42-conformance
       - name: Build and verify the native ARM64 MSIX installer

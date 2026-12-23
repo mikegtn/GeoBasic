@@ -27,6 +27,11 @@ internal static class StandardLibrary
         ["LCase"] = new("String", "String"),
         ["InStr"] = new("Integer", "String", "String"),
         ["Replace"] = new("String", "String", "String", "String"),
+        ["CharCode"] = new("Integer", "String"),
+        ["CharFromCode"] = new("String", "Integer"),
+        ["CharIsLetter"] = new("Boolean", "String"),
+        ["CharIsDigit"] = new("Boolean", "String"),
+        ["CharIsWhitespace"] = new("Boolean", "String"),
         ["ToInt"] = new("Integer", ScalarOrEnum),
         ["ToDbl"] = new("Double", Scalar),
         ["ToBool"] = new("Boolean", Scalar),
@@ -42,6 +47,7 @@ internal static class StandardLibrary
         ["ReadText"] = new("String", "String"),
         ["WriteText"] = new("Void", "String", "String"),
         ["FileExists"] = new("Boolean", "String"),
+        ["FullPath"] = new("String", "String"),
         ["CheckFile"] = new("Void", "String"),
         ["CompileFile"] = new("Void", "String", "String"),
         ["Today"] = new("String"),
@@ -154,6 +160,11 @@ internal static class StandardLibrary
                 "LCASE" => Text(arguments[0]).ToLowerInvariant(),
                 "INSTR" => InStr(Text(arguments[0]), Text(arguments[1])),
                 "REPLACE" => Replace(name, Text(arguments[0]), Text(arguments[1]), Text(arguments[2]), span),
+                "CHARCODE" => (long)SingleCharacter(Text(arguments[0]), span),
+                "CHARFROMCODE" => CharacterFromCode((long)arguments[0]!, span),
+                "CHARISLETTER" => char.IsLetter(SingleCharacter(Text(arguments[0]), span)),
+                "CHARISDIGIT" => char.IsDigit(SingleCharacter(Text(arguments[0]), span)),
+                "CHARISWHITESPACE" => char.IsWhiteSpace(SingleCharacter(Text(arguments[0]), span)),
                 "TOINT" => ToInteger(arguments[0], span),
                 "TODBL" => ToDouble(arguments[0], span),
                 "TOBOOL" => ToBoolean(arguments[0], span),
@@ -169,6 +180,7 @@ internal static class StandardLibrary
                 "READTEXT" => File.ReadAllText(Text(arguments[0]), Utf8),
                 "WRITETEXT" => WriteText(Text(arguments[0]), Text(arguments[1])),
                 "FILEEXISTS" => File.Exists(Text(arguments[0])),
+                "FULLPATH" => Path.GetFullPath(Text(arguments[0])),
                 "CHECKFILE" => CheckFile(Text(arguments[0])),
                 "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
@@ -187,6 +199,20 @@ internal static class StandardLibrary
     }
 
     private static string Text(object? value) => (string)value!;
+
+    private static char SingleCharacter(string text, SourceSpan span)
+    {
+        if (text.Length != 1)
+            throw new BasicException(span, "Expected a String containing exactly one UTF-16 code unit.");
+        return text[0];
+    }
+
+    private static string CharacterFromCode(long code, SourceSpan span)
+    {
+        if (code is < char.MinValue or > char.MaxValue)
+            throw new BasicException(span, "CharFromCode expects an Integer between 0 and 65535.");
+        return ((char)code).ToString();
+    }
     private static double Number(object? value) => value is long integer ? integer : (double)value!;
 
     internal static long Length(object? value, SourceSpan span) => value switch

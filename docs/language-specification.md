@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.42**
+**Language version 0.43 (development)**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -35,6 +35,8 @@ Version 0.40 adds standalone native executables and a shared compiled-module sto
 Version 0.41 adds live web presentation in UICanvas, typed binary MCP media and toolkit-native control styling.
 
 Version 0.42 adds hardware-aware local model inference, native Arm64 distribution targets for Windows and Linux, and standard library routines for checking and compiling GeoBasic files.
+
+Version 0.43 adds general-purpose binary encoding, hashing, character classification and absolute path routines for the development of a compiler implemented in GeoBasic. The version 1 bytecode format is unchanged.
 
 ## 1. Source text
 
@@ -815,7 +817,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.42. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.43. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -945,8 +947,15 @@ Character positions and lengths count UTF-16 code units, matching the underlying
 | UCase, LCase | (String) → String | Culture-independent upper or lower case |
 | InStr | (String, String) → Integer | First ordinal match position, or 0 |
 | Replace | (String, String, String) → String | Replaces every ordinal occurrence |
+| CharCode | (String) → Integer | Numeric value of a single UTF-16 code unit |
+| CharFromCode | (Integer) → String | Creates a String containing a single UTF-16 code unit |
+| CharIsLetter | (String) → Boolean | Tests whether a code unit is a Unicode letter |
+| CharIsDigit | (String) → Boolean | Tests whether a code unit is a Unicode decimal digit |
+| CharIsWhitespace | (String) → Boolean | Tests whether a code unit is Unicode whitespace |
 
 A requested substring length must be non-negative. Left and Right clamp length to the available text. Mid requires a start of at least 1 and clamps its length to the remaining text; a start beyond the end returns an empty string. InStr returns 1 for an empty search string. Replace requires a nonempty search string. Len on a Nothing array reference is a runtime error.
+
+CharFromCode accepts an Integer in the range 0–65535 and returns the corresponding UTF-16 code unit. CharCode and the three classification routines require a String containing exactly one UTF-16 code unit. They support individual surrogate code units, which are neither letters, decimal digits nor whitespace. These routines perform no file operations.
 
 ### Explicit conversion
 
@@ -1044,12 +1053,13 @@ Combinatorial arguments must satisfy 0 ≤ k ≤ n, with n nonnegative. A count 
 | ReadText | (String) → String | Reads a text file |
 | WriteText | (String, String) → Sub | Creates or replaces a UTF-8 text file |
 | FileExists | (String) → Boolean | Tests whether a file exists |
+| FullPath | (String) → String | Resolves an absolute path against the current working directory |
 | CheckFile | (String) → Sub | Checks a source or compiled file without executing it |
 | CompileFile | (String, String) → Sub | Compiles a source file to bytecode without executing it |
 | Today | () → String | Local date in yyyy-MM-dd form |
 | Now | () → String | UTC date and time in ISO 8601 round-trip form |
 
-ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. Today and Now return formatted Strings.
+ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. FullPath performs the operating system's path resolution without checking whether a file exists and may be called within Transaction. Today and Now return formatted Strings.
 
 CheckFile(path) checks a source or compiled file and resolves its imports using the normal compiler rules. CompileFile(sourcePath, outputPath) compiles a .bas program or named module to the specified .blc file using the same compiler as the CLI. Both routines have no return value. Neither runs the target program, and compilation replaces an existing output only after successful encoding. Compiler diagnostics raised by either routine retain the original source file, line and column in the caught Exception. I/O errors are reported as language exceptions at the call site. Both routines perform file operations and are excluded from Transaction blocks.
 
@@ -1454,6 +1464,20 @@ The transport and discovery model follow the [MCP C# SDK transport documentation
 MCP tool results may include image and audio content and embedded resource blobs alongside text and structured JSON. Resource reads and prompt messages may also contain binary data. `MCPBinaryCount(result)` counts binary items in a complete `JsonValue` returned by Call, ReadResource or GetPrompt. `MCPBinary(result [, index])` extracts one item, using zero-based binary item order and defaulting to index zero. Both operations work on the result already received. CallBinary and ReadResourceBinary provide the equivalent invocation-and-extraction shorthand. Extraction rejects invalid media and out-of-range indexes. Both routines raise a language exception when the tool result indicates failure.
 
 `New BinaryData(base64 As String, mimeType As String)` creates an immutable reference to decoded bytes. The standard routine `ReadBinary(path As String [, mimeType As String])` reads a local file and defaults its MIME type to `application/octet-stream`. A binary value is limited to 64 MiB.
+
+The following standard library routines construct immutable binary payloads with the MIME type `application/octet-stream`.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| BinaryByte | (Integer) → BinaryData | Encodes one byte, accepting values from 0 to 255 |
+| BinaryInt32 | (Integer) → BinaryData | Encodes a signed 32-bit integer in four little-endian bytes |
+| BinaryInt64 | (Integer) → BinaryData | Encodes a signed 64-bit integer in eight little-endian bytes |
+| BinaryDouble | (Double) → BinaryData | Encodes an IEEE 754 Double in eight little-endian bytes |
+| BinaryUtf8 | (String) → BinaryData | Encodes valid Unicode text as UTF-8 without a byte-order mark |
+| BinaryConcat | (BinaryData[]) → BinaryData | Concatenates the array's payloads in order |
+| BinarySha256 | (BinaryData) → BinaryData | Computes the raw 32-byte SHA-256 digest |
+
+Out-of-range numeric arguments, invalid Unicode sequences and Nothing binary arguments raise errors. BinaryConcat accepts an allocated array of BinaryData references, creates an empty payload for an empty array and rejects Nothing elements. The combined payload cannot exceed 64 MiB. The source values remain unchanged. All seven routines operate in memory and are permitted within Transaction.
 
 | BinaryData member | Type or signature | Meaning |
 |---|---|---|

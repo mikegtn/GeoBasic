@@ -1,4 +1,5 @@
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 
 namespace GeoBasic.Core;
@@ -22,6 +23,42 @@ internal sealed class BasicBinaryData
     internal string MimeType { get; }
     internal long Length => bytes.LongLength;
     internal string Base64 => Convert.ToBase64String(bytes);
+
+    internal static BasicBinaryData FromOwnedBytes(byte[] ownedBytes, SourceSpan span)
+    {
+        if (ownedBytes.Length > MaxBytes)
+            throw new BasicException(span, "BinaryData is limited to 64 MiB.");
+        return new BasicBinaryData(ownedBytes, DefaultMimeType, span);
+    }
+
+    internal static BasicBinaryData Concatenate(BasicArray parts, SourceSpan span)
+    {
+        // Capture each reference once before measuring and copying. The array's
+        // elements may change, but the referenced binary payloads are immutable.
+        var payloads = new byte[(int)parts.Length][];
+        int total = 0;
+        int index = 0;
+        foreach (object? value in parts.Values)
+        {
+            var part = value as BasicBinaryData ??
+                throw new BasicException(span, "BinaryConcat cannot concatenate a Nothing element.");
+            if (part.bytes.Length > MaxBytes - total)
+                throw new BasicException(span, "BinaryData is limited to 64 MiB.");
+            payloads[index++] = part.bytes;
+            total += part.bytes.Length;
+        }
+
+        byte[] result = new byte[total];
+        int offset = 0;
+        foreach (byte[] payload in payloads)
+        {
+            payload.CopyTo(result, offset);
+            offset += payload.Length;
+        }
+        return FromOwnedBytes(result, span);
+    }
+
+    internal BasicBinaryData Sha256(SourceSpan span) => FromOwnedBytes(SHA256.HashData(bytes), span);
 
     internal static BasicBinaryData Decode(string base64, string mimeType, SourceSpan span)
     {

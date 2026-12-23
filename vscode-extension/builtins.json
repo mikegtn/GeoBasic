@@ -107,6 +107,46 @@
     "category": "Strings"
   },
   {
+    "name": "CharCode",
+    "kind": "routine",
+    "parameters": ["text As String"],
+    "type": "Integer",
+    "description": "Returns the numeric value of a single UTF-16 code unit.",
+    "category": "Strings"
+  },
+  {
+    "name": "CharFromCode",
+    "kind": "routine",
+    "parameters": ["code As Integer"],
+    "type": "String",
+    "description": "Creates a String of one UTF-16 code unit from an Integer between 0 and 65535.",
+    "category": "Strings"
+  },
+  {
+    "name": "CharIsLetter",
+    "kind": "routine",
+    "parameters": ["text As String"],
+    "type": "Boolean",
+    "description": "Tests whether a single UTF-16 code unit is a Unicode letter.",
+    "category": "Strings"
+  },
+  {
+    "name": "CharIsDigit",
+    "kind": "routine",
+    "parameters": ["text As String"],
+    "type": "Boolean",
+    "description": "Tests whether a single UTF-16 code unit is a Unicode decimal digit.",
+    "category": "Strings"
+  },
+  {
+    "name": "CharIsWhitespace",
+    "kind": "routine",
+    "parameters": ["text As String"],
+    "type": "Boolean",
+    "description": "Tests whether a single UTF-16 code unit is Unicode whitespace.",
+    "category": "Strings"
+  },
+  {
     "name": "ToInt",
     "kind": "routine",
     "parameters": [
@@ -255,6 +295,14 @@
     ],
     "type": "Boolean",
     "description": "Tests whether a file exists.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "FullPath",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "String",
+    "description": "Resolves an absolute path against the current working directory without accessing a file.",
     "category": "Input, files and dates"
   },
   {
@@ -1006,6 +1054,62 @@
     "overloads": [["path As String", "mimeType As String"]],
     "type": "BinaryData",
     "description": "Reads a bounded binary file with an optional MIME type (application/octet-stream by default).",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryByte",
+    "kind": "routine",
+    "parameters": ["value As Integer"],
+    "type": "BinaryData",
+    "description": "Encodes an Integer between 0 and 255 as one byte.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryInt32",
+    "kind": "routine",
+    "parameters": ["value As Integer"],
+    "type": "BinaryData",
+    "description": "Encodes a signed 32-bit Integer as four little-endian bytes.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryInt64",
+    "kind": "routine",
+    "parameters": ["value As Integer"],
+    "type": "BinaryData",
+    "description": "Encodes a signed 64-bit Integer as eight little-endian bytes.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryDouble",
+    "kind": "routine",
+    "parameters": ["value As Double"],
+    "type": "BinaryData",
+    "description": "Encodes a Double as eight little-endian IEEE 754 bytes.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryUtf8",
+    "kind": "routine",
+    "parameters": ["text As String"],
+    "type": "BinaryData",
+    "description": "Encodes valid Unicode text into UTF-8 bytes without a byte-order mark.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryConcat",
+    "kind": "routine",
+    "parameters": ["parts As BinaryData[]"],
+    "type": "BinaryData",
+    "description": "Concatenates an array of BinaryData payloads in array order, subject to the 64 MiB limit.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinarySha256",
+    "kind": "routine",
+    "parameters": ["data As BinaryData"],
+    "type": "BinaryData",
+    "description": "Computes the raw 32-byte SHA-256 digest of a binary payload.",
     "category": "Binary data"
   },
   {
