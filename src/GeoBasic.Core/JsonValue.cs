@@ -16,7 +16,9 @@ internal sealed class JsonValue
 
     public static JsonValue Parse(ReadOnlyMemory<byte> utf8)
     {
-        using var document = JsonDocument.Parse(utf8);
+        // Portable bytecode metadata permits syntax trees up to this depth.
+        // Keep the general JSON reader bounded while accommodating those trees.
+        using var document = JsonDocument.Parse(utf8, new JsonDocumentOptions { MaxDepth = 256 });
         Validate(document.RootElement);
         return new JsonValue(document.RootElement);
     }

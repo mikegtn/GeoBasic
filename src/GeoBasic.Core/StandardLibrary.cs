@@ -48,6 +48,7 @@ internal static class StandardLibrary
         ["WriteText"] = new("Void", "String", "String"),
         ["FileExists"] = new("Boolean", "String"),
         ["FullPath"] = new("String", "String"),
+        ["ModuleFile"] = new("String", "String"),
         ["CheckFile"] = new("Void", "String"),
         ["CompileFile"] = new("Void", "String", "String"),
         ["Today"] = new("String"),
@@ -64,7 +65,7 @@ internal static class StandardLibrary
     {
         string operation = name.ToUpperInvariant();
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
-            "CHECKFILE" or "COMPILEFILE" ||
+            "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" ||
             StructuredFileLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
@@ -185,6 +186,7 @@ internal static class StandardLibrary
                 "FULLPATH" => arguments.Count == 2
                     ? Path.GetFullPath(Text(arguments[0]), Text(arguments[1]))
                     : Path.GetFullPath(Text(arguments[0])),
+                "MODULEFILE" => ModuleStore.Resolve(Text(arguments[0]), span, null) ?? "",
                 "CHECKFILE" => CheckFile(Text(arguments[0])),
                 "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),

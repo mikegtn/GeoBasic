@@ -1,8 +1,12 @@
 """Compare the GeoBasic-written compiler with the reference compiler and VM."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import os
 from pathlib import Path
 import re
+import struct
 import subprocess
 import tempfile
 
@@ -11,11 +15,11 @@ ROOT = Path(__file__).resolve().parents[1]
 COMPILER = ROOT / "compiler" / "main.bas"
 
 
-def invoke(runtime, *arguments, stdin="", success=True, timeout=120):
+def invoke(runtime, *arguments, stdin="", success=True, timeout=120, env=None):
     result = subprocess.run(
         [*runtime, *(str(argument) for argument in arguments)], cwd=ROOT,
         input=stdin, capture_output=True, text=True, encoding="utf-8",
-        timeout=timeout, check=False,
+        timeout=timeout, check=False, env=env,
     )
     if (result.returncode == 0) != success:
         raise AssertionError(
@@ -25,8 +29,9 @@ def invoke(runtime, *arguments, stdin="", success=True, timeout=120):
     return result
 
 
-def compile_with(runtime, compiler, source, destination, success=True, timeout=120):
-    return invoke(runtime, "run", compiler, stdin=f"{source}\n{destination}\n", success=success, timeout=timeout)
+def compile_with(runtime, compiler, source, destination, success=True, timeout=120, env=None):
+    return invoke(runtime, "run", compiler, stdin=f"{source}\n{destination}\n",
+                  success=success, timeout=timeout, env=env)
 
 
 def assert_artifact_equal(actual, reference):
@@ -41,22 +46,28 @@ def assert_artifact_equal(actual, reference):
         )
 
 
-def compare(runtime, compilers, directory, name, source, expected):
+def compare(runtime, compilers, directory, name, source, expected, *, unordered=False, env=None):
     path = directory / f"{name}.bas"
     path.write_bytes(source.encode("utf-8"))
     reference = directory / f"{name}-reference.blc"
-    invoke(runtime, "compile", path, reference)
-    reference_output = invoke(runtime, "run", reference).stdout.splitlines()
-    assert reference_output == expected, (name, reference_output, expected)
-    instructions = invoke(runtime, "disassemble", reference).stdout
+    invoke(runtime, "compile", path, reference, env=env)
+    reference_output = invoke(runtime, "run", reference, env=env).stdout.splitlines()
+    if unordered:
+        assert sorted(reference_output) == sorted(expected), (name, reference_output, expected)
+    else:
+        assert reference_output == expected, (name, reference_output, expected)
+    instructions = invoke(runtime, "disassemble", reference, env=env).stdout
 
     for index, compiler in enumerate(compilers):
         destination = directory / f"{name}-{index}.blc"
-        compile_with(runtime, compiler, path, destination)
-        invoke(runtime, "check", destination)
-        actual_output = invoke(runtime, "run", destination).stdout.splitlines()
-        assert actual_output == expected, (name, compiler, actual_output, expected)
-        actual_instructions = invoke(runtime, "disassemble", destination).stdout
+        compile_with(runtime, compiler, path, destination, env=env)
+        invoke(runtime, "check", destination, env=env)
+        actual_output = invoke(runtime, "run", destination, env=env).stdout.splitlines()
+        if unordered:
+            assert sorted(actual_output) == sorted(expected), (name, compiler, actual_output, expected)
+        else:
+            assert actual_output == expected, (name, compiler, actual_output, expected)
+        actual_instructions = invoke(runtime, "disassemble", destination, env=env).stdout
         assert actual_instructions == instructions, (name, compiler, "instruction mismatch")
         assert_artifact_equal(destination, reference)
     print(f"PASS {name}")
@@ -177,6 +188,300 @@ def module_rejections(runtime, compilers, directory):
             'Dim items = New List(Of Integer)()\nPrint items.Count()\n', "not a method")
 
 
+def language_parity(runtime, compilers, directory):
+    examples = {
+        "abstract-fleet": [
+            "Three-car unit: 216 seats", "Carriages: 3", "Excursion train: 480 seats",
+            "Fleet capacity: 696", "First unit carriages: 3",
+        ],
+        "generic-collections": ["Bath Spa", "2", "2", "Nothing", "0", "2"],
+        "generic-interfaces": ["Bath Spa", "42", "Station trace", "Base trace", "Bristol"],
+        "generic-methods-and-iteration": [
+            "Bath Spa", "Bristol Temple Meads", "Bath Spa: 2", "Bristol Temple Meads: 15", "3", "5",
+        ],
+        "transactions": [
+            "Insufficient availability", "3", "0", "Bath Spa reserved",
+            "Bristol reservation rejected", "Weston-super-Mare reserved", "1", "2",
+        ],
+        "wait": ["Result: 42", "Completion handler returned", "Result: 20"],
+    }
+    for name, expected in examples.items():
+        source = (ROOT / "examples" / f"{name}.bas").read_text(encoding="utf-8")
+        compare(runtime, compilers, directory, name, source, expected)
+
+    # Completion handlers can be dispatched in different orders as workers finish.
+    async_source = (ROOT / "examples" / "async.bas").read_text(encoding="utf-8")
+    compare(runtime, compilers, directory, "async", async_source, [
+        "Main program continues", "Notification sent", "Completed without a value",
+        "Result: 42", "Result: 42",
+    ], unordered=True)
+
+    compare(runtime, compilers, directory, "custom-accessors", '''Interface ICounter
+    Property Value As Integer
+End Interface
+Class Counter
+    Private stored As Integer
+    Public Overridable Property Value As Integer
+        Get
+            Return Me.stored
+        End Get
+        Set
+            Me.stored = value
+        End Set
+    End Property
+    Public Overridable Function Describe() As String
+        Return ToStr(Me.Value)
+    End Function
+End Class
+Class Doubled Inherits Counter Implements ICounter
+    Public Overrides Property Value As Integer
+        Get
+            Return MyBase.Value * 2
+        End Get
+        Set
+            MyBase.Value = value
+        End Set
+    End Property
+    Public Overrides Function Describe() As String
+        Return "Doubled:" & MyBase.Describe()
+    End Function
+End Class
+Dim instance As Counter = New Doubled()
+Dim counter As ICounter = Cast(instance, ICounter)
+counter.Value = 9
+Print instance.Describe()
+Print instance.Value
+''', ["Doubled:18", "18"])
+
+    compare(runtime, compilers, directory, "records-rethrow", '''Type Measurement
+    Value As Integer
+End Type
+Type Snapshot
+    Reading As Measurement
+End Type
+Dim first As Snapshot
+first.Reading.Value = 6
+Dim second = first
+second.Reading.Value = 9
+Print first.Reading.Value
+Print second.Reading.Value
+Try
+    Try
+        Throw "again"
+    Catch err
+        Throw
+    End Try
+Catch outer
+    Print outer.Message
+End Try
+''', ["6", "9", "again"])
+
+    rejects(runtime, compilers, directory, "base-instance-in-constructor-arguments", '''
+Class Base
+    Public Sub New(value As Integer)
+    End Sub
+    Public Function Value() As Integer
+        Return 1
+    End Function
+End Class
+Class Derived Inherits Base
+    Public Sub New()
+        MyBase.New(MyBase.Value())
+    End Sub
+End Class
+Dim instance = New Derived()
+''', "MyBase requires")
+
+    rejects(runtime, compilers, directory, "type-arguments-on-ordinary-function", '''
+Function Identity(value As Integer) As Integer
+    Return value
+End Function
+Print Identity(Of Integer)(1)
+''', "generic arguments")
+
+    compare(runtime, compilers, directory, "generic-native-base", '''Class Client(Of T) Inherits API
+    Public Function Identity(value As T) As T
+        Return value
+    End Function
+End Class
+Function AsApi(Of T As API)(client As T) As API
+    Return client
+End Function
+Dim client = New Client(Of Integer)()
+Dim service = AsApi(client)
+Print client.Identity(12)
+''', ["12"])
+
+    rejects(runtime, compilers, directory, "write-only-interface-property", '''Interface ISecret
+    Property AuthToken As String
+End Interface
+Class Secret Inherits API Implements ISecret
+End Class
+''', "implement member")
+
+    rejects(runtime, compilers, directory, "reserved-void-record", '''Type Void
+    Value As Integer
+End Type
+''', "built-in type")
+
+    rejects(runtime, compilers, directory, "abstract-base-handler", '''Function Send() As Integer
+    Return 1
+End Function
+Abstract Class HandlerBase
+    Public Abstract Sub Handle(value As Integer)
+End Class
+Class HandlerDerived Inherits HandlerBase
+    Public Overrides Sub Handle(value As Integer)
+    End Sub
+    Public Sub Start()
+        Async(Send() As Integer, MyBase.Handle)
+    End Sub
+End Class
+''', "abstract base member")
+
+
+def compiled_module_parity(runtime, compilers, directory):
+    source = directory / "ParityLibrary.bas"
+    source.write_text('''Module ParityLibrary
+    Interface IBox(Of T)
+        ReadOnly Property Value As T
+    End Interface
+    Class Box(Of T) Implements IBox(Of T)
+        Private stored As T
+        Public Sub New(value As T)
+            Me.stored = value
+        End Sub
+        Public ReadOnly Property Value As T
+            Get
+                Return Me.stored
+            End Get
+        End Property
+    End Class
+    Function Echo(Of T)(value As T) As T
+        Return value
+    End Function
+    Function BuildNumber(value As Integer) As IBox(Of Integer)
+        Return New Box(Of Integer)(value)
+    End Function
+End Module
+''', encoding="utf-8")
+    reference = directory / "ParityLibrary-reference.blc"
+    invoke(runtime, "compile", source, reference)
+    invoke(runtime, "check", reference)
+    compiled_modules = [reference]
+    for index, compiler in enumerate(compilers):
+        module = directory / f"ParityLibrary-{index}.blc"
+        compile_with(runtime, compiler, source, module)
+        invoke(runtime, "check", module)
+        assert_artifact_equal(module, reference)
+        compiled_modules.append(module)
+    print("PASS compiled module artifacts")
+
+    # Consumers must work from compiled metadata even when the module source is absent.
+    source.unlink()
+    consumer = '''Import ParityLibrary
+Import "ParityLibrary.blc"
+Dim number As ParityLibrary.IBox(Of Integer) = ParityLibrary.BuildNumber(4)
+Print number.Value
+Dim word = New ParityLibrary.Box(Of String)("Bath")
+Print word.Value
+Print ParityLibrary.Echo(Of Integer)(7)
+Print ParityLibrary.Echo("Wells")
+'''
+    installed = directory / "ParityLibrary.blc"
+    for index, module in enumerate(compiled_modules):
+        installed.write_bytes(module.read_bytes())
+        compare(runtime, compilers, directory, f"compiled-consumer-{index}",
+                consumer, ["4", "Bath", "7", "Wells"])
+
+    # A digest alone does not make arbitrary compiled instructions safe to import.
+    corrupt = bytearray(reference.read_bytes())
+    metadata_length = struct.unpack_from("<i", corrupt, 9)[0]
+    first_body = 13 + metadata_length + 4
+    key_length = struct.unpack_from("<i", corrupt, first_body)[0]
+    first_opcode = first_body + 4 + key_length + 4
+    corrupt[first_opcode] ^= 1
+    corrupt[-32:] = hashlib.sha256(corrupt[:-32]).digest()
+    installed.write_bytes(corrupt)
+    caller = directory / "corrupt-module-consumer.bas"
+    caller.write_text(consumer, encoding="utf-8")
+    for index, compiler in enumerate(compilers):
+        destination = directory / f"corrupt-module-consumer-{index}.blc"
+        original = b"existing destination"
+        destination.write_bytes(original)
+        result = compile_with(runtime, compiler, caller, destination, success=False)
+        assert "bytecode" in result.stderr.casefold(), result.stderr
+        assert destination.read_bytes() == original
+    print("PASS rejects altered compiled module instructions despite valid checksum")
+
+
+def store_parity(runtime, compiler, directory):
+    work = directory / "store-fixture"
+    library = work / "library"
+    consumers = work / "consumers"
+    library.mkdir(parents=True)
+    consumers.mkdir()
+    env = os.environ.copy()
+    env["GEOBASIC_MODULE_STORE"] = str(work / "store")
+    module_name = "ParityStoreChoice"
+
+    def module_source(value):
+        return f'''Module {module_name}
+    Function Value() As String
+        Return "{value}"
+    End Function
+End Module
+'''
+
+    source = library / f"{module_name}.bas"
+    source.write_text(module_source("store"), encoding="utf-8")
+    reference = library / f"{module_name}.blc"
+    invoke(runtime, "compile", source, reference, env=env)
+    invoke(runtime, "install-module", reference, env=env)
+    named = f"Import {module_name}\nPrint {module_name}.Value()\n"
+    compare(runtime, [compiler], consumers, "central-store", named, ["store"], env=env)
+
+    local_source = consumers / f"{module_name}.bas"
+    local_source.write_text(module_source("compiled"), encoding="utf-8")
+    invoke(runtime, "compile", local_source, local_source.with_suffix(".blc"), env=env)
+    local_source.write_text(module_source("source"), encoding="utf-8")
+    compare(runtime, [compiler], consumers, "local-compiled-precedence", named, ["compiled"], env=env)
+    compare(runtime, [compiler], consumers, "explicit-source-precedence",
+            f'Import "{module_name}.bas"\nPrint {module_name}.Value()\n', ["source"], env=env)
+    compare(runtime, [compiler], consumers, "explicit-compiled-precedence",
+            f'Import "{module_name}.blc"\nPrint {module_name}.Value()\n', ["compiled"], env=env)
+
+
+def example_conformance(runtime, compiler, directory):
+    examples = ROOT / "examples"
+    paths = sorted(examples.rglob("*.bas"))
+    outputs = directory / "examples"
+
+    def compile_example(source):
+        relative = source.relative_to(examples)
+        reference = (outputs / "reference" / relative).with_suffix(".blc")
+        actual = (outputs / "actual" / relative).with_suffix(".blc")
+        reference.parent.mkdir(parents=True, exist_ok=True)
+        actual.parent.mkdir(parents=True, exist_ok=True)
+        accepted = relative.as_posix() != "type-error.bas"
+        invoke(runtime, "compile", source, reference, success=accepted)
+        compile_with(runtime, compiler, source, actual, success=accepted)
+        if accepted:
+            assert_artifact_equal(actual, reference)
+        else:
+            assert not actual.exists(), relative
+        return actual if accepted else None
+
+    # These examples include GUI and network operations. Verify compilation and
+    # portable instruction metadata without running any of their external effects.
+    with ThreadPoolExecutor(max_workers=min(3, os.cpu_count() or 1)) as workers:
+        artifacts = [result for result in workers.map(compile_example, paths) if result]
+        # Check named modules only after their dependencies are also available.
+        for _ in workers.map(lambda artifact: invoke(runtime, "check", artifact), artifacts):
+            pass
+    print(f"PASS examples: {len(artifacts)} exact artifacts; {len(paths) - len(artifacts)} rejected")
+
+
 def bootstrap(runtime, stage0, directory):
     stage1 = directory / "compiler-stage1.blc"
     stage2 = directory / "compiler-stage2.blc"
@@ -290,7 +595,6 @@ Print ſub()
         rejects(runtime, compilers, directory, "type-mismatch", 'Dim amount As Integer = "four"\n', "Integer")
         rejects(runtime, compilers, directory, "unknown-variable", 'Print unknownValue\n', "unknownValue")
         rejects(runtime, compilers, directory, "unterminated-string", 'Print "unfinished\n', "string")
-        rejects(runtime, compilers, directory, "unsupported-record", 'Type Example\n    Number As Integer\nEnd Type\n', "Type")
         rejects(runtime, compilers, directory, "wrong-arity", 'Print Len("x", "y")\n', "arguments")
         rejects(runtime, compilers, directory, "missing-return", 'Function Value() As Integer\n    Print 42\nEnd Function\n', "return")
         rejects(runtime, compilers, directory, "out-of-scope", 'If True Then\n    Dim inside = 1\nEnd If\nPrint inside\n', "inside")
@@ -312,6 +616,10 @@ End Module
 ''', encoding="utf-8")
         compare(runtime, compilers, directory, "relative-import", 'Import "nested/Relative.bas"\nPrint Relative.MakeName()\n', ["Bath:5"])
         module_rejections(runtime, compilers, directory)
+        language_parity(runtime, compilers, directory)
+        compiled_module_parity(runtime, compilers, directory)
+        store_parity(runtime, compiled_compiler, directory)
+        example_conformance(runtime, compiled_compiler, directory)
 
         default_source = directory / "default output.bas"
         default_source.write_text("Print 42\n", encoding="utf-8")

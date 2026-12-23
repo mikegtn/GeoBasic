@@ -36,7 +36,7 @@ Version 0.41 adds live web presentation in UICanvas, typed binary MCP media and 
 
 Version 0.42 adds hardware-aware local model inference, native Arm64 distribution targets for Windows and Linux, and standard library routines for checking and compiling GeoBasic files.
 
-Version 0.43 adds general-purpose binary encoding, hashing, character classification and absolute path routines. The compiler implemented in GeoBasic can compile its own source and source modules using these routines. The version 1 bytecode format is unchanged; the [compiler development documentation](../compiler/README.md) describes the bootstrap subset and verification.
+Version 0.43 adds general-purpose binary encoding, reading, hashing, character classification, absolute path and module-location routines. The compiler implemented in GeoBasic can compile its own source, named module artifacts and programs with compiled module imports. The version 1 bytecode format is unchanged. The [compiler development documentation](../compiler/README.md) describes language coverage and verification.
 
 ## 1. Source text
 
@@ -1054,6 +1054,7 @@ Combinatorial arguments must satisfy 0 ≤ k ≤ n, with n nonnegative. A count 
 | WriteText | (String, String) → Sub | Creates or replaces a UTF-8 text file |
 | FileExists | (String) → Boolean | Tests whether a file exists |
 | FullPath | (String [, String]) → String | Resolves an absolute path against the current working directory or a supplied absolute base directory |
+| ModuleFile | (String) → String | Locates a compiled module in the central or packaged module store, or returns an empty string |
 | CheckFile | (String) → Sub | Checks a source or compiled file without executing it |
 | CompileFile | (String, String) → Sub | Compiles a source file to bytecode without executing it |
 | Today | () → String | Local date in yyyy-MM-dd form |
@@ -1476,6 +1477,10 @@ The following standard library routines construct immutable binary payloads with
 | BinaryUtf8 | (String) → BinaryData | Encodes valid Unicode text as UTF-8 without a byte-order mark |
 | BinaryConcat | (BinaryData[]) → BinaryData | Concatenates the array's payloads in order |
 | BinarySha256 | (BinaryData) → BinaryData | Computes the raw 32-byte SHA-256 digest |
+| BinaryByteAt | (BinaryData, Integer) → Integer | Reads an unsigned byte at a zero-based offset |
+| BinaryInt32At | (BinaryData, Integer) → Integer | Reads a signed little-endian 32-bit integer at a zero-based offset |
+| BinarySlice | (BinaryData, Integer, Integer) → BinaryData | Copies the specified byte range |
+| BinaryUtf8Text | (BinaryData) → String | Decodes strict UTF-8 text |
 
 Out-of-range numeric arguments, invalid Unicode sequences and Nothing binary arguments raise errors. BinaryConcat accepts an allocated array of BinaryData references, creates an empty payload for an empty array and rejects Nothing elements. The combined payload cannot exceed 64 MiB. The source values remain unchanged. All seven routines operate in memory and are permitted within Transaction.
 

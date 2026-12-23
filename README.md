@@ -4,7 +4,7 @@ GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .N
 
 Download [GeoBasic 0.42.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.42.0) for Windows or Linux on x64 and Arm64. The release includes portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the GeoBook and an installation guide.
 
-Milestone 43 is in development on `0.43dev`. The [self-hosting compiler written in GeoBasic](compiler/README.md) can compile its own source and imported modules into verified portable bytecode. Two successive compiler generations produce identical bytecode using the existing runtime and format. The compiler currently implements the language subset needed for this bootstrap, including procedural programs, classes and generic collections.
+Milestone 43 is in development on `0.43dev`. The [self-hosting compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into verified portable bytecode. Its language support includes inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts. The compiler comparison suite checks bytecode and execution against the reference compiler, including successive self-hosted generations.
 
 ## Run locally
 

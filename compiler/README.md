@@ -41,8 +41,11 @@ The reference compiler builds stage 0. Stage 0 compiles the GeoBasic compiler's 
 | --- | --- |
 | `CompilerSyntax.bas` | Source coordinates, syntax tree, declarations and checked static types. |
 | `CompilerFrontend.bas` | Tokenisation and parsing. |
-| `CompilerLinker.bas` | Source module discovery, dependency ordering and qualification of declared names and references. |
+| `CompilerArtifact.bas` | Reading compiled module metadata, validating container integrity and checking linked instruction bodies. |
+| `CompilerLinker.bas` | Source and compiled module discovery, dependency ordering and qualification of declarations and references. |
 | `CompilerSemantic.bas` | Static type checking, symbol resolution and routine checking. |
+| `CompilerGeneric.bas` | Generic type and routine specialization, argument inference and constraint validation. |
+| `CompilerLibrary.bas`, `CompilerNative.bas`, `CompilerApi.bas` | Native routine, object and API class type contracts. |
 | `CompilerBackend.bas` | Syntax metadata, instruction emission, branch resolution, binary container and checksum. |
 | `Compiler.bas` | Source and output paths, and coordination of the compiler stages. |
 | `main.bas` | Command-line entry point. |
@@ -57,18 +60,20 @@ Run the independent comparison against the bootstrap compiler and bytecode verif
 python tests/compiler_conformance.py --runtime $runtime
 ```
 
-The comparison checks the emitted program, compares the entire bytecode file, disassembled instructions and execution results with the reference compiler, and exercises invalid inputs and existing output files. It runs the development compiler from both source and bootstrap-compiled bytecode.
+The comparison checks the entire bytecode file, disassembled instructions and execution results against the reference compiler. It exercises invalid inputs, existing output files, source-less compiled modules, module-store resolution, import precedence and altered compiled instructions. It runs the development compiler from both source and bootstrap-compiled bytecode, and compares compilation of every repository example without executing their external operations.
 
-## Development scope
+## Language coverage
 
-The compiler supports the following standalone program features.
+The compiler supports the following language features.
 
 - Scalar values and nullable String and Integer types, expressions, declarations, assignments, Print and routine calls.
 - If/Else, While, For, For Each, typed Sub and Function declarations, recursive calls and Return.
-- Named and quoted-path source module imports, linked declarations and qualified references.
-- Classes with fields, constructors and methods, enums, arrays, `List(Of T)`, `Dictionary(Of K,V)` and nested native generic collection types.
-- Try/Catch/Finally, Throw and a selection of standard-library routines and native members used by the compiler itself.
+- Named and quoted-path imports of source and compiled modules, central module store discovery, bundled module imports and separate named `.blc` module artifacts.
+- Classes with fields, constructors, methods, properties, abstract and virtual members, inheritance and interface implementation.
+- Records, enums, arrays, generic collections and user-defined generic classes, interfaces, routines and methods, with explicit and inferred type arguments.
+- Try/Catch/Finally, Throw including rethrow, Cast and TryCast, Async, Wait and Transaction.
+- Native routine and member type contracts covering the standard library, HTTP, binary data, API classes, MCP, mathematics, inference, maps, GUI and database types.
 
-The compiler checks types and scopes independently and reports unsupported constructs. Source modules are linked into a standalone program. Compiling separate named module artifacts, importing compiled modules or bundled modules, and resolving the central module store remain future work. User-defined generic declarations, records, interfaces, inheritance, properties, asynchronous routines and transaction blocks are also outside this bootstrap subset.
+The compiler checks types and scopes independently. Source and compiled modules are linked into a standalone program. A named module builds an artifact with its original declaration metadata and ordinary compiled routine bodies, preserving generic templates for specialization by importing programs. Compiled imports are validated against their checksums and re-emitted instruction bodies.
 
-Its output uses the existing in-memory `BinaryData` representation, which has a 64 MiB payload limit. The native compiler remains the primary CLI compiler while the replacement reaches full language conformance.
+Its output uses the existing in-memory `BinaryData` representation, which has a 64 MiB payload limit. The reference C# compiler remains the primary CLI compiler during milestone 43 development and provides the independent comparison for language conformance.

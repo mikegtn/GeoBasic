@@ -18,11 +18,27 @@ internal static class BinaryLibrary
         ["BinarySha256"] = "BinaryData"
     };
 
+    private sealed record ReadSignature(string Result, params string[] Parameters);
+
+    private static readonly Dictionary<string, ReadSignature> ReadSignatures = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["BinaryByteAt"] = new("Integer", "BinaryData", "Integer"),
+        ["BinaryInt32At"] = new("Integer", "BinaryData", "Integer"),
+        ["BinarySlice"] = new("BinaryData", "BinaryData", "Integer", "Integer"),
+        ["BinaryUtf8Text"] = new("String", "BinaryData")
+    };
+
     internal static bool IsBuiltIn(string name) =>
-        EncodingSignatures.ContainsKey(name) || name.ToUpperInvariant() is "READBINARY" or "MCPBINARY" or "MCPBINARYCOUNT";
+        EncodingSignatures.ContainsKey(name) || ReadSignatures.ContainsKey(name) || name.ToUpperInvariant() is "READBINARY" or "MCPBINARY" or "MCPBINARYCOUNT";
 
     internal static string CheckCall(string name, IReadOnlyList<string> types, SourceSpan span)
     {
+        if (ReadSignatures.TryGetValue(name, out var reader))
+        {
+            if (types.SequenceEqual(reader.Parameters))
+                return reader.Result;
+            throw new BasicException(span, $"{name} expects ({string.Join(", ", reader.Parameters)}).");
+        }
         if (EncodingSignatures.TryGetValue(name, out var expected))
         {
             if (types.Count == 1 && (types[0] == expected || expected == "Double" && types[0] == "Integer"))
@@ -51,6 +67,18 @@ internal static class BinaryLibrary
 
     internal static object Invoke(string name, IReadOnlyList<object?> args, SourceSpan span)
     {
+        if (ReadSignatures.ContainsKey(name))
+        {
+            var data = args[0] as BasicBinaryData ?? throw new BasicException(span, $"{name} requires a BinaryData value.");
+            return name.ToUpperInvariant() switch
+            {
+                "BINARYBYTEAT" => data.ByteAt((long)args[1]!, span),
+                "BINARYINT32AT" => data.Int32At((long)args[1]!, span),
+                "BINARYSLICE" => data.Slice((long)args[1]!, (long)args[2]!, span),
+                "BINARYUTF8TEXT" => data.Utf8Text(span),
+                _ => throw new InvalidOperationException($"Unknown binary reader '{name}'.")
+            };
+        }
         if (EncodingSignatures.ContainsKey(name))
             return Encode(name.ToUpperInvariant(), args[0], span);
         if (name.Equals("ReadBinary", StringComparison.OrdinalIgnoreCase))

@@ -1,6 +1,10 @@
-' Static checks for the linked procedural and object-oriented compiler subset.
+' Static checks for the linked and specialized program.
 Module CompilerSemantic
     Import CompilerSyntax
+    Import CompilerLibrary
+    Import CompilerApi
+    Import CompilerNative
+    Import CompilerGeneric
 
     Function IsNumeric(valueType As String) As Boolean
         Return valueType = "Integer" Or valueType = "Double"
@@ -126,98 +130,91 @@ Module CompilerSemantic
         End Function
     End Class
 
+    Class ResolvedMember
+        Public OwnerName As String
+        Public Declaration As CompilerSyntax.ClassMember
+
+        Public Sub New(ownerName As String, declaration As CompilerSyntax.ClassMember)
+            Me.OwnerName = ownerName
+            Me.Declaration = declaration
+        End Sub
+    End Class
+
+    Function MemberName(member As CompilerSyntax.ClassMember) As String
+        If member.Field <> Nothing Then
+            Return member.Field.Name
+        End If
+        If member.PropertyMember <> Nothing Then
+            Return member.PropertyMember.Name
+        End If
+        Return member.Method.Name
+    End Function
+
+    Function MemberSpan(member As CompilerSyntax.ClassMember) As CompilerSyntax.SourceLocation
+        If member.Field <> Nothing Then
+            Return member.Field.Span
+        End If
+        If member.PropertyMember <> Nothing Then
+            Return member.PropertyMember.Span
+        End If
+        Return member.Method.Span
+    End Function
+
+    Function MemberAccess(member As CompilerSyntax.ClassMember) As Integer
+        If member.Field <> Nothing Then
+            Return member.Field.Access
+        End If
+        If member.PropertyMember <> Nothing Then
+            Return member.PropertyMember.Access
+        End If
+        Return member.Method.Access
+    End Function
+
+    Function MemberVirtualKind(member As CompilerSyntax.ClassMember) As Integer
+        If member.Field <> Nothing Then
+            Return member.Field.VirtualKind
+        End If
+        If member.PropertyMember <> Nothing Then
+            Return member.PropertyMember.VirtualKind
+        End If
+        Return member.Method.VirtualKind
+    End Function
+
     Class Checker
         Private Routines As Dictionary(Of String, CompilerSyntax.Routine)
         Private Classes As Dictionary(Of String, CompilerSyntax.ClassDeclaration)
         Private Enums As Dictionary(Of String, CompilerSyntax.EnumDeclaration)
+        Private Interfaces As Dictionary(Of String, CompilerSyntax.InterfaceDeclaration)
+        Private Records As Dictionary(Of String, CompilerSyntax.RecordDeclaration)
+        Private InterfaceMembers As Dictionary(Of String, Dictionary(Of String, CompilerSyntax.ClassMember))
+        Private InterfaceAncestors As Dictionary(Of String, List(Of String))
         Private CurrentClass As String
         Private CurrentModulePrefix As String
+        Private GenericContext As CompilerGeneric.Context
         ' Each signature contains a result type followed by its argument types.
         ' Number and Scalar describe the polymorphic standard-library signatures.
-        Private Builtins As Dictionary(Of String, String)
+        Private Builtins As CompilerLibrary.Catalog
+
+        Public Sub SetGenericContext(context As CompilerGeneric.Context)
+            Me.GenericContext = context
+        End Sub
 
         Public Sub New()
             Me.Routines = New Dictionary(Of String, CompilerSyntax.Routine)()
             Me.Classes = New Dictionary(Of String, CompilerSyntax.ClassDeclaration)()
             Me.Enums = New Dictionary(Of String, CompilerSyntax.EnumDeclaration)()
-            Me.Builtins = New Dictionary(Of String, String)()
-            Me.Builtins.Add("LEN", "Integer|StringOrArray")
-            Me.Builtins.Add("LEFT", "String|String|Integer")
-            Me.Builtins.Add("RIGHT", "String|String|Integer")
-            Me.Builtins.Add("MID", "String|String|Integer|Integer")
-            Me.Builtins.Add("TRIM", "String|String")
-            Me.Builtins.Add("UCASE", "String|String")
-            Me.Builtins.Add("LCASE", "String|String")
-            Me.Builtins.Add("INSTR", "Integer|String|String")
-            Me.Builtins.Add("REPLACE", "String|String|String|String")
-            Me.Builtins.Add("CHARCODE", "Integer|String")
-            Me.Builtins.Add("CHARFROMCODE", "String|Integer")
-            Me.Builtins.Add("CHARISLETTER", "Boolean|String")
-            Me.Builtins.Add("CHARISDIGIT", "Boolean|String")
-            Me.Builtins.Add("CHARISWHITESPACE", "Boolean|String")
-            Me.Builtins.Add("TOINT", "Integer|ScalarOrEnum")
-            Me.Builtins.Add("TODBL", "Double|Scalar")
-            Me.Builtins.Add("TOBOOL", "Boolean|Scalar")
-            Me.Builtins.Add("TOSTR", "String|ScalarOrEnum")
-            Me.Builtins.Add("ABS", "Number|Number")
-            Me.Builtins.Add("MIN", "Number|Number|Number")
-            Me.Builtins.Add("MAX", "Number|Number|Number")
-            Me.Builtins.Add("SQRT", "Double|Number")
-            Me.Builtins.Add("ROUND", "Double|Number")
-            Me.Builtins.Add("FLOOR", "Double|Number")
-            Me.Builtins.Add("CEILING", "Double|Number")
-            Me.Builtins.Add("READLINE", "String")
-            Me.Builtins.Add("READTEXT", "String|String")
-            Me.Builtins.Add("WRITETEXT", "Void|String|String")
-            Me.Builtins.Add("FILEEXISTS", "Boolean|String")
-            Me.Builtins.Add("FULLPATH", "String|String")
-            Me.Builtins.Add("CHECKFILE", "Void|String")
-            Me.Builtins.Add("COMPILEFILE", "Void|String|String")
-            Me.Builtins.Add("TODAY", "String")
-            Me.Builtins.Add("NOW", "String")
-            Me.Builtins.Add("APPENDTEXT", "Void|String|String")
-            Me.Builtins.Add("FILESIZE", "Integer|String")
-            Me.Builtins.Add("DIRECTORYEXISTS", "Boolean|String")
-            Me.Builtins.Add("CREATEDIRECTORY", "Void|String")
-            Me.Builtins.Add("LISTFILES", "String[]|String")
-            Me.Builtins.Add("READLINES", "String[]|String")
-            Me.Builtins.Add("WRITELINES", "Void|String|String[]")
-            Me.Builtins.Add("SPLIT", "String[]|String|String")
-            Me.Builtins.Add("JOIN", "String|String[]|String")
-            Me.Builtins.Add("ARRAYLEN", "Integer?|ArrayOrNothing")
-            Me.Builtins.Add("BINARYBYTE", "BinaryData|Integer")
-            Me.Builtins.Add("BINARYINT32", "BinaryData|Integer")
-            Me.Builtins.Add("BINARYINT64", "BinaryData|Integer")
-            Me.Builtins.Add("BINARYDOUBLE", "BinaryData|Number")
-            Me.Builtins.Add("BINARYUTF8", "BinaryData|String")
-            Me.Builtins.Add("BINARYCONCAT", "BinaryData|BinaryData[]")
-            Me.Builtins.Add("BINARYSHA256", "BinaryData|BinaryData")
-            Me.Builtins.Add("JSONTEXT", "String|JsonValue")
-            Me.Builtins.Add("JSONKIND", "String|JsonValue")
-            Me.Builtins.Add("JSONGET", "JsonValue|JsonValue|String")
-            Me.Builtins.Add("JSONAT", "JsonValue|JsonValue|Integer")
-            Me.Builtins.Add("JSONKEYS", "String[]|JsonValue")
-            Me.Builtins.Add("JSONLENGTH", "Integer|JsonValue")
-            Me.Builtins.Add("JSONSTRING", "String|JsonValue")
-            Me.Builtins.Add("JSONINT", "Integer|JsonValue")
-            Me.Builtins.Add("JSONDBL", "Double|JsonValue")
-            Me.Builtins.Add("JSONBOOL", "Boolean|JsonValue")
-            Me.Builtins.Add("JSONNULL", "JsonValue")
-            Me.Builtins.Add("JSONFROMSTRING", "JsonValue|String")
-            Me.Builtins.Add("JSONFROMINT", "JsonValue|Integer")
-            Me.Builtins.Add("JSONFROMDBL", "JsonValue|Number")
-            Me.Builtins.Add("JSONFROMBOOL", "JsonValue|Boolean")
-            Me.Builtins.Add("JSONOBJECT", "JsonValue")
-            Me.Builtins.Add("JSONARRAY", "JsonValue")
-            Me.Builtins.Add("JSONSET", "JsonValue|JsonValue|String|JsonValue")
-            Me.Builtins.Add("JSONAPPEND", "JsonValue|JsonValue|JsonValue")
+            Me.Interfaces = New Dictionary(Of String, CompilerSyntax.InterfaceDeclaration)()
+            Me.Records = New Dictionary(Of String, CompilerSyntax.RecordDeclaration)()
+            Me.InterfaceMembers = New Dictionary(Of String, Dictionary(Of String, CompilerSyntax.ClassMember))()
+            Me.InterfaceAncestors = New Dictionary(Of String, List(Of String))()
+            Me.Builtins = New CompilerLibrary.Catalog()
         End Sub
 
         Public Function HasBuiltin(name As String) As Boolean
-            Return Me.Builtins.ContainsKey(CompilerSyntax.NameKey(name))
+            Return Me.Builtins.HasRoutine(name)
         End Function
 
-        Private Function CanonicalType(name As String, span As CompilerSyntax.SourceLocation) As String
+        Public Function CanonicalType(name As String, span As CompilerSyntax.SourceLocation) As String
             If IsArrayType(name) Then
                 Dim element = Left(name, Len(name) - 2)
                 If IsArrayType(element) Then
@@ -226,7 +223,7 @@ Module CompilerSemantic
                 Return Me.CanonicalType(element, span) & "[]"
             End If
             Dim key = CompilerSyntax.NameKey(name)
-            Dim primitives = Split("Integer|Integer?|Double|Boolean|String|String?|JsonValue|Exception|BinaryData", "|")
+            Dim primitives = Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
             For Each primitive In primitives
                 If CompilerSyntax.NameKey(primitive) = key Then
                     Return primitive
@@ -237,6 +234,12 @@ Module CompilerSemantic
             End If
             If Me.Enums.ContainsKey(key) Then
                 Return Me.Enums[key].Name
+            End If
+            If Me.Interfaces.ContainsKey(key) Then
+                Return Me.Interfaces[key].Name
+            End If
+            If Me.Records.ContainsKey(key) Then
+                Return Me.Records[key].Name
             End If
             Dim definition = CompilerSyntax.NameKey(TypeDefinition(name))
             If definition = "LIST" Or definition = "DICTIONARY" Or definition = "KEYVALUEPAIR" Then
@@ -258,7 +261,7 @@ Module CompilerSemantic
                 Next index
                 If definition = "DICTIONARY" Then
                     Dim keyType = arguments[0]
-                    If keyType <> "Integer" And keyType <> "Double" And keyType <> "Boolean" And keyType <> "String" And Not Me.Enums.ContainsKey(CompilerSyntax.NameKey(keyType)) Then
+                    If keyType <> "Integer" And keyType <> "Double" And keyType <> "Boolean" And keyType <> "String" And keyType <> "DateTime" And keyType <> "Duration" And Not Me.Enums.ContainsKey(CompilerSyntax.NameKey(keyType)) Then
                         CompilerSyntax.Fail(span, "Invalid Dictionary key type '" & keyType & "'.")
                     End If
                 End If
@@ -268,16 +271,80 @@ Module CompilerSemantic
             Return ""
         End Function
 
-        Private Function IsAssignable(expected As String, actual As String) As Boolean
+        Public Function IsAssignable(expected As String, actual As String) As Boolean
             If expected = actual Or (expected = "Double" And actual = "Integer") Or (expected = "Integer?" And actual = "Integer") Or (expected = "String?" And actual = "String") Then
                 Return True
             End If
             If actual = "Nothing" Then
                 Dim definition = TypeDefinition(expected)
-                Return Me.Classes.ContainsKey(CompilerSyntax.NameKey(expected)) Or IsArrayType(expected) Or expected = "JsonValue" Or expected = "BinaryData" Or expected = "Exception" Or expected = "Integer?" Or expected = "String?" Or definition = "List" Or definition = "Dictionary" Or definition = "KeyValuePair"
+                Dim nativeReferences = "|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|Integer?|String?|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|"
+                Return Me.Classes.ContainsKey(CompilerSyntax.NameKey(expected)) Or Me.Interfaces.ContainsKey(CompilerSyntax.NameKey(expected)) Or IsArrayType(expected) Or InStr(nativeReferences, "|" & expected & "|") > 0 Or definition = "List" Or definition = "Dictionary" Or definition = "KeyValuePair"
+            End If
+            Dim actualKey = CompilerSyntax.NameKey(actual)
+            Dim expectedKey = CompilerSyntax.NameKey(expected)
+            If Me.Interfaces.ContainsKey(actualKey) Then
+                Return Me.InterfaceAncestors[actualKey].Contains(expectedKey)
+            End If
+            If Me.Classes.ContainsKey(actualKey) Then
+                If Me.Classes.ContainsKey(expectedKey) Then
+                    Return Me.IsSameOrDerived(actual, expected)
+                End If
+                If Me.Interfaces.ContainsKey(expectedKey) Then
+                    Return Me.ImplementsInterface(actual, expected)
+                End If
             End If
             Return False
         End Function
+
+        Private Sub ValidateGenericConstraints()
+            If Me.GenericContext = Nothing Then
+                Return
+            End If
+            For Each check In Me.GenericContext.Constraints
+                Dim actual = Me.CanonicalType(check.Argument, check.Span)
+                Dim actualKey = CompilerSyntax.NameKey(actual)
+                Dim definition = TypeDefinition(actual)
+                For Each requirement In check.Requirements
+                    Dim marker = CompilerSyntax.NameKey(requirement)
+                    Dim satisfied = False
+                    If marker = "CLASS" Then
+                            satisfied = Me.IsAssignable(actual, "Nothing") And Right(actual, 1) <> "?"
+                    Else
+                        If marker = "STRUCTURE" Then
+                            satisfied = InStr("|Integer|Double|Boolean|String|DateTime|Duration|", "|" & actual & "|") > 0 Or Me.Records.ContainsKey(actualKey) Or Me.Enums.ContainsKey(actualKey)
+                        Else
+                            If marker = "NEW" Then
+                            satisfied = Me.Records.ContainsKey(actualKey) Or definition = "List" Or definition = "Dictionary"
+                            If Me.Classes.ContainsKey(actualKey) Then
+                                Dim owner = Me.Classes[actualKey]
+                                If Not owner.IsAbstract Then
+                                    Dim constructor = Me.FindMember(owner, "New")
+                                    satisfied = constructor = Nothing Or (constructor.Method <> Nothing And constructor.Method.Access = 0 And constructor.Method.Parameters.Count = 0)
+                                End If
+                            End If
+                            Else
+                            Dim expected = Me.CanonicalType(requirement, check.Span)
+                            satisfied = expected = actual
+                            If Me.Classes.ContainsKey(actualKey) Then
+                                If Me.Classes.ContainsKey(CompilerSyntax.NameKey(expected)) Then
+                                    satisfied = Me.IsSameOrDerived(actual, expected)
+                                End If
+                                If Me.Interfaces.ContainsKey(CompilerSyntax.NameKey(expected)) Then
+                                    satisfied = Me.ImplementsInterface(actual, expected)
+                                End If
+                            End If
+                            If Me.Interfaces.ContainsKey(actualKey) Then
+                                satisfied = satisfied Or Me.InterfaceAncestors[actualKey].Contains(CompilerSyntax.NameKey(expected))
+                            End If
+                            End If
+                        End If
+                    End If
+                    If Not satisfied Then
+                        CompilerSyntax.Fail(check.Span, "Type argument '" & actual & "' does not satisfy constraint '" & requirement & "'.")
+                    End If
+                Next requirement
+            Next check
+        End Sub
 
         Private Sub RequireAssignable(expected As String, actual As String, span As CompilerSyntax.SourceLocation, subject As String)
             If Not Me.IsAssignable(expected, actual) Then
@@ -295,22 +362,119 @@ Module CompilerSemantic
         Private Function FindMember(owner As CompilerSyntax.ClassDeclaration, name As String) As CompilerSyntax.ClassMember
             Dim key = CompilerSyntax.NameKey(name)
             For Each member In owner.Members
-                If member.Field <> Nothing Then
-                    If CompilerSyntax.NameKey(member.Field.Name) = key Then
-                        Return member
-                    End If
-                Else
-                    If CompilerSyntax.NameKey(member.Method.Name) = key Then
-                        Return member
-                    End If
+                If CompilerSyntax.NameKey(MemberName(member)) = key Then
+                    Return member
                 End If
             Next member
             Return Nothing
         End Function
 
+        Private Function BaseClass(owner As CompilerSyntax.ClassDeclaration) As CompilerSyntax.ClassDeclaration
+            If owner.BaseTypeName = "" Then
+                Return Nothing
+            End If
+            Dim key = CompilerSyntax.NameKey(owner.BaseTypeName)
+            If Not Me.Classes.ContainsKey(key) Then
+                CompilerSyntax.Fail(owner.Span, "Unknown base class '" & owner.BaseTypeName & "'.")
+            End If
+            Return Me.Classes[key]
+        End Function
+
+        Public Function IsSameOrDerived(actual As String, expected As String) As Boolean
+            Dim actualKey = CompilerSyntax.NameKey(actual)
+            Dim expectedKey = CompilerSyntax.NameKey(expected)
+            If Not Me.Classes.ContainsKey(actualKey) Then
+                Return False
+            End If
+            Dim owner = Me.Classes[actualKey]
+            Dim visited = New Dictionary(Of String, Boolean)()
+            While owner <> Nothing
+                Dim key = CompilerSyntax.NameKey(owner.Name)
+                If key = expectedKey Then
+                    Return True
+                End If
+                If visited.ContainsKey(key) Then
+                    CompilerSyntax.Fail(owner.Span, "Inheritance cycle involving class '" & owner.Name & "'.")
+                End If
+                visited.Add(key, True)
+                owner = Me.BaseClass(owner)
+            End While
+            Return False
+        End Function
+
+        Private Function ImplementsInterface(actual As String, contractName As String) As Boolean
+            Dim owner = Me.Classes[CompilerSyntax.NameKey(actual)]
+            Dim expected = CompilerSyntax.NameKey(contractName)
+            While owner <> Nothing
+                For Each implemented In owner.Interfaces
+                    Dim key = CompilerSyntax.NameKey(implemented)
+                    If key = expected Or Me.InterfaceAncestors[key].Contains(expected) Then
+                        Return True
+                    End If
+                Next implemented
+                owner = Me.BaseClass(owner)
+            End While
+            Return False
+        End Function
+
+        Private Function FindClassMember(owner As CompilerSyntax.ClassDeclaration, name As String) As ResolvedMember
+            While owner <> Nothing
+                Dim member = Me.FindMember(owner, name)
+                If member <> Nothing Then
+                    Return New ResolvedMember(owner.Name, member)
+                End If
+                owner = Me.BaseClass(owner)
+            End While
+            Return Nothing
+        End Function
+
+        Private Function FindRecordField(owner As CompilerSyntax.RecordDeclaration, name As String) As CompilerSyntax.FieldDeclaration
+            For Each field In owner.Fields
+                If CompilerSyntax.NameKey(field.Name) = CompilerSyntax.NameKey(name) Then
+                    Return field
+                End If
+            Next field
+            Return Nothing
+        End Function
+
+        Private Function ResolveReferenceMember(receiverType As String, name As String) As ResolvedMember
+            Dim key = CompilerSyntax.NameKey(receiverType)
+            If Me.Classes.ContainsKey(key) Then
+                Return Me.FindClassMember(Me.Classes[key], name)
+            End If
+            If Me.Interfaces.ContainsKey(key) Then
+                Dim members = Me.InterfaceMembers[key]
+                Dim memberKey = CompilerSyntax.NameKey(name)
+                If members.ContainsKey(memberKey) Then
+                    Return New ResolvedMember(receiverType, members[memberKey])
+                End If
+            End If
+            Return Nothing
+        End Function
+
+        Private Function MemberValueType(member As CompilerSyntax.ClassMember, span As CompilerSyntax.SourceLocation) As String
+            If member.Field <> Nothing Then
+                Return Me.CanonicalType(member.Field.TypeName, member.Field.Span)
+            End If
+            If member.PropertyMember <> Nothing Then
+                Return Me.CanonicalType(member.PropertyMember.TypeName, member.PropertyMember.Span)
+            End If
+            CompilerSyntax.Fail(span, "Method '" & MemberName(member) & "' must be called.")
+            Return ""
+        End Function
+
         Private Sub CheckAccess(owner As CompilerSyntax.ClassDeclaration, access As Integer, name As String, span As CompilerSyntax.SourceLocation)
             If access <> 0 And Me.CurrentClass <> owner.Name Then
-                CompilerSyntax.Fail(span, "Member '" & name & "' is not accessible.")
+                If access <> 2 Or Not Me.IsSameOrDerived(Me.CurrentClass, owner.Name) Then
+                    CompilerSyntax.Fail(span, "Member '" & name & "' is not accessible.")
+                End If
+            End If
+        End Sub
+
+        Private Sub CheckResolvedAccess(member As ResolvedMember, span As CompilerSyntax.SourceLocation)
+            Dim key = CompilerSyntax.NameKey(member.OwnerName)
+            If Me.Classes.ContainsKey(key) Then
+                Me.CheckAccess(Me.Classes[key], MemberAccess(member.Declaration), MemberName(member.Declaration), span)
             End If
         End Sub
 
@@ -322,6 +486,144 @@ Module CompilerSemantic
             Next parameter
         End Sub
 
+        Private Function SignaturesMatch(required As CompilerSyntax.ClassMember, actual As CompilerSyntax.ClassMember, interfaceContract As Boolean) As Boolean
+            If required.Method <> Nothing And actual.Method <> Nothing Then
+                If Me.RoutineType(required.Method) <> Me.RoutineType(actual.Method) Or required.Method.Parameters.Count <> actual.Method.Parameters.Count Then
+                    Return False
+                End If
+                For index As Integer = 0 To required.Method.Parameters.Count - 1
+                    Dim expected = required.Method.Parameters[index]
+                    Dim provided = actual.Method.Parameters[index]
+                    If Me.CanonicalType(expected.TypeName, expected.Span) <> Me.CanonicalType(provided.TypeName, provided.Span) Then
+                        Return False
+                    End If
+                Next index
+                Return True
+            End If
+            If required.PropertyMember <> Nothing And actual.PropertyMember <> Nothing Then
+                Dim expected = required.PropertyMember
+                Dim provided = actual.PropertyMember
+                Return Me.CanonicalType(expected.TypeName, expected.Span) = Me.CanonicalType(provided.TypeName, provided.Span) And (expected.IsReadOnly = provided.IsReadOnly Or (interfaceContract And expected.IsReadOnly))
+            End If
+            Return False
+        End Function
+
+        Private Sub ValidateInheritance(owner As CompilerSyntax.ClassDeclaration)
+            Dim current = owner
+            Dim visited = New Dictionary(Of String, Boolean)()
+            While current <> Nothing
+                Dim key = CompilerSyntax.NameKey(current.Name)
+                If visited.ContainsKey(key) Then
+                    CompilerSyntax.Fail(owner.Span, "Inheritance cycle involving class '" & current.Name & "'.")
+                End If
+                visited.Add(key, True)
+                current = Me.BaseClass(current)
+            End While
+            Dim contracts = New Dictionary(Of String, Boolean)()
+            For Each interfaceName In owner.Interfaces
+                Dim key = CompilerSyntax.NameKey(interfaceName)
+                If Not Me.Interfaces.ContainsKey(key) Then
+                    CompilerSyntax.Fail(owner.Span, "Unknown interface '" & interfaceName & "'.")
+                End If
+                If contracts.ContainsKey(key) Then
+                    CompilerSyntax.Fail(owner.Span, "Duplicate implemented interface '" & interfaceName & "'.")
+                End If
+                contracts.Add(key, True)
+            Next interfaceName
+        End Sub
+
+        Private Sub ResolveInterfaceHierarchy(contract As CompilerSyntax.InterfaceDeclaration, active As Dictionary(Of String, Boolean))
+            Dim key = CompilerSyntax.NameKey(contract.Name)
+            If active.ContainsKey(key) Then
+                CompilerSyntax.Fail(contract.Span, "Interface inheritance cycle involving '" & contract.Name & "'.")
+            End If
+            If Me.InterfaceAncestors.ContainsKey(key) Then
+                Return
+            End If
+            active.Add(key, True)
+            Dim ancestors = New List(Of String)()
+            Dim members = New Dictionary(Of String, CompilerSyntax.ClassMember)()
+            For Each member In contract.Members
+                Dim memberKey = CompilerSyntax.NameKey(MemberName(member))
+                If members.ContainsKey(memberKey) Then
+                    CompilerSyntax.Fail(MemberSpan(member), "Duplicate interface member '" & MemberName(member) & "'.")
+                End If
+                If MemberAccess(member) <> 0 Or MemberVirtualKind(member) <> 0 Or memberKey = "NEW" Or member.Field <> Nothing Then
+                    CompilerSyntax.Fail(MemberSpan(member), "An interface member must be a public method or property signature.")
+                End If
+                If member.Method <> Nothing Then
+                    If member.Method.Body.Count <> 0 Then
+                        CompilerSyntax.Fail(MemberSpan(member), "An interface member cannot have a body.")
+                    End If
+                    Me.CheckSignature(member.Method)
+                Else
+                    If member.PropertyMember.Getter <> Nothing Or member.PropertyMember.Setter <> Nothing Then
+                        CompilerSyntax.Fail(MemberSpan(member), "An interface property cannot have a body.")
+                    End If
+                    Me.CanonicalType(member.PropertyMember.TypeName, member.PropertyMember.Span)
+                End If
+                members.Add(memberKey, member)
+            Next member
+            Dim directParents = New List(Of String)()
+            For Each baseName In contract.BaseInterfaces
+                Dim baseKey = CompilerSyntax.NameKey(baseName)
+                If directParents.Contains(baseKey) Then
+                    CompilerSyntax.Fail(contract.Span, "Duplicate base interface '" & baseName & "'.")
+                End If
+                If Not Me.Interfaces.ContainsKey(baseKey) Then
+                    CompilerSyntax.Fail(contract.Span, "Unknown base interface '" & baseName & "'.")
+                End If
+                directParents.Add(baseKey)
+                Me.ResolveInterfaceHierarchy(Me.Interfaces[baseKey], active)
+                If Not ancestors.Contains(baseKey) Then
+                    ancestors.Add(baseKey)
+                End If
+                For Each ancestor In Me.InterfaceAncestors[baseKey]
+                    If Not ancestors.Contains(ancestor) Then
+                        ancestors.Add(ancestor)
+                    End If
+                Next ancestor
+                For Each inherited In Me.InterfaceMembers[baseKey]
+                    If members.ContainsKey(inherited.Key) Then
+                        If Not Me.SignaturesMatch(members[inherited.Key], inherited.Value, False) Then
+                            CompilerSyntax.Fail(contract.Span, "Conflicting inherited interface member '" & MemberName(inherited.Value) & "'.")
+                        End If
+                    Else
+                        members.Add(inherited.Key, inherited.Value)
+                    End If
+                Next inherited
+            Next baseName
+            active.Remove(key)
+            Me.InterfaceAncestors.Add(key, ancestors)
+            Me.InterfaceMembers.Add(key, members)
+        End Sub
+
+        Private Sub ValidateRecordLayout(record As CompilerSyntax.RecordDeclaration, active As Dictionary(Of String, Boolean), complete As Dictionary(Of String, Boolean))
+            Dim key = CompilerSyntax.NameKey(record.Name)
+            If complete.ContainsKey(key) Then
+                Return
+            End If
+            If active.ContainsKey(key) Then
+                CompilerSyntax.Fail(record.Span, "Inline record layout cycle involving '" & record.Name & "'.")
+            End If
+            active.Add(key, True)
+            Dim names = New List(Of String)()
+            For Each field In record.Fields
+                Dim fieldKey = CompilerSyntax.NameKey(field.Name)
+                If names.Contains(fieldKey) Then
+                    CompilerSyntax.Fail(field.Span, "Duplicate record field '" & field.Name & "'.")
+                End If
+                names.Add(fieldKey)
+                Dim fieldType = Me.CanonicalType(field.TypeName, field.Span)
+                Dim typeKey = CompilerSyntax.NameKey(fieldType)
+                If Me.Records.ContainsKey(typeKey) Then
+                    Me.ValidateRecordLayout(Me.Records[typeKey], active, complete)
+                End If
+            Next field
+            active.Remove(key)
+            complete.Add(key, True)
+        End Sub
+
         Private Sub CheckRoutineBody(routine As CompilerSyntax.Routine)
             Dim locals = New Scope(Nothing)
             If Me.CurrentClass <> "" Then
@@ -331,15 +633,185 @@ Module CompilerSemantic
                 locals.Declare(parameter.Name, Me.CanonicalType(parameter.TypeName, parameter.Span), parameter.Span)
             Next parameter
             Dim resultType = Me.RoutineType(routine)
-            Dim alwaysReturns = Me.CheckStatements(routine.Body, locals, resultType)
+            Dim body = routine.Body
+            If CompilerSyntax.NameKey(routine.Name) = "NEW" And Me.CurrentClass <> "" Then
+                Dim owner = Me.Classes[CompilerSyntax.NameKey(Me.CurrentClass)]
+                Dim explicitCall As CompilerSyntax.Expression
+                If body.Count > 0 Then
+                    Dim first = body[0]
+                    If first.Kind = "ExprStmt" And first.Value.Kind = "CallExpr" And first.Value.Left.Kind = "MemberExpr" And first.Value.Left.Left.Kind = "BaseExpr" And CompilerSyntax.NameKey(first.Value.Left.Text) = "NEW" Then
+                        explicitCall = first.Value
+                    End If
+                End If
+                If owner.BaseTypeName <> "" Then
+                    Dim argumentScope = New Scope(Nothing)
+                    For Each parameter In routine.Parameters
+                        argumentScope.Declare(parameter.Name, Me.CanonicalType(parameter.TypeName, parameter.Span), parameter.Span)
+                    Next parameter
+                    Dim arguments = New List(Of CompilerSyntax.Expression)()
+                    Dim span = routine.Span
+                    If explicitCall <> Nothing Then
+                        arguments = explicitCall.Arguments
+                        span = explicitCall.Span
+                    End If
+                    Me.CheckBaseConstructor(owner, arguments, span, argumentScope)
+                    If explicitCall <> Nothing Then
+                        body = New List(Of CompilerSyntax.Statement)()
+                        For index As Integer = 1 To routine.Body.Count - 1
+                            body.Add(routine.Body[index])
+                        Next index
+                    End If
+                Else
+                    If explicitCall <> Nothing Then
+                        CompilerSyntax.Fail(explicitCall.Span, "MyBase requires a base class.")
+                    End If
+                End If
+            End If
+            Dim alwaysReturns = Me.CheckStatements(body, locals, resultType)
             If resultType <> "Void" And Not alwaysReturns Then
                 CompilerSyntax.Fail(routine.Span, "Function '" & routine.Name & "' must return a value on every path.")
             End If
         End Sub
 
+        Private Sub CheckBaseConstructor(owner As CompilerSyntax.ClassDeclaration, arguments As List(Of CompilerSyntax.Expression), span As CompilerSyntax.SourceLocation, argumentScope As Scope)
+            Dim baseOwner = Me.BaseClass(owner)
+            Dim constructor = Me.FindMember(baseOwner, "New")
+            If constructor = Nothing Then
+                If arguments.Count <> 0 Then
+                    CompilerSyntax.Fail(span, "Base class '" & baseOwner.Name & "' has a zero-argument default constructor.")
+                End If
+                Return
+            End If
+            If constructor.Method.Access = 1 Then
+                CompilerSyntax.Fail(span, "Base constructor of '" & baseOwner.Name & "' is private.")
+            End If
+            Dim invocation = New CompilerSyntax.Expression("CallExpr", span)
+            invocation.Arguments = arguments
+            invocation.Text = baseOwner.Name
+            Dim currentClass = Me.CurrentClass
+            Me.CurrentClass = ""
+            Try
+                Me.CheckRoutineArguments(invocation, constructor.Method, argumentScope, Nothing)
+            Finally
+                Me.CurrentClass = currentClass
+            End Try
+        End Sub
+
+        Private Sub CheckPropertyBody(propertyValue As CompilerSyntax.PropertyDeclaration)
+            Dim propertyType = Me.CanonicalType(propertyValue.TypeName, propertyValue.Span)
+            If propertyValue.Getter = Nothing Then
+                If propertyValue.IsReadOnly Or propertyValue.Setter <> Nothing Then
+                    CompilerSyntax.Fail(propertyValue.Span, "Property '" & propertyValue.Name & "' requires a Get block.")
+                End If
+                Return
+            End If
+            If propertyValue.IsReadOnly And propertyValue.Setter <> Nothing Then
+                CompilerSyntax.Fail(propertyValue.Span, "Read-only property cannot have a Set block.")
+            End If
+            If Not propertyValue.IsReadOnly And propertyValue.Setter = Nothing Then
+                CompilerSyntax.Fail(propertyValue.Span, "Writable property requires a Set block.")
+            End If
+            Dim getterScope = New Scope(Nothing)
+            getterScope.DeclareReadOnly("Me", Me.CurrentClass, propertyValue.Span)
+            If Not Me.CheckStatements(propertyValue.Getter, getterScope, propertyType) Then
+                CompilerSyntax.Fail(propertyValue.Span, "Getter for '" & propertyValue.Name & "' must return a value on every path.")
+            End If
+            If propertyValue.Setter <> Nothing Then
+                Dim setterScope = New Scope(Nothing)
+                setterScope.DeclareReadOnly("Me", Me.CurrentClass, propertyValue.Span)
+                setterScope.Declare("Value", propertyType, propertyValue.Span)
+                Me.CheckStatements(propertyValue.Setter, setterScope, "Void")
+            End If
+        End Sub
+
+        Private Sub ValidateClassContract(owner As CompilerSyntax.ClassDeclaration)
+            Dim baseOwner = Me.BaseClass(owner)
+            For Each member In owner.Members
+                Dim name = MemberName(member)
+                Dim constructor = CompilerSyntax.NameKey(name) = "NEW"
+                Dim virtual = MemberVirtualKind(member)
+                If virtual <> 0 And (MemberAccess(member) = 1 Or constructor Or member.Field <> Nothing) Then
+                    CompilerSyntax.Fail(MemberSpan(member), "Member '" & name & "' cannot be abstract, overridable or override an inherited member.")
+                End If
+                If virtual = 3 Then
+                    If Not owner.IsAbstract Then
+                        CompilerSyntax.Fail(MemberSpan(member), "Abstract member '" & name & "' requires an abstract class.")
+                    End If
+                    If member.Method <> Nothing Then
+                        If member.Method.Body.Count <> 0 Then
+                            CompilerSyntax.Fail(MemberSpan(member), "Abstract method must not have a body.")
+                        End If
+                    Else
+                        If member.PropertyMember.Getter <> Nothing Or member.PropertyMember.Setter <> Nothing Then
+                            CompilerSyntax.Fail(MemberSpan(member), "Abstract property must not have a body.")
+                        End If
+                    End If
+                End If
+                Dim inherited As ResolvedMember
+                If Not constructor Then
+                    inherited = Me.FindClassMember(baseOwner, name)
+                End If
+                If virtual = 2 Then
+                    If inherited = Nothing Or MemberVirtualKind(inherited.Declaration) = 0 Then
+                        CompilerSyntax.Fail(MemberSpan(member), "Cannot override '" & name & "': no overridable base member exists.")
+                    End If
+                    If MemberAccess(member) <> MemberAccess(inherited.Declaration) Or Not Me.SignaturesMatch(inherited.Declaration, member, False) Then
+                        CompilerSyntax.Fail(MemberSpan(member), "Override of '" & name & "' must match the base member signature and access.")
+                    End If
+                Else
+                    If inherited <> Nothing Then
+                        CompilerSyntax.Fail(MemberSpan(member), "Member '" & name & "' would hide an inherited member.")
+                    End If
+                End If
+            Next member
+            If baseOwner <> Nothing And Me.FindMember(owner, "New") = Nothing Then
+                Me.CheckBaseConstructor(owner, New List(Of CompilerSyntax.Expression)(), owner.Span, New Scope(Nothing))
+            End If
+            Dim current = owner
+            Dim effectiveNames = New Dictionary(Of String, Boolean)()
+            Dim requirements = New Dictionary(Of String, CompilerSyntax.ClassMember)()
+            While current <> Nothing
+                For Each implemented In current.Interfaces
+                    For Each requirement In Me.InterfaceMembers[CompilerSyntax.NameKey(implemented)]
+                        If Not requirements.ContainsKey(requirement.Key) Then
+                            requirements.Add(requirement.Key, requirement.Value)
+                        Else
+                            If Me.SignaturesMatch(requirements[requirement.Key], requirement.Value, True) Then
+                                requirements[requirement.Key] = requirement.Value
+                            Else
+                                If Not Me.SignaturesMatch(requirement.Value, requirements[requirement.Key], True) Then
+                                    CompilerSyntax.Fail(owner.Span, "Conflicting interface contracts for '" & MemberName(requirement.Value) & "'.")
+                                End If
+                            End If
+                        End If
+                    Next requirement
+                Next implemented
+                If Not owner.IsAbstract Then
+                    For Each member In current.Members
+                        Dim key = CompilerSyntax.NameKey(MemberName(member))
+                        If Not effectiveNames.ContainsKey(key) Then
+                            effectiveNames.Add(key, True)
+                            If MemberVirtualKind(member) = 3 Then
+                                CompilerSyntax.Fail(owner.Span, "Class '" & owner.Name & "' must implement abstract member '" & MemberName(member) & "'.")
+                            End If
+                        End If
+                    Next member
+                End If
+                current = Me.BaseClass(current)
+            End While
+            For Each requirement In requirements
+                Dim implementation = Me.FindClassMember(owner, MemberName(requirement.Value))
+                If implementation <> Nothing Or Not owner.IsAbstract Then
+                    If implementation = Nothing Or MemberAccess(implementation.Declaration) <> 0 Or Me.IsWriteOnlyApiProperty(implementation.Declaration) Or Not Me.SignaturesMatch(requirement.Value, implementation.Declaration, True) Then
+                        CompilerSyntax.Fail(owner.Span, "Class '" & owner.Name & "' does not implement member '" & MemberName(requirement.Value) & "' of its interface with a matching public signature.")
+                    End If
+                End If
+            Next requirement
+        End Sub
+
         Private Sub CheckTypeName(name As String, span As CompilerSyntax.SourceLocation)
             Dim key = CompilerSyntax.NameKey(name)
-            Dim reserved = Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|List|Dictionary|KeyValuePair|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|Api", "|")
+            Dim reserved = Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|List|Dictionary|KeyValuePair|Nothing|Void|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|Api", "|")
             For Each builtinType In reserved
                 If CompilerSyntax.NameKey(builtinType) = key Then
                     CompilerSyntax.Fail(span, "Type name '" & name & "' conflicts with a built-in type.")
@@ -348,6 +820,7 @@ Module CompilerSemantic
         End Sub
 
         Public Sub Check(tree As CompilerSyntax.ProgramTree)
+            Me.Classes.Add("API", CompilerApi.Declaration())
             For Each declaration In tree.Classes
                 Me.CheckTypeName(declaration.Name, declaration.Span)
                 Dim key = CompilerSyntax.NameKey(declaration.Name)
@@ -380,6 +853,35 @@ Module CompilerSemantic
                     values.Add(item.Value, True)
                 Next item
             Next declaration
+            For Each declaration In tree.Interfaces
+                Me.CheckTypeName(declaration.Name, declaration.Span)
+                Dim key = CompilerSyntax.NameKey(declaration.Name)
+                If Me.Classes.ContainsKey(key) Or Me.Enums.ContainsKey(key) Or Me.Interfaces.ContainsKey(key) Then
+                    CompilerSyntax.Fail(declaration.Span, "Type '" & declaration.Name & "' is already declared.")
+                End If
+                Me.Interfaces.Add(key, declaration)
+            Next declaration
+            For Each declaration In tree.Records
+                Me.CheckTypeName(declaration.Name, declaration.Span)
+                Dim key = CompilerSyntax.NameKey(declaration.Name)
+                If Me.Classes.ContainsKey(key) Or Me.Enums.ContainsKey(key) Or Me.Interfaces.ContainsKey(key) Or Me.Records.ContainsKey(key) Then
+                    CompilerSyntax.Fail(declaration.Span, "Type '" & declaration.Name & "' is already declared.")
+                End If
+                Me.Records.Add(key, declaration)
+            Next declaration
+            For Each declaration In tree.Classes
+                Me.ValidateInheritance(declaration)
+            Next declaration
+            Dim activeInterfaces = New Dictionary(Of String, Boolean)()
+            For Each declaration In tree.Interfaces
+                Me.ResolveInterfaceHierarchy(declaration, activeInterfaces)
+            Next declaration
+            Me.ValidateGenericConstraints()
+            Dim activeRecords = New Dictionary(Of String, Boolean)()
+            Dim completeRecords = New Dictionary(Of String, Boolean)()
+            For Each declaration In tree.Records
+                Me.ValidateRecordLayout(declaration, activeRecords, completeRecords)
+            Next declaration
             ' Register all signatures before checking bodies, including recursive
             ' and mutually recursive functions and forward calls.
             For Each routine In tree.Routines
@@ -397,16 +899,24 @@ Module CompilerSemantic
                     If member.Field <> Nothing Then
                         names.Declare(member.Field.Name, Me.CanonicalType(member.Field.TypeName, member.Field.Span), member.Field.Span)
                     Else
-                        names.Declare(member.Method.Name, Me.RoutineType(member.Method), member.Method.Span)
-                        Me.CheckSignature(member.Method)
-                        If CompilerSyntax.NameKey(member.Method.Name) = "NEW" And member.Method.ReturnType <> "" Then
-                            CompilerSyntax.Fail(member.Method.Span, "A constructor must be a Sub.")
+                        If member.PropertyMember <> Nothing Then
+                            names.Declare(member.PropertyMember.Name, Me.CanonicalType(member.PropertyMember.TypeName, member.PropertyMember.Span), member.PropertyMember.Span)
+                        Else
+                            names.Declare(member.Method.Name, Me.RoutineType(member.Method), member.Method.Span)
+                            Me.CheckSignature(member.Method)
+                        End If
+                    End If
+                    If CompilerSyntax.NameKey(MemberName(member)) = "NEW" Then
+                        If member.Method = Nothing Or member.Method.ReturnType <> "" Then
+                            CompilerSyntax.Fail(MemberSpan(member), "A constructor must be a Sub.")
                         End If
                     End If
                 Next member
             Next declaration
+            For Each declaration In tree.Classes
+                Me.ValidateClassContract(declaration)
+            Next declaration
 
-            Me.CheckStatements(tree.Statements, New Scope(Nothing), "")
             For Each routine In tree.Routines
                 Me.CurrentModulePrefix = ModulePrefix(routine.Name)
                 Me.CheckRoutineBody(routine)
@@ -415,13 +925,20 @@ Module CompilerSemantic
                 Me.CurrentClass = declaration.Name
                 Me.CurrentModulePrefix = ModulePrefix(declaration.Name)
                 For Each member In declaration.Members
-                    If member.Method <> Nothing Then
-                        Me.CheckRoutineBody(member.Method)
+                    If MemberVirtualKind(member) <> 3 Then
+                        If member.Method <> Nothing Then
+                            Me.CheckRoutineBody(member.Method)
+                        Else
+                            If member.PropertyMember <> Nothing Then
+                                Me.CheckPropertyBody(member.PropertyMember)
+                            End If
+                        End If
                     End If
                 Next member
             Next declaration
             Me.CurrentClass = ""
             Me.CurrentModulePrefix = ""
+            Me.CheckStatements(tree.Statements, New Scope(Nothing), "")
         End Sub
 
         Private Function CheckStatements(nodes As List(Of CompilerSyntax.Statement), locals As Scope, returnType As String) As Boolean
@@ -544,6 +1061,66 @@ Module CompilerSemantic
             Return cleanupExits Or (bodyExits And handlerExits)
         End Function
 
+        Private Sub CheckAsync(node As CompilerSyntax.Statement, locals As Scope)
+            Dim operation = "Async"
+            If node.IsWait Then
+                operation = "Wait"
+            End If
+            Dim resultType = Me.CanonicalType(node.DeclaredType, node.Span)
+            Dim sender = node.Value
+            If sender.Kind <> "CallExpr" Then
+                sender = New CompilerSyntax.Expression("CallExpr", sender.Span)
+                sender.Left = node.Value
+                sender.Text = node.Value.Text
+                sender.Arguments = New List(Of CompilerSyntax.Expression)()
+            End If
+            Dim senderType = Me.CheckExpression(sender, locals)
+            node.BoundSender = sender
+            If senderType = "Void" Then
+                senderType = "Nothing"
+            End If
+            Me.RequireAssignable(resultType, senderType, node.Value.Span, operation & " sender result")
+            Dim handler As CompilerSyntax.Routine
+            If node.Target.Kind = "NameExpr" Then
+                Dim key = CompilerSyntax.NameKey(node.Target.Text)
+                If Not Me.Routines.ContainsKey(key) Then
+                    CompilerSyntax.Fail(node.Target.Span, operation & " handler must name a user routine.")
+                End If
+                handler = Me.Routines[key]
+            Else
+                If node.Target.Kind <> "MemberExpr" Then
+                    CompilerSyntax.Fail(node.Target.Span, operation & " handler must name a user routine or method.")
+                End If
+                If CompilerSyntax.NameKey(node.Target.Text) = "NEW" Then
+                    CompilerSyntax.Fail(node.Target.Span, operation & " handler cannot be a constructor.")
+                End If
+                Dim receiverType = Me.CheckReceiverType(node.Target.Left, locals)
+                Dim resolved = Me.ResolveReferenceMember(receiverType, node.Target.Text)
+                If resolved = Nothing Or resolved.Declaration.Method = Nothing Then
+                    CompilerSyntax.Fail(node.Target.Span, operation & " handler must name a method.")
+                End If
+                Me.CheckResolvedAccess(resolved, node.Target.Span)
+                If node.Target.Left.Kind = "BaseExpr" And resolved.Declaration.Method.VirtualKind = 3 Then
+                    CompilerSyntax.Fail(node.Target.Span, "Cannot access an abstract base member.")
+                End If
+                handler = resolved.Declaration.Method
+            End If
+            If handler.Parameters.Count <> 1 Then
+                CompilerSyntax.Fail(node.Target.Span, operation & " handler must have exactly one parameter.")
+            End If
+            Dim parameter = handler.Parameters[0]
+            Me.RequireAssignable(Me.CanonicalType(parameter.TypeName, parameter.Span), resultType, node.Target.Span, operation & " handler parameter")
+            If node.Limit <> Nothing Then
+                If Not node.IsWait Then
+                    CompilerSyntax.Fail(node.Limit.Span, "Only Wait may have a timeout.")
+                End If
+                Dim timeoutType = Me.CheckValue(node.Limit, locals)
+                If Not IsNumeric(timeoutType) And timeoutType <> "Duration" Then
+                    CompilerSyntax.Fail(node.Limit.Span, "Wait timeout must be a Duration or number of seconds.")
+                End If
+            End If
+        End Sub
+
         Private Function CheckStatement(node As CompilerSyntax.Statement, locals As Scope, returnType As String) As Boolean
             If node.Kind = "DimStmt" Then
                 Me.CheckDeclaration(node, locals)
@@ -591,6 +1168,13 @@ Module CompilerSemantic
             If node.Kind = "TryStmt" Then
                 Return Me.CheckTry(node, locals, returnType)
             End If
+            If node.Kind = "TransactionStmt" Then
+                Return Me.CheckStatements(node.Body, New Scope(locals), returnType)
+            End If
+            If node.Kind = "AsyncStmt" Then
+                Me.CheckAsync(node, locals)
+                Return False
+            End If
             If node.Kind = "ThrowStmt" Then
                 If node.Value = Nothing Then
                     If Not locals.InCatch Then
@@ -623,8 +1207,32 @@ Module CompilerSemantic
                 End If
             Else
                 If node.Kind = "MemberExpr" Then
-                    Dim ownerType = Me.CheckValue(node.Left, locals)
-                    If Not Me.Classes.ContainsKey(CompilerSyntax.NameKey(ownerType)) Then
+                    Dim ownerType = Me.CheckReceiverType(node.Left, locals)
+                    Dim nativeProperty = CompilerNative.PropertyType(ownerType, node.Text)
+                    If nativeProperty <> "" Then
+                        If Not CompilerNative.IsWritable(ownerType, node.Text) Then
+                            CompilerSyntax.Fail(node.Span, "Property '" & node.Text & "' is read-only.")
+                        End If
+                        node.ValueType = nativeProperty
+                        Return nativeProperty
+                    End If
+                    Dim key = CompilerSyntax.NameKey(ownerType)
+                    If Me.Records.ContainsKey(key) Then
+                        Me.RequireWritableRecordStorage(node.Left, locals)
+                    Else
+                        Dim member = Me.ResolveReferenceMember(ownerType, node.Text)
+                        If member = Nothing Then
+                            CompilerSyntax.Fail(node.Span, "Member is read-only or is not a class field or property.")
+                        End If
+                        If member.Declaration.PropertyMember <> Nothing And member.Declaration.PropertyMember.IsReadOnly Then
+                            CompilerSyntax.Fail(node.Span, "Property '" & node.Text & "' is read-only.")
+                        End If
+                        If Me.IsWriteOnlyApiProperty(member.Declaration) Then
+                            node.ValueType = "String"
+                            Return "String"
+                        End If
+                    End If
+                    If Not Me.Classes.ContainsKey(key) And Not Me.Interfaces.ContainsKey(key) And Not Me.Records.ContainsKey(key) Then
                         CompilerSyntax.Fail(node.Span, "Member is read-only or is not a class field.")
                     End If
                 Else
@@ -636,8 +1244,44 @@ Module CompilerSemantic
             Return Me.CheckValue(node, locals)
         End Function
 
+        Private Sub RequireWritableRecordStorage(node As CompilerSyntax.Expression, locals As Scope)
+            If node.Kind = "NameExpr" And Not locals.IsReadOnly(node.Text) Then
+                Return
+            End If
+            If node.Kind = "IndexExpr" Then
+                Return
+            End If
+            If node.Kind = "MemberExpr" Then
+                Dim ownerType = Me.CheckReceiverType(node.Left, locals)
+                If Me.Records.ContainsKey(CompilerSyntax.NameKey(ownerType)) Then
+                    Me.RequireWritableRecordStorage(node.Left, locals)
+                    Return
+                End If
+                Dim member = Me.ResolveReferenceMember(ownerType, node.Text)
+                If member <> Nothing And member.Declaration.Field <> Nothing Then
+                    Return
+                End If
+            End If
+            CompilerSyntax.Fail(node.Span, "Updating a value type field requires writable storage.")
+        End Sub
+
+        Private Function CheckReceiverType(node As CompilerSyntax.Expression, locals As Scope) As String
+            If node.Kind = "BaseExpr" Then
+                If Me.CurrentClass = "" Then
+                    CompilerSyntax.Fail(node.Span, "MyBase requires an instance member of a derived class.")
+                End If
+                Dim owner = Me.BaseClass(Me.Classes[CompilerSyntax.NameKey(Me.CurrentClass)])
+                If owner = Nothing Then
+                    CompilerSyntax.Fail(node.Span, "MyBase requires a base class.")
+                End If
+                node.ValueType = owner.Name
+                Return owner.Name
+            End If
+            Return Me.CheckValue(node, locals)
+        End Function
+
         Private Function CheckIndex(node As CompilerSyntax.Expression, locals As Scope) As String
-            Dim receiverType = Me.CheckValue(node.Left, locals)
+            Dim receiverType = Me.CheckReceiverType(node.Left, locals)
             Dim indexType = Me.CheckValue(node.Right, locals)
             If IsArrayType(receiverType) Then
                 Me.RequireAssignable("Integer", indexType, node.Right.Span, "Array index")
@@ -672,7 +1316,7 @@ Module CompilerSemantic
                     CompilerSyntax.Fail(node.Span, "Unknown enumeration member '" & node.Text & "'.")
                 End If
             End If
-            Dim receiverType = Me.CheckValue(node.Left, locals)
+            Dim receiverType = Me.CheckReceiverType(node.Left, locals)
             If IsArrayType(receiverType) Then
                 If key = "LEN" Then
                     node.NullableArrayLength = True
@@ -681,6 +1325,10 @@ Module CompilerSemantic
                 If key = "LENGTH" Then
                     Return "Integer"
                 End If
+            End If
+            Dim nativeProperty = CompilerNative.PropertyType(receiverType, node.Text)
+            If nativeProperty <> "" Then
+                Return nativeProperty
             End If
             Dim definition = TypeDefinition(receiverType)
             If definition = "List" Or definition = "Dictionary" Then
@@ -714,36 +1362,66 @@ Module CompilerSemantic
                 End If
             End If
             Dim classKey = CompilerSyntax.NameKey(receiverType)
-            If Me.Classes.ContainsKey(classKey) Then
-                Dim declaration = Me.Classes[classKey]
-                Dim member = Me.FindMember(declaration, node.Text)
-                If member <> Nothing And member.Field <> Nothing Then
-                    Me.CheckAccess(declaration, member.Field.Access, node.Text, node.Span)
-                    Return Me.CanonicalType(member.Field.TypeName, member.Field.Span)
+            If Me.Records.ContainsKey(classKey) Then
+                Dim field = Me.FindRecordField(Me.Records[classKey], node.Text)
+                If field <> Nothing Then
+                    Return Me.CanonicalType(field.TypeName, field.Span)
                 End If
+            End If
+            Dim member = Me.ResolveReferenceMember(receiverType, node.Text)
+            If member <> Nothing Then
+                Me.CheckResolvedAccess(member, node.Span)
+                If Me.IsWriteOnlyApiProperty(member.Declaration) Then
+                    CompilerSyntax.Fail(node.Span, "Property 'AuthToken' is write-only.")
+                End If
+                If node.Left.Kind = "BaseExpr" And MemberVirtualKind(member.Declaration) = 3 Then
+                    CompilerSyntax.Fail(node.Span, "Cannot access an abstract base member.")
+                End If
+                Return Me.MemberValueType(member.Declaration, node.Span)
             End If
             CompilerSyntax.Fail(node.Span, "Type '" & receiverType & "' has no field or property '" & node.Text & "'.")
             Return ""
         End Function
 
+        Private Function IsWriteOnlyApiProperty(member As CompilerSyntax.ClassMember) As Boolean
+            Dim propertyValue = member.PropertyMember
+            Return propertyValue <> Nothing And propertyValue.Span.SourceName = "<native API>" And CompilerSyntax.NameKey(propertyValue.Name) = "AUTHTOKEN"
+        End Function
+
         Private Function CheckCreation(node As CompilerSyntax.Expression, locals As Scope) As String
+            If Me.GenericContext <> Nothing And Me.GenericContext.HasClass(node.Text) Then
+                Me.GenericContext.SpecializeCreation(node, Me.ArgumentTypes(node, locals, Nothing))
+                Return Me.CheckCreation(node, locals)
+            End If
             Dim resultType = Me.CanonicalType(node.Text, node.Span)
             Dim definition = TypeDefinition(resultType)
             If definition = "List" Or definition = "Dictionary" Then
                 Me.RequireCount(node, 0)
                 Return resultType
             End If
-            If resultType = "BinaryData" Then
-                Me.CheckSignatureCall(node, "BinaryData|String|String", locals, Nothing)
-                Return resultType
+            If CompilerNative.IsType(resultType) Then
+                Dim argumentTypes = Me.NativeArguments(node, locals)
+                Dim enumArgument = False
+                If argumentTypes.Count > 0 Then
+                    enumArgument = Me.Enums.ContainsKey(CompilerSyntax.NameKey(argumentTypes[0]))
+                End If
+                Return CompilerNative.CheckCreation(resultType, argumentTypes, enumArgument, node.Span)
             End If
             If resultType = "Exception" Then
-                Me.CheckSignatureCall(node, "Exception|String", locals, Nothing)
+                Me.RequireCount(node, 1)
+                Me.RequireAssignable("String", Me.CheckValue(node.Arguments[0], locals), node.Span, "Exception message")
                 Return resultType
             End If
             Dim key = CompilerSyntax.NameKey(resultType)
+            If Me.Records.ContainsKey(key) Then
+                Me.RequireCount(node, 0)
+                Return resultType
+            End If
             If Me.Classes.ContainsKey(key) Then
                 Dim declaration = Me.Classes[key]
+                If declaration.IsAbstract Then
+                    CompilerSyntax.Fail(node.Span, "Abstract class '" & declaration.Name & "' cannot be instantiated.")
+                End If
                 Dim member = Me.FindMember(declaration, "New")
                 If member = Nothing Then
                     Me.RequireCount(node, 0)
@@ -792,6 +1470,23 @@ Module CompilerSemantic
                 node.ValueType = elementType & "[]"
                 Return node.ValueType
             End If
+            If node.Kind = "CastExpr" Then
+                Dim targetType = Me.CanonicalType(node.Text, node.Span)
+                Dim sourceType = Me.CheckValue(node.Left, locals)
+                Dim targetKey = CompilerSyntax.NameKey(targetType)
+                Dim sourceKey = CompilerSyntax.NameKey(sourceType)
+                If Not Me.Classes.ContainsKey(targetKey) And Not Me.Interfaces.ContainsKey(targetKey) Then
+                    CompilerSyntax.Fail(node.Span, "Cannot cast to '" & targetType & "': a cast target must be a class or interface type.")
+                End If
+                If sourceType <> "Nothing" And Not Me.Classes.ContainsKey(sourceKey) And Not Me.Interfaces.ContainsKey(sourceKey) Then
+                    CompilerSyntax.Fail(node.Span, "Cannot cast from '" & sourceType & "'.")
+                End If
+                If Me.Classes.ContainsKey(sourceKey) And Me.Classes.ContainsKey(targetKey) And Not Me.IsAssignable(sourceType, targetType) And Not Me.IsAssignable(targetType, sourceType) Then
+                    CompilerSyntax.Fail(node.Span, "Cannot cast unrelated classes.")
+                End If
+                node.ValueType = targetType
+                Return targetType
+            End If
             If node.Kind = "UnaryExpr" Then
                 node.ValueType = Me.CheckUnary(node, locals)
                 Return node.ValueType
@@ -814,7 +1509,7 @@ Module CompilerSemantic
             If operation = "NOT" And operandType = "Boolean" Then
                 Return "Boolean"
             End If
-            If (operation = "+" Or operation = "-") And IsNumeric(operandType) Then
+            If (operation = "+" Or operation = "-") And (IsNumeric(operandType) Or operandType = "Duration") Then
                 Return operandType
             End If
             CompilerSyntax.Fail(node.Span, "Operator '" & node.Text & "' does not accept " & operandType & ".")
@@ -830,6 +1525,15 @@ Module CompilerSemantic
             End If
             If operation = "&" And leftType = "String" And rightType = "String" Then
                 Return "String"
+            End If
+            If (operation = "+" Or operation = "-") And leftType = "DateTime" And rightType = "Duration" Then
+                Return "DateTime"
+            End If
+            If operation = "+" And leftType = "Duration" And rightType = "DateTime" Then
+                Return "DateTime"
+            End If
+            If (operation = "-" And leftType = "DateTime" And rightType = "DateTime") Or ((operation = "+" Or operation = "-") And leftType = "Duration" And rightType = "Duration") Then
+                Return "Duration"
             End If
             If (operation = "+" Or operation = "-" Or operation = "*") And IsNumeric(leftType) And IsNumeric(rightType) Then
                 If leftType = "Double" Or rightType = "Double" Then
@@ -847,7 +1551,7 @@ Module CompilerSemantic
                 Return "Boolean"
             End If
             If operation = "<" Or operation = "<=" Or operation = ">" Or operation = ">=" Then
-                If (IsNumeric(leftType) And IsNumeric(rightType)) Or (leftType = "String" And rightType = "String") Then
+                If (IsNumeric(leftType) And IsNumeric(rightType)) Or (leftType = rightType And (leftType = "String" Or leftType = "DateTime" Or leftType = "Duration")) Then
                     Return "Boolean"
                 End If
             End If
@@ -862,11 +1566,17 @@ Module CompilerSemantic
         End Sub
 
         Private Sub CheckRoutineArguments(node As CompilerSyntax.Expression, routine As CompilerSyntax.Routine, locals As Scope, receiver As CompilerSyntax.Expression)
+            If node.TypeArguments <> Nothing Then
+                CompilerSyntax.Fail(node.Span, "Explicit generic arguments require a generic routine or method.")
+            End If
             Dim offset = 0
             If receiver <> Nothing Then
                 offset = 1
             End If
-            Me.RequireCount(node, routine.Parameters.Count - offset)
+            Dim minimum = CompilerApi.MinimumArguments(routine) - offset
+            If node.Arguments.Count < minimum Or node.Arguments.Count > routine.Parameters.Count - offset Then
+                Me.RequireCount(node, routine.Parameters.Count - offset)
+            End If
             If receiver <> Nothing Then
                 Dim first = routine.Parameters[0]
                 Me.RequireAssignable(Me.CanonicalType(first.TypeName, first.Span), Me.CheckValue(receiver, locals), receiver.Span, "Receiver of '" & routine.Name & "'")
@@ -878,59 +1588,6 @@ Module CompilerSemantic
             Next index
         End Sub
 
-        Private Function CheckSignatureCall(node As CompilerSyntax.Expression, description As String, locals As Scope, receiver As CompilerSyntax.Expression) As String
-            Dim signature = Split(description, "|")
-            Dim arguments = New List(Of CompilerSyntax.Expression)()
-            If receiver <> Nothing Then
-                arguments.Add(receiver)
-            End If
-            For Each argument In node.Arguments
-                arguments.Add(argument)
-            Next argument
-            If arguments.Count <> Len(signature) - 1 Then
-                CompilerSyntax.Fail(node.Span, "'" & node.Text & "' expects " & ToStr(Len(signature) - 1) & " arguments, but received " & ToStr(arguments.Count) & ".")
-            End If
-            Dim doubleArgument = False
-            For index As Integer = 0 To arguments.Count - 1
-                Dim argument = arguments[index]
-                Dim actualType = Me.CheckValue(argument, locals)
-                Dim expectedType = signature[index + 1]
-                Dim matches = actualType = expectedType
-                If actualType = "Nothing" And (expectedType = "JsonValue" Or (expectedType = "String[]" And CompilerSyntax.NameKey(node.Text) = "WRITELINES")) Then
-                    matches = True
-                End If
-                If expectedType = "Number" Then
-                    matches = IsNumeric(actualType)
-                Else
-                    If expectedType = "Scalar" Then
-                        matches = IsScalar(actualType)
-                    Else
-                        If expectedType = "ScalarOrEnum" Then
-                            matches = IsScalar(actualType) Or Me.Enums.ContainsKey(CompilerSyntax.NameKey(actualType))
-                        Else
-                            If expectedType = "StringOrArray" Then
-                                matches = actualType = "String" Or IsArrayType(actualType)
-                            Else
-                                If expectedType = "ArrayOrNothing" Then
-                                    matches = IsArrayType(actualType) Or actualType = "Nothing"
-                                End If
-                            End If
-                        End If
-                    End If
-                End If
-                If Not matches Then
-                    CompilerSyntax.Fail(argument.Span, "'" & node.Text & "' expects " & expectedType & " for argument " & ToStr(index + 1) & ", but received " & actualType & ".")
-                End If
-                doubleArgument = doubleArgument Or actualType = "Double"
-            Next index
-            If signature[0] = "Number" Then
-                If doubleArgument Then
-                    Return "Double"
-                End If
-                Return "Integer"
-            End If
-            Return signature[0]
-        End Function
         Private Function CollectionSignature(receiverType As String, memberName As String) As String
             Dim definition = TypeDefinition(receiverType)
             Dim operation = CompilerSyntax.NameKey(memberName)
@@ -982,6 +1639,9 @@ Module CompilerSemantic
         End Function
 
         Private Function CheckCollectionCall(node As CompilerSyntax.Expression, signatureText As String, locals As Scope) As String
+            If node.TypeArguments <> Nothing Then
+                CompilerSyntax.Fail(node.Span, "Explicit generic arguments require a generic routine or method.")
+            End If
             Dim signature = Split(signatureText, "|")
             Me.RequireCount(node, Len(signature) - 1)
             For index As Integer = 0 To node.Arguments.Count - 1
@@ -991,38 +1651,59 @@ Module CompilerSemantic
             Return signature[0]
         End Function
         Private Function CheckMemberCall(node As CompilerSyntax.Expression, member As CompilerSyntax.Expression, locals As Scope) As String
-            Dim receiverType = Me.CheckValue(member.Left, locals)
+            Dim receiverType = Me.CheckReceiverType(member.Left, locals)
             Dim typeKey = CompilerSyntax.NameKey(receiverType)
             Dim nameKey = CompilerSyntax.NameKey(member.Text)
-            If Me.Classes.ContainsKey(typeKey) Then
-                Dim owner = Me.Classes[typeKey]
-                Dim declaration = Me.FindMember(owner, member.Text)
-                If declaration <> Nothing Then
-                    If declaration.Method = Nothing Or nameKey = "NEW" Then
-                        CompilerSyntax.Fail(member.Span, "Member '" & member.Text & "' is not a callable method.")
-                    End If
-                    Me.CheckAccess(owner, declaration.Method.Access, member.Text, member.Span)
-                    Me.CheckRoutineArguments(node, declaration.Method, locals, Nothing)
-                    Return Me.RoutineType(declaration.Method)
+            If Me.GenericContext <> Nothing Then
+                Dim templateOwner = Me.GenericMethodOwner(receiverType, member.Text)
+                If templateOwner <> "" Then
+                    Me.GenericContext.SpecializeMethodCall(node, templateOwner, Me.ArgumentTypes(node, locals, Nothing))
+                    Return Me.CheckMemberCall(node, member, locals)
+                End If
+            End If
+            Dim resolved = Me.ResolveReferenceMember(receiverType, member.Text)
+            If resolved <> Nothing Then
+                Dim declaration = resolved.Declaration
+                If declaration.Method = Nothing Or nameKey = "NEW" Then
+                    CompilerSyntax.Fail(member.Span, "Member '" & member.Text & "' is not a callable method.")
+                End If
+                Me.CheckResolvedAccess(resolved, member.Span)
+                If member.Left.Kind = "BaseExpr" And declaration.Method.VirtualKind = 3 Then
+                    CompilerSyntax.Fail(member.Span, "Cannot call an abstract base member.")
+                End If
+                Me.CheckRoutineArguments(node, declaration.Method, locals, Nothing)
+                Return Me.RoutineType(declaration.Method)
+            End If
+            If member.Left.Kind = "BaseExpr" Then
+                CompilerSyntax.Fail(member.Span, "Unknown base method '" & member.Text & "'.")
+            End If
+            If Me.Records.ContainsKey(typeKey) Then
+                If Me.FindRecordField(Me.Records[typeKey], member.Text) <> Nothing Then
+                    CompilerSyntax.Fail(member.Span, "Record field '" & member.Text & "' is not a method.")
                 End If
             End If
             Dim signature = Me.CollectionSignature(receiverType, member.Text)
             If signature <> "" Then
                 Return Me.CheckCollectionCall(node, signature, locals)
             End If
-            If receiverType = "BinaryData" And nameKey = "SAVE" Then
-                Return Me.CheckSignatureCall(node, "Void|String", locals, Nothing)
+            If CompilerNative.HasMethod(receiverType, member.Text) Or receiverType = "MCPServer" Or receiverType = "InferenceConversation" Or receiverType = "InferenceStream" Or receiverType = "MapView" Or receiverType = "MapLayer" Then
+                Return Me.CheckNativeMethod(node, member, receiverType, locals)
             End If
             Dim definition = TypeDefinition(receiverType)
             Dim propertyMember = (IsArrayType(receiverType) And nameKey = "LENGTH") Or ((definition = "List" Or definition = "Dictionary") And (nameKey = "COUNT" Or nameKey = "LENGTH"))
             propertyMember = propertyMember Or (definition = "KeyValuePair" And (nameKey = "KEY" Or nameKey = "VALUE"))
             propertyMember = propertyMember Or (receiverType = "Exception" And (nameKey = "MESSAGE" Or nameKey = "SOURCE" Or nameKey = "LINE" Or nameKey = "COLUMN"))
             propertyMember = propertyMember Or (receiverType = "BinaryData" And (nameKey = "LENGTH" Or nameKey = "BASE64" Or nameKey = "MIMETYPE"))
+            propertyMember = propertyMember Or CompilerNative.PropertyType(receiverType, member.Text) <> ""
             If propertyMember Then
                 CompilerSyntax.Fail(member.Span, "Member '" & member.Text & "' is not a method.")
             End If
             Dim localName = Me.CurrentModulePrefix & member.Text
             Dim localKey = CompilerSyntax.NameKey(localName)
+            If Me.GenericContext <> Nothing And Me.GenericContext.HasRoutine(localName) Then
+                Me.GenericContext.SpecializeRoutineCall(node, localName, Me.ArgumentTypes(node, locals, member.Left), True)
+                Return Me.CheckMemberCall(node, member, locals)
+            End If
             If Me.Routines.ContainsKey(localKey) Then
                 Dim routine = Me.Routines[localKey]
                 Me.CheckRoutineArguments(node, routine, locals, member.Left)
@@ -1037,13 +1718,61 @@ Module CompilerSemantic
             If Me.HasBuiltin(builtinName) Then
                 node.BoundRoutine = builtinName
                 node.ForceBuiltin = True
-                If CompilerSyntax.NameKey(builtinName) = "FULLPATH" And node.Arguments.Count = 1 Then
-                    Return Me.CheckSignatureCall(node, "String|String|String", locals, member.Left)
-                End If
-                Return Me.CheckSignatureCall(node, Me.Builtins[CompilerSyntax.NameKey(builtinName)], locals, member.Left)
+                Return Me.CheckBuiltinCall(node, builtinName, locals, member.Left)
             End If
             CompilerSyntax.Fail(member.Span, "Type '" & receiverType & "' has no supported method '" & member.Text & "'.")
             Return ""
+        End Function
+
+        Private Function NativeArguments(node As CompilerSyntax.Expression, locals As Scope) As List(Of String)
+            Dim types = New List(Of String)()
+            For Each argument In node.Arguments
+                types.Add(Me.CheckValue(argument, locals))
+            Next argument
+            Return types
+        End Function
+
+        Private Function IsEntity(typeName As String) As Boolean
+            Dim key = CompilerSyntax.NameKey(typeName)
+            Return Me.Classes.ContainsKey(key) Or Me.Records.ContainsKey(key)
+        End Function
+
+        Private Function CheckNativeMethod(node As CompilerSyntax.Expression, member As CompilerSyntax.Expression, receiverType As String, locals As Scope) As String
+            Dim types = Me.NativeArguments(node, locals)
+            Dim target = ""
+            Dim entity = False
+            Dim firstReference = False
+            Dim rowEntity = False
+            Dim enumType = False
+            If node.TypeArguments <> Nothing Then
+                If node.TypeArguments.Count <> 1 Then
+                    CompilerSyntax.Fail(node.Span, "Native method expects at most one type argument.")
+                End If
+                target = Me.CanonicalType(node.TypeArguments[0], node.Span)
+                Dim mappedType = target
+                Dim operation = CompilerSyntax.NameKey(member.Text)
+                If operation = "SELECT" Or operation = "QUERYSQL" Then
+                    mappedType = CompilerNative.SequenceElementType(target)
+                End If
+                entity = Me.IsEntity(mappedType)
+                enumType = Me.Enums.ContainsKey(CompilerSyntax.NameKey(mappedType))
+                node.BoundMethodName = member.Text & "(Of " & target & ")"
+            End If
+            If types.Count > 0 Then
+                Dim firstKey = CompilerSyntax.NameKey(types[0])
+                firstReference = Me.Classes.ContainsKey(firstKey) Or Me.Interfaces.ContainsKey(firstKey)
+                If types.Count > 1 Then
+                    Dim row = types[1]
+                    If CompilerSyntax.NameKey(member.Text) = "INSERTMANY" Then
+                        row = CompilerNative.SequenceElementType(row)
+                    End If
+                    rowEntity = Me.IsEntity(row)
+                End If
+                If target = "" Then
+                    enumType = Me.Enums.ContainsKey(firstKey)
+                End If
+            End If
+            Return CompilerNative.CheckCall(receiverType, member.Text, types, target, entity, firstReference, rowEntity, enumType, node.Span)
         End Function
 
         Private Function CheckCall(node As CompilerSyntax.Expression, locals As Scope) As String
@@ -1058,23 +1787,142 @@ Module CompilerSemantic
                 node.ForceBuiltin = callee.Kind = "BuiltinNameExpr"
             End If
             Dim key = CompilerSyntax.NameKey(node.Text)
+            If Me.GenericContext <> Nothing And Not node.ForceBuiltin And Me.GenericContext.HasRoutine(node.Text) Then
+                Me.GenericContext.SpecializeRoutineCall(node, node.Text, Me.ArgumentTypes(node, locals, Nothing), False)
+                Return Me.CheckCall(node, locals)
+            End If
             If Not node.ForceBuiltin And Me.Routines.ContainsKey(key) Then
                 Dim routine = Me.Routines[key]
                 Me.CheckRoutineArguments(node, routine, locals, Nothing)
                 Return Me.RoutineType(routine)
             End If
-            If Not Me.Builtins.ContainsKey(key) Then
+            If Not Me.Builtins.HasRoutine(node.Text) Or (Not node.ForceBuiltin And InStr(node.Text, ".") > 0) Then
                 CompilerSyntax.Fail(node.Span, "Unknown or unsupported routine '" & node.Text & "'.")
             End If
-            If key = "FULLPATH" And node.Arguments.Count = 2 Then
-                Return Me.CheckSignatureCall(node, "String|String|String", locals, Nothing)
+            Return Me.CheckBuiltinCall(node, node.Text, locals, Nothing)
+        End Function
+
+        Private Sub ValidateJsonType(typeName As String, span As CompilerSyntax.SourceLocation)
+            If IsScalar(typeName) Or typeName = "DateTime" Or typeName = "Duration" Or typeName = "Nothing" Or typeName = "JsonValue" Then
+                Return
             End If
-            Return Me.CheckSignatureCall(node, Me.Builtins[key], locals, Nothing)
+            Dim key = CompilerSyntax.NameKey(typeName)
+            If Me.Classes.ContainsKey(key) Or Me.Interfaces.ContainsKey(key) Or Me.Records.ContainsKey(key) Or Me.Enums.ContainsKey(key) Then
+                Return
+            End If
+            If IsArrayType(typeName) Then
+                Me.ValidateJsonType(Left(typeName, Len(typeName) - 2), span)
+                Return
+            End If
+            Dim definition = TypeDefinition(typeName)
+            If definition = "List" Or definition = "Dictionary" Then
+                Dim arguments = TypeArguments(typeName)
+                If definition = "Dictionary" And arguments[0] <> "String" Then
+                    CompilerSyntax.Fail(span, "JSON object dictionaries require String keys.")
+                End If
+                Me.ValidateJsonType(arguments[arguments.Length - 1], span)
+                Return
+            End If
+            CompilerSyntax.Fail(span, "Type '" & typeName & "' cannot be mapped to JSON.")
+        End Sub
+
+        Private Function CheckBuiltinCall(node As CompilerSyntax.Expression, name As String, locals As Scope, receiver As CompilerSyntax.Expression) As String
+            Dim argumentTypes = Me.ArgumentTypes(node, locals, receiver)
+            Dim key = CompilerSyntax.NameKey(name)
+            If key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE" Then
+                If argumentTypes.Length <> 1 Then
+                    CompilerSyntax.Fail(node.Span, name & " expects one argument.")
+                End If
+                If key = "JSONSERIALIZE" Then
+                    If node.TypeArguments <> Nothing Then
+                        CompilerSyntax.Fail(node.Span, "JsonSerialize does not take type arguments.")
+                    End If
+                    Me.ValidateJsonType(argumentTypes[0], node.Span)
+                    node.BoundRoutine = "JsonSerialize"
+                    node.ForceBuiltin = True
+                    Return "String"
+                End If
+                If node.TypeArguments = Nothing Or node.TypeArguments.Count <> 1 Then
+                    CompilerSyntax.Fail(node.Span, "JsonDeserialize requires one explicit type argument (Of T).")
+                End If
+                If argumentTypes[0] <> "String" And argumentTypes[0] <> "JsonValue" Then
+                    CompilerSyntax.Fail(node.Span, "JsonDeserialize expects String or JsonValue.")
+                End If
+                Dim targetType = Me.CanonicalType(node.TypeArguments[0], node.Span)
+                Me.ValidateJsonType(targetType, node.Span)
+                node.BoundRoutine = "JsonDeserialize(Of " & targetType & ")"
+                node.ForceBuiltin = True
+                Return targetType
+            End If
+            If node.TypeArguments <> Nothing Then
+                CompilerSyntax.Fail(node.Span, "Explicit generic arguments require a generic routine or method.")
+            End If
+            Dim enumArgument = False
+            Dim elementAssignable = False
+            If argumentTypes.Length > 0 Then
+                enumArgument = Me.Enums.ContainsKey(CompilerSyntax.NameKey(argumentTypes[0]))
+                If argumentTypes.Length > 1 And IsArrayType(argumentTypes[0]) Then
+                    Dim element = Left(argumentTypes[0], Len(argumentTypes[0]) - 2)
+                    elementAssignable = Me.IsAssignable(element, argumentTypes[argumentTypes.Length - 1])
+                End If
+            End If
+            Return Me.Builtins.CheckRoutine(name, argumentTypes, enumArgument, elementAssignable, node.Span)
+        End Function
+
+        Private Function ArgumentTypes(node As CompilerSyntax.Expression, locals As Scope, receiver As CompilerSyntax.Expression) As String[]
+            Dim types = New List(Of String)()
+            If receiver <> Nothing Then
+                types.Add(Me.CheckValue(receiver, locals))
+            End If
+            For Each argument In node.Arguments
+                types.Add(Me.CheckValue(argument, locals))
+            Next argument
+            Return types.ToArray()
+        End Function
+
+        Private Function GenericMethodOwner(receiverType As String, methodName As String) As String
+            If Me.GenericContext.HasMethod(receiverType, methodName) Then
+                Return receiverType
+            End If
+            Dim key = CompilerSyntax.NameKey(receiverType)
+            If Me.Classes.ContainsKey(key) Then
+                Dim owner = Me.Classes[key]
+                If owner.BaseTypeName <> "" Then
+                    Return Me.GenericMethodOwner(owner.BaseTypeName, methodName)
+                End If
+            End If
+            If Me.Interfaces.ContainsKey(key) Then
+                For Each parent In Me.Interfaces[key].BaseInterfaces
+                    Dim ownerName = Me.GenericMethodOwner(parent, methodName)
+                    If ownerName <> "" Then
+                        Return ownerName
+                    End If
+                Next parent
+            End If
+            Return ""
         End Function
     End Class
 
     Sub CheckProgram(tree As CompilerSyntax.ProgramTree)
         Dim checker = New Checker()
-        checker.Check(tree)
+        Dim context = New CompilerGeneric.Context(tree)
+        If Not context.HasTemplates Then
+            checker.Check(tree)
+            Return
+        End If
+        context.Prepare()
+        While True
+            context.Refresh()
+            checker = New Checker()
+            checker.SetGenericContext(context)
+            Try
+                checker.Check(tree)
+                Return
+            Catch errorValue
+                If Not context.Pending Or errorValue.Message <> "Compiler generic expansion pending." Then
+                    Throw
+                End If
+            End Try
+        End While
     End Sub
 End Module

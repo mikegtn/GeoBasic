@@ -3,6 +3,8 @@ Module CompilerLinker
     Import CompilerSyntax
     Import CompilerFrontend
     Import CompilerSemantic
+    Import CompilerArtifact
+    Import CompilerBackend
 
     Function IsWindowsPath(path As String) As Boolean
         Return Mid(path, 2, 1) = ":" Or Left(path, 2) = "\\"
@@ -36,7 +38,7 @@ Module CompilerLinker
         Return path
     End Function
 
-    Function ImportPath(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String) As String
+    Function ImportPath(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String, isEntry As Boolean) As String
         Dim directory = SourceDirectory(sourcePath)
         If declaration.IsPath Then
             Try
@@ -47,12 +49,16 @@ Module CompilerLinker
             Return ""
         End If
 
-        ' The reference compiler prefers a compiled file of the same name. This
-        ' stage links source modules; reject a compiled input rather than choosing
-        ' different source behind the user's back.
+        Dim key = CompilerSyntax.NameKey(declaration.Target)
+        Dim bundled = key = "MATH" Or key = "INFERENCE" Or key = "MAP"
+        If isEntry And bundled And CompilerSyntax.NameKey(FileName(sourcePath)) = key & ".BAS" Then
+            Return ""
+        End If
         Dim compiledName = CompilerSyntax.NameKey(declaration.Target & ".blc")
         Dim sourceName = CompilerSyntax.NameKey(declaration.Target & ".bas")
+        Dim compiledMatch = ""
         Dim sourceMatch = ""
+        Dim duplicateSource = False
         Dim paths As String[]
         Try
             paths = ListFiles(directory)
@@ -62,27 +68,48 @@ Module CompilerLinker
         For Each path In paths
             Dim candidate = CompilerSyntax.NameKey(FileName(path))
             If candidate = compiledName Then
-                CompilerSyntax.Fail(declaration.Span, "Compiled module imports are not supported by the GeoBasic compiler: " & path)
+                If compiledMatch <> "" Then
+                    CompilerSyntax.Fail(declaration.Span, "More than one compiled file matches import '" & declaration.Target & "'.")
+                End If
+                compiledMatch = path
             End If
             If candidate = sourceName Then
                 If sourceMatch <> "" Then
-                    CompilerSyntax.Fail(declaration.Span, "More than one source file matches import '" & declaration.Target & "'.")
+                    duplicateSource = True
                 End If
                 sourceMatch = path
             End If
         Next path
-        If sourceMatch = "" Then
-            CompilerSyntax.Fail(declaration.Span, "Cannot import source module '" & declaration.Target & "' in '" & directory & "'.")
+        If compiledMatch <> "" Then
+            Return FullPath(compiledMatch)
         End If
-        Return FullPath(sourceMatch)
+        If duplicateSource Then
+            CompilerSyntax.Fail(declaration.Span, "More than one source file matches import '" & declaration.Target & "'.")
+        End If
+        If sourceMatch <> "" Then
+            Return FullPath(sourceMatch)
+        End If
+        Dim installed = ModuleFile(declaration.Target)
+        If installed <> "" Then
+            Return installed
+        End If
+        If bundled Then
+            Return ""
+        End If
+        CompilerSyntax.Fail(declaration.Span, "Cannot import module '" & declaration.Target & "' in '" & directory & "' or the central store.")
+        Return ""
     End Function
 
     Class SourceUnit
         Public Tree As CompilerSyntax.ProgramTree
         Public VisibleModules As Dictionary(Of String, Boolean)
+        Public CompiledCode As BinaryData
+        Public Bundled As Boolean
+        Public FilePath As String
 
         Public Sub New(tree As CompilerSyntax.ProgramTree)
             Me.Tree = tree
+            Me.FilePath = tree.Span.SourceName
             Me.VisibleModules = New Dictionary(Of String, Boolean)()
             If tree.ModuleName <> "" Then
                 Me.VisibleModules.Add(CompilerSyntax.NameKey(tree.ModuleName), True)
@@ -120,7 +147,7 @@ Module CompilerLinker
 
         Private Sub LoadImports(unit As SourceUnit)
             For Each declaration In unit.Tree.Imports
-                Dim imported = Me.LoadImport(declaration, unit.Tree.Span.SourceName)
+                Dim imported = Me.LoadImport(declaration, unit.FilePath, unit.Tree.ModuleName = "")
                 Dim key = CompilerSyntax.NameKey(imported.Tree.ModuleName)
                 If Not unit.VisibleModules.ContainsKey(key) Then
                     unit.VisibleModules.Add(key, True)
@@ -128,10 +155,25 @@ Module CompilerLinker
             Next declaration
         End Sub
 
-        Private Function LoadImport(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String) As SourceUnit
-            Dim path = ImportPath(declaration, sourcePath)
-            If LCase(Right(path, 4)) <> ".bas" Then
-                CompilerSyntax.Fail(declaration.Span, "Source module import requires a .bas file.")
+        Private Function LoadImport(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String, isEntry As Boolean) As SourceUnit
+            If Not declaration.IsPath And Me.ByName.ContainsKey(CompilerSyntax.NameKey(declaration.Target)) Then
+                Dim registered = Me.ByName[CompilerSyntax.NameKey(declaration.Target)]
+                If registered.Bundled Then
+                    Return registered
+                End If
+            End If
+            Dim path = ImportPath(declaration, sourcePath, isEntry)
+            If path = "" Then
+                Dim moduleKey = CompilerSyntax.NameKey(declaration.Target)
+                If Me.ByName.ContainsKey(moduleKey) Then
+                    CompilerSyntax.Fail(declaration.Span, "Module name '" & declaration.Target & "' is already declared.")
+                End If
+                Dim nativeTree = New CompilerSyntax.ProgramTree("")
+                nativeTree.ModuleName = declaration.Target
+                Dim bundled = New SourceUnit(nativeTree)
+                bundled.Bundled = True
+                Me.ByName.Add(moduleKey, bundled)
+                Return bundled
             End If
             Dim key = PathKey(path)
             If Me.ActivePaths.ContainsKey(key) Then
@@ -142,13 +184,21 @@ Module CompilerLinker
                 Me.CheckImport(declaration, existing)
                 Return existing
             End If
-            Dim importedSource As String
-            Try
-                importedSource = ReadText(path)
-            Catch err As Exception
-                CompilerSyntax.Fail(declaration.Span, "Cannot read import '" & declaration.Target & "' at '" & path & "': " & err.Message)
-            End Try
-            Dim imported = New SourceUnit(CompilerFrontend.ParseUnit(importedSource, path))
+            Dim imported As SourceUnit
+            If LCase(Right(path, 4)) = ".blc" Then
+                Dim artifact = CompilerArtifact.ReadModule(path)
+                imported = New SourceUnit(artifact.Tree)
+                imported.FilePath = path
+                imported.CompiledCode = artifact.Code
+            Else
+                Dim importedSource As String
+                Try
+                    importedSource = ReadText(path)
+                Catch err As Exception
+                    CompilerSyntax.Fail(declaration.Span, "Cannot read import '" & declaration.Target & "' at '" & path & "': " & err.Message)
+                End Try
+                imported = New SourceUnit(CompilerFrontend.ParseUnit(importedSource, path))
+            End If
             Me.CheckImport(declaration, imported)
             Dim moduleKey = CompilerSyntax.NameKey(imported.Tree.ModuleName)
             If Me.ByName.ContainsKey(moduleKey) Then
@@ -164,9 +214,15 @@ Module CompilerLinker
         End Function
 
         Public Function Link(sourcePath As String) As CompilerSyntax.ProgramTree
-            Dim entry = New SourceUnit(Me.ParseSource(sourcePath))
+            Return Me.LinkTree(Me.ParseSource(sourcePath), sourcePath)
+        End Function
+
+        Public Function LinkTree(entryTree As CompilerSyntax.ProgramTree, sourcePath As String) As CompilerSyntax.ProgramTree
+            Dim entry = New SourceUnit(entryTree)
             If entry.Tree.ModuleName <> "" Then
-                CompilerSyntax.Fail(entry.Tree.Span, "Compile a standalone entry program that imports the source module.")
+                Me.ByName.Add(CompilerSyntax.NameKey(entry.Tree.ModuleName), entry)
+                Me.ByPath.Add(PathKey(sourcePath), entry)
+                Me.ActivePaths.Add(PathKey(sourcePath), True)
             End If
             Me.LoadImports(entry)
             Me.Units.Add(entry)
@@ -180,6 +236,12 @@ Module CompilerLinker
                 For Each declaration In unit.Tree.Enums
                     result.Enums.Add(declaration)
                 Next declaration
+                For Each declaration In unit.Tree.Records
+                    result.Records.Add(declaration)
+                Next declaration
+                For Each declaration In unit.Tree.Interfaces
+                    result.Interfaces.Add(declaration)
+                Next declaration
                 For Each routine In unit.Tree.Routines
                     result.Routines.Add(routine)
                 Next routine
@@ -187,6 +249,17 @@ Module CompilerLinker
             result.Statements = entry.Tree.Statements
             Return result
         End Function
+
+        Public Sub VerifyImportedModules(linked As CompilerSyntax.ProgramTree)
+            For Each unit In Me.Units
+                If unit.CompiledCode <> Nothing Then
+                    Dim rebuilt = CompilerBackend.BuildModule(unit.Tree, linked)
+                    If Not CompilerArtifact.VerifyCodeSection(rebuilt, unit.CompiledCode) Then
+                        CompilerSyntax.Fail(unit.Tree.Span, "Compiled module bytecode does not match its linked metadata.")
+                    End If
+                End If
+            Next unit
+        End Sub
     End Class
 
     Class UnitLinker
@@ -195,6 +268,7 @@ Module CompilerLinker
         Private Builtins As CompilerSemantic.Checker
         Private LocalRoutines As Dictionary(Of String, Boolean)
         Private LocalEnums As Dictionary(Of String, Boolean)
+        Private ActiveTypes As List(Of String)
 
         Public Sub New(unit As SourceUnit, knownModules As Dictionary(Of String, SourceUnit), builtins As CompilerSemantic.Checker)
             Me.Unit = unit
@@ -202,6 +276,7 @@ Module CompilerLinker
             Me.Builtins = builtins
             Me.LocalRoutines = New Dictionary(Of String, Boolean)()
             Me.LocalEnums = New Dictionary(Of String, Boolean)()
+            Me.ActiveTypes = New List(Of String)()
             For Each routine In unit.Tree.Routines
                 Dim key = CompilerSyntax.NameKey(routine.Name)
                 If Me.LocalRoutines.ContainsKey(key) Then
@@ -261,6 +336,9 @@ Module CompilerLinker
                 Next argument
                 Return CompilerSemantic.FormatType(definition, arguments.ToArray())
             End If
+            If Me.ActiveTypes.Contains(CompilerSyntax.NameKey(name)) Then
+                Return name
+            End If
             Dim separator = InStr(name, ".")
             If separator > 0 Then
                 Me.RequireModule(Left(name, separator - 1), span)
@@ -287,19 +365,111 @@ Module CompilerLinker
             End If
         End Sub
 
+        Private Sub AddTypeParameters(parameters As List(Of String), span As CompilerSyntax.SourceLocation)
+            If parameters = Nothing Then
+                Return
+            End If
+            For Each parameter In parameters
+                Dim key = CompilerSyntax.NameKey(parameter)
+                If Me.ActiveTypes.Contains(key) Or Me.IsBuiltinType(parameter) Or key = "CLASS" Or key = "STRUCTURE" Or key = "NEW" Then
+                    CompilerSyntax.Fail(span, "Duplicate or reserved generic type parameter '" & parameter & "'.")
+                End If
+                Me.ActiveTypes.Add(key)
+            Next parameter
+        End Sub
+
+        Private Function RewriteConstraints(constraints As Dictionary(Of String, List(Of String)), span As CompilerSyntax.SourceLocation) As Dictionary(Of String, List(Of String))
+            If constraints = Nothing Then
+                Return Nothing
+            End If
+            Dim rewritten = New Dictionary(Of String, List(Of String))()
+            For Each pair In constraints
+                Dim requirements = New List(Of String)()
+                For Each requirement In pair.Value
+                    Dim marker = CompilerSyntax.NameKey(requirement)
+                    If marker = "CLASS" Then
+                        requirements.Add("Class")
+                    Else
+                        If marker = "STRUCTURE" Then
+                            requirements.Add("Structure")
+                        Else
+                            If marker = "NEW" Then
+                                requirements.Add("New")
+                            Else
+                                requirements.Add(Me.RewriteType(requirement, span))
+                            End If
+                        End If
+                    End If
+                Next requirement
+                rewritten.Add(pair.Key, requirements)
+            Next pair
+            Return rewritten
+        End Function
+
+        Private Sub RewriteTypeList(types As List(Of String), span As CompilerSyntax.SourceLocation)
+            For index As Integer = 0 To types.Count - 1
+                types[index] = Me.RewriteType(types[index], span)
+            Next index
+        End Sub
+
+        Private Sub RewriteMemberDeclaration(member As CompilerSyntax.ClassMember)
+            If member.Field <> Nothing Then
+                member.Field.TypeName = Me.RewriteType(member.Field.TypeName, member.Field.Span)
+            Else
+                If member.Method <> Nothing Then
+                    Me.RewriteRoutine(member.Method, True)
+                Else
+                    Dim prop = member.PropertyMember
+                    prop.TypeName = Me.RewriteType(prop.TypeName, prop.Span)
+                    If prop.Getter <> Nothing Then
+                        Dim locals = New List(Of String)()
+                        Me.AddLocal(locals, "Me")
+                        Me.RewriteStatements(prop.Getter, locals)
+                    End If
+                    If prop.Setter <> Nothing Then
+                        Dim locals = New List(Of String)()
+                        Me.AddLocal(locals, "Me")
+                        Me.AddLocal(locals, "Value")
+                        Me.RewriteStatements(prop.Setter, locals)
+                    End If
+                End If
+            End If
+        End Sub
+
         Public Sub Rewrite()
             For Each declaration In Me.Unit.Tree.Classes
+                Dim prior = Me.ActiveTypes
+                Me.ActiveTypes = Me.ChildScope(prior)
+                Me.AddTypeParameters(declaration.TypeParameters, declaration.Span)
                 declaration.Name = Me.DeclareType(declaration.Name, declaration.Span)
+                declaration.BaseTypeName = Me.RewriteType(declaration.BaseTypeName, declaration.Span)
+                declaration.TypeConstraints = Me.RewriteConstraints(declaration.TypeConstraints, declaration.Span)
+                Me.RewriteTypeList(declaration.Interfaces, declaration.Span)
                 For Each member In declaration.Members
-                    If member.Field <> Nothing Then
-                        member.Field.TypeName = Me.RewriteType(member.Field.TypeName, member.Field.Span)
-                    Else
-                        Me.RewriteRoutine(member.Method, True)
-                    End If
+                    Me.RewriteMemberDeclaration(member)
                 Next member
+                Me.ActiveTypes = prior
             Next declaration
             For Each declaration In Me.Unit.Tree.Enums
                 declaration.Name = Me.DeclareType(declaration.Name, declaration.Span)
+            Next declaration
+            For Each declaration In Me.Unit.Tree.Records
+                declaration.Name = Me.DeclareType(declaration.Name, declaration.Span)
+                For Each field In declaration.Fields
+                    field.TypeName = Me.RewriteType(field.TypeName, field.Span)
+                Next field
+            Next declaration
+            For Each declaration In Me.Unit.Tree.Interfaces
+                Dim prior = Me.ActiveTypes
+                Me.ActiveTypes = Me.ChildScope(prior)
+                Me.AddTypeParameters(declaration.TypeParameters, declaration.Span)
+                declaration.Name = Me.DeclareType(declaration.Name, declaration.Span)
+                declaration.TypeConstraints = Me.RewriteConstraints(declaration.TypeConstraints, declaration.Span)
+                Me.RewriteTypeList(declaration.BaseInterfaces, declaration.Span)
+                For Each member In declaration.Members
+                    Me.RewriteMemberDeclaration(member)
+                Next member
+                Me.ActiveTypes = prior
             Next declaration
             For Each routine In Me.Unit.Tree.Routines
                 Me.RewriteRoutine(routine, False)
@@ -308,6 +478,10 @@ Module CompilerLinker
         End Sub
 
         Private Sub RewriteRoutine(routine As CompilerSyntax.Routine, isMember As Boolean)
+            Dim prior = Me.ActiveTypes
+            Me.ActiveTypes = Me.ChildScope(prior)
+            Me.AddTypeParameters(routine.TypeParameters, routine.Span)
+            routine.TypeConstraints = Me.RewriteConstraints(routine.TypeConstraints, routine.Span)
             Dim locals = New List(Of String)()
             If isMember Then
                 Me.AddLocal(locals, "Me")
@@ -319,7 +493,10 @@ Module CompilerLinker
                 parameter.TypeName = Me.RewriteType(parameter.TypeName, parameter.Span)
             Next parameter
             routine.ReturnType = Me.RewriteType(routine.ReturnType, routine.Span)
-            Me.RewriteStatements(routine.Body, locals)
+            If routine.Body <> Nothing Then
+                Me.RewriteStatements(routine.Body, locals)
+            End If
+            Me.ActiveTypes = prior
         End Sub
 
         Private Sub RewriteStatements(statements As List(Of CompilerSyntax.Statement), locals As List(Of String))
@@ -333,6 +510,20 @@ Module CompilerLinker
 
         Private Sub RewriteStatement(statement As CompilerSyntax.Statement, locals As List(Of String))
             statement.DeclaredType = Me.RewriteType(statement.DeclaredType, statement.Span)
+            If statement.Kind = "AsyncStmt" Then
+                If statement.Value.Kind = "CallExpr" Then
+                    Me.RewriteExpression(statement.Value, locals)
+                Else
+                    Me.RewriteCallee(statement.Value, locals)
+                End If
+                If statement.Target.Kind = "NameExpr" Then
+                    statement.Target.Text = Me.Qualify(statement.Target.Text)
+                Else
+                    Me.RewriteExpression(statement.Target, locals)
+                End If
+                Me.RewriteExpression(statement.Limit, locals)
+                Return
+            End If
             Me.RewriteExpression(statement.Value, locals)
             Me.RewriteExpression(statement.Target, locals)
             Me.RewriteExpression(statement.Limit, locals)
@@ -381,6 +572,16 @@ Module CompilerLinker
         End Sub
 
         Private Sub RewriteCallee(callee As CompilerSyntax.Expression, locals As List(Of String))
+            If callee.Kind = "MemberExpr" And callee.Left.Kind = "NameExpr" Then
+                Dim qualifier = CompilerSyntax.NameKey(callee.Left.Text)
+                If Not locals.Contains(qualifier) And Me.KnownModules.ContainsKey(qualifier) And Me.KnownModules[qualifier].Bundled Then
+                    Me.RequireModule(callee.Left.Text, callee.Span)
+                    callee.Text = callee.Left.Text & "." & callee.Text
+                    callee.Kind = "BuiltinNameExpr"
+                    callee.Left = Nothing
+                    Return
+                End If
+            End If
             If Me.Unit.Tree.ModuleName <> "" And callee.Kind = "NameExpr" Then
                 If Not Me.LocalRoutines.ContainsKey(CompilerSyntax.NameKey(callee.Text)) And Me.Builtins.HasBuiltin(callee.Text) Then
                     callee.Kind = "BuiltinNameExpr"
@@ -403,12 +604,15 @@ Module CompilerLinker
             If expression.Kind = "CallExpr" Then
                 Me.RewriteCallee(expression.Left, locals)
                 expression.Text = expression.Left.Text
+                If expression.TypeArguments <> Nothing Then
+                    Me.RewriteTypeList(expression.TypeArguments, expression.Span)
+                End If
                 For Each argument In expression.Arguments
                     Me.RewriteExpression(argument, locals)
                 Next argument
                 Return
             End If
-            If expression.Kind = "NewExpr" Or expression.Kind = "NewArrayExpr" Then
+            If expression.Kind = "NewExpr" Or expression.Kind = "NewArrayExpr" Or expression.Kind = "CastExpr" Then
                 expression.Text = Me.RewriteType(expression.Text, expression.Span)
             End If
             Me.RewriteExpression(expression.Left, locals)

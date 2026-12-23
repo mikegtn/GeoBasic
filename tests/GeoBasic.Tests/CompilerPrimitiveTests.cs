@@ -22,13 +22,18 @@ internal static class CompilerPrimitiveTests
             Dim empty = New BinaryData[0]
             Print BinaryConcat(empty).Length
             Print parts[0].Base64
+            Print BinaryByteAt(payload, 0)
+            Print BinaryInt32At(payload, 1)
+            Print BinaryUtf8Text(BinarySlice(payload, 21, 6))
+            Print BinarySlice(payload, 27, 0).Length
+            Print ModuleFile("GeoBasicMissingCompilerPrimitiveTestModule") = ""
             """;
         string bytes = Convert.ToBase64String(new byte[]
         {
             255, 0, 0, 0, 128, 8, 7, 6, 5, 4, 3, 2, 1,
             0, 0, 0, 0, 0, 0, 0, 128, 195, 169, 240, 159, 152, 128
         });
-        WithBothExecutionModes(source, $"27\n{bytes}\napplication/octet-stream\nungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=\nAAAAAAAA8D8=\n0\n/w==");
+        WithBothExecutionModes(source, $"27\n{bytes}\napplication/octet-stream\nungWv48Bz+pBQUDeXa4iI7ADYaOWF3qctBD/YfIAFa0=\nAAAAAAAA8D8=\n0\n/w==\n255\n-2147483648\né😀\n0\nTrue");
     }
 
     public static void CharacterAndPathOperations()
@@ -61,6 +66,10 @@ internal static class CompilerPrimitiveTests
             "Print BinaryInt32(2147483648).Length",
             "Print BinaryInt32(-2147483649).Length",
             "Print BinaryUtf8(CharFromCode(55296)).Length",
+            "Print BinaryUtf8Text(BinaryByte(255))",
+            "Print BinaryByteAt(BinaryByte(1), -1)",
+            "Print BinaryInt32At(BinaryByte(1), 0)",
+            "Print BinarySlice(BinaryByte(1), 1, 1).Length",
             "Dim part As BinaryData\nPrint BinarySha256(part).Length",
             "Dim parts = New BinaryData[1]\nPrint BinaryConcat(parts).Length",
             "Dim parts As BinaryData[]\nPrint BinaryConcat(parts).Length",

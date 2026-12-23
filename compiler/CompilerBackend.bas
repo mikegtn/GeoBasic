@@ -40,6 +40,7 @@ Module CompilerBackend
         ForTest = 34
         ForNext = 35
         ForEnd = 36
+        PackArguments = 37
         TryEnter = 38
         CatchStart = 39
         FinallyStart = 40
@@ -50,6 +51,13 @@ Module CompilerBackend
         ForEachTest = 45
         ForEachNext = 46
         ForEachEnd = 47
+        AsyncStart = 48
+        AsyncStartRoutine = 49
+        AsyncStartMethod = 50
+        WaitStartRoutine = 51
+        WaitStartMethod = 52
+        TransactionEnter = 53
+        EndTransaction = 54
     End Enum
 
     Class Instruction
@@ -65,6 +73,22 @@ Module CompilerBackend
         Public Sub New(code As InstructionCode, span As CompilerSyntax.SourceLocation)
             Me.Code = code
             Me.Span = span
+        End Sub
+    End Class
+
+    Class PreparedCall
+        Public RoutineName As String?
+        Public ForceBuiltin As Boolean
+        Public ArgumentCount As Integer
+    End Class
+
+    Class Body
+        Public Name As String
+        Public Instructions As List(Of Instruction)
+
+        Public Sub New(name As String, instructions As List(Of Instruction))
+            Me.Name = name
+            Me.Instructions = instructions
         End Sub
     End Class
 
@@ -177,6 +201,13 @@ Module CompilerBackend
                 array.Text = node.Text
                 Return
             End If
+            If node.Kind = "CastExpr" Then
+                Me.EmitExpression(node.Left)
+                Dim conversion = Me.Emit(InstructionCode.CastValue, node.Span)
+                conversion.Text = node.Text
+                conversion.Flag = node.IsTryCast
+                Return
+            End If
             If node.Kind = "UnaryExpr" Then
                 Me.EmitExpression(node.Left)
                 Dim item = Me.Emit(InstructionCode.Unary, node.Span)
@@ -266,30 +297,32 @@ Module CompilerBackend
             CompilerSyntax.Fail(target.Span, "Unsupported assignment target")
         End Sub
 
-        Private Sub EmitCall(node As CompilerSyntax.Expression)
-            Dim routineName As String? = Nothing
-            Dim argumentCount = node.Arguments.Count
-            Dim forceBuiltin = False
+        Private Function PrepareCall(node As CompilerSyntax.Expression) As PreparedCall
+            Dim preparedCall = New PreparedCall()
+            preparedCall.ArgumentCount = node.Arguments.Count
             Dim callee = node.Left
             If callee = Nothing Then
-                routineName = node.Text
+                preparedCall.RoutineName = node.Text
             Else
                 If node.BoundRoutine <> "" Then
-                    routineName = node.BoundRoutine
-                    forceBuiltin = node.ForceBuiltin
+                    preparedCall.RoutineName = node.BoundRoutine
+                    preparedCall.ForceBuiltin = node.ForceBuiltin
                     If callee.Kind = "MemberExpr" Then
                         Me.EmitExpression(callee.Left)
-                        argumentCount = argumentCount + 1
+                        preparedCall.ArgumentCount = preparedCall.ArgumentCount + 1
                     End If
                 Else
                     If callee.Kind = "NameExpr" Or callee.Kind = "BuiltinNameExpr" Then
-                        routineName = callee.Text
-                        forceBuiltin = callee.Kind = "BuiltinNameExpr"
+                        preparedCall.RoutineName = callee.Text
+                        preparedCall.ForceBuiltin = callee.Kind = "BuiltinNameExpr"
                     Else
                         If callee.Kind = "MemberExpr" Then
                             Me.RawReceiver(callee.Left)
                             Dim prepared = Me.Emit(InstructionCode.PrepareMethod, callee.Span)
                             prepared.Text = callee.Text
+                            If node.BoundMethodName <> "" Then
+                                prepared.Text = node.BoundMethodName
+                            End If
                             prepared.Flag = callee.Left.Kind = "BaseExpr"
                         Else
                             CompilerSyntax.Fail(callee.Span, "Unsupported call target: " & callee.Kind)
@@ -300,15 +333,75 @@ Module CompilerBackend
             For Each argument In node.Arguments
                 Me.EmitExpression(argument)
             Next argument
+            Return preparedCall
+        End Function
+
+        Private Sub EmitCall(node As CompilerSyntax.Expression)
+            Dim callDetails = Me.PrepareCall(node)
             Dim item As Instruction
-            If routineName = Nothing Then
+            If callDetails.RoutineName = Nothing Then
                 item = Me.Emit(InstructionCode.CallMethod, node.Span)
             Else
                 item = Me.Emit(InstructionCode.CallRoutine, node.Span)
-                item.Text = routineName
-                item.Flag = forceBuiltin
+                item.Text = callDetails.RoutineName
+                item.Flag = callDetails.ForceBuiltin
             End If
-            item.Operand = argumentCount
+            item.Operand = callDetails.ArgumentCount
+        End Sub
+
+        Private Sub EmitAsyncHandler(handler As CompilerSyntax.Expression)
+            If handler.Kind = "NameExpr" Then
+                Dim named = Me.Emit(InstructionCode.PushString, handler.Span)
+                named.Text = handler.Text
+                Return
+            End If
+            If handler.Kind = "MemberExpr" Then
+                Me.RawReceiver(handler.Left)
+                Dim prepared = Me.Emit(InstructionCode.PrepareMethod, handler.Span)
+                prepared.Text = handler.Text
+                prepared.Flag = handler.Left.Kind = "BaseExpr"
+                Return
+            End If
+            CompilerSyntax.Fail(handler.Span, "Unresolved Async handler.")
+        End Sub
+
+        Private Sub EmitSchedule(node As CompilerSyntax.Statement)
+            Dim sender = node.BoundSender
+            If Not node.IsWait And node.Value.Kind = "NameExpr" And sender.Left.Kind = "NameExpr" Then
+                Me.EmitAsyncHandler(node.Target)
+                Dim legacy = Me.Emit(InstructionCode.AsyncStart, node.Span)
+                legacy.Text = sender.Left.Text
+                legacy.TypeName = node.DeclaredType
+                Return
+            End If
+
+            Dim callDetails = Me.PrepareCall(sender)
+            Me.EmitAsyncHandler(node.Target)
+            Dim code As InstructionCode
+            If node.IsWait Then
+                If node.Limit <> Nothing Then
+                    Me.EmitExpression(node.Limit)
+                Else
+                    Dim timeout = Me.Emit(InstructionCode.PushInteger, node.Span)
+                    timeout.IntegerValue = 60
+                End If
+                If callDetails.RoutineName = Nothing Then
+                    code = InstructionCode.WaitStartMethod
+                Else
+                    code = InstructionCode.WaitStartRoutine
+                End If
+            Else
+                If callDetails.RoutineName = Nothing Then
+                    code = InstructionCode.AsyncStartMethod
+                Else
+                    code = InstructionCode.AsyncStartRoutine
+                End If
+            End If
+            Dim scheduled = Me.Emit(code, sender.Span)
+            scheduled.Text = callDetails.RoutineName
+            scheduled.TypeName = node.DeclaredType
+            scheduled.Operand = callDetails.ArgumentCount
+            scheduled.Flag = callDetails.ForceBuiltin
         End Sub
 
         Private Sub EmitConditional(node As CompilerSyntax.Statement)
@@ -434,6 +527,17 @@ Module CompilerBackend
                 Me.EmitTry(node)
                 Return
             End If
+            If node.Kind = "TransactionStmt" Then
+                Dim entry = Me.Emit(InstructionCode.TransactionEnter, node.Span)
+                Me.EmitStatements(node.Body)
+                Me.PatchJump(entry)
+                Me.Emit(InstructionCode.EndTransaction, node.Span)
+                Return
+            End If
+            If node.Kind = "AsyncStmt" Then
+                Me.EmitSchedule(node)
+                Return
+            End If
             If node.Kind = "ThrowStmt" Then
                 If node.Value = Nothing Then
                     Me.Emit(InstructionCode.Rethrow, node.Span)
@@ -466,10 +570,21 @@ Module CompilerBackend
             Next node
         End Sub
 
-        Public Sub EmitBody(nodes As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation)
-            Me.EmitStatements(nodes)
+        Public Sub EmitBody(nodes As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation, first As Integer)
+            For index As Integer = first To nodes.Count - 1
+                Me.EmitStatement(nodes[index])
+            Next index
             Me.Emit(InstructionCode.PushNothing, span)
             Me.Emit(InstructionCode.ReturnValue, span)
+        End Sub
+
+        Public Sub EmitBaseArguments(call As CompilerSyntax.Expression)
+            For Each argument In call.Arguments
+                Me.EmitExpression(argument)
+            Next argument
+            Dim packed = Me.Emit(InstructionCode.PackArguments, call.Span)
+            packed.Operand = call.Arguments.Count
+            Me.Emit(InstructionCode.ReturnValue, call.Span)
         End Sub
     End Class
 
@@ -531,6 +646,29 @@ Module CompilerBackend
         Return "[" & Join(items.ToArray(), ",") & "]"
     End Function
 
+    Function NamesJson(names As List(Of String)) As String
+        Dim items = New List(Of String)()
+        For Each name In names
+            items.Add(Quote(name))
+        Next name
+        Return "[" & Join(items.ToArray(), ",") & "]"
+    End Function
+
+    Function TemplateFields(parameters As List(Of String), constraints As Dictionary(Of String, List(Of String))) As String
+        Dim result = ""
+        If parameters <> Nothing Then
+            result = ",""TypeParameters"":" & NamesJson(parameters)
+        End If
+        If constraints <> Nothing Then
+            Dim items = New List(Of String)()
+            For Each name In constraints.Keys()
+                items.Add(Quote(name) & ":" & NamesJson(constraints[name]))
+            Next name
+            result = result & ",""TypeConstraints"":{" & Join(items.ToArray(), ",") & "}"
+        End If
+        Return result
+    End Function
+
     Function ExpressionJson(node As CompilerSyntax.Expression) As String
         If node = Nothing Then
             Return "null"
@@ -567,6 +705,9 @@ Module CompilerBackend
         If node.Kind = "NewArrayExpr" Then
             Return prefix & ",""ElementType"":" & Quote(node.Text) & ",""Length"":" & ExpressionJson(node.Left) & suffix
         End If
+        If node.Kind = "CastExpr" Then
+            Return prefix & ",""Value"":" & ExpressionJson(node.Left) & ",""TypeName"":" & Quote(node.Text) & ",""IsTry"":" & JsonText(JsonFromBool(node.IsTryCast)) & suffix
+        End If
         If node.Kind = "CallExpr" Then
             Dim calleeJson As String
             If node.Left = Nothing Then
@@ -574,13 +715,20 @@ Module CompilerBackend
             Else
                 calleeJson = ExpressionJson(node.Left)
             End If
-            Return prefix & ",""Arguments"":" & ExpressionsJson(node.Arguments) & ",""Callee"":" & calleeJson & suffix
+            Dim result = prefix & ",""Arguments"":" & ExpressionsJson(node.Arguments) & ",""Callee"":" & calleeJson
+            If node.TypeArguments <> Nothing Then
+                result = result & ",""TypeArguments"":" & NamesJson(node.TypeArguments)
+            End If
+            Return result & suffix
         End If
         CompilerSyntax.Fail(node.Span, "Unsupported expression: " & node.Kind)
         Return ""
     End Function
 
     Function StatementsJson(nodes As List(Of CompilerSyntax.Statement)) As String
+        If nodes = Nothing Then
+            Return "null"
+        End If
         Dim items = New List(Of String)()
         For Each node In nodes
             items.Add(StatementJson(node))
@@ -630,6 +778,19 @@ Module CompilerBackend
             End If
             Return prefix & ",""Body"":" & StatementsJson(node.Body) & ",""Catch"":" & catchJson & ",""Finally"":" & finallyJson & suffix
         End If
+        If node.Kind = "TransactionStmt" Then
+            Return prefix & ",""Body"":" & StatementsJson(node.Body) & suffix
+        End If
+        If node.Kind = "AsyncStmt" Then
+            Dim result = prefix & ",""Sender"":" & ExpressionJson(node.Value) & ",""ResultType"":" & Quote(node.DeclaredType) & ",""Handler"":" & ExpressionJson(node.Target)
+            If node.IsWait Then
+                result = result & ",""IsWait"":true"
+            End If
+            If node.Limit <> Nothing Then
+                result = result & ",""Timeout"":" & ExpressionJson(node.Limit)
+            End If
+            Return result & suffix
+        End If
         CompilerSyntax.Fail(node.Span, "Unsupported statement: " & node.Kind)
         Return ""
     End Function
@@ -641,27 +802,63 @@ Module CompilerBackend
         Next parameter
         Dim result = "{""Parameters"":[" & Join(parameters.ToArray(), ",") & "]"
         result = result & ",""ReturnType"":" & NullableNameJson(routine.ReturnType) & ",""Body"":" & StatementsJson(routine.Body)
-        result = result & ",""Name"":" & Quote(routine.Name) & ",""Access"":" & ToStr(routine.Access) & ",""VirtualKind"":0"
+        result = result & TemplateFields(routine.TypeParameters, routine.TypeConstraints)
+        result = result & ",""Name"":" & Quote(routine.Name) & ",""Access"":" & ToStr(routine.Access) & ",""VirtualKind"":" & ToStr(routine.VirtualKind)
         Return result & ",""Span"":" & SpanJson(routine.Span) & "}"
     End Function
 
     Function FieldJson(field As CompilerSyntax.FieldDeclaration) As String
-        Return "{""$kind"":""FieldDecl"",""TypeName"":" & Quote(field.TypeName) & ",""Name"":" & Quote(field.Name) & ",""Access"":" & ToStr(field.Access) & ",""VirtualKind"":0,""Span"":" & SpanJson(field.Span) & "}"
+        Return "{""TypeName"":" & Quote(field.TypeName) & ",""Name"":" & Quote(field.Name) & ",""Access"":" & ToStr(field.Access) & ",""VirtualKind"":" & ToStr(field.VirtualKind) & ",""Span"":" & SpanJson(field.Span) & "}"
+    End Function
+
+    Function PropertyJson(member As CompilerSyntax.PropertyDeclaration) As String
+        Dim result = "{""TypeName"":" & Quote(member.TypeName) & ",""IsReadOnly"":" & JsonText(JsonFromBool(member.IsReadOnly))
+        result = result & ",""Getter"":" & StatementsJson(member.Getter) & ",""Setter"":" & StatementsJson(member.Setter)
+        result = result & ",""Name"":" & Quote(member.Name) & ",""Access"":" & ToStr(member.Access) & ",""VirtualKind"":" & ToStr(member.VirtualKind)
+        Return result & ",""Span"":" & SpanJson(member.Span) & "}"
+    End Function
+
+    Function MembersJson(declarations As List(Of CompilerSyntax.ClassMember)) As String
+        Dim members = New List(Of String)()
+        For Each member In declarations
+            Dim kind As String
+            Dim item As String
+            If member.Field <> Nothing Then
+                kind = "FieldDecl"
+                item = FieldJson(member.Field)
+            Else
+                If member.PropertyMember <> Nothing Then
+                    kind = "PropertyDecl"
+                    item = PropertyJson(member.PropertyMember)
+                Else
+                    kind = "RoutineDecl"
+                    item = RoutineJson(member.Method)
+                End If
+            End If
+            members.Add("{""$kind"":" & Quote(kind) & "," & Mid(item, 2, Len(item) - 1))
+        Next member
+        Return "[" & Join(members.ToArray(), ",") & "]"
     End Function
 
     Function ClassJson(declaration As CompilerSyntax.ClassDeclaration) As String
-        Dim members = New List(Of String)()
-        For Each member In declaration.Members
-            If member.Field <> Nothing Then
-                members.Add(FieldJson(member.Field))
-            Else
-                ' RoutineJson does not include the member discriminator because the same
-                ' routine representation is used for top-level routine declarations.
-                Dim routine = RoutineJson(member.Method)
-                members.Add("{""$kind"":""RoutineDecl""," & Mid(routine, 2, Len(routine) - 1))
-            End If
-        Next member
-        Return "{""Name"":" & Quote(declaration.Name) & ",""Members"":[" & Join(members.ToArray(), ",") & "],""IsAbstract"":false,""BaseTypeName"":null,""Interfaces"":[],""Span"":" & SpanJson(declaration.Span) & "}"
+        Dim result = "{""Name"":" & Quote(declaration.Name) & ",""Members"":" & MembersJson(declaration.Members)
+        result = result & TemplateFields(declaration.TypeParameters, declaration.TypeConstraints)
+        result = result & ",""IsAbstract"":" & JsonText(JsonFromBool(declaration.IsAbstract)) & ",""BaseTypeName"":" & NullableNameJson(declaration.BaseTypeName)
+        Return result & ",""Interfaces"":" & NamesJson(declaration.Interfaces) & ",""Span"":" & SpanJson(declaration.Span) & "}"
+    End Function
+
+    Function InterfaceJson(declaration As CompilerSyntax.InterfaceDeclaration) As String
+        Dim result = "{""Name"":" & Quote(declaration.Name) & ",""Members"":" & MembersJson(declaration.Members)
+        result = result & TemplateFields(declaration.TypeParameters, declaration.TypeConstraints)
+        Return result & ",""BaseInterfaces"":" & NamesJson(declaration.BaseInterfaces) & ",""Span"":" & SpanJson(declaration.Span) & "}"
+    End Function
+
+    Function RecordJson(declaration As CompilerSyntax.RecordDeclaration) As String
+        Dim fields = New List(Of String)()
+        For Each field In declaration.Fields
+            fields.Add(FieldJson(field))
+        Next field
+        Return "{""Name"":" & Quote(declaration.Name) & ",""Fields"":[" & Join(fields.ToArray(), ",") & "],""Span"":" & SpanJson(declaration.Span) & "}"
     End Function
 
     Function EnumJson(declaration As CompilerSyntax.EnumDeclaration) As String
@@ -685,9 +882,23 @@ Module CompilerBackend
         For Each declaration In tree.Enums
             enums.Add(EnumJson(declaration))
         Next declaration
+        Dim records = New List(Of String)()
+        For Each declaration In tree.Records
+            records.Add(RecordJson(declaration))
+        Next declaration
+        Dim interfaces = New List(Of String)()
+        For Each declaration In tree.Interfaces
+            interfaces.Add(InterfaceJson(declaration))
+        Next declaration
+        Dim imports = New List(Of String)()
+        For Each declaration In tree.Imports
+            imports.Add("{""Target"":" & Quote(declaration.Target) & ",""IsPath"":" & JsonText(JsonFromBool(declaration.IsPath)) & ",""Span"":" & SpanJson(declaration.Span) & "}")
+        Next declaration
         Dim result = "{""Classes"":[" & Join(classes.ToArray(), ",") & "],""Routines"":[" & Join(routines.ToArray(), ",") & "]"
         result = result & ",""Statements"":" & StatementsJson(tree.Statements)
-        result = result & ",""Records"":[],""Enums"":[" & Join(enums.ToArray(), ",") & "],""Interfaces"":[],""ModuleName"":null,""Imports"":[]"
+        result = result & ",""Records"":[" & Join(records.ToArray(), ",") & "],""Enums"":[" & Join(enums.ToArray(), ",") & "]"
+        result = result & ",""Interfaces"":[" & Join(interfaces.ToArray(), ",") & "],""ModuleName"":" & NullableNameJson(tree.ModuleName)
+        result = result & ",""Imports"":[" & Join(imports.ToArray(), ",") & "]"
         Return result & ",""Span"":" & SpanJson(tree.Span) & "}"
     End Function
 
@@ -718,15 +929,104 @@ Module CompilerBackend
         End If
     End Sub
 
-    Sub AppendBody(parts As List(Of BinaryData), name As String, nodes As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation)
+    Function CreateBody(name As String, nodes As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation, first As Integer) As Body
         Dim emitter = New BodyEmitter()
-        emitter.EmitBody(nodes, span)
-        AppendString(parts, name)
-        parts.Add(BinaryInt32(emitter.Instructions.Count))
+        emitter.EmitBody(nodes, span, first)
+        Return New Body(name, emitter.Instructions)
+    End Function
+
+    Function BaseConstructorCall(owner As CompilerSyntax.ClassDeclaration, routine As CompilerSyntax.Routine) As CompilerSyntax.Expression
+        If CompilerSyntax.NameKey(routine.Name) <> "NEW" Or owner.BaseTypeName = "" Or routine.Body.Count = 0 Then
+            Return Nothing
+        End If
+        Dim statement = routine.Body[0]
+        If statement.Kind <> "ExprStmt" Or statement.Value.Kind <> "CallExpr" Then
+            Return Nothing
+        End If
+        Dim call = statement.Value
+        If call.Left = Nothing Or call.Left.Kind <> "MemberExpr" Then
+            Return Nothing
+        End If
+        If call.Left.Left.Kind = "BaseExpr" And CompilerSyntax.NameKey(call.Left.Text) = "NEW" Then
+            Return call
+        End If
+        Return Nothing
+    End Function
+
+    Function BelongsToModule(key As String, moduleName As String) As Boolean
+        Dim separator = InStr(key, ":")
+        If separator = 0 Then
+            Return False
+        End If
+        Dim prefix = Left(key, separator - 1)
+        Dim name = Mid(key, separator + 1, Len(key) - separator)
+        Dim ownerPrefix = moduleName & "."
+        If CompilerSyntax.NameKey(Left(name, Len(ownerPrefix))) <> CompilerSyntax.NameKey(ownerPrefix) Then
+            Return False
+        End If
+        Return prefix = "routine" Or prefix = "base" Or InStr(Mid(name, Len(ownerPrefix) + 1, Len(name) - Len(ownerPrefix)), ".") > 0
+    End Function
+
+    Function IncludeBody(key As String, moduleName As String) As Boolean
+        If moduleName = "" Then
+            Return True
+        End If
+        Return BelongsToModule(key, moduleName) And InStr(CompilerSyntax.NameKey(key), "(OF ") = 0
+    End Function
+
+    Function CompileBodies(tree As CompilerSyntax.ProgramTree, moduleName As String) As List(Of Body)
+        Dim bodies = New List(Of Body)()
+        If moduleName = "" Then
+            bodies.Add(CreateBody("main", tree.Statements, tree.Span, 0))
+        End If
+        For Each routine In tree.Routines
+            Dim key = "routine:" & routine.Name
+            If IncludeBody(key, moduleName) Then
+                bodies.Add(CreateBody(key, routine.Body, routine.Span, 0))
+            End If
+        Next routine
+        For Each declaration In tree.Classes
+            For Each member In declaration.Members
+                If member.Method <> Nothing Then
+                    Dim routine = member.Method
+                    Dim key = "method:" & declaration.Name & "." & routine.Name
+                    If routine.VirtualKind <> 3 And IncludeBody(key, moduleName) Then
+                        Dim first = 0
+                        Dim call = BaseConstructorCall(declaration, routine)
+                        If call <> Nothing Then
+                            Dim emitter = New BodyEmitter()
+                            emitter.EmitBaseArguments(call)
+                            bodies.Add(New Body("base:" & declaration.Name, emitter.Instructions))
+                            first = 1
+                        End If
+                        bodies.Add(CreateBody(key, routine.Body, routine.Span, first))
+                    End If
+                Else
+                    If member.PropertyMember <> Nothing Then
+                        Dim prop = member.PropertyMember
+                        Dim name = declaration.Name & "." & prop.Name
+                        If prop.VirtualKind <> 3 And IncludeBody("getter:" & name, moduleName) Then
+                            If prop.Getter <> Nothing Then
+                                bodies.Add(CreateBody("getter:" & name, prop.Getter, prop.Span, 0))
+                            End If
+                            If prop.Setter <> Nothing Then
+                                bodies.Add(CreateBody("setter:" & name, prop.Setter, prop.Span, 0))
+                            End If
+                        End If
+                    End If
+                End If
+            Next member
+        Next declaration
+        Return bodies
+    End Function
+
+    Sub AppendBody(parts As List(Of BinaryData), body As Body)
+        AppendString(parts, body.Name)
+        parts.Add(BinaryInt32(body.Instructions.Count))
         ' Consolidate instruction fields in batches so large bodies do not retain
         ' a separate BinaryData object for every encoded field until publication.
         Dim fragments = New List(Of BinaryData)()
-        For Each item In emitter.Instructions
+        For Each item In body.Instructions
             AppendInstruction(fragments, item)
             If fragments.Count >= 8192 Then
                 parts.Add(BinaryConcat(fragments.ToArray()))
@@ -738,42 +1038,36 @@ Module CompilerBackend
         End If
     End Sub
 
-    Sub WriteProgram(tree As CompilerSyntax.ProgramTree, outputPath As String)
+    Function BuildArtifact(tree As CompilerSyntax.ProgramTree, kind As Integer, bodies As List(Of Body)) As BinaryData
         Dim parts = New List(Of BinaryData)()
         Dim metadata = BinaryUtf8(ProgramJson(tree))
         parts.Add(BinaryUtf8("BLBC"))
         parts.Add(BinaryInt32(1))
-        parts.Add(BinaryByte(1))
+        parts.Add(BinaryByte(kind))
         parts.Add(BinaryInt32(metadata.Length))
         parts.Add(metadata)
-        Dim bodyCount = tree.Routines.Count + 1
-        For Each declaration In tree.Classes
-            For Each member In declaration.Members
-                If member.Method <> Nothing Then
-                    bodyCount = bodyCount + 1
-                End If
-            Next member
-        Next declaration
-        parts.Add(BinaryInt32(bodyCount))
-        AppendBody(parts, "main", tree.Statements, tree.Span)
-        For Each routine In tree.Routines
-            AppendBody(parts, "routine:" & routine.Name, routine.Body, routine.Span)
-        Next routine
-        For Each declaration In tree.Classes
-            For Each member In declaration.Members
-                If member.Method <> Nothing Then
-                    Dim routine = member.Method
-                    AppendBody(parts, "method:" & declaration.Name & "." & routine.Name, routine.Body, routine.Span)
-                End If
-            Next member
-        Next declaration
+        parts.Add(BinaryInt32(bodies.Count))
+        For Each body In bodies
+            AppendBody(parts, body)
+        Next body
 
         ' Hash the full payload before opening the destination file.
         Dim payload = BinaryConcat(parts.ToArray())
         Dim artifact = New BinaryData[2]
         artifact[0] = payload
         artifact[1] = BinarySha256(payload)
-        Dim complete = BinaryConcat(artifact)
-        complete.Save(outputPath)
+        Return BinaryConcat(artifact)
+    End Function
+
+    Function BuildProgram(tree As CompilerSyntax.ProgramTree) As BinaryData
+        Return BuildArtifact(tree, 1, CompileBodies(tree, ""))
+    End Function
+
+    Function BuildModule(rawTree As CompilerSyntax.ProgramTree, linkedTree As CompilerSyntax.ProgramTree) As BinaryData
+        Return BuildArtifact(rawTree, 2, CompileBodies(linkedTree, rawTree.ModuleName))
+    End Function
+
+    Sub WriteProgram(tree As CompilerSyntax.ProgramTree, outputPath As String)
+        BuildProgram(tree).Save(outputPath)
     End Sub
 End Module

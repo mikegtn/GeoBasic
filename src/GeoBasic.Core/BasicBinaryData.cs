@@ -1,5 +1,7 @@
 using System.Net.Http.Headers;
+using System.Buffers.Binary;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace GeoBasic.Core;
@@ -59,6 +61,22 @@ internal sealed class BasicBinaryData
     }
 
     internal BasicBinaryData Sha256(SourceSpan span) => FromOwnedBytes(SHA256.HashData(bytes), span);
+
+    private ReadOnlySpan<byte> Range(long offset, long length, SourceSpan span)
+    {
+        if (offset < 0 || length < 0 || offset > bytes.LongLength || length > bytes.LongLength - offset)
+            throw new BasicException(span, "Binary data range is outside the payload.");
+        return bytes.AsSpan((int)offset, (int)length);
+    }
+
+    internal long ByteAt(long offset, SourceSpan span) => Range(offset, 1, span)[0];
+    internal long Int32At(long offset, SourceSpan span) => BinaryPrimitives.ReadInt32LittleEndian(Range(offset, 4, span));
+    internal BasicBinaryData Slice(long offset, long length, SourceSpan span) => FromOwnedBytes(Range(offset, length, span).ToArray(), span);
+    internal string Utf8Text(SourceSpan span)
+    {
+        try { return new UTF8Encoding(false, true).GetString(bytes); }
+        catch (DecoderFallbackException) { throw new BasicException(span, "Binary data is not valid UTF-8."); }
+    }
 
     internal static BasicBinaryData Decode(string base64, string mimeType, SourceSpan span)
     {

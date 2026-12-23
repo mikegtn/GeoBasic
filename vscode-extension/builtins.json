@@ -307,6 +307,14 @@
     "category": "Input, files and dates"
   },
   {
+    "name": "ModuleFile",
+    "kind": "routine",
+    "parameters": ["name As String"],
+    "type": "String",
+    "description": "Locates a compiled module in the central or packaged module store, returning an empty string when none is available.",
+    "category": "Input, files and dates"
+  },
+  {
     "name": "CheckFile",
     "kind": "routine",
     "parameters": [
@@ -1111,6 +1119,38 @@
     "parameters": ["data As BinaryData"],
     "type": "BinaryData",
     "description": "Computes the raw 32-byte SHA-256 digest of a binary payload.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryByteAt",
+    "kind": "routine",
+    "parameters": ["data As BinaryData", "offset As Integer"],
+    "type": "Integer",
+    "description": "Reads an unsigned byte at a zero-based offset.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryInt32At",
+    "kind": "routine",
+    "parameters": ["data As BinaryData", "offset As Integer"],
+    "type": "Integer",
+    "description": "Reads a signed little-endian 32-bit integer at a zero-based offset.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinarySlice",
+    "kind": "routine",
+    "parameters": ["data As BinaryData", "offset As Integer", "length As Integer"],
+    "type": "BinaryData",
+    "description": "Copies the specified byte range from a binary payload.",
+    "category": "Binary data"
+  },
+  {
+    "name": "BinaryUtf8Text",
+    "kind": "routine",
+    "parameters": ["data As BinaryData"],
+    "type": "String",
+    "description": "Decodes a binary payload as strict UTF-8 text.",
     "category": "Binary data"
   },
   {

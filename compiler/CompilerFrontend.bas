@@ -15,6 +15,15 @@ Module CompilerFrontend
         End Sub
     End Class
 
+    Class TypeParameterHeader
+        Public Names As List(Of String)
+        Public Constraints As Dictionary(Of String, List(Of String))
+
+        Public Sub New()
+            Me.Names = New List(Of String)()
+        End Sub
+    End Class
+
     Function IsAsciiDigit(character As String) As Boolean
         Return Len(character) = 1 And character >= "0" And character <= "9"
     End Function
@@ -282,14 +291,7 @@ Module CompilerFrontend
                 name = name & "." & Me.Identifier().Text
             End If
             If Me.AtPair("(", "Of") Then
-                Me.Expect("(")
-                Me.Expect("Of")
-                Dim arguments = New List(Of String)()
-                arguments.Add(Me.ParseTypeName())
-                While Me.Match(",")
-                    arguments.Add(Me.ParseTypeName())
-                End While
-                Me.Expect(")")
+                Dim arguments = Me.ParseTypeArguments()
                 name = name & "(Of " & Join(arguments.ToArray(), ",") & ")"
             End If
             If Me.Match("?") Then
@@ -305,6 +307,91 @@ Module CompilerFrontend
                 name = name & "[]"
             End If
             Return name
+        End Function
+
+        Private Function ParseTypeArguments() As List(Of String)
+            Me.Expect("(")
+            Me.Expect("Of")
+            Dim arguments = New List(Of String)()
+            arguments.Add(Me.ParseTypeName())
+            While Me.Match(",")
+                arguments.Add(Me.ParseTypeName())
+            End While
+            Me.Expect(")")
+            Return arguments
+        End Function
+
+        Private Function ParseTypeParameters() As TypeParameterHeader
+            If Not Me.AtPair("(", "Of") Then
+                Return Nothing
+            End If
+            Me.Expect("(")
+            Me.Expect("Of")
+            Dim header = New TypeParameterHeader()
+            Dim names = New Dictionary(Of String, Boolean)()
+            Dim more = True
+            While more
+                Dim parameter = Me.Identifier()
+                Dim key = CompilerSyntax.NameKey(parameter.Text)
+                If names.ContainsKey(key) Then
+                    CompilerSyntax.Fail(parameter.Span, "Duplicate generic type parameter '" & parameter.Text & "'.")
+                End If
+                names.Add(key, True)
+                header.Names.Add(parameter.Text)
+                If Me.Match("As") Then
+                    If header.Constraints = Nothing Then
+                        header.Constraints = New Dictionary(Of String, List(Of String))()
+                    End If
+                    header.Constraints.Add(parameter.Text, Me.ParseTypeConstraints(parameter))
+                End If
+                more = Me.Match(",")
+            End While
+            Me.Expect(")")
+            Return header
+        End Function
+
+        Private Function ParseTypeConstraints(parameter As Token) As List(Of String)
+            Dim requirements = New List(Of String)()
+            If Me.Match("{") Then
+                If Me.At("}") Then
+                    Me.Diagnose("Expected a type constraint.")
+                End If
+                requirements.Add(Me.ParseTypeConstraint())
+                While Me.Match(",")
+                    requirements.Add(Me.ParseTypeConstraint())
+                End While
+                Me.Expect("}")
+            Else
+                requirements.Add(Me.ParseTypeConstraint())
+            End If
+            Dim unique = New Dictionary(Of String, Boolean)()
+            For Each requirement In requirements
+                Dim key = CompilerSyntax.NameKey(requirement)
+                If unique.ContainsKey(key) Then
+                    CompilerSyntax.Fail(parameter.Span, "Duplicate type constraint '" & requirement & "' for '" & parameter.Text & "'.")
+                End If
+                unique.Add(key, True)
+            Next requirement
+            If unique.ContainsKey("CLASS") And unique.ContainsKey("STRUCTURE") Then
+                CompilerSyntax.Fail(parameter.Span, "Class and Structure constraints cannot be combined for '" & parameter.Text & "'.")
+            End If
+            Return requirements
+        End Function
+
+        Private Function ParseTypeConstraint() As String
+            If Me.Match("Class") Then
+                Return "Class"
+            End If
+            If Me.Match("Structure") Then
+                Return "Structure"
+            End If
+            If Me.Match("New") Then
+                Return "New"
+            End If
+            If Me.Current().Kind <> "Word" Or IsReserved(Me.Current().Text) Then
+                Me.Diagnose("Expected a type constraint.")
+            End If
+            Return Me.ParseTypeName()
         End Function
 
         Public Function ParseProgram(sourceName As String) As CompilerSyntax.ProgramTree
@@ -329,21 +416,29 @@ Module CompilerFrontend
             End While
             While Not Me.AtEnd() And Not (tree.ModuleName <> "" And Me.AtPair("End", "Module"))
                 If Me.At("Sub") Or Me.At("Function") Then
-                    tree.Routines.Add(Me.ParseRoutine(0, False))
+                    tree.Routines.Add(Me.ParseRoutine(0, False, False))
                 Else
-                    If Me.At("Class") Then
+                    If Me.At("Class") Or Me.At("Abstract") Then
                         tree.Classes.Add(Me.ParseClass())
                     Else
                         If Me.At("Enum") Then
                             tree.Enums.Add(Me.ParseEnum())
                         Else
-                            If Me.At("Import") Or Me.At("Module") Then
-                                Me.Diagnose("Module and Import declarations must precede other declarations and statements.")
+                            If Me.At("Type") Then
+                                tree.Records.Add(Me.ParseRecord())
+                            Else
+                                If Me.At("Interface") Then
+                                    tree.Interfaces.Add(Me.ParseInterface())
+                                Else
+                                    If Me.At("Import") Or Me.At("Module") Then
+                                        Me.Diagnose("Module and Import declarations must precede other declarations and statements.")
+                                    End If
+                                    If tree.ModuleName <> "" Then
+                                        Me.Diagnose("A module may contain declarations but no executable top-level statements.")
+                                    End If
+                                    tree.Statements.Add(Me.ParseStatement())
+                                End If
                             End If
-                            If tree.ModuleName <> "" Then
-                                Me.Diagnose("A module may contain declarations but no executable top-level statements.")
-                            End If
-                            tree.Statements.Add(Me.ParseStatement())
                         End If
                     End If
                 End If
@@ -358,39 +453,193 @@ Module CompilerFrontend
         End Function
 
         Private Function ParseClass() As CompilerSyntax.ClassDeclaration
-            Dim head = Me.Take()
+            Dim head = Me.Current()
+            Dim isAbstract = Me.Match("Abstract")
+            Me.Expect("Class")
             Dim result = New CompilerSyntax.ClassDeclaration(Me.Identifier().Text, head.Span)
+            result.IsAbstract = isAbstract
+            Dim header = Me.ParseTypeParameters()
+            If header <> Nothing Then
+                result.TypeParameters = header.Names
+                result.TypeConstraints = header.Constraints
+            End If
+            If Me.Match("Inherits") Then
+                result.BaseTypeName = Me.ParseConstructedTypeName()
+            End If
+            If Me.Match("Implements") Then
+                result.Interfaces.Add(Me.ParseConstructedTypeName())
+                While Me.Match(",")
+                    result.Interfaces.Add(Me.ParseConstructedTypeName())
+                End While
+            End If
             Me.EndLine()
             While Not Me.AtPair("End", "Class")
                 If Me.AtEnd() Then
                     Me.Diagnose("Expected End Class.")
                 End If
-                Dim access As Integer
-                If Me.Match("Public") Then
-                    access = 0
-                Else
-                    If Me.Match("Private") Then
-                        access = 1
-                    Else
-                        If Me.Match("Protected") Then
-                            access = 2
-                        Else
-                            Me.Diagnose("Expected Public, Protected or Private class member.")
-                        End If
-                    End If
+                result.Members.Add(Me.ParseMember())
+            End While
+            Me.CloseBlock("Class")
+            Return result
+        End Function
+
+        Private Function ParseRecord() As CompilerSyntax.RecordDeclaration
+            Dim head = Me.Take()
+            Dim result = New CompilerSyntax.RecordDeclaration(Me.Identifier().Text, head.Span)
+            Me.EndLine()
+            While Not Me.AtPair("End", "Type")
+                If Me.AtEnd() Then
+                    Me.Diagnose("Expected End Type.")
                 End If
+                Dim field = Me.Identifier()
+                Me.Expect("As")
+                result.Fields.Add(New CompilerSyntax.FieldDeclaration(field.Text, Me.ParseTypeName(), 0, field.Span))
+                Me.EndLine()
+            End While
+            Me.CloseBlock("Type")
+            Return result
+        End Function
+
+        Private Function ParseInterface() As CompilerSyntax.InterfaceDeclaration
+            Dim head = Me.Take()
+            Dim result = New CompilerSyntax.InterfaceDeclaration(Me.Identifier().Text, head.Span)
+            Dim header = Me.ParseTypeParameters()
+            If header <> Nothing Then
+                result.TypeParameters = header.Names
+                result.TypeConstraints = header.Constraints
+            End If
+            If Me.Match("Inherits") Then
+                result.BaseInterfaces.Add(Me.ParseConstructedTypeName())
+                While Me.Match(",")
+                    result.BaseInterfaces.Add(Me.ParseConstructedTypeName())
+                End While
+            End If
+            Me.EndLine()
+            While Not Me.AtPair("End", "Interface")
+                If Me.AtEnd() Then
+                    Me.Diagnose("Expected End Interface.")
+                End If
+                Me.Match("Public")
                 Dim member = New CompilerSyntax.ClassMember()
                 If Me.At("Sub") Or Me.At("Function") Then
-                    member.Method = Me.ParseRoutine(access, True)
+                    member.Method = Me.ParseRoutine(0, False, True)
                 Else
-                    Dim name = Me.Identifier()
-                    Me.Expect("As")
-                    member.Field = New CompilerSyntax.FieldDeclaration(name.Text, Me.ParseTypeName(), access, name.Span)
-                    Me.EndLine()
+                    Dim readOnlyMember = Me.Match("ReadOnly")
+                    If Not Me.At("Property") Then
+                        Me.Diagnose("Expected a Sub, Function or Property declaration in the interface.")
+                    End If
+                    member.PropertyMember = Me.ParseProperty(0, readOnlyMember, True)
                 End If
                 result.Members.Add(member)
             End While
-            Me.CloseBlock("Class")
+            Me.CloseBlock("Interface")
+            Return result
+        End Function
+
+        Private Function ParseMember() As CompilerSyntax.ClassMember
+            Dim access As Integer
+            If Me.Match("Public") Then
+                access = 0
+            Else
+                If Me.Match("Private") Then
+                    access = 1
+                Else
+                    If Me.Match("Protected") Then
+                        access = 2
+                    Else
+                        Me.Diagnose("Expected Public, Protected or Private class member.")
+                    End If
+                End If
+            End If
+            Dim virtualKind As Integer
+            If Me.Match("Overridable") Then
+                virtualKind = 1
+            Else
+                If Me.Match("Overrides") Then
+                    virtualKind = 2
+                Else
+                    If Me.Match("Abstract") Then
+                        virtualKind = 3
+                    End If
+                End If
+            End If
+            Dim signatureOnly = virtualKind = 3
+            Dim member = New CompilerSyntax.ClassMember()
+            If Me.At("Sub") Or Me.At("Function") Then
+                member.Method = Me.ParseRoutine(access, True, signatureOnly)
+                member.Method.VirtualKind = virtualKind
+                Return member
+            End If
+            Dim readOnlyMember = Me.Match("ReadOnly")
+            If Me.At("Property") Then
+                member.PropertyMember = Me.ParseProperty(access, readOnlyMember, signatureOnly)
+                member.PropertyMember.VirtualKind = virtualKind
+                Return member
+            End If
+            If readOnlyMember Then
+                Me.Diagnose("Expected Property after ReadOnly.")
+            End If
+            If virtualKind <> 0 Then
+                Me.Diagnose("Fields cannot be Overridable, Overrides or Abstract.")
+            End If
+            Dim name = Me.Identifier()
+            Me.Expect("As")
+            member.Field = New CompilerSyntax.FieldDeclaration(name.Text, Me.ParseTypeName(), access, name.Span)
+            Me.EndLine()
+            Return member
+        End Function
+
+        Private Function ParseProperty(access As Integer, readOnlyMember As Boolean, signatureOnly As Boolean) As CompilerSyntax.PropertyDeclaration
+            Dim head = Me.Take()
+            Dim name = Me.Identifier()
+            Me.Expect("As")
+            Dim result = New CompilerSyntax.PropertyDeclaration(name.Text, Me.ParseTypeName(), access, head.Span)
+            result.IsReadOnly = readOnlyMember
+            Me.EndLine()
+            If signatureOnly Then
+                Return result
+            End If
+            If Me.At("Get") Or Me.At("Set") Or Me.AtPair("End", "Property") Then
+                While Not Me.AtPair("End", "Property")
+                    If Me.AtEnd() Then
+                        Me.Diagnose("Expected End Property.")
+                    End If
+                    If Me.At("Get") Then
+                        If result.Getter <> Nothing Then
+                            Me.Diagnose("A property can have only one Get accessor.")
+                        End If
+                        Me.Expect("Get")
+                        Me.EndLine()
+                        result.Getter = Me.ParseBlock("Get", False)
+                        Me.CloseBlock("Get")
+                    Else
+                        If Me.At("Set") Then
+                            If readOnlyMember Then
+                                Me.Diagnose("A read-only property cannot have a Set accessor.")
+                            End If
+                            If result.Setter <> Nothing Then
+                                Me.Diagnose("A property can have only one Set accessor.")
+                            End If
+                            Me.Expect("Set")
+                            Me.EndLine()
+                            result.Setter = Me.ParseBlock("Set", False)
+                            Me.CloseBlock("Set")
+                        Else
+                            Me.Diagnose("Expected Get, Set or End Property.")
+                        End If
+                    End If
+                End While
+                If result.Getter = Nothing Then
+                    Me.Diagnose("A custom property requires a Get accessor.")
+                End If
+                If Not readOnlyMember And result.Setter = Nothing Then
+                    Me.Diagnose("A writable custom property requires a Set accessor.")
+                End If
+                Me.CloseBlock("Property")
+            End If
+            If readOnlyMember And result.Getter = Nothing Then
+                CompilerSyntax.Fail(head.Span, "A read-only property requires an explicit Get accessor.")
+            End If
             Return result
         End Function
 
@@ -437,7 +686,7 @@ Module CompilerFrontend
             Return result
         End Function
 
-        Private Function ParseRoutine(access As Integer, inClass As Boolean) As CompilerSyntax.Routine
+        Private Function ParseRoutine(access As Integer, inClass As Boolean, signatureOnly As Boolean) As CompilerSyntax.Routine
             Dim head = Me.Take()
             Dim routineKind = head.Text
             Dim name As Token
@@ -448,6 +697,14 @@ Module CompilerFrontend
             End If
             Dim result = New CompilerSyntax.Routine(name.Text, head.Span)
             result.Access = access
+            Dim header = Me.ParseTypeParameters()
+            If header <> Nothing Then
+                If Me.IsToken(name, "New") Then
+                    CompilerSyntax.Fail(name.Span, "A constructor cannot declare generic type parameters.")
+                End If
+                result.TypeParameters = header.Names
+                result.TypeConstraints = header.Constraints
+            End If
             Me.Expect("(")
             If Not Me.At(")") Then
                 Dim more = True
@@ -464,6 +721,9 @@ Module CompilerFrontend
                 result.ReturnType = Me.ParseTypeName()
             End If
             Me.EndLine()
+            If signatureOnly Then
+                Return result
+            End If
             result.Body = Me.ParseBlock(routineKind, False)
             Me.CloseBlock(routineKind)
             Return result
@@ -533,6 +793,19 @@ Module CompilerFrontend
                 Me.EndLine()
                 Return raised
             End If
+            If Me.Match("Async") Then
+                Return Me.ParseAsync(head, False)
+            End If
+            If Me.Match("Wait") Then
+                Return Me.ParseAsync(head, True)
+            End If
+            If Me.Match("Transaction") Then
+                Dim transactionBlock = New CompilerSyntax.Statement("TransactionStmt", head.Span)
+                Me.EndLine()
+                transactionBlock.Body = Me.ParseBlock("Transaction", False)
+                Me.CloseBlock("Transaction")
+                Return transactionBlock
+            End If
             If Me.Match("Try") Then
                 Dim attempt = New CompilerSyntax.Statement("TryStmt", head.Span)
                 Me.EndLine()
@@ -542,18 +815,28 @@ Module CompilerFrontend
                     If Not Me.AtLineEnd() Then
                         attempt.CatchName = Me.Identifier().Text
                         If Me.Match("As") Then
+                            Dim typeSpan = Me.Current().Span
                             If CompilerSyntax.NameKey(Me.ParseTypeName()) <> "EXCEPTION" Then
-                                Me.Diagnose("Catch requires the built-in Exception type.")
+                                CompilerSyntax.Fail(typeSpan, "Catch requires the built-in Exception type.")
                             End If
                         End If
                     End If
                     Me.EndLine()
                     attempt.CatchBody = Me.ParseBlock("Try", False)
+                    If Me.At("Catch") Then
+                        Me.Diagnose("Try permits only one Catch clause.")
+                    End If
                 End If
                 If Me.At("Finally") Then
                     attempt.FinallySpan = Me.Take().Span
                     Me.EndLine()
                     attempt.FinallyBody = Me.ParseBlock("Try", False)
+                    If Me.At("Catch") Then
+                        Me.Diagnose("Catch must occur before Finally.")
+                    End If
+                    If Me.At("Finally") Then
+                        Me.Diagnose("Try permits only one Finally clause.")
+                    End If
                 End If
                 If attempt.CatchSpan = Nothing And attempt.FinallySpan = Nothing Then
                     Me.Diagnose("Try requires Catch or Finally.")
@@ -639,6 +922,33 @@ Module CompilerFrontend
             Return callStatement
         End Function
 
+        Private Function ParseAsync(head As Token, isWait As Boolean) As CompilerSyntax.Statement
+            Dim operation = "Async"
+            If isWait Then
+                operation = "Wait"
+            End If
+            Dim result = New CompilerSyntax.Statement("AsyncStmt", head.Span)
+            result.IsWait = isWait
+            Me.Expect("(")
+            result.Value = Me.ParsePostfix()
+            If result.Value.Kind <> "NameExpr" And result.Value.Kind <> "MemberExpr" And result.Value.Kind <> "CallExpr" Then
+                CompilerSyntax.Fail(result.Value.Span, operation & " sender must be a routine or method call or name.")
+            End If
+            Me.Expect("As")
+            result.DeclaredType = Me.ParseTypeName()
+            Me.Expect(",")
+            result.Target = Me.ParsePostfix()
+            If result.Target.Kind <> "NameExpr" And result.Target.Kind <> "MemberExpr" Then
+                CompilerSyntax.Fail(result.Target.Span, operation & " handler must be a routine or method name without arguments.")
+            End If
+            If isWait And Me.Match(",") Then
+                result.Limit = Me.ParseExpression(1)
+            End If
+            Me.Expect(")")
+            Me.EndLine()
+            Return result
+        End Function
+
         Private Function ParseExpression(minimum As Integer) As CompilerSyntax.Expression
             Dim result = Me.ParseUnary()
             While Precedence(Me.Current()) >= minimum
@@ -695,7 +1005,7 @@ Module CompilerFrontend
             While True
                 If Me.Match(".") Then
                     Dim name As Token
-                    If Me.At("Type") Or Me.At("And") Or Me.At("Or") Or Me.At("Not") Or Me.At("In") Or Me.At("Get") Then
+                    If (result.Kind = "BaseExpr" And Me.At("New")) Or Me.At("Type") Or Me.At("And") Or Me.At("Or") Or Me.At("Not") Or Me.At("In") Or Me.At("Get") Then
                         name = Me.Take()
                     Else
                         name = Me.Identifier()
@@ -709,6 +1019,9 @@ Module CompilerFrontend
                         Dim invocation = New CompilerSyntax.Expression("CallExpr", result.Span)
                         invocation.Text = result.Text
                         invocation.Left = result
+                        If Me.AtPair("(", "Of") Then
+                            invocation.TypeArguments = Me.ParseTypeArguments()
+                        End If
                         invocation.Arguments = Me.ParseArguments()
                         result = invocation
                     Else
@@ -757,6 +1070,19 @@ Module CompilerFrontend
                 Dim reference = New CompilerSyntax.Expression("NameExpr", currentToken.Span)
                 reference.Text = currentToken.Text
                 Return reference
+            End If
+            If Me.Match("MyBase") Then
+                Return New CompilerSyntax.Expression("BaseExpr", currentToken.Span)
+            End If
+            If Me.Match("Cast") Or Me.Match("TryCast") Then
+                Me.Expect("(")
+                Dim conversion = New CompilerSyntax.Expression("CastExpr", currentToken.Span)
+                conversion.Left = Me.ParseExpression(1)
+                Me.Expect(",")
+                conversion.Text = Me.ParseTypeName()
+                conversion.IsTryCast = Me.IsToken(currentToken, "TryCast")
+                Me.Expect(")")
+                Return conversion
             End If
             If Me.Match("New") Then
                 Dim typeName = Me.ParseConstructedTypeName()

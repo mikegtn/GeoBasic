@@ -29,6 +29,9 @@ Module CompilerSyntax
         Public BoundRoutine As String
         Public ForceBuiltin As Boolean
         Public NullableArrayLength As Boolean
+        Public TypeArguments As List(Of String)
+        Public IsTryCast As Boolean
+        Public BoundMethodName As String
 
         Public Sub New(kind As String, span As SourceLocation)
             Me.Kind = kind
@@ -53,6 +56,8 @@ Module CompilerSyntax
         Public CatchBody As List(Of Statement)
         Public FinallySpan As SourceLocation
         Public FinallyBody As List(Of Statement)
+        Public IsWait As Boolean
+        Public BoundSender As Expression
 
         Public Sub New(kind As String, span As SourceLocation)
             Me.Kind = kind
@@ -79,6 +84,9 @@ Module CompilerSyntax
         Public Parameters As List(Of Parameter)
         Public Body As List(Of Statement)
         Public Span As SourceLocation
+        Public VirtualKind As Integer
+        Public TypeParameters As List(Of String)
+        Public TypeConstraints As Dictionary(Of String, List(Of String))
 
         Public Sub New(name As String, span As SourceLocation)
             Me.Name = name
@@ -93,6 +101,25 @@ Module CompilerSyntax
         Public TypeName As String
         Public Access As Integer
         Public Span As SourceLocation
+        Public VirtualKind As Integer
+
+        Public Sub New(name As String, typeName As String, access As Integer, span As SourceLocation)
+            Me.Name = name
+            Me.TypeName = typeName
+            Me.Access = access
+            Me.Span = span
+        End Sub
+    End Class
+
+    Class PropertyDeclaration
+        Public Name As String
+        Public TypeName As String
+        Public Access As Integer
+        Public VirtualKind As Integer
+        Public IsReadOnly As Boolean
+        Public Getter As List(Of Statement)
+        Public Setter As List(Of Statement)
+        Public Span As SourceLocation
 
         Public Sub New(name As String, typeName As String, access As Integer, span As SourceLocation)
             Me.Name = name
@@ -105,17 +132,52 @@ Module CompilerSyntax
     Class ClassMember
         Public Field As FieldDeclaration
         Public Method As Routine
+        Public PropertyMember As PropertyDeclaration
     End Class
 
     Class ClassDeclaration
         Public Name As String
         Public Span As SourceLocation
         Public Members As List(Of ClassMember)
+        Public BaseTypeName As String
+        Public IsAbstract As Boolean
+        Public Interfaces As List(Of String)
+        Public TypeParameters As List(Of String)
+        Public TypeConstraints As Dictionary(Of String, List(Of String))
 
         Public Sub New(name As String, span As SourceLocation)
             Me.Name = name
             Me.Span = span
             Me.Members = New List(Of ClassMember)()
+            Me.Interfaces = New List(Of String)()
+        End Sub
+    End Class
+
+    Class InterfaceDeclaration
+        Public Name As String
+        Public Span As SourceLocation
+        Public Members As List(Of ClassMember)
+        Public BaseInterfaces As List(Of String)
+        Public TypeParameters As List(Of String)
+        Public TypeConstraints As Dictionary(Of String, List(Of String))
+
+        Public Sub New(name As String, span As SourceLocation)
+            Me.Name = name
+            Me.Span = span
+            Me.Members = New List(Of ClassMember)()
+            Me.BaseInterfaces = New List(Of String)()
+        End Sub
+    End Class
+
+    Class RecordDeclaration
+        Public Name As String
+        Public Span As SourceLocation
+        Public Fields As List(Of FieldDeclaration)
+
+        Public Sub New(name As String, span As SourceLocation)
+            Me.Name = name
+            Me.Span = span
+            Me.Fields = New List(Of FieldDeclaration)()
         End Sub
     End Class
 
@@ -161,6 +223,8 @@ Module CompilerSyntax
         Public Imports As List(Of ImportDeclaration)
         Public Classes As List(Of ClassDeclaration)
         Public Enums As List(Of EnumDeclaration)
+        Public Interfaces As List(Of InterfaceDeclaration)
+        Public Records As List(Of RecordDeclaration)
         Public Statements As List(Of Statement)
         Public Routines As List(Of Routine)
 
@@ -171,6 +235,8 @@ Module CompilerSyntax
             Me.Imports = New List(Of ImportDeclaration)()
             Me.Classes = New List(Of ClassDeclaration)()
             Me.Enums = New List(Of EnumDeclaration)()
+            Me.Interfaces = New List(Of InterfaceDeclaration)()
+            Me.Records = New List(Of RecordDeclaration)()
         End Sub
     End Class
 
