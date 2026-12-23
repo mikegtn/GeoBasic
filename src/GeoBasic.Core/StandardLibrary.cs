@@ -98,7 +98,9 @@ internal static class StandardLibrary
         if (OptionalLibraryModules.IsMapRoutine(name))
             return MapLibrary.CheckCall(name, argumentTypes, span);
 
-        var signature = Signatures[name];
+        var signature = name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) && argumentTypes.Count == 2
+            ? new Signature("String", "String", "String")
+            : Signatures[name];
 
         if (argumentTypes.Count != signature.Parameters.Length)
             throw new BasicException(span, $"'{name}' expects {signature.Parameters.Length} arguments, but received {argumentTypes.Count}.");
@@ -180,7 +182,9 @@ internal static class StandardLibrary
                 "READTEXT" => File.ReadAllText(Text(arguments[0]), Utf8),
                 "WRITETEXT" => WriteText(Text(arguments[0]), Text(arguments[1])),
                 "FILEEXISTS" => File.Exists(Text(arguments[0])),
-                "FULLPATH" => Path.GetFullPath(Text(arguments[0])),
+                "FULLPATH" => arguments.Count == 2
+                    ? Path.GetFullPath(Text(arguments[0]), Text(arguments[1]))
+                    : Path.GetFullPath(Text(arguments[0])),
                 "CHECKFILE" => CheckFile(Text(arguments[0])),
                 "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),

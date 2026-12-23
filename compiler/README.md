@@ -1,6 +1,6 @@
 # GeoBasic compiler — milestone 43
 
-This directory contains the compiler being developed in GeoBasic itself. The existing C# compiler remains available as the bootstrap compiler and the runtime checks the generated `.blc` files with its existing bytecode verifier.
+This directory contains the self-hosting compiler written in GeoBasic. The existing C# compiler provides the initial bootstrap compiler and the runtime checks generated `.blc` files with its existing bytecode verifier.
 
 ## Run the development compiler
 
@@ -17,7 +17,7 @@ dotnet $runtime run $output
 
 The compiler reads a source path and an output path on separate lines. An empty output path uses the source filename with a `.blc` extension. The compile step does not invoke the runtime's source checker or compiler routines. It tokenises the target, parses and checks the syntax tree, emits instructions and serialises the portable bytecode container. The output is replaced atomically after successful encoding.
 
-The bootstrap compiler can also compile the development compiler itself to bytecode. Running that bytecode executes the same GeoBasic compiler implementation.
+The reference compiler can first compile the GeoBasic compiler to bytecode. The resulting compiler can compile its own source, including all of its named module dependencies.
 
 ```powershell
 $compiler = Join-Path $env:TEMP 'compiler.blc'
@@ -25,12 +25,23 @@ dotnet $runtime compile compiler/main.bas $compiler
 @('examples/procedural.bas', $output) | dotnet $runtime run $compiler
 ```
 
+## Bootstrap the compiler
+
+Run the reproducible two-generation bootstrap test from the repository root.
+
+```powershell
+python tests/compiler_conformance.py --runtime $runtime --bootstrap-only
+```
+
+The reference compiler builds stage 0. Stage 0 compiles the GeoBasic compiler's own source into stage 1, then stage 1 compiles the same entry program into stage 2. The test verifies both artifacts using the existing bytecode checker and requires stage 0, stage 1 and stage 2 to be byte-for-byte identical. Stage 2 also compiles and executes a separate modular program containing classes, arrays, enums and nested generic collections.
+
 ## Compiler stages
 
 | Module | Responsibility |
 | --- | --- |
 | `CompilerSyntax.bas` | Source coordinates, syntax tree, declarations and checked static types. |
 | `CompilerFrontend.bas` | Tokenisation and parsing. |
+| `CompilerLinker.bas` | Source module discovery, dependency ordering and qualification of declared names and references. |
 | `CompilerSemantic.bas` | Static type checking, symbol resolution and routine checking. |
 | `CompilerBackend.bas` | Syntax metadata, instruction emission, branch resolution, binary container and checksum. |
 | `Compiler.bas` | Source and output paths, and coordination of the compiler stages. |
@@ -50,8 +61,14 @@ The comparison checks the emitted program, compares the entire bytecode file, di
 
 ## Development scope
 
-The initial compiler targets a standalone procedural subset of GeoBasic. It supports Integer, Double, Boolean and String values, scalar expressions and declarations, assignments, Print, If/Else, While, For, typed Sub and Function declarations, recursive calls and Return. It includes a selection of scalar standard-library routines such as Len, ToStr, Min and CharCode. The compiler checks types and scopes independently and rejects constructs outside the supported subset.
+The compiler supports the following standalone program features.
 
-Its output uses the existing in-memory `BinaryData` representation, which has a 64 MiB payload limit. The native compiler remains the primary CLI compiler while the replacement reaches language conformance.
+- Scalar values and nullable String and Integer types, expressions, declarations, assignments, Print and routine calls.
+- If/Else, While, For, For Each, typed Sub and Function declarations, recursive calls and Return.
+- Named and quoted-path source module imports, linked declarations and qualified references.
+- Classes with fields, constructors and methods, enums, arrays, `List(Of T)`, `Dictionary(Of K,V)` and nested native generic collection types.
+- Try/Catch/Finally, Throw and a selection of standard-library routines and native members used by the compiler itself.
 
-The next bootstrap targets are named module imports, linked declarations, class construction and members, nullable types, arrays, typed collections and `For Each`, along with the standard-library signatures used by the compiler. These features are present in the compiler's own source. Once they are implemented, the bootstrap test will use the C# compiler to create the first executable compiler, then use the GeoBasic compiler to compile its own source and repeat that compilation with the resulting executable. Both stages must pass the existing bytecode verifier and agree on the generated program.
+The compiler checks types and scopes independently and reports unsupported constructs. Source modules are linked into a standalone program. Compiling separate named module artifacts, importing compiled modules or bundled modules, and resolving the central module store remain future work. User-defined generic declarations, records, interfaces, inheritance, properties, asynchronous routines and transaction blocks are also outside this bootstrap subset.
+
+Its output uses the existing in-memory `BinaryData` representation, which has a 64 MiB payload limit. The native compiler remains the primary CLI compiler while the replacement reaches full language conformance.

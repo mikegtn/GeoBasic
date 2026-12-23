@@ -301,8 +301,9 @@
     "name": "FullPath",
     "kind": "routine",
     "parameters": ["path As String"],
+    "overloads": [["path As String", "basePath As String"]],
     "type": "String",
-    "description": "Resolves an absolute path against the current working directory without accessing a file.",
+    "description": "Resolves an absolute path against the current working directory or a supplied absolute base directory, without accessing a file.",
     "category": "Input, files and dates"
   },
   {

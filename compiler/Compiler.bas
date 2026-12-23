@@ -1,6 +1,7 @@
 ' Entry points for the compiler implemented in GeoBasic.
 Module Compiler
-    Import CompilerFrontend
+    Import CompilerLinker
+    Import CompilerSemantic
     Import CompilerBackend
 
     Sub Compile(sourcePath As String, outputPath As String)
@@ -14,7 +15,8 @@ Module Compiler
             Throw "Compiled output must have a .blc extension."
         End If
 
-        Dim tree = CompilerFrontend.ParseAndCheck(ReadText(source), source)
+        Dim tree = CompilerLinker.LinkProgram(source)
+        CompilerSemantic.CheckProgram(tree)
         CompilerBackend.WriteProgram(tree, output)
     End Sub
 End Module

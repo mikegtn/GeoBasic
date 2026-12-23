@@ -47,8 +47,9 @@ internal static class CompilerPrimitiveTests
                 Print CharIsDigit("x")
                 Print CharIsWhitespace("x")
                 Print FullPath(".")
+                Print FullPath("subfolder/file.bas", FullPath("."))
             End Transaction
-            """, $"955\nλ\n0\n65535\n55357\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\n{Path.GetFullPath(".")}");
+            """, $"955\nλ\n0\n65535\n55357\nTrue\nTrue\nTrue\nFalse\nFalse\nFalse\n{Path.GetFullPath(".")}\n{Path.GetFullPath("subfolder/file.bas", Path.GetFullPath("."))}");
     }
 
     public static void PrimitiveFailures()
@@ -70,7 +71,7 @@ internal static class CompilerPrimitiveTests
             "Print CharIsWhitespace(\"  \")",
             "Print CharFromCode(-1)",
             "Print CharFromCode(65536)",
-            "Print FullPath(\"\")"
+            "Print FullPath(\"\")", "Print FullPath(\"file.bas\", \"relative\")"
         })
         {
             ExpectRuntimeError(source);
@@ -81,7 +82,7 @@ internal static class CompilerPrimitiveTests
             "Print BinaryByte(1.0).Length", "Print BinaryInt32().Length", "Print BinaryInt64(\"x\").Length",
             "Print BinaryDouble(\"x\").Length", "Print BinaryUtf8(0).Length", "Print BinaryConcat(New Integer[1]).Length",
             "Print BinarySha256(\"x\").Length", "Print CharCode(3)", "Print CharFromCode(\"x\")",
-            "Print CharIsLetter(True)", "Print FullPath(3)"
+            "Print CharIsLetter(True)", "Print FullPath(3)", "Print FullPath(\"file.bas\", 2)", "Print FullPath(\"a\", \"b\", \"c\")"
         })
         {
             try
