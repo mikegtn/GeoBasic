@@ -25,6 +25,18 @@ public static class ClrStringRuntime
     public static string FormatBoolean(bool value) => StandardLibrary.FormatBoolean(value);
 
     public static long InStr(string text, string search) => StandardLibrary.InStr(text, search);
+    public static long InStrAny(string text, string characters, long start, ClrClassFaultContext context, int span) =>
+        StandardLibrary.InStrAny(text, characters, start, context.SpanAt(span));
+    public static long CharCode(string text, ClrClassFaultContext context, int span) =>
+        StandardLibrary.CharCode(text, context.SpanAt(span));
+    public static string CharFromCode(long code, ClrClassFaultContext context, int span) =>
+        StandardLibrary.CharFromCode(code, context.SpanAt(span));
+    public static bool CharIsLetter(string text, ClrClassFaultContext context, int span) =>
+        StandardLibrary.CharIsLetter(text, context.SpanAt(span));
+    public static bool CharIsDigit(string text, ClrClassFaultContext context, int span) =>
+        StandardLibrary.CharIsDigit(text, context.SpanAt(span));
+    public static bool CharIsWhitespace(string text, ClrClassFaultContext context, int span) =>
+        StandardLibrary.CharIsWhitespace(text, context.SpanAt(span));
 
     public static string Left(string text, long count, ClrClassFaultContext context, int span) =>
         StandardLibrary.Left(text, count, context.SpanAt(span));

@@ -188,6 +188,11 @@ Module CompilerSemantic
         Private Records As Dictionary(Of String, CompilerSyntax.RecordDeclaration)
         Private InterfaceMembers As Dictionary(Of String, Dictionary(Of String, CompilerSyntax.ClassMember))
         Private InterfaceAncestors As Dictionary(Of String, List(Of String))
+        Private PrimitiveTypes As Dictionary(Of String, String)
+        Private ResolvedTypes As Dictionary(Of String, String)
+        Private ClassMembers As Dictionary(Of String, Dictionary(Of String, ResolvedMember))
+        Private ParsedTypeArguments As Dictionary(Of String, String[])
+        Private ParsedCollectionSignatures As Dictionary(Of String, String[])
         Private CurrentClass As String
         Private CurrentModulePrefix As String
         Private GenericContext As CompilerGeneric.Context
@@ -207,6 +212,15 @@ Module CompilerSemantic
             Me.Records = New Dictionary(Of String, CompilerSyntax.RecordDeclaration)()
             Me.InterfaceMembers = New Dictionary(Of String, Dictionary(Of String, CompilerSyntax.ClassMember))()
             Me.InterfaceAncestors = New Dictionary(Of String, List(Of String))()
+            Me.PrimitiveTypes = New Dictionary(Of String, String)()
+            Me.ResolvedTypes = New Dictionary(Of String, String)()
+            Me.ClassMembers = New Dictionary(Of String, Dictionary(Of String, ResolvedMember))()
+            Me.ParsedTypeArguments = New Dictionary(Of String, String[])()
+            Me.ParsedCollectionSignatures = New Dictionary(Of String, String[])()
+            For Each primitive In Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
+                Me.PrimitiveTypes.Add(CompilerSyntax.NameKey(primitive), primitive)
+                Me.ResolvedTypes.Add(primitive, primitive)
+            Next primitive
             Me.Builtins = New CompilerLibrary.Catalog()
         End Sub
 
@@ -215,6 +229,15 @@ Module CompilerSemantic
         End Function
 
         Public Function CanonicalType(name As String, span As CompilerSyntax.SourceLocation) As String
+            If Me.ResolvedTypes.ContainsKey(name) Then
+                Return Me.ResolvedTypes[name]
+            End If
+            Dim resolved = Me.ResolveType(name, span)
+            Me.ResolvedTypes.Add(name, resolved)
+            Return resolved
+        End Function
+
+        Private Function ResolveType(name As String, span As CompilerSyntax.SourceLocation) As String
             If IsArrayType(name) Then
                 Dim element = Left(name, Len(name) - 2)
                 If IsArrayType(element) Then
@@ -223,12 +246,9 @@ Module CompilerSemantic
                 Return Me.CanonicalType(element, span) & "[]"
             End If
             Dim key = CompilerSyntax.NameKey(name)
-            Dim primitives = Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
-            For Each primitive In primitives
-                If CompilerSyntax.NameKey(primitive) = key Then
-                    Return primitive
-                End If
-            Next primitive
+            If Me.PrimitiveTypes.ContainsKey(key) Then
+                Return Me.PrimitiveTypes[key]
+            End If
             If Me.Classes.ContainsKey(key) Then
                 Return Me.Classes[key].Name
             End If
@@ -269,6 +289,15 @@ Module CompilerSemantic
             End If
             CompilerSyntax.Fail(span, "Unsupported or unknown type '" & name & "'.")
             Return ""
+        End Function
+
+        ' Checked collection types have canonical, immutable argument names.
+        ' The type resolver uses its own array when it needs to rewrite arguments.
+        Private Function CheckedTypeArguments(name As String) As String[]
+            If Not Me.ParsedTypeArguments.ContainsKey(name) Then
+                Me.ParsedTypeArguments.Add(name, TypeArguments(name))
+            End If
+            Return Me.ParsedTypeArguments[name]
         End Function
 
         Public Function IsAssignable(expected As String, actual As String) As Boolean
@@ -360,12 +389,30 @@ Module CompilerSemantic
         End Function
 
         Private Function FindMember(owner As CompilerSyntax.ClassDeclaration, name As String) As CompilerSyntax.ClassMember
-            Dim key = CompilerSyntax.NameKey(name)
-            For Each member In owner.Members
-                If CompilerSyntax.NameKey(MemberName(member)) = key Then
-                    Return member
-                End If
-            Next member
+            Dim resolved = Me.FindOwnMember(owner, CompilerSyntax.NameKey(name))
+            If resolved <> Nothing Then
+                Return resolved.Declaration
+            End If
+            Return Nothing
+        End Function
+
+        Private Function FindOwnMember(owner As CompilerSyntax.ClassDeclaration, key As String) As ResolvedMember
+            ' A Checker sees one fixed set of declarations. A pending generic
+            ' specialization starts a new checker with fresh indices.
+            If Not Me.ClassMembers.ContainsKey(owner.Name) Then
+                Dim index = New Dictionary(Of String, ResolvedMember)()
+                For Each member In owner.Members
+                    Dim memberKey = CompilerSyntax.NameKey(MemberName(member))
+                    If Not index.ContainsKey(memberKey) Then
+                        index.Add(memberKey, New ResolvedMember(owner.Name, member))
+                    End If
+                Next member
+                Me.ClassMembers.Add(owner.Name, index)
+            End If
+            Dim members = Me.ClassMembers[owner.Name]
+            If members.ContainsKey(key) Then
+                Return members[key]
+            End If
             Return Nothing
         End Function
 
@@ -418,10 +465,11 @@ Module CompilerSemantic
         End Function
 
         Private Function FindClassMember(owner As CompilerSyntax.ClassDeclaration, name As String) As ResolvedMember
+            Dim key = CompilerSyntax.NameKey(name)
             While owner <> Nothing
-                Dim member = Me.FindMember(owner, name)
+                Dim member = Me.FindOwnMember(owner, key)
                 If member <> Nothing Then
-                    Return New ResolvedMember(owner.Name, member)
+                    Return member
                 End If
                 owner = Me.BaseClass(owner)
             End While
@@ -811,12 +859,9 @@ Module CompilerSemantic
 
         Private Sub CheckTypeName(name As String, span As CompilerSyntax.SourceLocation)
             Dim key = CompilerSyntax.NameKey(name)
-            Dim reserved = Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|List|Dictionary|KeyValuePair|Nothing|Void|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|Api", "|")
-            For Each builtinType In reserved
-                If CompilerSyntax.NameKey(builtinType) = key Then
-                    CompilerSyntax.Fail(span, "Type name '" & name & "' conflicts with a built-in type.")
-                End If
-            Next builtinType
+            If Me.PrimitiveTypes.ContainsKey(key) Or key = "LIST" Or key = "DICTIONARY" Or key = "KEYVALUEPAIR" Or key = "NOTHING" Or key = "VOID" Or key = "API" Then
+                CompilerSyntax.Fail(span, "Type name '" & name & "' conflicts with a built-in type.")
+            End If
         End Sub
 
         Public Sub Check(tree As CompilerSyntax.ProgramTree)
@@ -1016,7 +1061,7 @@ Module CompilerSemantic
                 itemType = Left(sourceType, Len(sourceType) - 2)
             Else
                 Dim definition = TypeDefinition(sourceType)
-                Dim arguments = TypeArguments(sourceType)
+                Dim arguments = Me.CheckedTypeArguments(sourceType)
                 If definition = "List" Then
                     itemType = arguments[0]
                 Else
@@ -1288,7 +1333,7 @@ Module CompilerSemantic
                 Return Left(receiverType, Len(receiverType) - 2)
             End If
             Dim definition = TypeDefinition(receiverType)
-            Dim arguments = TypeArguments(receiverType)
+            Dim arguments = Me.CheckedTypeArguments(receiverType)
             If definition = "List" Then
                 Me.RequireAssignable("Integer", indexType, node.Right.Span, "List index")
                 Return arguments[0]
@@ -1337,7 +1382,7 @@ Module CompilerSemantic
                 End If
             End If
             If definition = "KeyValuePair" Then
-                Dim arguments = TypeArguments(receiverType)
+                Dim arguments = Me.CheckedTypeArguments(receiverType)
                 If key = "KEY" Then
                     Return arguments[0]
                 End If
@@ -1591,9 +1636,8 @@ Module CompilerSemantic
         Private Function CollectionSignature(receiverType As String, memberName As String) As String
             Dim definition = TypeDefinition(receiverType)
             Dim operation = CompilerSyntax.NameKey(memberName)
-            Dim arguments = TypeArguments(receiverType)
             If definition = "List" Then
-                Dim elementType = arguments[0]
+                Dim elementType = Me.CheckedTypeArguments(receiverType)[0]
                 If operation = "ADD" Or operation = "APPEND" Then
                     Return "Void|" & elementType
                 End If
@@ -1617,6 +1661,7 @@ Module CompilerSemantic
                 End If
             End If
             If definition = "Dictionary" Then
+                Dim arguments = Me.CheckedTypeArguments(receiverType)
                 Dim keyType = arguments[0]
                 Dim itemType = arguments[1]
                 If operation = "ADD" Then
@@ -1642,7 +1687,10 @@ Module CompilerSemantic
             If node.TypeArguments <> Nothing Then
                 CompilerSyntax.Fail(node.Span, "Explicit generic arguments require a generic routine or method.")
             End If
-            Dim signature = Split(signatureText, "|")
+            If Not Me.ParsedCollectionSignatures.ContainsKey(signatureText) Then
+                Me.ParsedCollectionSignatures.Add(signatureText, Split(signatureText, "|"))
+            End If
+            Dim signature = Me.ParsedCollectionSignatures[signatureText]
             Me.RequireCount(node, Len(signature) - 1)
             For index As Integer = 0 To node.Arguments.Count - 1
                 Dim argument = node.Arguments[index]
@@ -1816,7 +1864,7 @@ Module CompilerSemantic
             End If
             Dim definition = TypeDefinition(typeName)
             If definition = "List" Or definition = "Dictionary" Then
-                Dim arguments = TypeArguments(typeName)
+                Dim arguments = Me.CheckedTypeArguments(typeName)
                 If definition = "Dictionary" And arguments[0] <> "String" Then
                     CompilerSyntax.Fail(span, "JSON object dictionaries require String keys.")
                 End If

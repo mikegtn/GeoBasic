@@ -79,6 +79,14 @@ python tests/benchmark_compiler.py --runtime $runtime --runs 3 --json compiler-b
 
 The benchmark uses the same runtime and source files for both compilers. It pre-builds the GeoBasic compiler, launches a fresh process for each timed compile and alternates the order of the two compilers. Recorded times include process startup, loading and verification of the compiler bytecode where applicable, compilation and output writing. Each sample is checked for artifact equality. The JSON report records individual samples, median timings, input and output sizes and host information.
 
+Use the phase profiler to measure time spent within the GeoBasic compiler itself.
+
+```powershell
+python tests/profile_compiler.py --runtime $runtime --runs 3 --case generated-large --case self-compiler --json compiler-profile.json
+```
+
+The profiler instruments a temporary copy of the compiler and checks the resulting target bytecode against the reference. It measures lexing, parsing, linking, static checks, imported-module verification, instruction generation, container encoding and writing. Both scripts accept a `--compiler-source` directory and a fixed `--target-compiler-source` directory, so different compiler implementations can process the same source snapshot.
+
 The milestone 43 baseline measured on 23 December 2026 used Windows 11 x64, an Intel Core Ultra 7 356H and three timed samples per compiler and workload. All 48 timed artifacts matched their reference artifacts byte for byte.
 
 | Workload | C# compiler | GeoBasic compiler | GeoBasic / C# |
@@ -93,6 +101,21 @@ The milestone 43 baseline measured on 23 December 2026 used Windows 11 x64, an I
 | Compiler source | 0.52 s | 7.58 s | 14.62× |
 
 These are elapsed medians for this machine and the supplied workloads. The larger ratios occur in programs containing many syntax nodes. The large literal workload exercises the binary container with relatively few declarations and expressions.
+
+### Profile-guided optimisation
+
+The optimised compiler reduces repeated token-key calculation and lexer dispatch, indexes class members and canonical types, caches parsed generic arguments and routine signatures, and reuses encoded strings and common instruction fields. Compiled-module validation regenerates only the code section for comparison. Character and delimiter routines also use the runtime's existing native execution paths.
+
+The paired benchmark interleaved the old and new compilers and their respective C# reference runtimes with three timed samples per variant on the same machine. Each workload used the same source path throughout, including a fixed snapshot for the full compiler source. All 48 timed artifacts matched exactly.
+
+| Workload | GeoBasic before | GeoBasic optimised | Optimised C# | Time change |
+| --- | ---: | ---: | ---: | ---: |
+| Procedural example | 0.79 s | 0.86 s | 0.29 s | +8% |
+| 5,000 statements | 5.09 s | 2.94 s | 0.40 s | −42% |
+| 70 MiB artifact | 1.69 s | 1.67 s | 0.76 s | −1% |
+| Fixed compiler source | 16.22 s | 9.23 s | 0.95 s | −43% |
+
+The separate stage profiler measured internal compilation of 5,000 statements at 6.59 s before and 3.25 s afterwards. The parser's median fell from 2.92 s to 0.53 s. For the fixed compiler source, dependency parsing fell from 2.20 s to 1.11 s and static checking from 1.42 s to 0.62 s. Host timing varied during this session, so the paired workload comparison and the instrumented phase profile are reported independently.
 
 ## Language coverage
 

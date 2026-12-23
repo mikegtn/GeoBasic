@@ -312,6 +312,30 @@ Dim service = AsApi(client)
 Print client.Identity(12)
 ''', ["12"])
 
+    compare(runtime, compilers, directory, "generic-member-index-refresh", '''Class Base
+    Public Function Label() As String
+        Return "base"
+    End Function
+End Class
+Class Child Inherits Base
+    Public Function Echo(Of T)(value As T) As T
+        Return value
+    End Function
+End Class
+Dim instance As child = New CHILD()
+Print instance.Label()
+Print instance.Echo(7)
+Print instance.LABEL()
+Print instance.ECHO("second")
+Print instance.echo(Of Integer)(8)
+''', ["base", "7", "base", "second", "8"])
+
+    rejects(runtime, compilers, directory, "duplicate-indexed-member", '''Class Duplicate
+    Public Field As Integer
+    Public fIELD As Integer
+End Class
+''', "already declared")
+
     rejects(runtime, compilers, directory, "write-only-interface-property", '''Interface ISecret
     Property AuthToken As String
 End Interface

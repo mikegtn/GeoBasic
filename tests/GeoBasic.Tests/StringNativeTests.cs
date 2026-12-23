@@ -129,6 +129,146 @@ internal static class StringNativeTests
             """, ":b:c\n:z:c\n:b:c");
         DirectExecutionParity();
         DirectShadowingAndFaults();
+        CharacterPrimitiveParity();
+    }
+
+    internal static void CharacterPrimitiveParity()
+    {
+        var span = new SourceSpan(2, 4) { SourceName = "characters.bas" };
+        (string Name, object?[] Arguments)[] cases =
+        [
+            ("CharCode", ["λ"]), ("CharCode", ["\ud83d"]),
+            ("CharFromCode", [0L]), ("CharFromCode", [65535L]),
+            ("CharIsLetter", ["λ"]), ("CharIsLetter", ["٣"]),
+            ("CharIsDigit", ["٣"]), ("CharIsDigit", ["λ"]),
+            ("CharIsWhitespace", ["\u00a0"]), ("CharIsWhitespace", ["x"]),
+            ("InStrAny", ["a😀b", "\ude00", 1L]),
+            ("InStrAny", ["abc", "", 1L]), ("InStrAny", ["abc", "a", 4L])
+        ];
+        foreach (var (name, arguments) in cases)
+        {
+            var expected = StandardLibrary.Invoke(name, arguments, span, TextReader.Null);
+            if (!StandardLibrary.TryInvokeStringBuiltin(name, arguments.Select(VmValue.FromObject).ToArray(), span, out var actual) ||
+                !Equals(actual.ToObject(), expected))
+                throw new InvalidOperationException($"Expected an equivalent VM fast path for {name}.");
+        }
+
+        (string Name, object?[] Arguments)[] invalid =
+        [
+            ("CharCode", ["😀"]), ("CharFromCode", [-1L]), ("CharFromCode", [65536L]),
+            ("CharIsLetter", [""]), ("CharIsDigit", ["xx"]), ("CharIsWhitespace", ["  "]),
+            ("InStrAny", ["abc", "a", 0L])
+        ];
+        foreach (var (name, arguments) in invalid)
+        {
+            var expected = Fault(() => StandardLibrary.Invoke(name, arguments, span, TextReader.Null));
+            var actual = Fault(() => StandardLibrary.TryInvokeStringBuiltin(name, arguments.Select(VmValue.FromObject).ToArray(), span, out _));
+            if (expected.Message != actual.Message || expected.Span != actual.Span)
+                throw new InvalidOperationException($"VM fast path changed the diagnostic for {name}.");
+        }
+
+        const string source = """
+            Function Measure(value As String, code As Integer) As Integer
+                Dim words = New String[1]
+                words[0] = CharFromCode(code)
+                Dim checksum = words[0].CharCode()
+                If value.CharIsLetter() Then
+                    checksum = checksum + 1
+                End If
+                If CharIsDigit(value) Then
+                    checksum = checksum + 2
+                End If
+                If CharIsWhitespace(value) Then
+                    checksum = checksum + 4
+                End If
+                Dim text = "λ٣ 😀"
+                Return checksum + text.InStrAny(value, 1) * 10
+            End Function
+            Print Measure("λ", 955)
+            Print Measure("٣", 51)
+            Print Measure(" ", 160)
+            Print Measure(CharFromCode(56832), 65535)
+            Try
+                Print Measure("", 65)
+            Catch problem
+                Print problem.Message
+                Print problem.Line
+            End Try
+            Try
+                Print Measure("x", -1)
+            Catch problem
+                Print problem.Message
+                Print problem.Line
+            End Try
+            """;
+        const string expectedOutput = "966\n73\n194\n65585\nExpected a String containing exactly one UTF-16 code unit.\n5\nCharFromCode expects an Integer between 0 and 65535.\n3";
+        Verify(source, expectedOutput);
+        Verify("""
+            Function CharCode(text As String) As Integer
+                Return 77
+            End Function
+            Function Work(text As String) As Integer
+                Dim values = New String[1]
+                values[0] = text
+                Return CharCode(values[0])
+            End Function
+            Print Work("λ")
+            """, "77");
+
+        const string objectSource = """
+            Class Classifier
+                Public Function Code(value As String) As Integer
+                    Return CharCode(value)
+                End Function
+            End Class
+            Function Work(worker As Classifier) As Integer
+                Dim total As Integer = 0
+                For index As Integer = 1 To 2
+                    total = total + worker.Code(CharFromCode(64 + index))
+                Next index
+                Return total
+            End Function
+            Dim classifier = New Classifier()
+            Print Work(classifier)
+            """;
+        Verify(objectSource, "131");
+
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ||
+            !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled)
+            return;
+
+        var syntax = Parser.Parse(source);
+        TypeChecker.Check(syntax);
+        var block = NativeBlock.TryCompileRoutine(syntax.Routines.Single(), _ => null, StandardLibrary.IsBuiltIn) ??
+            throw new InvalidOperationException("Expected native character and delimiter operations.");
+        var context = new NativeBlockContext([new Cell("String", "λ"), new Cell("Integer", 955L)], [], block.Locations);
+        if (!block.TryInvoke(context, out var result) || !context.Entered || result.IntegerValue != 966)
+            throw new InvalidOperationException("Native character routine returned an incorrect result.");
+        CheckTarget(syntax, "Measure", "directClass");
+
+        var objectSyntax = Parser.Parse(objectSource);
+        TypeChecker.Check(objectSyntax);
+        CheckTarget(objectSyntax, "Work", "complex");
+
+        static BasicException Fault(Action action)
+        {
+            try { action(); }
+            catch (BasicException error) { return error; }
+            throw new InvalidOperationException("Expected a character routine diagnostic.");
+        }
+
+        static void CheckTarget(ProgramSyntax syntax, string name, string field)
+        {
+            using var output = new StringWriter();
+            var execution = new Interpreter.Execution(syntax, output, TextReader.Null);
+            execution.AddBytecode(BytecodeCompiler.Compile(syntax));
+            execution.Run();
+            var targets = (IDictionary)typeof(Interpreter.Execution).GetField("routineCallTargets",
+                BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(execution)!;
+            var target = targets[syntax.Routines.Single(routine => routine.Name == name)]!;
+            if (target.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target) is null)
+                throw new InvalidOperationException($"Expected {field} compilation for {name} using character primitives.");
+        }
     }
 
     // Assert actual engagement of the direct CLR backend as well as output parity.

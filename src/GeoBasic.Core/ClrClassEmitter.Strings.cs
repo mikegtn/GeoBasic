@@ -82,6 +82,34 @@ internal sealed partial class ClrClassEmitter
                 }
                 result = typeof(long);
                 break;
+            case "INSTRANY":
+                EmitArgumentsOfTypes(typeof(string), typeof(string), typeof(long));
+                Span();
+                il.Emit(OpCodes.Call, StringRuntimeMethod(nameof(ClrStringRuntime.InStrAny)));
+                result = typeof(long);
+                break;
+            case "CHARCODE":
+                EmitArgumentsOfTypes(typeof(string));
+                Span();
+                il.Emit(OpCodes.Call, StringRuntimeMethod(nameof(ClrStringRuntime.CharCode)));
+                result = typeof(long);
+                break;
+            case "CHARFROMCODE":
+                EmitArgumentsOfTypes(typeof(long));
+                Span();
+                il.Emit(OpCodes.Call, StringRuntimeMethod(nameof(ClrStringRuntime.CharFromCode)));
+                break;
+            case "CHARISLETTER": case "CHARISDIGIT": case "CHARISWHITESPACE":
+                EmitArgumentsOfTypes(typeof(string));
+                Span();
+                il.Emit(OpCodes.Call, StringRuntimeMethod(name.ToUpperInvariant() switch
+                {
+                    "CHARISLETTER" => nameof(ClrStringRuntime.CharIsLetter),
+                    "CHARISDIGIT" => nameof(ClrStringRuntime.CharIsDigit),
+                    _ => nameof(ClrStringRuntime.CharIsWhitespace)
+                }));
+                result = typeof(bool);
+                break;
             case "REPLACE":
                 il.Emit(OpCodes.Ldstr, name);
                 EmitArgumentsOfTypes(typeof(string), typeof(string), typeof(string));

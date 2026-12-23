@@ -81,6 +81,7 @@ if (args is ["--compiler-primitives"])
     CompilerPrimitiveTests.BinaryEqualityAndSlices();
     CompilerPrimitiveTests.CharacterAndPathOperations();
     CompilerPrimitiveTests.PrimitiveFailures();
+    StringNativeTests.CharacterPrimitiveParity();
     Console.WriteLine("PASS compiler primitives and binary capacity");
     return 0;
 }

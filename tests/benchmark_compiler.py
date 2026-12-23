@@ -99,12 +99,21 @@ def copy_sources(source, destination):
         shutil.copyfile(path, destination / path.name)
 
 
-def prepare_cases(runtime, directory, compiler_source, selected, timeout):
+def source_tree_fingerprint(directory):
+    files = []
+    for path in sorted(directory.glob("*.bas"), key=lambda path: path.name):
+        size, digest = fingerprint(path)
+        files.append({"name": path.name, "bytes": size, "sha256": digest})
+    manifest = json.dumps(files, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return {"sha256": hashlib.sha256(manifest).hexdigest(), "files": files}
+
+
+def prepare_cases(runtime, directory, target_source, selected, timeout):
     cases = {}
     for name in selected:
         if name == "self-compiler":
             cases[name] = (
-                compiler_source, list(compiler_source.parent.glob("*.bas")),
+                target_source, list(target_source.parent.glob("*.bas")),
                 "The complete GeoBasic compiler and its source imports",
             )
             continue
@@ -198,6 +207,10 @@ def measure_case(runtime, compiler, source, destination, runs, case_number, time
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", required=True, type=Path, help="GeoBasic executable or CLI DLL")
+    parser.add_argument("--compiler-source", type=Path, default=COMPILER,
+                        help="Directory containing the compiler .bas files used to build the benchmark driver")
+    parser.add_argument("--target-compiler-source", type=Path,
+                        help="Fixed source-only directory to compile in the self-compiler case")
     parser.add_argument("--runs", type=int, default=3, help="Timed samples per compiler and case")
     parser.add_argument("--case", action="append", choices=CASES, help="Select individual benchmark cases")
     parser.add_argument("--timeout", type=int, default=600, help="Per-process timeout in seconds")
@@ -208,6 +221,13 @@ def main():
     executable = args.runtime.resolve()
     if not executable.is_file():
         parser.error(f"Runtime does not exist: {executable}")
+    driver_directory = args.compiler_source.resolve()
+    target_directory = args.target_compiler_source.resolve() if args.target_compiler_source else None
+    for label, source_directory in (("Compiler", driver_directory), ("Target compiler", target_directory)):
+        if source_directory is not None and not (source_directory / "main.bas").is_file():
+            parser.error(f"{label} source directory must contain main.bas: {source_directory}")
+    if target_directory is not None and any(target_directory.glob("*.blc")):
+        parser.error(f"Fixed target compiler directory contains compiled modules: {target_directory}")
     runtime = ["dotnet", str(executable)] if executable.suffix.lower() == ".dll" else [str(executable)]
     selected = [name for name in CASES if not args.case or name in args.case]
     _, version = invoke([*runtime, "--help"], timeout=args.timeout)
@@ -215,6 +235,8 @@ def main():
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),
         "runtime": str(executable),
         "runtime_version": version.splitlines()[0],
+        "compiler_source_directory": str(driver_directory),
+        "target_compiler_source_directory": str(target_directory or driver_directory),
         "platform": platform.platform(),
         "machine": platform.machine(),
         "processor": processor_name(),
@@ -227,14 +249,17 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="geobasic-compiler-bench-") as temporary:
         directory = Path(temporary)
-        copy_sources(COMPILER, directory / "compiler-source")
+        copy_sources(driver_directory, directory / "compiler-source")
         compiler_source = directory / "compiler-source" / "main.bas"
+        target_source = target_directory / "main.bas" if target_directory is not None else compiler_source
+        results["compiler_source_fingerprint"] = source_tree_fingerprint(compiler_source.parent)
+        results["target_compiler_source_fingerprint"] = source_tree_fingerprint(target_source.parent)
         compiler = directory / "compiler.blc"
         invoke([*runtime, "compile", compiler_source, compiler], timeout=args.timeout)
         invoke([*runtime, "check", compiler], timeout=args.timeout)
         results["bootstrapped_compiler_bytes"], results["bootstrapped_compiler_sha256"] = fingerprint(compiler)
 
-        cases = prepare_cases(runtime, directory, compiler_source, selected, args.timeout)
+        cases = prepare_cases(runtime, directory, target_source, selected, args.timeout)
         destination = directory / "output.blc"
         print(
             f"{results['runtime_version']} | {results['processor']} | {results['platform']} | "
@@ -255,6 +280,8 @@ def main():
                 f"{measured['measurements']['self_hosted']['median_ms']:11.1f} "
                 f"{measured['self_hosted_to_reference_ratio']:7.2f}x", flush=True,
             )
+        if source_tree_fingerprint(target_source.parent) != results["target_compiler_source_fingerprint"]:
+            raise RuntimeError("The target compiler sources changed during the benchmark.")
 
     print(f"All {len(results['cases']) * len(MODES) * args.runs} timed artifacts matched their reference SHA-256.")
     if args.json:

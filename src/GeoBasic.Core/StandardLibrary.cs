@@ -165,11 +165,11 @@ internal static class StandardLibrary
                 "INSTR" => InStr(Text(arguments[0]), Text(arguments[1])),
                 "INSTRANY" => InStrAny(Text(arguments[0]), Text(arguments[1]), (long)arguments[2]!, span),
                 "REPLACE" => Replace(name, Text(arguments[0]), Text(arguments[1]), Text(arguments[2]), span),
-                "CHARCODE" => (long)SingleCharacter(Text(arguments[0]), span),
-                "CHARFROMCODE" => CharacterFromCode((long)arguments[0]!, span),
-                "CHARISLETTER" => char.IsLetter(SingleCharacter(Text(arguments[0]), span)),
-                "CHARISDIGIT" => char.IsDigit(SingleCharacter(Text(arguments[0]), span)),
-                "CHARISWHITESPACE" => char.IsWhiteSpace(SingleCharacter(Text(arguments[0]), span)),
+                "CHARCODE" => CharCode(Text(arguments[0]), span),
+                "CHARFROMCODE" => CharFromCode((long)arguments[0]!, span),
+                "CHARISLETTER" => CharIsLetter(Text(arguments[0]), span),
+                "CHARISDIGIT" => CharIsDigit(Text(arguments[0]), span),
+                "CHARISWHITESPACE" => CharIsWhitespace(Text(arguments[0]), span),
                 "TOINT" => ToInteger(arguments[0], span),
                 "TODBL" => ToDouble(arguments[0], span),
                 "TOBOOL" => ToBoolean(arguments[0], span),
@@ -215,7 +215,12 @@ internal static class StandardLibrary
         return text[0];
     }
 
-    private static string CharacterFromCode(long code, SourceSpan span)
+    internal static long CharCode(string text, SourceSpan span) => SingleCharacter(text, span);
+    internal static bool CharIsLetter(string text, SourceSpan span) => char.IsLetter(SingleCharacter(text, span));
+    internal static bool CharIsDigit(string text, SourceSpan span) => char.IsDigit(SingleCharacter(text, span));
+    internal static bool CharIsWhitespace(string text, SourceSpan span) => char.IsWhiteSpace(SingleCharacter(text, span));
+
+    internal static string CharFromCode(long code, SourceSpan span)
     {
         if (code is < char.MinValue or > char.MaxValue)
             throw new BasicException(span, "CharFromCode expects an Integer between 0 and 65535.");
@@ -314,6 +319,9 @@ internal static class StandardLibrary
                 result = VmValue.FromObject(CollectionLibrary.Join(name, (BasicArray?)arguments[0].ToObject(),
                     Text(arguments[1].ToObject()), span));
                 return true;
+            case "CHARFROMCODE" when arguments.Length == 1 && arguments[0].Kind == VmValueKind.Integer:
+                result = VmValue.FromObject(CharFromCode(arguments[0].IntegerValue, span));
+                return true;
         }
         if (arguments[0].Kind != VmValueKind.Reference || arguments[0].ToObject() is not string text)
             return false;
@@ -335,6 +343,14 @@ internal static class StandardLibrary
                 result = VmValue.FromInteger(InStr(text, Text(arguments[1].ToObject()))); return true;
             case "INSTRANY" when arguments.Length == 3:
                 result = VmValue.FromInteger(InStrAny(text, Text(arguments[1].ToObject()), arguments[2].IntegerValue, span)); return true;
+            case "CHARCODE" when arguments.Length == 1:
+                result = VmValue.FromInteger(CharCode(text, span)); return true;
+            case "CHARISLETTER" when arguments.Length == 1:
+                result = VmValue.FromBoolean(CharIsLetter(text, span)); return true;
+            case "CHARISDIGIT" when arguments.Length == 1:
+                result = VmValue.FromBoolean(CharIsDigit(text, span)); return true;
+            case "CHARISWHITESPACE" when arguments.Length == 1:
+                result = VmValue.FromBoolean(CharIsWhitespace(text, span)); return true;
             case "REPLACE" when arguments.Length == 3:
                 result = VmValue.FromObject(Replace(name, text, Text(arguments[1].ToObject()), Text(arguments[2].ToObject()), span)); return true;
             case "SPLIT" when arguments.Length == 2:

@@ -4,9 +4,11 @@ Module CompilerLibrary
 
     Class Catalog
         Private Signatures As Dictionary(Of String, String)
+        Private ParsedSignatures As Dictionary(Of String, List(Of String[]))
 
         Public Sub New()
             Me.Signatures = New Dictionary(Of String, String)()
+            Me.ParsedSignatures = New Dictionary(Of String, List(Of String[]))()
             Me.Register("LEN", "Integer|StringOrArray")
             Me.Register("LEFT RIGHT", "String|String|Integer")
             Me.Register("MID", "String|String|Integer|Integer")
@@ -148,6 +150,9 @@ Module CompilerLibrary
         End Function
 
         Private Function Matches(expected As String, actual As String, firstType As String, enumArgument As Boolean, arrayElementAssignable As Boolean) As Boolean
+            If expected = "String" Or expected = "Integer" Or expected = "Boolean" Or expected = "Double" Or expected = "JsonValue" Or expected = "BinaryData" Then
+                Return expected = actual
+            End If
             Dim isArray = Right(actual, 2) = "[]"
             Dim isNumber = actual = "Integer" Or actual = "Double"
             Dim isScalar = isNumber Or actual = "Integer?" Or actual = "String?" Or actual = "String" Or actual = "Boolean"
@@ -225,17 +230,36 @@ Module CompilerLibrary
             If Not Me.Signatures.ContainsKey(key) Then
                 CompilerSyntax.Fail(span, "Unknown or unsupported routine '" & name & "'.")
             End If
-            Dim overloads = Split(Me.Signatures[key], ";")
-            Dim counts = New List(Of String)()
+            If Not Me.ParsedSignatures.ContainsKey(key) Then
+                Dim parsed = New List(Of String[])()
+                For Each description In Split(Me.Signatures[key], ";")
+                    parsed.Add(Split(description, "|"))
+                Next description
+                Me.ParsedSignatures.Add(key, parsed)
+            End If
+            Dim overloads = Me.ParsedSignatures[key]
             Dim firstType = ""
             If argumentTypes.Length > 0 Then
                 firstType = argumentTypes[0]
             End If
+            For Each signature In overloads
+                If signature.Length - 1 = argumentTypes.Length Then
+                    Dim index = 0
+                    While index < argumentTypes.Length And Me.Matches(signature[index + 1], argumentTypes[index], firstType, enumArgument, arrayElementAssignable)
+                        index = index + 1
+                    End While
+                    If index = argumentTypes.Length Then
+                        Return Me.ResultType(signature[0], argumentTypes)
+                    End If
+                End If
+            Next signature
+
+            ' Build diagnostic strings only for calls that do not match an overload.
+            Dim counts = New List(Of String)()
             Dim sawCount = False
             Dim mismatch = ""
             Dim expectedSignatures = New List(Of String)()
-            For Each description In overloads
-                Dim signature = Split(description, "|")
+            For Each signature In overloads
                 Dim count = signature.Length - 1
                 Dim countText = ToStr(count)
                 If Not counts.Contains(countText) Then
@@ -256,12 +280,9 @@ Module CompilerLibrary
                             matches = False
                         End If
                     Next index
-                    If matches Then
-                        Return Me.ResultType(signature[0], argumentTypes)
-                    End If
                     expectedSignatures.Add("(" & Join(expectedTypes.ToArray(), ", ") & ")")
                 End If
-            Next description
+            Next signature
             If Not sawCount Then
                 CompilerSyntax.Fail(span, "'" & name & "' expects " & Join(counts.ToArray(), " or ") & " arguments, but received " & ToStr(argumentTypes.Length) & ".")
             End If

@@ -3,6 +3,7 @@ Module CompilerLinker
     Import CompilerSyntax
     Import CompilerFrontend
     Import CompilerSemantic
+    Import CompilerLibrary
     Import CompilerArtifact
     Import CompilerBackend
 
@@ -122,14 +123,14 @@ Module CompilerLinker
         Private ByPath As Dictionary(Of String, SourceUnit)
         Private ByName As Dictionary(Of String, SourceUnit)
         Private ActivePaths As Dictionary(Of String, Boolean)
-        Private Builtins As CompilerSemantic.Checker
+        Private Builtins As CompilerLibrary.Catalog
 
         Public Sub New()
             Me.Units = New List(Of SourceUnit)()
             Me.ByPath = New Dictionary(Of String, SourceUnit)()
             Me.ByName = New Dictionary(Of String, SourceUnit)()
             Me.ActivePaths = New Dictionary(Of String, Boolean)()
-            Me.Builtins = New CompilerSemantic.Checker()
+            Me.Builtins = New CompilerLibrary.Catalog()
         End Sub
 
         Private Function ParseSource(path As String) As CompilerSyntax.ProgramTree
@@ -253,8 +254,8 @@ Module CompilerLinker
         Public Sub VerifyImportedModules(linked As CompilerSyntax.ProgramTree)
             For Each unit In Me.Units
                 If unit.CompiledCode <> Nothing Then
-                    Dim rebuilt = CompilerBackend.BuildModule(unit.Tree, linked)
-                    If Not CompilerArtifact.VerifyCodeSection(rebuilt, unit.CompiledCode) Then
+                    Dim rebuiltCode = CompilerBackend.BuildCodeSection(linked, unit.Tree.ModuleName)
+                    If Not CompilerArtifact.VerifyCodeBytes(rebuiltCode, unit.CompiledCode) Then
                         CompilerSyntax.Fail(unit.Tree.Span, "Compiled module bytecode does not match its linked metadata.")
                     End If
                 End If
@@ -265,12 +266,12 @@ Module CompilerLinker
     Class UnitLinker
         Private Unit As SourceUnit
         Private KnownModules As Dictionary(Of String, SourceUnit)
-        Private Builtins As CompilerSemantic.Checker
+        Private Builtins As CompilerLibrary.Catalog
         Private LocalRoutines As Dictionary(Of String, Boolean)
         Private LocalEnums As Dictionary(Of String, Boolean)
         Private ActiveTypes As List(Of String)
 
-        Public Sub New(unit As SourceUnit, knownModules As Dictionary(Of String, SourceUnit), builtins As CompilerSemantic.Checker)
+        Public Sub New(unit As SourceUnit, knownModules As Dictionary(Of String, SourceUnit), builtins As CompilerLibrary.Catalog)
             Me.Unit = unit
             Me.KnownModules = knownModules
             Me.Builtins = builtins
@@ -509,7 +510,9 @@ Module CompilerLinker
         End Sub
 
         Private Sub RewriteStatement(statement As CompilerSyntax.Statement, locals As List(Of String))
-            statement.DeclaredType = Me.RewriteType(statement.DeclaredType, statement.Span)
+            If statement.DeclaredType <> "" Then
+                statement.DeclaredType = Me.RewriteType(statement.DeclaredType, statement.Span)
+            End If
             If statement.Kind = "AsyncStmt" Then
                 If statement.Value.Kind = "CallExpr" Then
                     Me.RewriteExpression(statement.Value, locals)
@@ -521,13 +524,23 @@ Module CompilerLinker
                 Else
                     Me.RewriteExpression(statement.Target, locals)
                 End If
-                Me.RewriteExpression(statement.Limit, locals)
+                If statement.Limit <> Nothing Then
+                    Me.RewriteExpression(statement.Limit, locals)
+                End If
                 Return
             End If
-            Me.RewriteExpression(statement.Value, locals)
-            Me.RewriteExpression(statement.Target, locals)
-            Me.RewriteExpression(statement.Limit, locals)
-            Me.RewriteExpression(statement.StepValue, locals)
+            If statement.Value <> Nothing Then
+                Me.RewriteExpression(statement.Value, locals)
+            End If
+            If statement.Target <> Nothing Then
+                Me.RewriteExpression(statement.Target, locals)
+            End If
+            If statement.Limit <> Nothing Then
+                Me.RewriteExpression(statement.Limit, locals)
+            End If
+            If statement.StepValue <> Nothing Then
+                Me.RewriteExpression(statement.StepValue, locals)
+            End If
             If statement.Body <> Nothing Then
                 Dim scope = Me.ChildScope(locals)
                 If statement.Kind = "ForEachStmt" Or (statement.Kind = "ForStmt" And statement.DeclaredType <> "") Then
@@ -552,8 +565,11 @@ Module CompilerLinker
 
         Private Sub RewriteMember(expression As CompilerSyntax.Expression, locals As List(Of String))
             Dim receiver = expression.Left
-            If receiver.Kind = "NameExpr" And Not locals.Contains(CompilerSyntax.NameKey(receiver.Text)) Then
+            If receiver.Kind = "NameExpr" Then
                 Dim key = CompilerSyntax.NameKey(receiver.Text)
+                If locals.Contains(key) Then
+                    Return
+                End If
                 If Me.Unit.VisibleModules.ContainsKey(key) Then
                     expression.Kind = "NameExpr"
                     expression.Text = receiver.Text & "." & expression.Text
@@ -583,7 +599,7 @@ Module CompilerLinker
                 End If
             End If
             If Me.Unit.Tree.ModuleName <> "" And callee.Kind = "NameExpr" Then
-                If Not Me.LocalRoutines.ContainsKey(CompilerSyntax.NameKey(callee.Text)) And Me.Builtins.HasBuiltin(callee.Text) Then
+                If Not Me.LocalRoutines.ContainsKey(CompilerSyntax.NameKey(callee.Text)) And Me.Builtins.HasRoutine(callee.Text) Then
                     callee.Kind = "BuiltinNameExpr"
                 Else
                     callee.Text = Me.Qualify(callee.Text)
@@ -615,8 +631,12 @@ Module CompilerLinker
             If expression.Kind = "NewExpr" Or expression.Kind = "NewArrayExpr" Or expression.Kind = "CastExpr" Then
                 expression.Text = Me.RewriteType(expression.Text, expression.Span)
             End If
-            Me.RewriteExpression(expression.Left, locals)
-            Me.RewriteExpression(expression.Right, locals)
+            If expression.Left <> Nothing Then
+                Me.RewriteExpression(expression.Left, locals)
+            End If
+            If expression.Right <> Nothing Then
+                Me.RewriteExpression(expression.Right, locals)
+            End If
             If expression.Arguments <> Nothing Then
                 For Each argument In expression.Arguments
                     Me.RewriteExpression(argument, locals)

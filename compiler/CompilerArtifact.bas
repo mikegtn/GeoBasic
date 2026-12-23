@@ -158,7 +158,12 @@ Module CompilerArtifact
     End Function
 
     Function VerifyCodeSection(expectedArtifact As BinaryData, actualCode As BinaryData) As Boolean
-        Dim expectedCode = CodeSection(expectedArtifact)
+        Return VerifyCodeBytes(CodeSection(expectedArtifact), actualCode)
+    End Function
+
+    ' A linked module's code can be regenerated directly. Its input artifact's
+    ' header and SHA-256 have already been checked by ReadModule.
+    Function VerifyCodeBytes(expectedCode As BinaryData, actualCode As BinaryData) As Boolean
         If BinaryEquals(expectedCode, actualCode) Then
             Return True
         End If

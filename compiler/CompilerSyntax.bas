@@ -244,7 +244,7 @@ Module CompilerSyntax
         ' The reference compiler uses OrdinalIgnoreCase for identifiers.
         ' U+017F is the BMP letter whose invariant uppercase is a distinct
         ' ordinal-ignore-case character. Preserve it when normalising names.
-        Dim longS = CharFromCode(383)
+        Dim longS = "ſ"
         If InStr(name, longS) = 0 Then
             Return UCase(name)
         End If

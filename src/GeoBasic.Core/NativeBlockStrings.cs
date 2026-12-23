@@ -131,6 +131,35 @@ internal sealed partial class NativeBlock
                     }
                     result = ValueType.Integer;
                     return true;
+                case "INSTRANY":
+                    Arguments(ValueType.String, ValueType.String, ValueType.Integer);
+                    Span();
+                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.InStrAny)));
+                    result = ValueType.Integer;
+                    return true;
+                case "CHARCODE":
+                    Arguments(ValueType.String);
+                    Span();
+                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.CharCode)));
+                    result = ValueType.Integer;
+                    return true;
+                case "CHARFROMCODE":
+                    Arguments(ValueType.Integer);
+                    Span();
+                    il.Emit(OpCodes.Call, LibraryMethod(nameof(StandardLibrary.CharFromCode)));
+                    result = ValueType.String;
+                    return true;
+                case "CHARISLETTER": case "CHARISDIGIT": case "CHARISWHITESPACE":
+                    Arguments(ValueType.String);
+                    Span();
+                    il.Emit(OpCodes.Call, LibraryMethod(name.ToUpperInvariant() switch
+                    {
+                        "CHARISLETTER" => nameof(StandardLibrary.CharIsLetter),
+                        "CHARISDIGIT" => nameof(StandardLibrary.CharIsDigit),
+                        _ => nameof(StandardLibrary.CharIsWhitespace)
+                    }));
+                    result = ValueType.Boolean;
+                    return true;
                 case "REPLACE":
                     il.Emit(OpCodes.Ldstr, name);
                     Arguments(ValueType.String, ValueType.String, ValueType.String);
