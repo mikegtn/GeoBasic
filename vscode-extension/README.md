@@ -17,12 +17,14 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 118 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 120 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures.
 - **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
 - **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
+
+GeoBasic 0.42 also provides `CheckFile(path)` and `CompileFile(sourcePath, outputPath)` for checking and compiling programs from GeoBasic code. Both routines have completion and signature help. The [graphical compiler example](https://github.com/mikegtn/GeoBasic/blob/v0.42.0/examples/compiler-gui.bas) uses them from a native window.
 
 The editor infers straightforward declarations, such as `Dim train = New Train()` and `Dim values = numbers.Append(4)`. Completion is based on a lexical index of live source and validated declaration metadata from compiled modules. Named imports prefer local compiled `.blc` files, then local source, then the central module store. Quoted imports select the exact file requested. Modules installed through `geobasic install-module` appear in Import completion and expose their compiled declarations, member help and signatures without source files. Updates and removals are reflected when completion is requested. Compiled modules and their imported dependencies can provide completion, hover help and signatures without their original source files. Incomplete or invalid imported files may be reported by the runtime in the Problems panel. Complex expression inference remains limited.
 

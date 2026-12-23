@@ -34,7 +34,7 @@ Version 0.40 adds standalone native executables and a shared compiled-module sto
 
 Version 0.41 adds live web presentation in UICanvas, typed binary MCP media and toolkit-native control styling.
 
-Version 0.42 adds hardware-aware local model inference and native Arm64 distribution targets for Windows and Linux.
+Version 0.42 adds hardware-aware local model inference, native Arm64 distribution targets for Windows and Linux, and standard library routines for checking and compiling GeoBasic files.
 
 ## 1. Source text
 

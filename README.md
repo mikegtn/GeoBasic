@@ -1,6 +1,8 @@
 # GeoBasic
 
-GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.42 adds native Arm64 distribution and hardware-aware local inference, building on the native web canvases and binary MCP media introduced in 0.41.
+GeoBasic is a structured, statically typed BASIC dialect implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules, and portable compiled bytecode with verified CLR execution paths. Version 0.42 adds native Arm64 distribution, hardware-aware local inference and programmatic access to the compiler, building on the native web canvases and binary MCP media introduced in 0.41.
+
+Download [GeoBasic 0.42.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.42.0) for Windows or Linux on x64 and Arm64. The release includes portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the GeoBook and an installation guide.
 
 ## Run locally
 
@@ -56,6 +58,8 @@ Run the graphical compiler from this checkout using the current runtime.
 ```powershell
 dotnet run --project src/GeoBasic.Cli -- run examples/compiler-gui.bas
 ```
+
+With an installed or portable runtime, download `compiler-gui.bas` from the release and run `geobasic run compiler-gui.bas`.
 
 Choose a `.bas` source file and optionally specify a `.blc` destination. An empty destination uses the source filename with a `.blc` extension. **Check source** validates syntax, types and imports. **Compile to bytecode** creates the compiled program or module after checking it. Compiler errors appear in the output panel with their source locations, and an existing bytecode destination requires confirmation before compilation.
 
@@ -1079,7 +1083,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.42](docs/GeoBook-0.42.pdf) is the third edition of the language handbook, covering milestones 1–42. [Appendix A](docs/GeoBook-0.42-Appendix-A.pdf) is also available separately as a technical reference. The [0.40 edition](docs/GeoBook-0.40.pdf) remains available for that version.
+[The GeoBook 0.42](docs/GeoBook-0.42.pdf) is the third edition of the language handbook, covering milestones 1–42. [Appendix A](docs/GeoBook-0.42-Appendix-A.pdf) is also available separately as a technical reference, including section A.50 on programmatic checking and compilation. The [0.40 edition](docs/GeoBook-0.40.pdf) remains available for that version.
 
 ## Project layout
 
