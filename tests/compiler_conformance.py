@@ -2,6 +2,7 @@
 
 import argparse
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 
@@ -55,7 +56,8 @@ def rejects(runtime, compilers, directory, name, source, diagnostic):
     for index, compiler in enumerate(compilers):
         destination = directory / f"{name}-{index}.blc"
         result = compile_with(runtime, compiler, path, destination, success=False)
-        assert str(path) in result.stderr, result.stderr
+        location = re.search(r"error: (.+?):([1-9]\d*):([1-9]\d*):", result.stderr)
+        assert location and Path(location[1]).samefile(path), result.stderr
         assert diagnostic.casefold() in result.stderr.casefold(), result.stderr
         assert not destination.exists(), (name, "failed compile created bytecode")
 
