@@ -40,7 +40,7 @@ Version 0.43 adds general-purpose binary encoding, reading, hashing, character c
 
 Version 0.44 adds the Terminal backend and opt-in raster canvas input with pointer movement, extra click types, keystrokes and modifier keys. The new Canvas and UIEvent properties use the existing native member-call bytecode.
 
-Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll and hover events on tracked raster canvases.
+Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll and hover events on tracked raster canvases. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP.
 
 ## 1. Source text
 
