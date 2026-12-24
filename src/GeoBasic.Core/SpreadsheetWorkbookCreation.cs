@@ -62,7 +62,11 @@ internal static partial class SpreadsheetWorkbookWriter
                 new XAttribute(XNamespace.Xmlns + "text", Text),
                 new XAttribute(XNamespace.Xmlns + "of", "urn:oasis:names:tc:opendocument:xmlns:of:1.2"),
                 new XAttribute(Office + "version", "1.2"), new XElement(Office + "automatic-styles"),
-                new XElement(Office + "body", new XElement(Office + "spreadsheet", EmptyOdfSheet(sheetName))))));
+                new XElement(Office + "body", new XElement(Office + "spreadsheet",
+                    // Match criteria and lookups with '*' and '?', as the evaluator does.
+                    new XElement(Table + "calculation-settings", new XAttribute(Table + "use-regular-expressions", "false"),
+                        new XAttribute(Table + "use-wildcards", "true")),
+                    EmptyOdfSheet(sheetName))))));
             AddPart(package, "META-INF/manifest.xml", new XDocument(new XElement(OdfManifest + "manifest",
                 new XAttribute(XNamespace.Xmlns + "manifest", OdfManifest), new XAttribute(OdfManifest + "version", "1.2"),
                 new XElement(OdfManifest + "file-entry", new XAttribute(OdfManifest + "full-path", "/"),
