@@ -4,7 +4,7 @@ using System.Text;
 namespace GeoBasic.Core;
 
 /// <summary>Evaluates the portable, side-effect-free subset of workbook formulas.</summary>
-internal static class SpreadsheetFormulaEvaluator
+internal static partial class SpreadsheetFormulaEvaluator
 {
     private const int MaxFormulaLength = 65_536;
     private const int MaxTokens = 8_192;
@@ -14,6 +14,7 @@ internal static class SpreadsheetFormulaEvaluator
     private const int MaxReferencedCells = 5_000_000;
     private const int MaxTextLength = 1_048_576;
     private static readonly CultureInfo Invariant = CultureInfo.InvariantCulture;
+    private static readonly string[] ErrorCodes = ["#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NULL!", "#NUM!", "#N/A"];
     private static readonly SpreadsheetValue BlankValue = new(new DatabaseValue(null), "Null");
 
     internal static IReadOnlyList<SpreadsheetSheet> Recalculate(IReadOnlyList<SpreadsheetSheet> sheets)
@@ -51,6 +52,7 @@ internal static class SpreadsheetFormulaEvaluator
     private sealed record Unary(string Op, Expr Operand) : Expr;
     private sealed record Binary(string Op, Expr Left, Expr Right) : Expr;
     private sealed record Call(string Name, IReadOnlyList<Expr> Arguments) : Expr;
+    private sealed record Omitted : Expr;
     private sealed record ArrayConstant(int Rows, int Columns, IReadOnlyList<Expr> Values) : Expr;
 
     private enum MatrixStorage { General, Numeric, Boolean }
@@ -299,9 +301,13 @@ internal static class SpreadsheetFormulaEvaluator
                     var arguments = new List<Expr>();
                     if (!Take(")"))
                     {
-                        do arguments.Add(Comparison(depth + 1));
+                        do arguments.Add(current.Kind == TokenKind.Symbol && current.Text is "," or ";" or ")"
+                            ? new Omitted() : Comparison(depth + 1));
                         while (Take(",") || Take(";"));
                         Require(")");
+                        // Only the lookups give an empty argument a meaning.
+                        if (FunctionName(token.Text.ToUpperInvariant()) is not ("VLOOKUP" or "XLOOKUP") &&
+                            arguments.Any(argument => argument is Omitted)) throw InvalidValue();
                     }
                     return new Call(token.Text.ToUpperInvariant(), arguments);
                 }
@@ -445,7 +451,7 @@ internal static class SpreadsheetFormulaEvaluator
             }
             if (ch == '#')
             {
-                foreach (string error in new[] { "#DIV/0!", "#VALUE!", "#REF!", "#NAME?", "#NULL!", "#NUM!", "#N/A" })
+                foreach (string error in ErrorCodes)
                     if (formula.AsSpan(start).StartsWith(error, StringComparison.OrdinalIgnoreCase))
                     {
                         position = start + error.Length;
@@ -481,6 +487,13 @@ internal static class SpreadsheetFormulaEvaluator
         }
     }
 
+    // Newer functions carry a reserved prefix inside XLSX and ODS files.
+    private static string FunctionName(string name)
+    {
+        if (name.StartsWith("_XLFN.", StringComparison.Ordinal)) name = name[6..];
+        return name.StartsWith("COM.MICROSOFT.", StringComparison.Ordinal) ? name[14..] : name;
+    }
+
     private static object Normalize(double value)
     {
         if (!double.IsFinite(value)) throw InvalidNumber();
@@ -492,7 +505,7 @@ internal static class SpreadsheetFormulaEvaluator
     private static bool IsInteger(double value) =>
         value >= long.MinValue && value < 9_223_372_036_854_775_808d && Math.Truncate(value) == value;
 
-    private sealed class Workbook
+    private sealed partial class Workbook
     {
         private sealed class ArrayEvaluation(SpreadsheetArrayFormula formula)
         {
@@ -764,20 +777,7 @@ internal static class SpreadsheetFormulaEvaluator
             }
         }
 
-        private Matrix ReadRange(Range range, int sheet, int depth)
-        {
-            int firstSheet = SheetIndex(range.Start.Sheet, sheet);
-            if (SheetIndex(range.End.Sheet ?? range.Start.Sheet, sheet) != firstSheet) throw InvalidReference();
-            int firstRow = Math.Min(range.Start.Row, range.End.Row), firstColumn = Math.Min(range.Start.Column, range.End.Column);
-            var result = new Matrix(Math.Abs(range.End.Row - range.Start.Row) + 1, Math.Abs(range.End.Column - range.Start.Column) + 1);
-            for (int row = 0; row < result.Rows; row++)
-            for (int column = 0; column < result.Columns; column++)
-            {
-                var cell = ReadCell(firstSheet, firstRow + row, firstColumn + column, depth);
-                result[row, column] = cell.Kind == "Error" ? new FormulaError(cell.Value.Value as string ?? "#VALUE!") : cell.Value.Value;
-            }
-            return result;
-        }
+        private Matrix ReadRange(Range range, int sheet, int depth) => ReadArea(ResolveArea(range, sheet, depth), depth);
 
         private static object? Safe(Func<object?> operation)
         {
@@ -938,8 +938,7 @@ internal static class SpreadsheetFormulaEvaluator
         {
             if (depth > MaxDependencyDepth) throw InvalidValue();
             var args = call.Arguments;
-            string name = call.Name.StartsWith("_XLFN.", StringComparison.Ordinal) ? call.Name[6..] : call.Name;
-            if (name.StartsWith("COM.MICROSOFT.", StringComparison.Ordinal)) name = name[14..];
+            string name = FunctionName(call.Name);
             object? Arg(int index) => Evaluate(args[index], sheet, depth + 1, matrix);
             Matrix RangeArg(int index) => Matrix.From(Evaluate(args[index], sheet, depth + 1, true));
             void Count(int min, int max)
@@ -1062,6 +1061,15 @@ internal static class SpreadsheetFormulaEvaluator
                     for (int i = 0; i < lookup.Length; i++)
                         if (Compare(search, RequireScalar(lookup.GetValue(i))) == 0) return (long)i + 1;
                     throw new FormulaError("#N/A");
+                case "SUMIF":
+                case "SUMIFS":
+                case "COUNTIF":
+                case "COUNTIFS":
+                case "AVERAGEIF":
+                case "AVERAGEIFS":
+                    return ConditionalAggregate(name, args, sheet, depth, matrix);
+                case "VLOOKUP": return VLookup(args, sheet, depth, matrix);
+                case "XLOOKUP": return XLookup(args, sheet, depth, matrix);
                 case "CONCAT":
                 case "CONCATENATE":
                     Count(1, MaxTokens);
