@@ -20,7 +20,15 @@ public sealed record UiBackendEvent(string Kind, long? ElementId = null, string?
     int? SelectedIndex = null, long? SelectionRevision = null,
     int? RowIndex = null, int? ColumnIndex = null, long? GridRevision = null,
     int? X = null, int? Y = null, long? CanvasRevision = null,
-    string? Button = null, string? Key = null, bool Shift = false, bool Control = false, bool Alt = false);
+    string? Button = null, string? Key = null, bool Shift = false, bool Control = false, bool Alt = false)
+{
+    public double DeltaX { get; init; }
+    public double DeltaY { get; init; }
+    public long HoverId { get; init; }
+}
+
+/// <summary>Text to show while a particular canvas hover is current.</summary>
+public sealed record UiTooltipRequest(long ElementId, long HoverId, string Text);
 
 public sealed record UiDialogRequest(string Kind, string Title, string Message,
     [property: System.Text.Json.Serialization.JsonIgnore] CancellationToken Cancellation = default);
@@ -46,6 +54,7 @@ public interface IUiBackend : IDisposable
     void Open(UiWindowSnapshot window);
     void Update(UiWindowSnapshot window);
     UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken);
+    void ShowTooltip(UiTooltipRequest request) { }
     string ShowDialog(UiDialogRequest request) => throw new NotSupportedException("This UI backend does not support dialogs.");
     string? ShowSecret(UiSecretDialogRequest request) => throw new NotSupportedException("This UI backend does not support secret dialogs.");
     void Close();

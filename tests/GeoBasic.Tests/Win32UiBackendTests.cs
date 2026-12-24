@@ -157,11 +157,98 @@ internal static class Win32UiBackendTests
         SendMessageW(control, 0x0202, 0, centerX);
         Require(backend.NextEvent(TimeSpan.FromMilliseconds(100), default) is null, "Letterbox click was delivered as a canvas hit.");
 
-        Apply(canvas with { CanvasPng = CanvasImage(SKColors.Blue), CanvasRevision = 6 });
+        Apply(canvas with { CanvasPng = CanvasImage(SKColors.Blue), CanvasRevision = 6, TrackInput = true });
         Require(control == Child(owner, "GeoBasic.Canvas") && CanvasPixel(control, centerX, centerY) == 0xff0000,
             "Native canvas refresh did not update the raster in place.");
+        VerifyCanvasGestures(backend, control, bounds);
+        VerifyCanvasHover(backend, owner, control, centerX, centerY);
         Apply(canvas with { CanvasPng = null, CanvasRevision = 0, CanvasWidth = 0, CanvasHeight = 0 });
         Require(CanvasPixel(control, centerX, centerY) == 0xffffff, "Clearing the canvas retained its previous raster.");
+    }
+
+    private static void VerifyCanvasGestures(IUiBackend backend, nint canvas, Rect bounds)
+    {
+        int x = bounds.Right / 2, y = bounds.Bottom / 2;
+        int moveX = x + bounds.Right / 8, dropX = x + bounds.Right / 4;
+        static nint Coordinates(int x, int y) => unchecked((nint)((uint)(ushort)x | ((uint)(ushort)y << 16)));
+        UiBackendEvent? Read() => backend.NextEvent(TimeSpan.FromSeconds(2), default);
+
+        SendMessageW(canvas, 0x0201, 1, Coordinates(x, y)); // WM_LBUTTONDOWN
+        SendMessageW(canvas, 0x0200, 1, Coordinates(moveX, y)); // WM_MOUSEMOVE
+        SendMessageW(canvas, 0x0200, 1, Coordinates(dropX, y));
+        SendMessageW(canvas, 0x0202, 0, Coordinates(dropX, y)); // WM_LBUTTONUP
+        Require(Read() is { Kind: "DragStart", X: 20, Y: 10, Button: "Left", CanvasRevision: 6 },
+            "Drag start did not retain the original logical coordinates.");
+        Require(Read() is { Kind: "DragMove", X: var moved } && moved == dropX * 40 / bounds.Right,
+            "The latest logical drag position was not delivered.");
+        Require(Read() is { Kind: "Drop", X: var dropped } && dropped == dropX * 40 / bounds.Right,
+            "Drop did not retain the final logical coordinates.");
+        Require(backend.NextEvent(TimeSpan.Zero, default) is null, "A completed drag must not click.");
+
+        SendMessageW(canvas, 0x0201, 1, Coordinates(x, y));
+        SendMessageW(canvas, 0x0200, 1, Coordinates(moveX, y));
+        SendMessageW(canvas, 0x0202, 0, Coordinates(moveX, -1));
+        Require(Read() is { Kind: "DragStart" } && Read() is { Kind: "DragMove" } &&
+            Read() is { Kind: "DragCancel", X: null, Y: null, Button: "Left" },
+            "Release outside the raster did not cancel the drag.");
+
+        SendMessageW(canvas, 0x0201, 1, Coordinates(x, y));
+        SendMessageW(canvas, 0x0200, 1, Coordinates(moveX, y));
+        SendMessageW(canvas, 0x001f, 0, 0); // WM_CANCELMODE
+        SendMessageW(canvas, 0x0202, 0, Coordinates(moveX, y));
+        Require(Read() is { Kind: "DragStart" } && Read() is { Kind: "DragMove" } &&
+            Read() is { Kind: "DragCancel" } && backend.NextEvent(TimeSpan.Zero, default) is null,
+            "Native cancellation emitted an extra click or drop.");
+
+        var displayPoint = new ScreenPoint { X = x, Y = y };
+        Require(ClientToScreen(canvas, ref displayPoint), "Could not find the canvas screen position.");
+        nint wheelPosition = Coordinates(displayPoint.X, displayPoint.Y);
+        SendMessageW(canvas, 0x020a, (60 << 16) | 4, wheelPosition); // WM_MOUSEWHEEL, Shift
+        Require(Read() is { Kind: "Scroll", X: 20, Y: 10, DeltaX: 0, DeltaY: 0.5, Shift: true, CanvasRevision: 6 },
+            "Vertical wheel input lost its fractional delta, position, or modifier.");
+        SendMessageW(canvas, 0x020e, -60 << 16, wheelPosition); // WM_MOUSEHWHEEL
+        Require(Read() is { Kind: "Scroll", DeltaX: -0.5, DeltaY: 0 },
+            "Horizontal wheel input lost its sign or fractional delta.");
+    }
+
+    private static void VerifyCanvasHover(IUiBackend backend, nint owner, nint canvas, int x, int y)
+    {
+        // Send the native messages in a single UI-thread work item so the real pointer
+        // can stay wherever it is without interleaving an unrelated WM_MOUSELEAVE.
+        var run = backend.GetType().GetMethod("RunOnUiThread",
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)!;
+        run.Invoke(backend, [(Action)Exercise, false, false]);
+
+        void Exercise()
+        {
+            nint coordinates = x | (y << 16);
+            SendMessageW(canvas, 0x0200, 0, coordinates); // WM_MOUSEMOVE
+            SendMessageW(canvas, 0x02a1, 0, coordinates); // WM_MOUSEHOVER
+            Require(backend.NextEvent(TimeSpan.Zero, default) is { Kind: "PointerMove", X: 20, Y: 10 },
+                "Moving onto the canvas did not deliver pointer coordinates.");
+            var hover = backend.NextEvent(TimeSpan.Zero, default);
+            Require(hover is { Kind: "Hover", ElementId: 21, X: 20, Y: 10, CanvasRevision: 6, HoverId: > 0 },
+                "The native canvas hover lost its logical position, revision or token.");
+
+            var request = new UiTooltipRequest(21, hover!.HoverId, "Hovered element");
+            backend.ShowTooltip(request);
+            Require(HasTooltip(owner), "A current hover did not show a native tooltip.");
+            SendMessageW(canvas, 0x02a3, 0, 0); // WM_MOUSELEAVE
+            Require(!HasTooltip(owner), "Leaving the canvas did not dismiss its tooltip.");
+
+            backend.ShowTooltip(request);
+            Require(!HasTooltip(owner), "A stale hover token opened a tooltip after the pointer left.");
+        }
+    }
+
+    private static bool HasTooltip(nint owner)
+    {
+        for (nint window = FindWindowExW(0, 0, "tooltips_class32", null); window != 0;
+             window = FindWindowExW(0, window, "tooltips_class32", null))
+        {
+            if (GetWindow(window, 4) == owner && IsWindowVisible(window)) return true; // GW_OWNER
+        }
+        return false;
     }
 
     private static uint CanvasPixel(nint control, int x, int y)
@@ -544,6 +631,7 @@ internal static class Win32UiBackendTests
     }
 
     [StructLayout(LayoutKind.Sequential)] private struct Rect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)] private struct ScreenPoint { public int X, Y; }
     [StructLayout(LayoutKind.Sequential)] private struct ListViewItem
     {
         public uint Mask;
@@ -584,6 +672,7 @@ internal static class Win32UiBackendTests
     [DllImport("user32.dll")] private static extern uint GetMenuState(nint menu, uint item, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Rect bounds);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);
     [DllImport("user32.dll")] private static extern nint GetDC(nint window);
     [DllImport("user32.dll")] private static extern int ReleaseDC(nint window, nint dc);
     [DllImport("gdi32.dll")] private static extern nint CreateCompatibleDC(nint dc);
@@ -594,6 +683,7 @@ internal static class Win32UiBackendTests
     [DllImport("gdi32.dll")] private static extern uint GetPixel(nint dc, int x, int y);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
+    [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint command);
     [DllImport("user32.dll")] private static extern nint GetClassLongPtrW(nint window, int index);
     [DllImport("user32.dll")] private static extern uint GetClassLongW(nint window, int index);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern uint GetModuleFileNameW(nint module, StringBuilder name, int capacity);

@@ -68,6 +68,10 @@
       "match": "\\b(?i:Me|MyBase)\\b"
     },
     {
+      "name": "keyword.control.select.geobasic",
+      "match": "(?i)^\\s*(?:(?:Select\\s+Case|End\\s+Select)\\b|Case\\b(?=\\s+[^\\s=(]))"
+    },
+    {
       "name": "keyword.control.geobasic",
       "match": "\\b(?i:If|Then|Else|End|While|For|Each|In|To|Step|Next|Return|Try|Catch|Finally|Throw|Transaction|Async|Wait)\\b"
     },

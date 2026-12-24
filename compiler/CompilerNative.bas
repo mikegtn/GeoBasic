@@ -54,6 +54,7 @@ Module CompilerNative
             contracts.Add("CHECKED/SHIFT/CONTROL/ALT=Boolean")
             contracts.Add("SELECTEDINDEX/ROWINDEX/COLUMNINDEX=Integer")
             contracts.Add("X/Y/CANVASREVISION=Integer?")
+            contracts.Add("DELTAX/DELTAY=Double")
             contracts.Add("OLDVALUE=DBValue")
             Return LookupContract(name, contracts)
         End If
@@ -197,6 +198,7 @@ Module CompilerNative
             contracts.Add("LOADXML/LOADFILE=Void|String")
             contracts.Add("SHOW/CLOSE/REFRESH=Void")
             contracts.Add("NEXTEVENT=UIEvent;UIEvent|@Timeout")
+            contracts.Add("SHOWTOOLTIP=Void|UIEvent|String")
             contracts.Add("SHOWDIALOG=String|String|String;String|String|String|String;String|String|String|String|String;String|String|String|String|String|Boolean;String|String|String|String|String|Boolean|Boolean")
             contracts.Add("SHOWSECRET=String?|String|String;String?|String|String|String;String?|String|String|String|Boolean;String?|String|String|String|Boolean|Boolean")
             Return LookupContract(name, contracts)

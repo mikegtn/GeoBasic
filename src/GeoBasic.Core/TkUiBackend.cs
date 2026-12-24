@@ -26,7 +26,8 @@ internal sealed class TkUiBackend : PythonUiBackend
 
         import tkinter as tk
         from tkinter import filedialog, font, messagebox, ttk
-        from UiBridgeCommon import assemble_secret, canvas_key_name, logical_point, secret_paste, token_matches, valid_secret
+        from UiBridgeCommon import (CanvasGesture, CanvasHover, assemble_secret, canvas_key_name,
+                                    logical_point, secret_paste, token_matches, valid_secret)
 
         def emit(message):
             print(json.dumps(message, ensure_ascii=True), flush=True)
@@ -169,7 +170,13 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['image_item'] = node['widget'].create_image(0, 0, anchor='nw')
                     node.update(picture=None, scaled=None, rendered=None, canvas_rect=None,
                                 canvas_size=(0, 0), browser=None, browser_host=None,
-                                track_input=False, last_motion=None)
+                                track_input=False, last_motion=None, tooltip_window=None,
+                                gesture=CanvasGesture(lambda kind, **values: self.event(kind, ident, **values)))
+                    node['hover'] = CanvasHover(
+                        lambda kind, **values: self.event(kind, ident, **values),
+                        self.root.after, self.root.after_cancel,
+                        lambda x, y, text: self.canvas_tooltip(node, x, y, text),
+                        lambda: self.hide_canvas_tooltip(node))
                     node['widget'].bind('<Configure>', lambda event: self.paint_canvas(node, event.width, event.height))
                     buttons = ('Left', 'Right', 'Middle') if self.aqua else ('Left', 'Middle', 'Right')
                     for number, button in enumerate(buttons, 1):
@@ -178,8 +185,16 @@ internal sealed class TkUiBackend : PythonUiBackend
                         node['widget'].bind(f'<Double-Button-{number}>',
                                             lambda event, button=button: self.canvas_click(ident, event, button, True))
                     node['widget'].bind('<Motion>', lambda event: self.canvas_move(ident, event))
-                    node['widget'].bind('<Leave>', lambda _: node.update(last_motion=None))
+                    node['widget'].bind('<Enter>', lambda event: self.canvas_move(ident, event))
+                    node['widget'].bind('<Leave>', lambda _: self.canvas_leave(node))
+                    node['widget'].bind('<Unmap>', lambda _: self.canvas_leave(node))
                     node['widget'].bind('<KeyPress>', lambda event: self.canvas_key(ident, event))
+                    node['widget'].bind('<ButtonRelease-1>', lambda event: self.canvas_release(ident, event))
+                    node['widget'].bind('<FocusOut>', lambda _: node['gesture'].cancel())
+                    node['widget'].bind('<MouseWheel>', lambda event: self.canvas_scroll(ident, event))
+                    for number in (4, 5, 6, 7):
+                        node['widget'].bind(f'<Button-{number}>',
+                                            lambda event, number=number: self.canvas_scroll(ident, event, number))
                 else:
                     raise ValueError('Unknown Tk control kind: ' + kind)
                 if node['widget'] is not None:
@@ -210,14 +225,21 @@ internal sealed class TkUiBackend : PythonUiBackend
                 node = self.nodes.get(ident)
                 if node is None or not node['enabled'] or (not node['track_input'] and button != 'Left'):
                     return
+                node['hover'].clear()
                 position = self.canvas_position(node, event)
+                if node['track_input'] and button == 'Left':
+                    if position is not None:
+                        node['widget'].focus_set()
+                    # Tk implicitly grabs the pointer through button release.
+                    node['gesture'].begin(event.x, event.y, position, self.canvas_modifiers(event.state), double)
+                    return
                 if position is None:
                     return
                 if not node['track_input']:
                     self.event('Click', ident, **position)
                     return
                 node['widget'].focus_set()
-                kind = 'DoubleClick' if double else 'Click' if button == 'Left' else button + 'Click'
+                kind = 'DoubleClick' if double else button + 'Click'
                 self.event(kind, ident, button=button, **position, **self.canvas_modifiers(event.state))
 
             def canvas_move(self, ident, event):
@@ -225,23 +247,84 @@ internal sealed class TkUiBackend : PythonUiBackend
                 if node is None or not node['track_input'] or self.updating or self.closing:
                     return
                 position = self.canvas_position(node, event)
+                modifiers = self.canvas_modifiers(event.state)
+                held = node['gesture'].pressed or bool(event.state & 0x0700)
+                node['hover'].move(event.x, event.y, None if held else position, modifiers)
+                if node['gesture'].move(event.x, event.y, position, modifiers):
+                    node['last_motion'] = None
+                    return
                 if position is not None:
-                    position.update(self.canvas_modifiers(event.state))
+                    position.update(modifiers)
                 if position != node['last_motion']:
                     node['last_motion'] = position
                     if position is not None:
                         self.event('PointerMove', ident, **position)
 
+            def canvas_leave(self, node):
+                node['hover'].clear()
+                node['last_motion'] = None
+
+            def canvas_release(self, ident, event):
+                node = self.nodes.get(ident)
+                if node is None or not node['track_input']:
+                    return
+                node['hover'].clear()
+                position = self.canvas_position(node, event)
+                node['gesture'].end(event.x, event.y, position, self.canvas_modifiers(event.state))
+
+            def canvas_scroll(self, ident, event, number=None):
+                node = self.nodes.get(ident)
+                if node is None or not node['track_input']:
+                    return
+                node['hover'].clear()
+                position = self.canvas_position(node, event)
+                if position is None:
+                    return
+                modifiers = self.canvas_modifiers(event.state)
+                if number is not None:
+                    delta_x, delta_y = {4: (0.0, 1.0), 5: (0.0, -1.0), 6: (-1.0, 0.0), 7: (1.0, 0.0)}[number]
+                    if modifiers['shift'] and delta_y:
+                        delta_x, delta_y = delta_y, 0.0
+                else:
+                    delta = event.delta / (1.0 if self.aqua else 120.0)
+                    delta_x, delta_y = (delta, 0.0) if modifiers['shift'] else (0.0, delta)
+                if delta_x or delta_y:
+                    self.event('Scroll', ident, deltaX=delta_x, deltaY=delta_y, **position, **modifiers)
+                    return 'break'
+
             def canvas_key(self, ident, event):
                 node = self.nodes.get(ident)
                 if node is None or not node['track_input']:
                     return
+                node['hover'].clear()
                 key = canvas_key_name(event.keysym)
                 if not key or key == 'Tab':
                     return
                 text = event.char if event.char.isprintable() else ''
                 self.event('KeyDown', ident, key=key, text=text, **self.canvas_modifiers(event.state))
                 return 'break'
+
+            def canvas_tooltip(self, node, x, y, text):
+                widget = node['widget']
+                tip = tk.Toplevel(widget)
+                tip.withdraw()
+                tip.overrideredirect(True)
+                label = ttk.Label(tip, text=text, padding=5, relief='solid', wraplength=320)
+                label.pack()
+                tip.geometry(f'+{widget.winfo_rootx() + x + 12}+{widget.winfo_rooty() + y + 18}')
+                tip.deiconify()
+                node['tooltip_window'] = tip
+
+            def hide_canvas_tooltip(self, node):
+                tip = node['tooltip_window']
+                if tip is not None:
+                    node['tooltip_window'] = None
+                    tip.destroy()
+
+            def show_tooltip(self, request):
+                node = self.nodes.get(request['elementId'])
+                if node is not None and node['kind'] == 'Canvas':
+                    node['hover'].tooltip(request['hoverId'], request['text'])
 
             def update_canvas(self, node, control):
                 model = (control.get('canvasRevision', 0), control.get('canvasPng'),
@@ -254,8 +337,12 @@ internal sealed class TkUiBackend : PythonUiBackend
                 widget = node['widget']
                 track_input = bool(control.get('trackInput') and node['enabled'] and model[1] and not web)
                 if node['track_input'] != track_input:
+                    node['hover'].clear()
+                    node['gesture'].cancel()
                     node.update(track_input=track_input, last_motion=None)
                     widget.configure(takefocus=int(track_input))
+                if node['model'] != model:
+                    node['hover'].clear()
                 if web:
                     if node['browser'] is None:
                         try:
@@ -324,6 +411,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                 area = (max(1, area_width), max(1, area_height))
                 if node['rendered'] == area:
                     return
+                node['hover'].clear()
                 node['rendered'] = area
                 if picture is None:
                     widget.itemconfigure(node['image_item'], image='')
@@ -681,6 +769,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                 node = self.nodes.pop(ident, None)
                 if node is None:
                     return
+                if node['kind'] == 'Canvas':
+                    node['hover'].clear()
                 self.release_browser(node)
                 frame = node['frame']
                 for child_id, child in list(self.nodes.items()):
@@ -863,6 +953,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                         self.root.after_cancel(self.poll_id)
                         self.poll_id = None
                     for node in self.nodes.values():
+                        if node['kind'] == 'Canvas':
+                            node['hover'].clear()
                         self.release_browser(node)
                     if self.web_session is not None:
                         self.web_session.close()
@@ -893,6 +985,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                             self.apply(message['window'], show=True)
                         elif command == 'update':
                             self.apply(message['window'])
+                        elif command == 'tooltip':
+                            self.show_tooltip(message['tooltip'])
                         elif command == 'dialog':
                             value = self.show_dialog(message['dialog'])
                             self.output(dict(type='ack', id=message['id'], value=value))

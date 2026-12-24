@@ -6,8 +6,8 @@ import os
 import queue
 import sys
 import threading
-from UiBridgeCommon import (assemble_secret, canvas_key_name, fit_image, logical_point, secret_paste,
-                            token_matches, valid_secret)
+from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, assemble_secret, canvas_key_name,
+                            fit_image, logical_point, secret_paste, token_matches, valid_secret)
 
 
 def emit(message):
@@ -16,11 +16,14 @@ def emit(message):
 
 class GtkBridge:
     def __init__(self, gtk, gdk, window, loop, output=emit):
-        from gi.repository import Gio, GLib
+        import gi
+        gi.require_version('Graphene', '1.0')
+        from gi.repository import Gio, GLib, Graphene
         self.gtk = gtk
         self.gdk = gdk
         self.gio = Gio
         self.glib = GLib
+        self.graphene = Graphene
         self.window = window
         self.loop = loop
         self.output = output
@@ -121,12 +124,21 @@ class GtkBridge:
             gesture.set_button(0)
             gesture.connect('pressed', lambda controller, count, x, y: self.canvas_click(
                 ident, x, y, controller.get_current_button(), count, controller.get_current_event_state()))
+            gesture.connect('released', lambda controller, count, x, y: self.canvas_release(
+                ident, x, y, controller.get_current_button(), controller.get_current_event_state()))
+            gesture.connect('cancel', lambda *_: self.canvas_cancel(ident))
+            gesture.connect('unpaired-release', lambda _, x, y, button, sequence: self.canvas_cancel(ident) if button == 1 else None)
             native_input.add_controller(gesture)
             motion = gtk.EventControllerMotion()
             motion.connect('motion', lambda controller, x, y: self.canvas_move(
                 ident, x, y, controller.get_current_event_state()))
-            motion.connect('leave', lambda _: self.nodes.get(ident, {}).update(last_motion=None))
+            motion.connect('enter', lambda controller, x, y: self.canvas_move(
+                ident, x, y, controller.get_current_event_state(), entering=True))
+            motion.connect('leave', lambda _: self.canvas_leave(ident))
             native_input.add_controller(motion)
+            scroll = gtk.EventControllerScroll.new(gtk.EventControllerScrollFlags.BOTH_AXES)
+            scroll.connect('scroll', lambda controller, dx, dy: self.canvas_wheel(ident, controller, dx, dy))
+            native_input.add_controller(scroll)
             keys = gtk.EventControllerKey()
             keys.connect('key-pressed', lambda _, keyval, keycode, state: self.canvas_key(ident, keyval, state))
             native_input.add_controller(keys)
@@ -141,7 +153,13 @@ class GtkBridge:
         if kind == 'DataGrid':
             node.update(editable_columns=(), grid_revision=0, focus_column=-1, editor=None)
         elif kind == 'Canvas':
-            node.update(browser=None, track_input=False, last_motion=None)
+            emit_input = lambda kind, **values: self.event(kind, ident, **values)
+            node.update(browser=None, track_input=False, last_motion=None, pointer=None,
+                        gesture=CanvasGesture(emit_input),
+                        hover=CanvasHover(emit_input, self.glib.timeout_add, self.glib.source_remove,
+                                          lambda x, y, text: native_input.set_tooltip_text(text),
+                                          lambda: native_input.set_tooltip_text(None)))
+            native_input.connect('unmap', lambda _: self.canvas_leave(ident))
         self.nodes[ident] = node
         return node
 
@@ -164,9 +182,18 @@ class GtkBridge:
     def canvas_click(self, ident, x, y, number=1, count=1, state=0):
         node = self.nodes.get(ident)
         button = {1: 'Left', 2: 'Middle', 3: 'Right'}.get(number)
-        if node is None or not node['widget'].is_sensitive() or button is None:
+        if node is None or not node['widget'].is_sensitive():
+            return
+        node['hover'].clear()
+        if button is None:
             return
         position = self.canvas_position(node, x, y)
+        if node['track_input'] and button == 'Left':
+            if position is not None:
+                node['input'].grab_focus()
+            # GTK's implicit grab pairs the primary press with its release.
+            node['gesture'].begin(x, y, position, self.canvas_modifiers(state), count == 2)
+            return
         if position is None:
             return
         if not node['track_input']:
@@ -174,25 +201,97 @@ class GtkBridge:
                 self.event('Click', ident, **position)
             return
         node['input'].grab_focus()
-        kind = 'DoubleClick' if count == 2 else 'Click' if button == 'Left' else button + 'Click'
+        kind = 'DoubleClick' if count == 2 else button + 'Click'
         self.event(kind, ident, button=button, **position, **self.canvas_modifiers(state))
 
-    def canvas_move(self, ident, x, y, state):
+    def canvas_move(self, ident, x, y, state, entering=False):
         node = self.nodes.get(ident)
         if node is None or not node['track_input'] or not node['widget'].is_sensitive() or self.updating or self.closing:
             return
+        node['pointer'] = (x, y)
         position = self.canvas_position(node, x, y)
+        modifiers = self.canvas_modifiers(state)
+        mask = self.gdk.ModifierType
+        held = node['gesture'].pressed or state & (mask.BUTTON1_MASK | mask.BUTTON2_MASK | mask.BUTTON3_MASK)
+        node['hover'].move(x, y, None if held else position, modifiers)
+        if entering:
+            return
+        if node['gesture'].pressed:
+            threshold = node['input'].get_settings().get_property('gtk-dnd-drag-threshold')
+            if node['gesture'].move(x, y, position, modifiers, threshold):
+                node['last_motion'] = None
+                return
         if position is not None:
-            position.update(self.canvas_modifiers(state))
+            position.update(modifiers)
         if position != node['last_motion']:
             node['last_motion'] = position
             if position is not None:
                 self.event('PointerMove', ident, **position)
 
+    def canvas_release(self, ident, x, y, number=1, state=0):
+        node = self.nodes.get(ident)
+        if node is None or not node['track_input']:
+            return
+        node['hover'].clear()
+        if not node['gesture'].pressed or number != 1:
+            return
+        threshold = node['input'].get_settings().get_property('gtk-dnd-drag-threshold')
+        node['gesture'].end(x, y, self.canvas_position(node, x, y), self.canvas_modifiers(state), threshold)
+
+    def canvas_cancel(self, ident):
+        node = self.nodes.get(ident)
+        if node is not None:
+            node['gesture'].cancel()
+            node['hover'].clear()
+
+    def canvas_leave(self, ident):
+        node = self.nodes.get(ident)
+        if node is not None:
+            node.update(last_motion=None, pointer=None)
+            node['hover'].clear()
+
+    def canvas_wheel(self, ident, controller, dx, dy):
+        node = self.nodes.get(ident)
+        if node is None or not node['track_input'] or not node['widget'].is_sensitive():
+            return False
+        node['hover'].clear()
+        try:
+            event = controller.get_current_event()
+        except TypeError:
+            # Older PyGObject builds cannot expose the GdkScrollEvent instance.
+            event = None
+        pointer = node['pointer']
+        if event is not None:
+            positioned, x, y = event.get_position()
+            native = node['input'].get_native()
+            if positioned and native is not None and event.get_surface() == native.get_surface():
+                offset_x, offset_y = native.get_surface_transform()
+                point = self.graphene.Point().init(x + offset_x, y + offset_y)
+                translated, local = native.compute_point(node['input'], point)
+                if translated:
+                    pointer = (local.x, local.y)
+        if pointer is None:
+            return False
+        surface_units = hasattr(controller, 'get_unit') and controller.get_unit() == self.gdk.ScrollUnit.SURFACE
+        return self.canvas_scroll(ident, *pointer, dx, dy, controller.get_current_event_state(), surface_units)
+
+    def canvas_scroll(self, ident, x, y, dx, dy, state=0, surface_units=False):
+        node = self.nodes.get(ident)
+        if node is None or not node['track_input'] or not node['widget'].is_sensitive() or (not dx and not dy):
+            return False
+        node['hover'].clear()
+        position = self.canvas_position(node, x, y)
+        if position is None:
+            return False
+        unit = PIXELS_PER_SCROLL_NOTCH if surface_units else 1.0
+        self.event('Scroll', ident, deltaX=dx / unit, deltaY=-dy / unit, **position, **self.canvas_modifiers(state))
+        return True
+
     def canvas_key(self, ident, keyval, state):
         node = self.nodes.get(ident)
         if node is None or not node['track_input'] or not node['widget'].is_sensitive():
             return False
+        node['hover'].clear()
         key = canvas_key_name(self.gdk.keyval_name(keyval) or '')
         if not key or key == 'Tab':
             return False
@@ -205,12 +304,15 @@ class GtkBridge:
         model = (control.get('canvasRevision', 0), control.get('canvasPng'),
                  control.get('canvasWidth', 0), control.get('canvasHeight', 0),
                  control.get('canvasWebUrl'), control.get('canvasWebHtml'))
-        track_input = bool(control.get('trackInput') and model[1] and model[4:] == (None, None))
+        track_input = bool(control.get('trackInput') and control['enabled'] and model[1] and model[4:] == (None, None))
         if node['track_input'] != track_input:
-            node.update(track_input=track_input, last_motion=None)
+            node['gesture'].cancel()
+            node['hover'].clear()
+            node.update(track_input=track_input, last_motion=None, pointer=None)
             node['input'].set_focusable(track_input)
         if node['model'] == model:
             return
+        node['hover'].clear()
         url, html = model[4:]
         if url is not None or html is not None:
             if node['browser'] is None:
@@ -530,8 +632,10 @@ class GtkBridge:
         if node is not None:
             if node['kind'] == 'DataGrid' and node['editor'] is not None:
                 node['editor'].destroy()
-            if node['kind'] == 'Canvas' and node['browser'] is not None:
-                node['browser'].stop_loading()
+            if node['kind'] == 'Canvas':
+                node['hover'].clear()
+                if node['browser'] is not None:
+                    node['browser'].stop_loading()
             self.detach(node['widget'])
 
     def reconcile(self, control, parent, seen, enabled=True):
@@ -879,6 +983,11 @@ class GtkBridge:
                     self.apply(message['window'], show=True)
                 elif command == 'update':
                     self.apply(message['window'])
+                elif command == 'tooltip':
+                    request = message['tooltip']
+                    node = self.nodes.get(request['elementId'])
+                    if node is not None and node['kind'] == 'Canvas':
+                        node['hover'].tooltip(request['hoverId'], request['text'])
                 elif command == 'dialog':
                     self.output(dict(type='ack', id=message['id'], value=self.show_dialog(message['dialog'])))
                     continue

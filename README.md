@@ -885,6 +885,10 @@ The surface supports lines, rectangles, ellipses, polygons, polylines, text and 
 
 Set `window.Find("drawing").TrackInput = True` to receive `PointerMove`, `RightClick`, `MiddleClick`, `DoubleClick` and focused `KeyDown` events on a raster canvas. Read pointer coordinates from `event.X` and `event.Y`, the mouse button from `event.Button` and the key name from `event.Key`. `event.Shift`, `event.Control` and `event.Alt` report modifiers. In a terminal, use the arrow keys on the focused canvas to move its cursor and Enter to click. [Canvas input example](examples/ui-canvas-input.bas)
 
+The 0.45 development build adds `DragStart`, `DragMove`, `Drop`, `DragCancel` and `Scroll` on graphical canvases with input tracking enabled. The designer snaps a dragged control to an empty cell. The map viewer uses fractional scroll deltas to zoom around the pointer. [Canvas designer](examples/ui-canvas-designer.bas) · [Map viewer](examples/map-viewer.bas)
+
+When the pointer rests on a tracked raster, the window receives a `Hover` event. Use its logical coordinates to identify the item under the pointer and call `window.ShowTooltip(event, text)` to display a tooltip.
+
 ```powershell
 dotnet run --project src/GeoBasic.Cli -- run examples/ui-canvas-input.bas
 ```

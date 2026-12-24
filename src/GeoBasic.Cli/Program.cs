@@ -15,7 +15,7 @@ string commandName = typeof(SelfHostedCompiler).Assembly.GetName().Name!;
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine($$"""
-        GeoBasic 0.44.0
+        GeoBasic 0.45.0
         Compiler: {{SelfHostedCompiler.Identity}}
 
         Usage:

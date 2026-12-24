@@ -46,6 +46,22 @@ internal static class TkUiBackendTests
             Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
                 { Kind: "KeyDown", ElementId: 6, Key: "A", Text: "a", Shift: true },
                 $"Missing {toolkit} Canvas keypress.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "DragStart", ElementId: 6, X: 0, Button: "Left" },
+                $"Missing {toolkit} Canvas drag start.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "DragMove", ElementId: 6, X: 2, Button: "Left" },
+                $"The {toolkit} adapter must coalesce consecutive drag movement.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "Drop", ElementId: 6, X: 3, Button: "Left" },
+                $"Missing {toolkit} Canvas drop.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "Scroll", ElementId: 6, X: 3, DeltaX: -0.25, DeltaY: 0.5 },
+                $"Missing {toolkit} fractional Canvas scroll.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "Hover", ElementId: 6, X: 3, Y: 1, CanvasRevision: 8, HoverId: 17 },
+                $"Missing {toolkit} Canvas hover token.");
+            adapter.ShowTooltip(new UiTooltipRequest(6, 17, "Drag this control"));
             Require(adapter.ShowDialog(new UiDialogRequest("Confirm", "Dialog title", "Question")) == "Yes",
                 $"Missing {toolkit} dialog result.");
             Require(adapter.ShowSecret(new UiSecretDialogRequest("Mask title", "Code", tokens, IndividualCells: true)) == "4/B",
@@ -204,7 +220,21 @@ internal static class TkUiBackendTests
                     Emit(new { type = "event", kind = "RightClick", elementId = 6, x = 1, y = 1, canvasRevision = 8, button = "Right", control = true });
                     Emit(new { type = "event", kind = "PointerMove", elementId = 6, x = 2, y = 1, canvasRevision = 8 });
                     Emit(new { type = "event", kind = "KeyDown", elementId = 6, key = "A", text = "a", shift = true });
+                    Emit(new { type = "event", kind = "DragStart", elementId = 6, x = 0, y = 1, canvasRevision = 8, button = "Left" });
+                    Emit(new { type = "event", kind = "DragMove", elementId = 6, x = 1, y = 1, canvasRevision = 8, button = "Left" });
+                    Emit(new { type = "event", kind = "DragMove", elementId = 6, x = 2, y = 1, canvasRevision = 8, button = "Left" });
+                    Emit(new { type = "event", kind = "Drop", elementId = 6, x = 3, y = 1, canvasRevision = 8, button = "Left" });
+                    Emit(new { type = "event", kind = "Scroll", elementId = 6, x = 3, y = 1, canvasRevision = 8, deltaX = -0.25, deltaY = 0.5 });
+                    Emit(new { type = "event", kind = "Hover", elementId = 6, x = 3, y = 1, canvasRevision = 8, hoverId = 17 });
                 }
+            }
+            if (operation == "tooltip")
+            {
+                var tooltip = request.GetProperty("tooltip");
+                Require(tooltip.GetProperty("elementId").GetInt64() == 6 &&
+                    tooltip.GetProperty("hoverId").GetInt64() == 17 &&
+                    tooltip.GetProperty("text").GetString() == "Drag this control",
+                    "Invalid Canvas tooltip request.");
             }
             if (operation == "dialog")
             {
