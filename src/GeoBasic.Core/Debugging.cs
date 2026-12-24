@@ -206,6 +206,7 @@ public static partial class Interpreter
 
         private IReadOnlyList<DebugFrame> GetDebugFrames() => debugFrames!.Select(frame =>
             new DebugFrame(frame.Name, frame.Location, frame.Scope.VisibleVariables()
+                .Where(variable => !variable.Key.StartsWith('$'))
                 .Select(variable => DescribeCell(variable.Key, variable.Value)).ToArray())).ToArray();
 
         private static string DebugRoutineName(string key)
@@ -357,7 +358,7 @@ public static partial class Interpreter
                     return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
                         property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex",
                             "RowIndex", "ColumnIndex", "ColumnName", "OldText", "OldValue", "X", "Y", "CanvasRevision",
-                            "Button", "Key", "Shift", "Control", "Alt"]);
+                            "Button", "Key", "Shift", "Control", "Alt", "DeltaX", "DeltaY"]);
                 case BasicUiCanvas canvas:
                     return DescribeUiFields(name, type, UiBindings.CanvasType, UiBindings.CanvasType,
                         property => canvas.ReadMember(property, default), ["Width", "Height", "Revision", "IsWebPage", "WebUrl"]);

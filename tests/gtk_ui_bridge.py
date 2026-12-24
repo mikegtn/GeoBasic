@@ -208,6 +208,22 @@ def test_canvas_and_secret():
     bridge.canvas_click(21, left + width * 0.875, top + height * 0.75)
     assert messages == [dict(type='event', kind='Click', elementId=21, x=3, y=1, canvasRevision=8)]
     messages.clear()
+    picture['trackInput'] = True
+    bridge.apply(model)
+    start = left + width * 0.125, top + height * 0.25
+    end = left + width * 0.875, top + height * 0.75
+    bridge.canvas_click(21, *start)
+    assert not messages
+    bridge.canvas_move(21, *end, Gdk.ModifierType.SHIFT_MASK)
+    bridge.canvas_release(21, *end)
+    assert [(item['kind'], item['x'], item['y']) for item in messages] == [
+        ('DragStart', 0, 0), ('DragMove', 3, 1), ('Drop', 3, 1)]
+    messages.clear()
+    assert bridge.canvas_scroll(21, *end, 20, -10, surface_units=True)
+    assert [(item['kind'], item['x'], item['y'], item['deltaX'], item['deltaY']) for item in messages] == [
+        ('Scroll', 3, 1, 0.5, 0.25)]
+    messages.clear()
+    picture['trackInput'] = False
     bridge.apply(model)
     assert widget.get_paintable() is texture
     picture.update(canvasPng=None, canvasRevision=0, canvasWidth=0, canvasHeight=0)

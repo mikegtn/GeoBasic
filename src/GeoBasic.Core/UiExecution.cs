@@ -34,6 +34,7 @@ public static partial class Interpreter
                 case "SHOW": window.Show(this, span); return null;
                 case "CLOSE": window.Close(span); return null;
                 case "REFRESH": window.Refresh(this, span); return null;
+                case "SHOWTOOLTIP": window.ShowTooltip((BasicUiEvent?)arguments[0], (string)arguments[1]!, span); return null;
                 case "SHOWDIALOG":
                     string kind = ((string)arguments[0]!).ToUpperInvariant();
                     if (kind is "PASSWORD" or "SECRET" or "MFA")

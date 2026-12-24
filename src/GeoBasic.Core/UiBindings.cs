@@ -38,6 +38,7 @@ internal static class UiBindings
             "CHECKED" or "SHIFT" or "CONTROL" or "ALT" => "Boolean",
             "SELECTEDINDEX" or "ROWINDEX" or "COLUMNINDEX" => "Integer",
             "X" or "Y" or "CANVASREVISION" => "Integer?",
+            "DELTAX" or "DELTAY" => "Double",
             "OLDVALUE" => DatabaseBindings.ValueType,
             _ => null
         },
@@ -52,7 +53,7 @@ internal static class UiBindings
     internal static bool HasMethod(string type, string name) => type switch
     {
         WindowType => name.ToUpperInvariant() is "ADD" or "FIND" or "LOADXML" or "LOADFILE" or "SHOW" or
-            "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG" or "SHOWSECRET",
+            "CLOSE" or "REFRESH" or "NEXTEVENT" or "SHOWDIALOG" or "SHOWSECRET" or "SHOWTOOLTIP",
         ElementType => name.ToUpperInvariant() is "ADD" or "REMOVE" or "FIND" or "BIND" or "BINDROWS" or "BINDITEMS" or
             "BINDQUERY" or "BINDEDITABLEQUERY" or "PROPOSEEDIT" or "COMMITEDIT" or "UNBIND" or "BINDDETAIL" or
             "BINDFORM" or "RELOADFORM" or "BEGININSERT" or "COMMITFORM" or "PROPOSEINSERT" or "PROPOSEDELETE" or
@@ -91,6 +92,7 @@ internal static class UiBindings
             case "FIND": RequireArguments(member, arguments, span, "String"); return ElementType;
             case "LOADXML":
             case "LOADFILE": RequireArguments(member, arguments, span, "String"); return "Void";
+            case "SHOWTOOLTIP": RequireArguments(member, arguments, span, EventType, "String"); return "Void";
             case "NEXTEVENT":
                 if (arguments.Length > 1 || arguments.Length == 1 && arguments[0] is not ("Integer" or "Double" or "Duration"))
                     throw new BasicException(span, "NextEvent expects an optional Duration or numeric timeout in seconds.");

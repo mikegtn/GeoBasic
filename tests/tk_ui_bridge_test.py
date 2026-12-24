@@ -96,6 +96,45 @@ class TkUiBridgeTest(unittest.TestCase):
         self.assertIsNone(node['picture'])
         self.assertIsNone(node['canvas_rect'])
 
+    def test_tracked_canvas_drag_and_scroll(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        description = element(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2,
+                              width=80, height=80, trackInput=True)
+        self.snapshot['root']['children'] = [description]
+        self.apply()
+        self.bridge.paint_canvas(self.bridge.nodes[21], 80, 80)
+
+        def pointer(x, y, **extras):
+            return SimpleNamespace(x=x, y=y, state=1, **extras)
+
+        self.bridge.canvas_click(21, pointer(10, 25))
+        self.assertEqual(self.messages, [])
+        self.bridge.canvas_move(21, pointer(30, 35))
+        self.bridge.canvas_release(21, pointer(70, 50))
+        self.assertEqual([(item['kind'], item['x'], item['y']) for item in self.messages],
+                         [('DragStart', 0, 0), ('DragMove', 1, 0), ('Drop', 3, 1)])
+        self.assertTrue(all(item['button'] == 'Left' and item['shift'] and item['canvasRevision'] == 8
+                            for item in self.messages))
+        self.messages.clear()
+
+        self.bridge.canvas_click(21, pointer(10, 25))
+        self.bridge.canvas_move(21, pointer(30, 35))
+        self.bridge.canvas_release(21, pointer(82, 35))
+        self.assertEqual([item['kind'] for item in self.messages], ['DragStart', 'DragMove', 'DragCancel'])
+        self.assertNotIn('x', self.messages[-1])
+        self.messages.clear()
+
+        self.bridge.canvas_click(21, pointer(10, 25))
+        self.bridge.canvas_release(21, pointer(10, 25))
+        self.bridge.canvas_click(21, pointer(10, 25), double=True)
+        self.bridge.canvas_release(21, pointer(10, 25))
+        self.assertEqual([item['kind'] for item in self.messages], ['Click', 'DoubleClick'])
+        self.messages.clear()
+
+        self.bridge.canvas_scroll(21, pointer(70, 50), number=7)
+        self.assertEqual([(item['kind'], item['x'], item['y'], item['deltaX'], item['deltaY'])
+                          for item in self.messages], [('Scroll', 3, 1, 1.0, 0.0)])
+
     def test_web_canvas_uses_native_client_or_reports_missing_dependency(self):
         png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
         description = element(21, 'Canvas', canvasWebUrl='https://example.com/', canvasRevision=8,

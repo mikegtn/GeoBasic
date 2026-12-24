@@ -7,6 +7,15 @@
       "End If"
     ]
   },
+  "Select Case block": {
+    "prefix": "selectcase",
+    "body": [
+      "Select Case ${1:value}",
+      "    Case ${2:match}",
+      "        $0",
+      "End Select"
+    ]
+  },
   "For loop": {
     "prefix": "for",
     "body": [

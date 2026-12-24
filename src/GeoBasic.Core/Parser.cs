@@ -623,6 +623,8 @@ public sealed class Parser
             return ParseTransaction(start);
         if (Match("If"))
             return ParseIf(start);
+        if (AtPair("Select", "Case"))
+            return ParseSelectCase(start);
         if (Match("While"))
             return ParseWhile(start);
         if (Match("For"))
@@ -700,6 +702,98 @@ public sealed class Parser
 
         CloseBlock("If");
         return new IfStmt(condition, thenBody, elseBody, start.Span);
+    }
+
+    private Stmt ParseSelectCase(Token start)
+    {
+        Expect("Select");
+        Expect("Case");
+        Expr selector = ParseExpression();
+        EndLine();
+        SkipLines();
+        if (AtEnd) throw Incomplete("Expected Case or End Select.");
+        if (!At("Case")) throw Error("Select Case requires at least one Case clause.");
+
+        string temporary = FormattableString.Invariant($"$select_{start.Span.Line}_{start.Span.Column}");
+        Expr Compare(Expr value) => new BinaryExpr(new NameExpr(temporary, value.Span), "=", value, value.Span);
+        bool AtBoundary() => At("Case") || At("End");
+
+        var cases = new List<IfStmt>();
+        IReadOnlyList<Stmt> fallback = [];
+        while (At("Case"))
+        {
+            Token clause = Take();
+            if (Match("Else"))
+            {
+                EndLine();
+                fallback = ParseBlock(AtBoundary, "Case or End Select");
+                if (At("Case")) throw Error("Case Else must be the final clause in Select Case.");
+                break;
+            }
+
+            var alternatives = new List<Expr> { Compare(ParseExpression()) };
+            while (Match(","))
+                alternatives.Add(Compare(ParseExpression()));
+            Expr CombineAlternatives(int first, int end)
+            {
+                if (end - first == 1) return alternatives[first];
+                int middle = first + (end - first) / 2;
+                return new BinaryExpr(CombineAlternatives(first, middle), "OR",
+                    CombineAlternatives(middle, end), clause.Span);
+            }
+            EndLine();
+            cases.Add(new IfStmt(CombineAlternatives(0, alternatives.Count),
+                ParseBlock(AtBoundary, "Case or End Select"), [], clause.Span));
+        }
+        CloseBlock("Select");
+
+        return LowerSelectCase(selector, temporary, cases, fallback, start.Span);
+    }
+
+    private static IfStmt LowerSelectCase(Expr selector, string temporary, IReadOnlyList<IfStmt> cases,
+        IReadOnlyList<Stmt> fallback, SourceSpan span)
+    {
+        // Lower to existing scoped statements so both compilers use the same portable bytecode.
+        var body = new List<Stmt> { new DimStmt(temporary, null, selector, span) };
+        const int inlineCaseLimit = 32;
+        if (cases.Count <= inlineCaseLimit)
+        {
+            for (int index = cases.Count - 1; index >= 0; index--)
+                fallback = [cases[index] with { Else = fallback }];
+            body.AddRange(fallback);
+        }
+        else
+        {
+            // A flat selection must not create an arbitrarily deep metadata tree.
+            // Find the first matching case lazily, then dispatch using a balanced tree.
+            string selected = temporary + "_case";
+            Expr TestIndex(string op, int value, SourceSpan location) =>
+                new BinaryExpr(new NameExpr(selected, location), op, new LiteralExpr((long)value, location), location);
+
+            body.Add(new DimStmt(selected, null, new LiteralExpr(-1L, span), span));
+            for (int index = 0; index < cases.Count; index++)
+            {
+                var clause = cases[index];
+                var condition = new BinaryExpr(TestIndex("=", -1, clause.Span), "AND", clause.Condition, clause.Span);
+                var remember = new AssignStmt(new NameExpr(selected, clause.Span),
+                    new LiteralExpr((long)index, clause.Span), clause.Span);
+                body.Add(new IfStmt(condition, [remember], [], clause.Span));
+            }
+
+            IReadOnlyList<Stmt> Dispatch(int first, int end)
+            {
+                if (end - first == 1) return cases[first].Then;
+                int middle = first + (end - first) / 2;
+                return [new IfStmt(TestIndex("<", middle, span), Dispatch(first, middle), Dispatch(middle, end), span)];
+            }
+
+            body.Add(new IfStmt(TestIndex(">=", 0, span), Dispatch(0, cases.Count), fallback, span));
+        }
+
+        // The scope always executes. The unreachable throw lets the existing return analysis
+        // determine whether every real path through the selection returns.
+        return new IfStmt(new LiteralExpr(true, span), body,
+            [new ThrowStmt(new LiteralExpr("Invalid Select Case dispatch.", span), span)], span);
     }
 
     private bool AtTryBoundary() => At("Catch") || At("Finally") || AtPair("End", "Try");
