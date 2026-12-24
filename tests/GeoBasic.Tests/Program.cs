@@ -1745,6 +1745,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("database UI record forms and master-detail relationships", UiDatabaseRecordTests.RunSqlite),
     ("XLSX and ODS spreadsheet query driver", SpreadsheetDatabaseTests.Run),
     ("spreadsheet formula evaluation and dependencies", SpreadsheetFormulaTests.Run),
+    ("spreadsheet conditional aggregates and lookups in XLSX and ODS", SpreadsheetConditionalLookupTests.Run),
     ("XLSX and ODS workbook package persistence", SpreadsheetWorkbookWriterTests.Run),
     ("spreadsheet write validation and statement rollback", SpreadsheetConnectionEdgeTests.Run),
     ("XLSX and ODS transactional workbook editing and UI binding", SpreadsheetWritableTests.Run),
