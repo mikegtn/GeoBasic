@@ -234,7 +234,8 @@ class CanvasWidget(QWidget):
             position = self.position(event)
             if position is not None:
                 angles, pixels = event.angleDelta(), event.pixelDelta()
-                delta_x = angles.x() / 120.0 if angles.x() else pixels.x() / PIXELS_PER_SCROLL_NOTCH
+                # Qt uses negative horizontal values for rightward scrolling.
+                delta_x = -angles.x() / 120.0 if angles.x() else -pixels.x() / PIXELS_PER_SCROLL_NOTCH
                 delta_y = angles.y() / 120.0 if angles.y() else pixels.y() / PIXELS_PER_SCROLL_NOTCH
                 if delta_x or delta_y:
                     self.input_event('Scroll', deltaX=delta_x, deltaY=delta_y, **position, **self.modifiers(event))

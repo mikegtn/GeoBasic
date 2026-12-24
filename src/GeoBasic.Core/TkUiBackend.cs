@@ -192,7 +192,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                     node['widget'].bind('<ButtonRelease-1>', lambda event: self.canvas_release(ident, event))
                     node['widget'].bind('<FocusOut>', lambda _: node['gesture'].cancel())
                     node['widget'].bind('<MouseWheel>', lambda event: self.canvas_scroll(ident, event))
-                    for number in (4, 5, 6, 7):
+                    # Tk 8.6 rejects bindings for buttons 6 and 7 and reports them as Shift with 4 and 5.
+                    for number in (4, 5):
                         node['widget'].bind(f'<Button-{number}>',
                                             lambda event, number=number: self.canvas_scroll(ident, event, number))
                 else:
@@ -282,12 +283,11 @@ internal sealed class TkUiBackend : PythonUiBackend
                     return
                 modifiers = self.canvas_modifiers(event.state)
                 if number is not None:
-                    delta_x, delta_y = {4: (0.0, 1.0), 5: (0.0, -1.0), 6: (-1.0, 0.0), 7: (1.0, 0.0)}[number]
-                    if modifiers['shift'] and delta_y:
-                        delta_x, delta_y = delta_y, 0.0
+                    delta = 1.0 if number == 4 else -1.0
                 else:
                     delta = event.delta / (1.0 if self.aqua else 120.0)
-                    delta_x, delta_y = (delta, 0.0) if modifiers['shift'] else (0.0, delta)
+                # Tk marks horizontal scrolling with Shift and uses negative values for rightward movement.
+                delta_x, delta_y = (-delta, 0.0) if modifiers['shift'] else (0.0, delta)
                 if delta_x or delta_y:
                     self.event('Scroll', ident, deltaX=delta_x, deltaY=delta_y, **position, **modifiers)
                     return 'break'

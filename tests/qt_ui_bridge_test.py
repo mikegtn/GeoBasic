@@ -19,7 +19,7 @@ sys.path.insert(0, str(BRIDGE.parent))
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt, QTimer
 from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
-from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox
+from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox, QToolTip
 
 from QtUiBridge import QtBridge, Window
 
@@ -119,7 +119,37 @@ class QtBridgeTests(unittest.TestCase):
                             Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False)
         QCoreApplication.sendEvent(widget, wheel)
         self.assertEqual([(item['kind'], item['x'], item['y'], item['deltaX'], item['deltaY'], item['control'])
-                          for item in self.messages], [('Scroll', 3, 1, 0.25, 0.5, True)])
+                          for item in self.messages], [('Scroll', 3, 1, -0.25, 0.5, True)])
+
+    def test_tracked_canvas_hover_and_tooltip(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        self.snapshot['root']['children'] = [
+            control(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2,
+                    width=80, height=80, trackInput=True)]
+        self.update()
+        widget = self.widget(21)
+        left, top, width, height = widget.canvas_rect()
+
+        def hover(x, y):
+            self.messages.clear()
+            QTest.mouseMove(widget, QPoint(round(left + width * x), round(top + height * y)))
+            for _ in range(300):
+                QTest.qWait(10)
+                found = [item for item in self.messages if item['kind'] == 'Hover']
+                if found:
+                    return found[0]
+            self.fail('The resting pointer did not produce a Hover event.')
+
+        first = hover(0.875, 0.75)
+        self.assertEqual((first['x'], first['y'], first['canvasRevision']), (3, 1, 8))
+        widget.hover.tooltip(first['hoverId'], 'Station')
+        self.assertTrue(widget.hover.visible)
+        self.assertIn('Station', QToolTip.text())
+        second = hover(0.125, 0.25)
+        self.assertFalse(widget.hover.visible)
+        self.assertNotEqual(first['hoverId'], second['hoverId'])
+        widget.hover.tooltip(first['hoverId'], 'Stale')
+        self.assertFalse(widget.hover.visible)
 
     def test_web_canvas_switches_between_native_browser_and_raster(self):
         png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
