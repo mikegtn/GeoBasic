@@ -218,6 +218,24 @@ Lexing, semantic checking and metadata construction accounted for the largest im
 
 On the 16-logical-processor test machine, three additional pairs compiled the fixed compiler source with both implementations and produced identical artifacts. Median process CPU time was 391 ms for C# across 397 ms of elapsed time, and 3,016 ms for GeoBasic across 2,727 ms of elapsed time. Both implementations consumed approximately one logical processor on average, with occasional use of additional runtime threads. Compilation phases and imported source modules currently run in sequence. Independent module lexing and parsing could use more processors if imports, diagnostics and linked declaration order are reconciled deterministically.
 
+### Runtime allocation
+
+An allocation profile of self-compilation attributed about 1.5 GB of 2.4 GB to one compiler-generated closure. A lambda for transaction regions, written inside the virtual machine's instruction loop, captured the loop's locals and created an environment object for every instruction executed. The lambda now lives in its own method. `OptimizedExecutionTests` fails if the instruction loop allocates again.
+
+Reference fields of objects are now stored in the object, as scalar fields already were. A `Cell` is created only when a caller captures a field's address. Syntax nodes have many reference fields, so this reduces both the retained syntax tree and the time spent collecting it. The compiler source and bytecode format are unchanged.
+
+The seven-sample paired comparison against `5def34e` ran on 24 December 2026 on a four-processor Linux x64 cloud machine, so its times are not comparable with the Windows results above. Both revisions used the same fixed source snapshot. All 140 timed artifacts were identical across the two compilers and revisions.
+
+| Workload | GeoBasic before | GeoBasic after | C# before | C# after | GeoBasic time change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Procedural example | 0.503 s | 0.495 s | 0.194 s | 0.195 s | −1.6% |
+| Generic interfaces | 0.571 s | 0.564 s | 0.212 s | 0.212 s | −1.2% |
+| 5,000 statements | 2.479 s | 1.775 s | 0.267 s | 0.266 s | −28.4% |
+| 70 MiB artifact | 1.194 s | 1.194 s | 0.564 s | 0.560 s | 0.0% |
+| Fixed compiler source | 3.848 s | 2.834 s | 0.409 s | 0.415 s | −26.4% |
+
+The two small workloads and the 70 MiB artifact show no change clear of the noise. The C# compiler remains approximately 6.8 times faster for the fixed compiler source.
+
 ## Language coverage
 
 The compiler supports the following language features.

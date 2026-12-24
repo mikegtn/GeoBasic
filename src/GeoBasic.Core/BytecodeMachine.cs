@@ -173,9 +173,16 @@ public static partial class Interpreter
                             {
                                 var receiver = Pop();
                                 var instance = receiver.Value.ToObject();
-                                Push(instance is ObjectInstance objectInstance
-                                    ? ObjectMemberAddress(objectInstance, BoundObjectMember(objectInstance), span)
-                                    : MemberAddress(instance, instruction.Text!, instruction.Flag,
+                                if (instance is ObjectInstance objectInstance)
+                                {
+                                    var member = BoundObjectMember(objectInstance);
+                                    if (member.StorageSlot >= 0)
+                                        PushValue(VmValue.FromObjectFieldAddress(objectInstance, member.StorageSlot));
+                                    else
+                                        Push(ObjectMemberAddress(objectInstance, member, span));
+                                }
+                                else
+                                    Push(MemberAddress(instance, instruction.Text!, instruction.Flag,
                                         scope, span, instructions[receiver.Address].Span));
                                 break;
                             }
@@ -202,7 +209,7 @@ public static partial class Interpreter
                                 var value = TakeValue();
                                 var addressEntry = Pop();
                                 var addressValue = addressEntry.Value;
-                                if (!addressValue.TryStoreArrayAddress(value))
+                                if (!addressValue.TryStoreObjectFieldAddress(value) && !addressValue.TryStoreArrayAddress(value))
                                 {
                                     if (addressValue.TryStoreDictionaryIntegerAddress(value, instructions[addressEntry.Address].Span))
                                         break;

@@ -1,6 +1,6 @@
 namespace GeoBasic.Core;
 
-internal enum VmValueKind { Reference, Integer, Boolean, Double, ArrayAddress, DictionaryIntegerAddress, CollectionMethod, ObjectMethod }
+internal enum VmValueKind { Reference, Integer, Boolean, Double, ArrayAddress, DictionaryIntegerAddress, CollectionMethod, ObjectMethod, ObjectFieldAddress }
 
 internal enum VmBinaryOperator
 {
@@ -59,6 +59,18 @@ internal readonly struct VmValue
         return true;
     }
 
+    // Capture the receiver and its fixed storage slot before evaluating the RHS.
+    internal static VmValue FromObjectFieldAddress(Interpreter.ObjectInstance instance, int slot) =>
+        new(VmValueKind.ObjectFieldAddress, slot, instance);
+
+    internal bool TryStoreObjectFieldAddress(VmValue value)
+    {
+        if (Kind != VmValueKind.ObjectFieldAddress)
+            return false;
+        ((Interpreter.ObjectInstance)reference!).AssignFieldVm((int)bits, value);
+        return true;
+    }
+
     internal static VmValue FromCollectionMethod(object receiver, CollectionMethod method) =>
         new(VmValueKind.CollectionMethod, (int)method, receiver);
 
@@ -97,6 +109,7 @@ internal readonly struct VmValue
         VmValueKind.Double => DoubleValue,
         VmValueKind.ArrayAddress => throw new InvalidOperationException("An array address cannot be used as a value."),
         VmValueKind.DictionaryIntegerAddress => throw new InvalidOperationException("A dictionary address cannot be used as a value."),
+        VmValueKind.ObjectFieldAddress => throw new InvalidOperationException("An object field address cannot be used as a value."),
         VmValueKind.CollectionMethod => throw new InvalidOperationException("A prepared collection method cannot be used as a value."),
         VmValueKind.ObjectMethod => throw new InvalidOperationException("A prepared object method cannot be used as a value."),
         _ => reference
