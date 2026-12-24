@@ -838,7 +838,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.43. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.45, in development. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -887,7 +887,7 @@ typeArguments = "(", "Of", type, { ",", type }, ")" ;
 qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
-statement     = simple, EOL | ifStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
+statement     = simple, EOL | ifStatement | selectStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
 simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement | waitStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
@@ -902,6 +902,11 @@ asyncHandler  = qualifiedName | memberExpression ;
 callStatement = callExpression ;
 ifStatement   = "If", expression, "Then", EOL, block,
                 [ "Else", EOL, block ], "End", "If", EOL ;
+selectStatement = "Select", "Case", expression, EOL, { EOL },
+                ( caseClause, { caseClause }, [ caseElse ] | caseElse ),
+                "End", "Select", EOL ;
+caseClause    = "Case", expression, { ",", expression }, EOL, block ;
+caseElse      = "Case", "Else", EOL, block ;
 whileStatement = "While", expression, EOL, block, "End", "While", EOL ;
 forStatement  = "For", identifier, [ "As", type ], "=", expression,
                 "To", expression, [ "Step", expression ], EOL,
@@ -2375,6 +2380,8 @@ Suspended values can be inspected, including array and list elements, dictionary
 
 ## 15. Version compatibility
 
+The language version and interpreter version will advance as features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
+
 Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
 
 Version 0.4 reserves Interface, Inherits, Implements, Protected, Overridable, Overrides and MyBase. Programs that previously used them as identifiers must rename them.
@@ -2439,10 +2446,16 @@ Version 0.37 introduces InferenceConversation and InferenceStream as native refe
 
 Version 0.38 introduces UICanvas, Canvas controls, optional canvas coordinates on UIEvent and masked secret dialogs through existing native object and member-call bytecode.
 
-The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
-
 Version 0.39 provides MapView and MapLayer through existing native object/member bytecode and adds Map to bundled module linking. Compiled modules may return these types without requiring their original source files.
 
 Version 0.40 retains bytecode format 1 and adds installed module resolution at source linking time. An ordinary compiled program remains fully linked; the standalone linker embeds that same verified bytecode in a version-compatible native launcher.
 
-Version 0.42 uses the existing native routine-call bytecode for local inference. A compiled program can call the new routines on the same supported architectures as the interpreted source. Standalone Arm64 launchers preserve the portable bytecode payload format.
+Version 0.41 introduces BinaryData as a built-in type name, the ReadBinary, MCPBinary and MCPBinaryCount routines, the CallBinary and ReadResourceBinary methods on MCPServer, and web presentation members on UICanvas. It reserves no new keywords. Declarations using BinaryData as a user-defined type must be renamed, and compiled programs containing such a declaration must be recompiled from the renamed source. The new operations use existing native object, routine and member-call bytecode. Other earlier compiled programs remain supported.
+
+Version 0.42 adds the CheckFile and CompileFile routines and uses the existing native routine-call bytecode for them and for local inference. A compiled program can call the new routines on the same supported architectures as the interpreted source. Standalone Arm64 launchers preserve the portable bytecode payload format.
+
+Version 0.43 adds the InStrAny, InStrNotAny, CharCode, CharFromCode, CharIsLetter, CharIsDigit, CharIsWhitespace, FullPath and ModuleFile routines, together with routines which encode, pack, read, slice, compare and hash BinaryData values. It reserves no new keywords or type names, and user-declared routines with the same names retain priority in complete program files. The general BinaryData limit rises from 64 MiB to 256 MiB, while MCP binary extraction and encoded canvas image ingestion retain the 64 MiB limit. The self-hosted and C# compilers both produce bytecode format 1, and earlier compiled programs remain supported.
+
+Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas controls and the Button, Key, Shift, Control and Alt properties on UIEvent. It reserves no new keywords or type names. The PointerMove, RightClick, MiddleClick, DoubleClick and KeyDown event kinds are delivered only when TrackInput is True. It defaults to False, so canvases in existing programs continue to report only primary clicks. The new properties use existing native member-call bytecode. Earlier compiled programs remain supported.
+
+Version 0.45, in development, adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.
