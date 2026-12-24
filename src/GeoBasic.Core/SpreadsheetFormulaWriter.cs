@@ -18,13 +18,13 @@ internal static partial class SpreadsheetWorkbookWriter
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
     private static readonly Regex PrefixedFunctions = new(
-        @"""(?:[^""]|"""")*""|'(?:[^']|'')*'|(?<![\p{L}\p{N}_.])(?:_xlfn\.|COM\.MICROSOFT\.)?(?<name>XLOOKUP)(?=\s*\()",
+        @"""(?:[^""]|"""")*""|'(?:[^']|'')*'|(?<![\p{L}\p{N}_.])(?:_xlfn\.|COM\.MICROSOFT\.)?(?<name>XLOOKUP|SEQUENCE|CONCAT)(?=\s*\()",
         RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
 
     // Formula bodies in XLSX omit the leading '='; ODF uses OpenFormula
     // references and function separators. Existing native formula XML is
     // retained when just its calculated result changes.
-    // XLOOKUP is stored under the reserved name each format requires.
+    // Functions newer than the file formats are stored under each format's reserved name.
     internal static string NormalizeFormula(string formula, bool ods) =>
         PrefixedFunctions.Replace(ConvertFormula(formula, ods), match => !match.Groups["name"].Success ? match.Value :
             (ods ? "COM.MICROSOFT." : "_xlfn.") + match.Groups["name"].Value.ToUpperInvariant());

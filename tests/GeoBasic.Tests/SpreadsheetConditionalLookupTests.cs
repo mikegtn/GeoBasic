@@ -230,6 +230,11 @@ internal static class SpreadsheetConditionalLookupTests
             "of:=COM.MICROSOFT.XLOOKUP([.A1];[.B1:.B2];[.C1:.C2])");
         Normalize("of:=xlookup([.A1];[.B1:.B2];[.C1:.C2])", "_xlfn.XLOOKUP(A1,B1:B2,C1:C2)",
             "of:=COM.MICROSOFT.XLOOKUP([.A1];[.B1:.B2];[.C1:.C2])");
+        Normalize("=SEQUENCE(2,1)&concat(A1,\"CONCAT(\")", "_xlfn.SEQUENCE(2,1)&_xlfn.CONCAT(A1,\"CONCAT(\")",
+            "of:=COM.MICROSOFT.SEQUENCE(2;1)&COM.MICROSOFT.CONCAT([.A1];\"CONCAT(\")");
+        Normalize("of:=COM.MICROSOFT.CONCAT([.A1];_xlfn.SEQUENCE(2))", "_xlfn.CONCAT(A1,_xlfn.SEQUENCE(2))",
+            "of:=COM.MICROSOFT.CONCAT([.A1];COM.MICROSOFT.SEQUENCE(2))");
+        Normalize("CONCATENATE(A1,A2)", "CONCATENATE(A1,A2)", "of:=CONCATENATE([.A1];[.A2])");
         Normalize("SUM('XLOOKUP('!A1)", "SUM('XLOOKUP('!A1)", "of:=SUM([$'XLOOKUP('.A1])");
         Normalize("SUMIF(A1:A2,\"<>a;b\",B1:B2)", "SUMIF(A1:A2,\"<>a;b\",B1:B2)", "of:=SUMIF([.A1:.A2];\"<>a;b\";[.B1:.B2])");
     }
@@ -261,7 +266,9 @@ internal static class SpreadsheetConditionalLookupTests
                 ("D8", "=XLOOKUP(\"York\",A1:A5,B1:B5,\"R&D <none>\")", "R&D <none>", "R&D <none>"),
                 ("D9", "=XLOOKUP(3,B1:B5,A1:A5,,-1)", "Bath", "Bath"),
                 ("D10", "=SUMIFS(B1:B5,A1:A4,\"B*\")", "#VALUE!", "#VALUE!"),
-                ("D11", "=VLOOKUP(\"York\",A1:B5,2,FALSE)", "#N/A", "#N/A")
+                ("D11", "=VLOOKUP(\"York\",A1:B5,2,FALSE)", "#N/A", "#N/A"),
+                ("D12", "=CONCAT(A1,\"-\",B1)", "Bristol-1", "Bristol-11"),
+                ("D13", "=SUM(SEQUENCE(B1,1))", 1L, 66L)
             ];
             using (var db = DatabaseDrivers.Open("Spreadsheet", path))
             {
@@ -277,16 +284,17 @@ internal static class SpreadsheetConditionalLookupTests
 
             // The stored caches and native names are visible without recalculation.
             var stored = SpreadsheetWorkbookReader.Read(path).Single();
-            string prefix = extension == ".ods" ? "of:=COM.MICROSOFT.XLOOKUP(" : "_xlfn.XLOOKUP(";
+            string prefix = extension == ".ods" ? "COM.MICROSOFT." : "_xlfn.";
             foreach (var item in formulas)
             {
                 var coordinate = SpreadsheetCoordinates.ParseAddress(item.Address);
                 var cell = stored.Cells.Single(cell => (cell.Row, cell.Column) == coordinate).Value;
                 Check(Equals(cell.Value.Value, item.Initial), $"{extension} {item.Address}: cached {cell.Value.Value}, expected {item.Initial}.");
-                if (item.Formula.StartsWith("=XLOOKUP(", StringComparison.Ordinal))
-                    Check(cell.Formula!.StartsWith(prefix, StringComparison.Ordinal), $"{extension} stored {cell.Formula}.");
+                foreach (string name in new[] { "XLOOKUP(", "CONCAT(", "SEQUENCE(" })
+                    if (item.Formula.Contains(name, StringComparison.Ordinal))
+                        Check(cell.Formula!.Contains(prefix + name, StringComparison.Ordinal), $"{extension} stored {cell.Formula}.");
             }
-            Check(stored.ArrayFormulas.Single().Formula.StartsWith(prefix, StringComparison.Ordinal), "Array formulas use the native name.");
+            Check(stored.ArrayFormulas.Single().Formula.Contains(prefix + "XLOOKUP(", StringComparison.Ordinal), "Array formulas use the native name.");
 
             using (var db = DatabaseDrivers.Open("Spreadsheet", path))
             {
