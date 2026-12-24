@@ -356,7 +356,8 @@ public static partial class Interpreter
                 case BasicUiEvent uiEvent:
                     return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
                         property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex",
-                            "RowIndex", "ColumnIndex", "ColumnName", "OldText", "OldValue", "X", "Y", "CanvasRevision"]);
+                            "RowIndex", "ColumnIndex", "ColumnName", "OldText", "OldValue", "X", "Y", "CanvasRevision",
+                            "Button", "Key", "Shift", "Control", "Alt"]);
                 case BasicUiCanvas canvas:
                     return DescribeUiFields(name, type, UiBindings.CanvasType, UiBindings.CanvasType,
                         property => canvas.ReadMember(property, default), ["Width", "Height", "Revision", "IsWebPage", "WebUrl"]);

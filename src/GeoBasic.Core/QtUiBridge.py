@@ -12,7 +12,8 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QChe
                               QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                               QListWidget, QMenuBar, QSizePolicy, QVBoxLayout,
                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QWidget)
-from UiBridgeCommon import assemble_secret, fit_image, logical_point, secret_paste, token_matches, valid_secret
+from UiBridgeCommon import (assemble_secret, canvas_key_name, fit_image, logical_point, secret_paste,
+                            token_matches, valid_secret)
 
 
 def emit(message):
@@ -31,11 +32,13 @@ class Window(QWidget):
 
 
 class CanvasWidget(QWidget):
-    def __init__(self, parent, click):
+    def __init__(self, parent, input_event):
         super().__init__(parent)
-        self.click = click
+        self.input_event = input_event
         self.image = QPixmap()
         self.image_model = None
+        self.track_input = False
+        self.last_motion = None
         self.browser = None
         self.browser_layout = QVBoxLayout(self)
         self.browser_layout.setContentsMargins(0, 0, 0, 0)
@@ -45,6 +48,12 @@ class CanvasWidget(QWidget):
         model = (control.get('canvasRevision', 0), control.get('canvasPng'),
                  control.get('canvasWidth', 0), control.get('canvasHeight', 0),
                  control.get('canvasWebUrl'), control.get('canvasWebHtml'))
+        track_input = bool(control.get('trackInput') and model[1] and model[4:] == (None, None))
+        if track_input != self.track_input:
+            self.track_input = track_input
+            self.last_motion = None
+            self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if track_input else Qt.FocusPolicy.NoFocus)
+            self.setMouseTracking(track_input)
         if model == self.image_model:
             return
         image = QPixmap()
@@ -98,14 +107,74 @@ class CanvasWidget(QWidget):
             painter.drawPixmap(QRect(*rect), self.image, self.image.rect())
             painter.end()
 
+    @staticmethod
+    def modifiers(event):
+        state = event.modifiers()
+        modifier = Qt.KeyboardModifier
+        return dict(shift=bool(state & modifier.ShiftModifier), control=bool(state & modifier.ControlModifier),
+                    alt=bool(state & modifier.AltModifier))
+
+    def position(self, event):
+        if self.image_model is None:
+            return None
+        point = logical_point(self.canvas_rect(), *self.image_model[2:4], event.position().x(), event.position().y())
+        if point is not None:
+            return dict(x=point[0], y=point[1], canvasRevision=self.image_model[0])
+        return None
+
+    def mouse_click(self, event, double=False):
+        button = {Qt.MouseButton.LeftButton: 'Left', Qt.MouseButton.MiddleButton: 'Middle',
+                  Qt.MouseButton.RightButton: 'Right'}.get(event.button())
+        if not self.isEnabled() or button is None or (not self.track_input and button != 'Left'):
+            return False
+        position = self.position(event)
+        if position is None:
+            return False
+        if self.track_input:
+            self.setFocus(Qt.FocusReason.MouseFocusReason)
+            kind = 'DoubleClick' if double else 'Click' if button == 'Left' else button + 'Click'
+            self.input_event(kind, button=button, **position, **self.modifiers(event))
+        else:
+            self.input_event('Click', **position)
+        event.accept()
+        return True
+
     def mousePressEvent(self, event):
-        if self.isEnabled() and event.button() == Qt.MouseButton.LeftButton and self.image_model:
-            point = logical_point(self.canvas_rect(), *self.image_model[2:4], event.position().x(), event.position().y())
-            if point is not None:
-                self.click(*point, self.image_model[0])
+        if not self.mouse_click(event):
+            super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event):
+        if not self.mouse_click(event, double=True):
+            super().mouseDoubleClickEvent(event)
+
+    def mouseMoveEvent(self, event):
+        if self.track_input and self.isEnabled():
+            position = self.position(event)
+            if position is not None:
+                position.update(self.modifiers(event))
+            if position != self.last_motion:
+                self.last_motion = position
+                if position is not None:
+                    self.input_event('PointerMove', **position)
+        super().mouseMoveEvent(event)
+
+    def leaveEvent(self, event):
+        self.last_motion = None
+        super().leaveEvent(event)
+
+    def keyPressEvent(self, event):
+        if self.track_input and self.isEnabled():
+            text = event.text()
+            try:
+                key = canvas_key_name(Qt.Key(event.key()).name[4:])
+            except (ValueError, AttributeError, TypeError):
+                key = canvas_key_name(text) if text.isprintable() else ''
+            if key and key != 'Tab':
+                self.input_event('KeyDown', key=key, text=text if text.isprintable() else '',
+                                 **self.modifiers(event))
                 event.accept()
                 return
-        super().mousePressEvent(event)
+        super().keyPressEvent(event)
 
 
 class SecretCell(QLineEdit):
@@ -225,8 +294,7 @@ class QtBridge:
         elif kind == 'MenuBar':
             widget = QMenuBar(parent)
         elif kind == 'Canvas':
-            widget = CanvasWidget(parent, lambda x, y, revision: self.event('Click', ident, x=x, y=y,
-                                                                           canvasRevision=revision))
+            widget = CanvasWidget(parent, lambda event_kind, **values: self.event(event_kind, ident, **values))
         else:
             raise ValueError('Unknown Qt control kind: ' + kind)
         node = dict(widget=widget, layout=layout, kind=kind, pending=[], model=None, data=None,

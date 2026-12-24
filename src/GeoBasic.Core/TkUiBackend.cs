@@ -26,7 +26,7 @@ internal sealed class TkUiBackend : PythonUiBackend
 
         import tkinter as tk
         from tkinter import filedialog, font, messagebox, ttk
-        from UiBridgeCommon import assemble_secret, logical_point, secret_paste, token_matches, valid_secret
+        from UiBridgeCommon import assemble_secret, canvas_key_name, logical_point, secret_paste, token_matches, valid_secret
 
         def emit(message):
             print(json.dumps(message, ensure_ascii=True), flush=True)
@@ -35,6 +35,7 @@ internal sealed class TkUiBackend : PythonUiBackend
             def __init__(self, root, output=emit):
                 self.root = root
                 self.style = ttk.Style(root)
+                self.aqua = root.tk.call('tk', 'windowingsystem') == 'aqua'
                 # The native ttk theme supplies colors and metrics for modern
                 # controls; align classic Tk widgets with that same palette.
                 line_height = font.nametofont('TkDefaultFont', root=root).metrics('linespace')
@@ -163,12 +164,22 @@ internal sealed class TkUiBackend : PythonUiBackend
                     background = self.style.lookup('TFrame', 'background')
                     if background:
                         options['background'] = background
-                    node['widget'] = tk.Canvas(frame, highlightthickness=0, borderwidth=0, width=1, height=1, **options)
+                    node['widget'] = tk.Canvas(frame, highlightthickness=0, borderwidth=0, width=1, height=1,
+                                               takefocus=0, **options)
                     node['image_item'] = node['widget'].create_image(0, 0, anchor='nw')
                     node.update(picture=None, scaled=None, rendered=None, canvas_rect=None,
-                                canvas_size=(0, 0), browser=None, browser_host=None)
+                                canvas_size=(0, 0), browser=None, browser_host=None,
+                                track_input=False, last_motion=None)
                     node['widget'].bind('<Configure>', lambda event: self.paint_canvas(node, event.width, event.height))
-                    node['widget'].bind('<Button-1>', lambda event: self.canvas_click(ident, event))
+                    buttons = ('Left', 'Right', 'Middle') if self.aqua else ('Left', 'Middle', 'Right')
+                    for number, button in enumerate(buttons, 1):
+                        node['widget'].bind(f'<Button-{number}>',
+                                            lambda event, button=button: self.canvas_click(ident, event, button))
+                        node['widget'].bind(f'<Double-Button-{number}>',
+                                            lambda event, button=button: self.canvas_click(ident, event, button, True))
+                    node['widget'].bind('<Motion>', lambda event: self.canvas_move(ident, event))
+                    node['widget'].bind('<Leave>', lambda _: node.update(last_motion=None))
+                    node['widget'].bind('<KeyPress>', lambda event: self.canvas_key(ident, event))
                 else:
                     raise ValueError('Unknown Tk control kind: ' + kind)
                 if node['widget'] is not None:
@@ -183,13 +194,54 @@ internal sealed class TkUiBackend : PythonUiBackend
                 frame.rowconfigure(0, weight=1)
                 return node
 
-            def canvas_click(self, ident, event):
-                node = self.nodes.get(ident)
-                if node is None or not node['enabled']:
-                    return
+            def canvas_modifiers(self, state):
+                # Aqua maps Option to Mod2. X11 and Windows can report Alt as
+                # Mod1, and Tk Win32 can also report it on its extended bit.
+                alt_mask = 0x0010 if self.aqua else 0x20008
+                return dict(shift=bool(state & 0x0001), control=bool(state & 0x0004), alt=bool(state & alt_mask))
+
+            def canvas_position(self, node, event):
                 point = logical_point(node['canvas_rect'], *node['canvas_size'], event.x, event.y)
                 if point is not None:
-                    self.event('Click', ident, x=point[0], y=point[1], canvasRevision=node['model'][0])
+                    return dict(x=point[0], y=point[1], canvasRevision=node['model'][0])
+                return None
+
+            def canvas_click(self, ident, event, button='Left', double=False):
+                node = self.nodes.get(ident)
+                if node is None or not node['enabled'] or (not node['track_input'] and button != 'Left'):
+                    return
+                position = self.canvas_position(node, event)
+                if position is None:
+                    return
+                if not node['track_input']:
+                    self.event('Click', ident, **position)
+                    return
+                node['widget'].focus_set()
+                kind = 'DoubleClick' if double else 'Click' if button == 'Left' else button + 'Click'
+                self.event(kind, ident, button=button, **position, **self.canvas_modifiers(event.state))
+
+            def canvas_move(self, ident, event):
+                node = self.nodes.get(ident)
+                if node is None or not node['track_input'] or self.updating or self.closing:
+                    return
+                position = self.canvas_position(node, event)
+                if position is not None:
+                    position.update(self.canvas_modifiers(event.state))
+                if position != node['last_motion']:
+                    node['last_motion'] = position
+                    if position is not None:
+                        self.event('PointerMove', ident, **position)
+
+            def canvas_key(self, ident, event):
+                node = self.nodes.get(ident)
+                if node is None or not node['track_input']:
+                    return
+                key = canvas_key_name(event.keysym)
+                if not key or key == 'Tab':
+                    return
+                text = event.char if event.char.isprintable() else ''
+                self.event('KeyDown', ident, key=key, text=text, **self.canvas_modifiers(event.state))
+                return 'break'
 
             def update_canvas(self, node, control):
                 model = (control.get('canvasRevision', 0), control.get('canvasPng'),
@@ -200,6 +252,10 @@ internal sealed class TkUiBackend : PythonUiBackend
                 width = control['width'] or model[2] or 1
                 height = control['height'] or model[3] or 1
                 widget = node['widget']
+                track_input = bool(control.get('trackInput') and node['enabled'] and model[1] and not web)
+                if node['track_input'] != track_input:
+                    node.update(track_input=track_input, last_motion=None)
+                    widget.configure(takefocus=int(track_input))
                 if web:
                     if node['browser'] is None:
                         try:

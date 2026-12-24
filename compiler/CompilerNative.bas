@@ -40,7 +40,7 @@ Module CompilerNative
             Dim contracts = New List(Of String)()
             contracts.Add("KIND/NAME/SELECTEDTEXT/FORMMODE/TEXT/ORIENTATION=String")
             contracts.Add("CHILDREN=UIElement[]")
-            contracts.Add("EDITABLE/FORMDIRTY/CHECKED/ENABLED/VISIBLE=Boolean")
+            contracts.Add("EDITABLE/FORMDIRTY/CHECKED/ENABLED/VISIBLE/TRACKINPUT=Boolean")
             contracts.Add("EDITABLECOLUMNS/ITEMS/COLUMNS=String[]")
             contracts.Add("WIDTH/HEIGHT/ROW/COLUMN/ROWSPAN/COLUMNSPAN/SPACING/SELECTEDINDEX=Integer")
             contracts.Add("DATA=CsvTable")
@@ -49,9 +49,9 @@ Module CompilerNative
         End If
         If typeKey = "UIEVENT" Then
             Dim contracts = New List(Of String)()
-            contracts.Add("KIND/NAME/TEXT/COLUMNNAME/OLDTEXT=String")
+            contracts.Add("KIND/NAME/TEXT/COLUMNNAME/OLDTEXT/BUTTON/KEY=String")
             contracts.Add("TARGET=UIElement")
-            contracts.Add("CHECKED=Boolean")
+            contracts.Add("CHECKED/SHIFT/CONTROL/ALT=Boolean")
             contracts.Add("SELECTEDINDEX/ROWINDEX/COLUMNINDEX=Integer")
             contracts.Add("X/Y/CANVASREVISION=Integer?")
             contracts.Add("OLDVALUE=DBValue")
@@ -440,7 +440,7 @@ Module CompilerNative
             Return key = "TITLE" Or key = "WIDTH" Or key = "HEIGHT"
         End If
         If typeKey = "UIELEMENT" Then
-            Dim writable = "|TEXT|ORIENTATION|CHECKED|ENABLED|VISIBLE|WIDTH|HEIGHT|ROW|COLUMN|ROWSPAN|COLUMNSPAN|SPACING|SELECTEDINDEX|ITEMS|COLUMNS|DATA|CANVAS|"
+            Dim writable = "|TEXT|ORIENTATION|CHECKED|ENABLED|VISIBLE|WIDTH|HEIGHT|ROW|COLUMN|ROWSPAN|COLUMNSPAN|SPACING|SELECTEDINDEX|ITEMS|COLUMNS|DATA|CANVAS|TRACKINPUT|"
             Return InStr(writable, "|" & key & "|") > 0
         End If
         If typeKey = "MAPVIEW" Then

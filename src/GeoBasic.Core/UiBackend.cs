@@ -10,7 +10,7 @@ public sealed record UiControlSnapshot(long Id, string Kind, string Name, string
     IReadOnlyList<IReadOnlyList<string>>? Rows = null, int SelectedIndex = -1, long SelectionRevision = 0,
     IReadOnlyList<int>? EditableColumns = null, long GridRevision = 0,
     string? CanvasPng = null, long CanvasRevision = 0, int CanvasWidth = 0, int CanvasHeight = 0,
-    string? CanvasWebUrl = null, string? CanvasWebHtml = null);
+    string? CanvasWebUrl = null, string? CanvasWebHtml = null, bool TrackInput = false);
 
 /// <summary>The complete state supplied to a UI toolkit adapter.</summary>
 public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);
@@ -19,7 +19,8 @@ public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiCon
 public sealed record UiBackendEvent(string Kind, long? ElementId = null, string? Text = null, bool? Checked = null,
     int? SelectedIndex = null, long? SelectionRevision = null,
     int? RowIndex = null, int? ColumnIndex = null, long? GridRevision = null,
-    int? X = null, int? Y = null, long? CanvasRevision = null);
+    int? X = null, int? Y = null, long? CanvasRevision = null,
+    string? Button = null, string? Key = null, bool Shift = false, bool Control = false, bool Alt = false);
 
 public sealed record UiDialogRequest(string Kind, string Title, string Message,
     [property: System.Text.Json.Serialization.JsonIgnore] CancellationToken Cancellation = default);
@@ -62,6 +63,7 @@ public static class UiBackends
     static UiBackends()
     {
         Factories["Headless"] = () => new HeadlessUiBackend();
+        Factories["Terminal"] = () => new TerminalUiBackend();
         Factories["Tk"] = () => new TkUiBackend();
         Factories["GTK"] = PythonUiBackend.Gtk;
         Factories["GNOME"] = PythonUiBackend.Gtk;

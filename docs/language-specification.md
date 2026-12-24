@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.43 (development)**
+**Language version 0.44**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -37,6 +37,8 @@ Version 0.41 adds live web presentation in UICanvas, typed binary MCP media and 
 Version 0.42 adds hardware-aware local model inference, native Arm64 distribution targets for Windows and Linux, and standard library routines for checking and compiling GeoBasic files.
 
 Version 0.43 adds general-purpose binary encoding, reading, hashing, character classification, absolute path and module-location routines. The compiler implemented in GeoBasic can compile its own source, named module artifacts and programs with compiled module imports. In the release distribution, `geobasic compile` and `geobasic check` for source files use this compiler, while `geobasic-cs` provides the original C# compiler. Both share the runtime and version 1 bytecode format. The [compiler documentation](../compiler/README.md) describes language coverage, bootstrapping and verification.
+
+Version 0.44 adds the Terminal backend and opt-in raster canvas input with pointer movement, extra click types, keystrokes and modifier keys. The new Canvas and UIEvent properties use the existing native member-call bytecode.
 
 ## 1. Source text
 
@@ -1532,6 +1534,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Items, Columns | String[] (read/write snapshot) |
 | Data | CsvTable (read/write) |
 | Canvas | UICanvas (read/write, Canvas controls) |
+| TrackInput | Boolean (read/write, Canvas controls, defaults to False) |
 | SelectedIndex | Integer (read/write) |
 | SelectedText | String (read-only) |
 | Editable | Boolean (read-only) |
@@ -1569,8 +1572,10 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | ColumnName, OldText | String (read-only) |
 | OldValue | DBValue (read-only) |
 | X, Y, CanvasRevision | Integer? (read-only) |
+| Button, Key | String (read-only) |
+| Shift, Control, Alt | Boolean (read-only) |
 
-The event kinds are Click, Change, CellEdit, RowInsert, RowDelete and Close. A Click event identifies a button or menu item. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. RowInsert describes a new-record proposal, and RowDelete describes a deletion proposal with the captured zero-based RowIndex. ColumnIndex is -1 for non-cell events, ColumnName and OldText are empty and OldValue is Nothing. RowIndex is -1 for events without a specified row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
+The general event kinds are Click, Change, CellEdit, RowInsert, RowDelete and Close. A Click event identifies a button, menu item or primary Canvas click. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. RowInsert describes a new-record proposal, and RowDelete describes a deletion proposal with the captured zero-based RowIndex. ColumnIndex is -1 for non-cell events, ColumnName and OldText are empty and OldValue is Nothing. RowIndex is -1 for events without a specified row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
 #### Markup and data binding
 
@@ -1598,6 +1603,18 @@ Panel and StackPanel arrange their children according to Orientation. Grid arran
 #### Canvas drawing surfaces
 
 `New UICanvas(width As Integer, height As Integer)` creates a transparent, independent raster surface. The same native canvas object can be displayed in one or more Canvas elements by assigning `UIElement.Canvas`, including through a one-way binding to a class member. A markup `<Canvas Name="picture" Width="640" Height="360"/>` defines the display control. UICanvas itself remains independent of the window and backend. An unattached canvas may be used for image creation or composition. Call `UIWindow.Refresh()` after drawing to display the latest immutable raster snapshot. The toolkit fits the image into the control while preserving aspect ratio. A Canvas click inside the displayed raster emits X and Y as zero-based logical raster coordinates, and CanvasRevision identifies the displayed raster. These properties are Nothing for unrelated events.
+
+Set the Canvas element's `TrackInput` property to True, or use `TrackInput="True"` in XML, to receive additional raster input through `NextEvent()`. On graphical backends, click or Tab to focus the canvas for keyboard input. The browser handles input when the canvas displays a web page.
+
+| Event kind | Input |
+|---|---|
+| PointerMove | Pointer movement within the displayed raster |
+| Click | Primary mouse button |
+| RightClick, MiddleClick | Right or middle mouse button |
+| DoubleClick | Second click of a double-click recognised by the toolkit |
+| KeyDown | Key pressed while the canvas has focus |
+
+For movement and click events, X, Y and CanvasRevision describe the displayed raster at capture. Button is `Left`, `Right` or `Middle` on clicks and is empty on other events. When the toolkit recognises a double-click, the first click is delivered normally and the second is delivered as DoubleClick. Key holds a name such as `Left`, `Enter`, `Escape` or `A` on KeyDown and is empty otherwise. KeyDown leaves X, Y and CanvasRevision as Nothing. Shift, Control and Alt report the active modifiers and default to False. Tab and Shift+Tab move focus between controls.
 
 Number denotes Integer or Double. Coordinates are pixels in the current drawing coordinate system, with the initial origin at the upper-left corner and downward-positive y. Colours are strings containing supported named colours, `#RRGGBB` RGB or `#AARRGGBB` alpha and RGB hexadecimal values.
 
@@ -1753,6 +1770,10 @@ window.Show()
 #### Backends and portability
 
 The bundled backends are selected by case-insensitive names. Windows uses native Win32 controls on Windows. Tk creates Tk controls using Python's tkinter library. GTK and its alias GNOME create GTK 4 controls using PyGObject. Qt and its alias KDE create Qt 6 Widgets using PySide6. The Headless backend provides a model and event-wait interface for nonvisual tests. Native selects Windows on Windows and Tk on other supported platforms.
+
+Terminal renders the abstract window as character-cell controls in an interactive terminal, with one open window per process. It receives keyboard input and produces the standard Click, Change and Close events. Use Tab and Shift+Tab to move focus, Enter to activate a button, Space to toggle a check box, the arrow keys to change a selection and Escape to close the window. Page Up and Page Down scroll the contents. Layout sizes adapt to the terminal's character-cell dimensions.
+
+Terminal provides read-only DataGrid display and row selection. Raster canvases render in character cells. With canvas focus, use the arrow keys to move the raster cursor and Enter to emit a canvas Click. With TrackInput enabled, arrow movement emits PointerMove and keys outside the terminal navigation commands emit KeyDown. Web canvases display a placeholder. OpenFile and SaveFile dialogs accept typed paths. Secret dialog requests raise a runtime error.
 
 Tk, GTK and Qt require their corresponding Python toolkit dependencies. GeoBasic uses `python` on Windows and `python3` elsewhere by default. The `GEOBASIC_PYTHON` environment variable selects a shared alternative executable. `GEOBASIC_GTK_PYTHON` and `GEOBASIC_QT_PYTHON` take precedence for their respective adapters. A missing toolkit or failure to open a display produces a runtime error when showing the window.
 

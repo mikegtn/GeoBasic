@@ -15,7 +15,7 @@ internal static class TkUiBackendTests
     {
         var button = new UiControlSnapshot(2, "Button", "submit", "Go", true, true, false, "Vertical", 0, 0, []);
         var canvas = new UiControlSnapshot(6, "Canvas", "picture", "", true, true, false, "Vertical", 40, 20, [],
-            CanvasPng: "fixture-base64", CanvasRevision: 8, CanvasWidth: 4, CanvasHeight: 2);
+            CanvasPng: "fixture-base64", CanvasRevision: 8, CanvasWidth: 4, CanvasHeight: 2, TrackInput: true);
         var root = new UiControlSnapshot(1, "StackPanel", "", "", true, true, false, "Vertical", 0, 0, [button, canvas]);
         UiMaskToken[] tokens = [new("Digit"), new("Literal", "/"), new("Letter")];
         var window = new UiWindowSnapshot("Python UI protocol smoke", 250, 200, root);
@@ -34,6 +34,18 @@ internal static class TkUiBackendTests
             var canvasClick = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
             Require(canvasClick is { Kind: "Click", ElementId: 6, X: 3, Y: 1, CanvasRevision: 8 },
                 $"Missing {toolkit} Canvas coordinates.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "PointerMove", ElementId: 6, X: 1, Y: 1, CanvasRevision: 8 },
+                $"The {toolkit} adapter must coalesce consecutive motion.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "RightClick", ElementId: 6, Button: "Right", Control: true },
+                $"Missing {toolkit} Canvas right click.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "PointerMove", ElementId: 6, X: 2, Y: 1 },
+                $"The {toolkit} adapter must preserve motion following a click.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "KeyDown", ElementId: 6, Key: "A", Text: "a", Shift: true },
+                $"Missing {toolkit} Canvas keypress.");
             Require(adapter.ShowDialog(new UiDialogRequest("Confirm", "Dialog title", "Question")) == "Yes",
                 $"Missing {toolkit} dialog result.");
             Require(adapter.ShowSecret(new UiSecretDialogRequest("Mask title", "Code", tokens, IndividualCells: true)) == "4/B",
@@ -177,7 +189,8 @@ internal static class TkUiBackendTests
                 Require(canvas.GetProperty("canvasPng").GetString() == "fixture-base64" &&
                     canvas.GetProperty("canvasWidth").GetInt64() == 4 &&
                     canvas.GetProperty("canvasHeight").GetInt64() == 2 &&
-                    canvas.GetProperty("canvasRevision").GetInt64() == 8, "Invalid Canvas packet.");
+                    canvas.GetProperty("canvasRevision").GetInt64() == 8 &&
+                    canvas.GetProperty("trackInput").GetBoolean(), "Invalid Canvas packet.");
                 if (operation == "update")
                 {
                     Require(button.GetProperty("text").GetString() == "changed 🛤", "Toolkit update did not preserve UTF-8 text.");
@@ -186,6 +199,11 @@ internal static class TkUiBackendTests
                     Emit(new { type = "event", kind = "Change", elementId = 4, @checked = true });
                     Emit(new { type = "event", kind = "Change", elementId = 5, selectedIndex = 1, selectionRevision = 2 });
                     Emit(new { type = "event", kind = "Click", elementId = 6, x = 3, y = 1, canvasRevision = 8 });
+                    Emit(new { type = "event", kind = "PointerMove", elementId = 6, x = 0, y = 0, canvasRevision = 8 });
+                    Emit(new { type = "event", kind = "PointerMove", elementId = 6, x = 1, y = 1, canvasRevision = 8 });
+                    Emit(new { type = "event", kind = "RightClick", elementId = 6, x = 1, y = 1, canvasRevision = 8, button = "Right", control = true });
+                    Emit(new { type = "event", kind = "PointerMove", elementId = 6, x = 2, y = 1, canvasRevision = 8 });
+                    Emit(new { type = "event", kind = "KeyDown", elementId = 6, key = "A", text = "a", shift = true });
                 }
             }
             if (operation == "dialog")

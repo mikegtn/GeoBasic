@@ -36,8 +36,9 @@ if (args is ["--ui-canvas-conformance"])
 {
     UiCanvasTests.Run();
     UiCanvasSecretTests.Run();
+    UiCanvasInputTests.Run();
     TkUiBackendTests.ProtocolFixture();
-    Console.WriteLine("PASS toolkit-neutral canvas and secret dialogs (source and bytecode)");
+    Console.WriteLine("PASS toolkit-neutral canvas, input and secret dialogs (source and bytecode)");
     return 0;
 }
 
@@ -1810,6 +1811,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("toolkit-neutral canvas raster, transforms, image loading and saving", UiCanvasTests.Run),
     ("toolkit-neutral web canvas presentation", UiCanvasTests.RunWeb),
     ("canvas controls, coordinates, secret dialogs and input masks", UiCanvasSecretTests.Run),
+    ("canvas pointer, button and keyboard input", UiCanvasInputTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),

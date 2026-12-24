@@ -6,7 +6,8 @@ import os
 import queue
 import sys
 import threading
-from UiBridgeCommon import assemble_secret, fit_image, logical_point, secret_paste, token_matches, valid_secret
+from UiBridgeCommon import (assemble_secret, canvas_key_name, fit_image, logical_point, secret_paste,
+                            token_matches, valid_secret)
 
 
 def emit(message):
@@ -117,9 +118,18 @@ class GtkBridge:
             else:
                 native_input.set_keep_aspect_ratio(True)
             gesture = gtk.GestureClick()
-            gesture.set_button(1)
-            gesture.connect('pressed', lambda _, count, x, y: self.canvas_click(ident, x, y))
+            gesture.set_button(0)
+            gesture.connect('pressed', lambda controller, count, x, y: self.canvas_click(
+                ident, x, y, controller.get_current_button(), count, controller.get_current_event_state()))
             native_input.add_controller(gesture)
+            motion = gtk.EventControllerMotion()
+            motion.connect('motion', lambda controller, x, y: self.canvas_move(
+                ident, x, y, controller.get_current_event_state()))
+            motion.connect('leave', lambda _: self.nodes.get(ident, {}).update(last_motion=None))
+            native_input.add_controller(motion)
+            keys = gtk.EventControllerKey()
+            keys.connect('key-pressed', lambda _, keyval, keycode, state: self.canvas_key(ident, keyval, state))
+            native_input.add_controller(keys)
             widget.add_named(native_input, 'raster')
             widget.set_hexpand(True)
             widget.set_vexpand(True)
@@ -131,25 +141,74 @@ class GtkBridge:
         if kind == 'DataGrid':
             node.update(editable_columns=(), grid_revision=0, focus_column=-1, editor=None)
         elif kind == 'Canvas':
-            node.update(browser=None)
+            node.update(browser=None, track_input=False, last_motion=None)
         self.nodes[ident] = node
         return node
 
-    def canvas_click(self, ident, x, y):
-        node = self.nodes.get(ident)
-        if node is None or not node['widget'].is_sensitive() or not node['model'] or not node['model'][1]:
-            return
+    def canvas_modifiers(self, state):
+        modifier = self.gdk.ModifierType
+        return dict(shift=bool(state & modifier.SHIFT_MASK), control=bool(state & modifier.CONTROL_MASK),
+                    alt=bool(state & modifier.ALT_MASK))
+
+    def canvas_position(self, node, x, y):
+        if not node['model'] or not node['model'][1] or node['model'][4:] != (None, None):
+            return None
         width, height = node['model'][2:4]
         widget = node['input']
         rect = fit_image(width, height, widget.get_width(), widget.get_height())
         point = logical_point(rect, width, height, x, y)
         if point is not None:
-            self.event('Click', ident, x=point[0], y=point[1], canvasRevision=node['model'][0])
+            return dict(x=point[0], y=point[1], canvasRevision=node['model'][0])
+        return None
+
+    def canvas_click(self, ident, x, y, number=1, count=1, state=0):
+        node = self.nodes.get(ident)
+        button = {1: 'Left', 2: 'Middle', 3: 'Right'}.get(number)
+        if node is None or not node['widget'].is_sensitive() or button is None:
+            return
+        position = self.canvas_position(node, x, y)
+        if position is None:
+            return
+        if not node['track_input']:
+            if button == 'Left':
+                self.event('Click', ident, **position)
+            return
+        node['input'].grab_focus()
+        kind = 'DoubleClick' if count == 2 else 'Click' if button == 'Left' else button + 'Click'
+        self.event(kind, ident, button=button, **position, **self.canvas_modifiers(state))
+
+    def canvas_move(self, ident, x, y, state):
+        node = self.nodes.get(ident)
+        if node is None or not node['track_input'] or not node['widget'].is_sensitive() or self.updating or self.closing:
+            return
+        position = self.canvas_position(node, x, y)
+        if position is not None:
+            position.update(self.canvas_modifiers(state))
+        if position != node['last_motion']:
+            node['last_motion'] = position
+            if position is not None:
+                self.event('PointerMove', ident, **position)
+
+    def canvas_key(self, ident, keyval, state):
+        node = self.nodes.get(ident)
+        if node is None or not node['track_input'] or not node['widget'].is_sensitive():
+            return False
+        key = canvas_key_name(self.gdk.keyval_name(keyval) or '')
+        if not key or key == 'Tab':
+            return False
+        char = chr(self.gdk.keyval_to_unicode(keyval))
+        self.event('KeyDown', ident, key=key, text=char if char.isprintable() else '',
+                   **self.canvas_modifiers(state))
+        return True
 
     def update_canvas(self, node, control):
         model = (control.get('canvasRevision', 0), control.get('canvasPng'),
                  control.get('canvasWidth', 0), control.get('canvasHeight', 0),
                  control.get('canvasWebUrl'), control.get('canvasWebHtml'))
+        track_input = bool(control.get('trackInput') and model[1] and model[4:] == (None, None))
+        if node['track_input'] != track_input:
+            node.update(track_input=track_input, last_motion=None)
+            node['input'].set_focusable(track_input)
         if node['model'] == model:
             return
         url, html = model[4:]

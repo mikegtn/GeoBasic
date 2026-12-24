@@ -33,9 +33,9 @@ internal static class UiBindings
         },
         EventType => property.ToUpperInvariant() switch
         {
-            "KIND" or "NAME" or "TEXT" or "COLUMNNAME" or "OLDTEXT" => "String",
+            "KIND" or "NAME" or "TEXT" or "COLUMNNAME" or "OLDTEXT" or "BUTTON" or "KEY" => "String",
             "TARGET" => ElementType,
-            "CHECKED" => "Boolean",
+            "CHECKED" or "SHIFT" or "CONTROL" or "ALT" => "Boolean",
             "SELECTEDINDEX" or "ROWINDEX" or "COLUMNINDEX" => "Integer",
             "X" or "Y" or "CANVASREVISION" => "Integer?",
             "OLDVALUE" => DatabaseBindings.ValueType,

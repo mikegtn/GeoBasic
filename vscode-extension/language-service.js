@@ -1113,6 +1113,7 @@ function uiMembers(type) {
             property('Columns', 'String[]', 'DataGrid headings or public member names used by BindRows.'),
             property('Data', 'CsvTable', 'DataGrid rows, including the last committed result of an editable database binding.'),
             property('Canvas', 'UICanvas', 'Drawing surface attached to a Canvas element. Call window.Refresh() after drawing to publish the updated image.'),
+            property('TrackInput', 'Boolean', 'Enables pointer movement, additional click types and focused key input for a raster Canvas. Defaults to False.'),
             property('Editable', 'Boolean', 'Read-only flag indicating whether a DataGrid has an editable database binding.'),
             property('EditableColumns', 'String[]', 'Read-only array of projected output column names that permit database edits.'),
             property('FormMode', 'String', 'Current record form mode: Empty, Edit or Insert.'),
@@ -1146,7 +1147,7 @@ function uiMembers(type) {
             routine('Unbind', ['property As String'], 'Boolean', 'Removes a property binding.')
         ];
         case 'uievent': return [
-            property('Kind', 'String', 'Click, Change, CellEdit, RowInsert, RowDelete or Close.'),
+            property('Kind', 'String', 'Click, Change, CellEdit, RowInsert, RowDelete, Close, PointerMove, RightClick, MiddleClick, DoubleClick or KeyDown.'),
             property('Name', 'String', 'Target element name.'),
             property('Target', 'UIElement', 'Target control, or Nothing for a window close.'),
             property('Text', 'String', 'Text associated with the event. For CellEdit, the proposed cell value before validation or persistence.'),
@@ -1157,9 +1158,14 @@ function uiMembers(type) {
             property('ColumnName', 'String', 'Projected output column name for a CellEdit.'),
             property('OldText', 'String', 'Original displayed cell text for a CellEdit.'),
             property('OldValue', 'DBValue', 'Original typed database value for a CellEdit, preserving SQL NULL. Nothing outside a CellEdit.'),
-            property('X', 'Integer?', 'Logical x coordinate of a Canvas click, or Nothing.'),
-            property('Y', 'Integer?', 'Logical y coordinate of a Canvas click, or Nothing.'),
-            property('CanvasRevision', 'Integer?', 'Revision of the raster displayed during a Canvas click, or Nothing.')
+            property('X', 'Integer?', 'Logical x coordinate of a Canvas pointer or click event, or Nothing.'),
+            property('Y', 'Integer?', 'Logical y coordinate of a Canvas pointer or click event, or Nothing.'),
+            property('CanvasRevision', 'Integer?', 'Revision of the raster displayed during a Canvas pointer or click event, or Nothing.'),
+            property('Button', 'String', 'Canvas mouse button. Left, Right, Middle or an empty string.'),
+            property('Key', 'String', 'Name of the key in a Canvas KeyDown event, or an empty string.'),
+            property('Shift', 'Boolean', 'True when Shift was held during the Canvas input event.'),
+            property('Control', 'Boolean', 'True when Ctrl was held during the Canvas input event.'),
+            property('Alt', 'Boolean', 'True when Alt was held during the Canvas input event.')
         ];
         case 'uicanvas': {
             const shape = ['x As Number', 'y As Number', 'width As Number', 'height As Number', 'color As String'];

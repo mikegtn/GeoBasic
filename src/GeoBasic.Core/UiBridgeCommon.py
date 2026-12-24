@@ -73,3 +73,21 @@ def logical_point(rect, width, height, x, y):
         return None
     return (min(width - 1, int((x - left) * width / drawn_width)),
             min(height - 1, int((y - top) * height / drawn_height)))
+
+
+def canvas_key_name(name):
+    """Normalise common Tk, GDK and Qt key names for Canvas input events."""
+    aliases = {
+        'return': 'Enter', 'kp_enter': 'Enter', 'enter': 'Enter',
+        'escape': 'Escape', 'esc': 'Escape', 'space': 'Space', ' ': 'Space',
+        'left': 'Left', 'right': 'Right', 'up': 'Up', 'down': 'Down',
+        'tab': 'Tab', 'iso_left_tab': 'Tab', 'backtab': 'Tab',
+        'backspace': 'Backspace', 'delete': 'Delete', 'insert': 'Insert',
+        'home': 'Home', 'end': 'End', 'prior': 'PageUp', 'page_up': 'PageUp',
+        'pageup': 'PageUp', 'next': 'PageDown', 'page_down': 'PageDown', 'pagedown': 'PageDown',
+        'shift_l': 'Shift', 'shift_r': 'Shift', 'control_l': 'Control', 'control_r': 'Control',
+        'alt_l': 'Alt', 'alt_r': 'Alt',
+    }
+    if len(name) == 1 and 'a' <= name <= 'z':
+        return name.upper()
+    return aliases.get(name.lower(), name)

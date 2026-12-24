@@ -17,8 +17,10 @@ internal class PythonUiBackend : IUiBackend
     private readonly Func<ProcessStartInfo> createProcess;
     private readonly object gate = new();
     private readonly object replyGate = new();
+    private readonly object eventGate = new();
     private readonly StringBuilder diagnostics = new();
-    private readonly Channel<UiBackendEvent> events = Channel.CreateUnbounded<UiBackendEvent>();
+    private readonly Channel<PendingEvent> events = Channel.CreateUnbounded<PendingEvent>();
+    private PendingEvent? lastMotion;
     private Process? process;
     private Task? receiver;
     private Task? diagnosticReader;
@@ -27,6 +29,11 @@ internal class PythonUiBackend : IUiBackend
     private long commandId;
     private volatile bool userClosed, closing;
     private bool disposed;
+
+    private sealed class PendingEvent(UiBackendEvent value)
+    {
+        internal UiBackendEvent Value = value;
+    }
 
     protected PythonUiBackend(string name, string dependencyInstructions, string executable, string bridge)
         : this(name, dependencyInstructions, () => PythonProcess(executable, bridge)) { }
@@ -247,7 +254,7 @@ internal class PythonUiBackend : IUiBackend
                     case "event":
                         var item = message.Deserialize<UiBackendEvent>(Json) ?? throw new InvalidOperationException($"{name} backend returned an invalid event.");
                         if (item.Kind == "Close") userClosed = true;
-                        events.Writer.TryWrite(item);
+                        EnqueueEvent(item);
                         break;
                     case "error":
                         string details = message.GetProperty("message").GetString() ?? "Unknown backend error.";
@@ -317,10 +324,36 @@ internal class PythonUiBackend : IUiBackend
         catch (Exception error) when (error is IOException or ObjectDisposedException) { }
     }
 
+    private void EnqueueEvent(UiBackendEvent item)
+    {
+        lock (eventGate)
+        {
+            bool motion = item.Kind == "PointerMove";
+            // Replace adjacent motion for the same canvas without reordering clicks or keys.
+            if (motion && lastMotion is { } pending && pending.Value.ElementId == item.ElementId)
+            {
+                pending.Value = item;
+                return;
+            }
+            var queued = new PendingEvent(item);
+            lastMotion = motion ? queued : null;
+            events.Writer.TryWrite(queued);
+        }
+    }
+
+    private UiBackendEvent ConsumeEvent(PendingEvent item)
+    {
+        lock (eventGate)
+        {
+            if (ReferenceEquals(lastMotion, item)) lastMotion = null;
+            return item.Value;
+        }
+    }
+
     public UiBackendEvent? NextEvent(TimeSpan timeout, CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        if (events.Reader.TryRead(out var queued)) return queued;
+        if (events.Reader.TryRead(out var queued)) return ConsumeEvent(queued);
         if (timeout <= TimeSpan.Zero)
         {
             if (events.Reader.Completion.IsCompleted) events.Reader.Completion.GetAwaiter().GetResult();
@@ -328,7 +361,7 @@ internal class PythonUiBackend : IUiBackend
         }
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         deadline.CancelAfter(timeout);
-        try { return events.Reader.ReadAsync(deadline.Token).AsTask().GetAwaiter().GetResult(); }
+        try { return ConsumeEvent(events.Reader.ReadAsync(deadline.Token).AsTask().GetAwaiter().GetResult()); }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested) { return null; }
         catch (ChannelClosedException error)
         {

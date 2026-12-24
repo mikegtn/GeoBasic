@@ -31,7 +31,9 @@ internal sealed class Win32UiBackend : IUiBackend
 
     private readonly TaskCompletionSource ready = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private readonly ConcurrentQueue<WorkItem> work = new();
-    private readonly BlockingCollection<UiBackendEvent> events = new();
+    private readonly BlockingCollection<PendingEvent> events = new();
+    private readonly object eventGate = new();
+    private PendingEvent? pendingPointerMove;
     private readonly ConcurrentDictionary<long, string> deliveredText = new();
     private readonly ConcurrentDictionary<long, bool> deliveredCheck = new();
     private readonly ConcurrentDictionary<long, int> deliveredSelection = new();
@@ -53,6 +55,10 @@ internal sealed class Win32UiBackend : IUiBackend
     private WindowsUiAppearance? appearance;
 
     private sealed record WorkItem(Action Execute, TaskCompletionSource Completion);
+    private sealed class PendingEvent(UiBackendEvent value)
+    {
+        public UiBackendEvent Value { get; set; } = value;
+    }
     private sealed record Placement(UiControlSnapshot Element, int X, int Y, int Width, int Height, bool Enabled, bool Visible);
     private sealed record CellEditor(nint Window, nint ColumnChoice, nint Entry, long Id, long Revision,
         int Row, int[] Columns, string[] Values);
@@ -89,6 +95,8 @@ internal sealed class Win32UiBackend : IUiBackend
         public string? CanvasPng { get; set; }
         public long CanvasRevision { get; set; }
         public CanvasBitmap? Canvas { get; set; }
+        public bool TrackInput { get; set; }
+        public string? DoubleClickButton { get; set; }
         public string? CanvasWebUrl { get; set; }
         public string? CanvasWebHtml { get; set; }
         public WindowsWebView? WebView { get; set; }
@@ -112,17 +120,17 @@ internal sealed class Win32UiBackend : IUiBackend
         if (failure is { } error) throw new InvalidOperationException(error.Message, error);
         if (Volatile.Read(ref disposed) != 0) return null;
         bool received;
-        UiBackendEvent? item;
+        PendingEvent? pending;
         try
         {
             int milliseconds = timeout == Timeout.InfiniteTimeSpan ? Timeout.Infinite :
                 (int)Math.Clamp(Math.Ceiling(timeout.TotalMilliseconds), 0, int.MaxValue);
-            received = events.TryTake(out item, milliseconds, cancellationToken);
+            received = events.TryTake(out pending, milliseconds, cancellationToken);
         }
         catch (InvalidOperationException) when (events.IsCompleted)
         {
             received = false;
-            item = null;
+            pending = null;
         }
         if (failure is { } failed) throw new InvalidOperationException(failed.Message, failed);
         if (!received)
@@ -130,13 +138,35 @@ internal sealed class Win32UiBackend : IUiBackend
             if (failure is not null) throw new InvalidOperationException("The Windows UI thread stopped unexpectedly.", failure);
             return null;
         }
-        if (item!.ElementId is long id)
+        UiBackendEvent item;
+        lock (eventGate)
+        {
+            if (ReferenceEquals(pendingPointerMove, pending)) pendingPointerMove = null;
+            item = pending!.Value;
+        }
+        if (item.ElementId is long id)
         {
             if (item.Text is not null && item.Kind == "Change") deliveredText[id] = item.Text;
             if (item.Checked.HasValue) deliveredCheck[id] = item.Checked.Value;
             if (item.SelectedIndex.HasValue) deliveredSelection[id] = item.SelectedIndex.Value;
         }
         return item;
+    }
+
+    private void QueueEvent(UiBackendEvent item)
+    {
+        lock (eventGate)
+        {
+            bool move = item.Kind == "PointerMove";
+            if (move && pendingPointerMove is { } previous && previous.Value.ElementId == item.ElementId)
+            {
+                previous.Value = item;
+                return;
+            }
+            var pending = new PendingEvent(item);
+            pendingPointerMove = move ? pending : null;
+            events.Add(pending);
+        }
     }
 
     public void Close()
@@ -211,11 +241,13 @@ internal sealed class Win32UiBackend : IUiBackend
             windowClass.Class = CanvasClassName;
             windowClass.Procedure = CanvasProcedure;
             windowClass.Background = (nint)6; // COLOR_WINDOW + 1
+            windowClass.Style = 0x0008; // CS_DBLCLKS
             if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
             windowClass.Class = SecretClassName;
             windowClass.Procedure = SecretProcedure;
             windowClass.Background = (nint)16; // COLOR_BTNFACE + 1
+            windowClass.Style = 0;
             if (RegisterClassExW(ref windowClass) == 0 && Marshal.GetLastWin32Error() != 1410)
                 throw new Win32Exception(Marshal.GetLastWin32Error());
 
@@ -330,19 +362,19 @@ internal sealed class Win32UiBackend : IUiBackend
                 if (byHandle.TryGetValue(lParam, out var control))
                 {
                     if (control.Kind == "TextBox" && notification == 0x0300) // EN_CHANGE
-                        events.Add(new UiBackendEvent("Change", control.Id, GetText(control.Handle),
+                        QueueEvent(new UiBackendEvent("Change", control.Id, GetText(control.Handle),
                             GridRevision: control.GridRevision == 0 ? null : control.GridRevision));
                     else if (notification == 0 && control.Kind == "Button") // BN_CLICKED
-                        events.Add(new UiBackendEvent("Click", control.Id, GetText(control.Handle)));
+                        QueueEvent(new UiBackendEvent("Click", control.Id, GetText(control.Handle)));
                     else if (notification == 0 && control.Kind == "CheckBox")
-                        events.Add(new UiBackendEvent("Change", control.Id, Checked: SendMessageW(control.Handle, 0x00f0, 0, 0) == 1,
+                        QueueEvent(new UiBackendEvent("Change", control.Id, Checked: SendMessageW(control.Handle, 0x00f0, 0, 0) == 1,
                             GridRevision: control.GridRevision == 0 ? null : control.GridRevision));
                     else if (notification == 1 && control.Kind is "ListBox" or "ComboBox") // LBN_SELCHANGE / CBN_SELCHANGE
                         CaptureSelection(control);
                 }
                 else if (lParam == 0 && notification == 0 &&
                     menuCommands.TryGetValue((int)(unchecked((ulong)wParam) & 0xffff), out var item) && item.Enabled)
-                    events.Add(new UiBackendEvent("Click", item.Id, item.Text));
+                    QueueEvent(new UiBackendEvent("Click", item.Id, item.Text));
                 return 0;
             case 0x004e: // WM_NOTIFY
                 if (!updating && lParam != 0)
@@ -391,7 +423,7 @@ internal sealed class Win32UiBackend : IUiBackend
                 byHandle.Clear();
                 nativeMenu = 0; // DestroyWindow owns the attached menu.
                 Volatile.Write(ref handle, 0);
-                events.Add(new UiBackendEvent("Close"));
+                QueueEvent(new UiBackendEvent("Close"));
                 PostQuitMessage(0);
                 return 0;
             default:
@@ -647,6 +679,8 @@ internal sealed class Win32UiBackend : IUiBackend
 
     private void ApplyCanvas(NativeControl control, UiControlSnapshot element)
     {
+        control.TrackInput = element.TrackInput;
+        if (!control.TrackInput || element.CanvasPng is null) control.DoubleClickButton = null;
         if (element.CanvasWebUrl is not null || element.CanvasWebHtml is not null)
         {
             if (control.WebView is null)
@@ -761,6 +795,8 @@ internal sealed class Win32UiBackend : IUiBackend
         {
             if (activeBackend is { } backend && backend.byHandle.TryGetValue(window, out var canvas))
             {
+                bool rasterInput = !backend.updating && canvas.Enabled && canvas.Visible && canvas.Canvas is not null;
+                bool tracked = rasterInput && canvas.TrackInput;
                 switch (message)
                 {
                     case 0x0014: return 1; // WM_ERASEBKGND; WM_PAINT fills the entire client.
@@ -782,22 +818,19 @@ internal sealed class Win32UiBackend : IUiBackend
                     case 0x0318: // WM_PRINTCLIENT
                         if (wParam != 0) PaintCanvas(canvas, wParam);
                         return 0;
-                    case 0x0202: // WM_LBUTTONUP
-                        if (!backend.updating && canvas.Enabled && canvas.Visible && canvas.Canvas is { } bitmap &&
-                            GetClientRect(window, out var client))
-                        {
-                            var bounds = CanvasBounds(client, bitmap);
-                            int x = unchecked((short)((long)lParam & 0xffff));
-                            int y = unchecked((short)(((long)lParam >> 16) & 0xffff));
-                            if (x >= bounds.Left && x < bounds.Right && y >= bounds.Top && y < bounds.Bottom)
-                            {
-                                SetFocus(window);
-                                backend.events.Add(new UiBackendEvent("Click", canvas.Id,
-                                    X: (int)((long)(x - bounds.Left) * bitmap.Width / (bounds.Right - bounds.Left)),
-                                    Y: (int)((long)(y - bounds.Top) * bitmap.Height / (bounds.Bottom - bounds.Top)),
-                                    CanvasRevision: canvas.CanvasRevision));
-                            }
-                        }
+                    case 0x0087 when tracked: // WM_GETDLGCODE
+                        // Keep Tab with the dialog manager. Other keys belong to the focused canvas.
+                        return lParam != 0 && wParam != 0x09 ? 0x0004 : 0; // DLGC_WANTMESSAGE
+                    case 0x0100 or 0x0104 when tracked && wParam != 0x09 && GetFocus() == window: // WM_KEYDOWN / WM_SYSKEYDOWN
+                        backend.QueueEvent(new UiBackendEvent("KeyDown", canvas.Id, Key: CanvasKeyName((int)wParam),
+                            Shift: GetKeyState(0x10) < 0, Control: GetKeyState(0x11) < 0,
+                            Alt: GetKeyState(0x12) < 0 || ((long)lParam & (1L << 29)) != 0));
+                        return message == 0x0104 ? DefWindowProcW(window, message, wParam, lParam) : 0;
+                    case 0x0102 when tracked: // WM_CHAR is the translation of a key already reported.
+                        return 0;
+                    case >= 0x0200 and <= 0x0209 when tracked || message == 0x0202: // WM_MOUSEMOVE and button messages
+                        if (rasterInput)
+                            backend.QueueCanvasPointer(canvas, message, wParam, lParam);
                         return 0;
                 }
             }
@@ -814,6 +847,64 @@ internal sealed class Win32UiBackend : IUiBackend
         }
     }
 
+    private void QueueCanvasPointer(NativeControl canvas, uint message, nint wParam, nint lParam)
+    {
+        string? button = message switch
+        {
+            0x0201 or 0x0202 or 0x0203 => "Left",
+            0x0204 or 0x0205 or 0x0206 => "Right",
+            0x0207 or 0x0208 or 0x0209 => "Middle",
+            _ => null
+        };
+        if (message is 0x0201 or 0x0204 or 0x0207)
+        {
+            if (canvas.DoubleClickButton == button) canvas.DoubleClickButton = null;
+            return;
+        }
+        if (message is 0x0203 or 0x0206 or 0x0209)
+        {
+            canvas.DoubleClickButton = button;
+            return;
+        }
+        bool doubleClick = button is not null && canvas.DoubleClickButton == button;
+        if (doubleClick) canvas.DoubleClickButton = null;
+
+        if (canvas.Canvas is not { } bitmap || !GetClientRect(canvas.Handle, out var client)) return;
+        var bounds = CanvasBounds(client, bitmap);
+        int x = unchecked((short)((long)lParam & 0xffff));
+        int y = unchecked((short)(((long)lParam >> 16) & 0xffff));
+        if (x < bounds.Left || x >= bounds.Right || y < bounds.Top || y >= bounds.Bottom) return;
+        if (button is not null) SetFocus(canvas.Handle);
+        string kind = doubleClick ? "DoubleClick" : button switch
+        {
+            "Left" => "Click",
+            "Right" => "RightClick",
+            "Middle" => "MiddleClick",
+            _ => "PointerMove"
+        };
+        QueueEvent(new UiBackendEvent(kind, canvas.Id,
+            X: (int)((long)(x - bounds.Left) * bitmap.Width / (bounds.Right - bounds.Left)),
+            Y: (int)((long)(y - bounds.Top) * bitmap.Height / (bounds.Bottom - bounds.Top)),
+            CanvasRevision: canvas.CanvasRevision, Button: canvas.TrackInput ? button : null,
+            Shift: canvas.TrackInput && (wParam & 0x0004) != 0,
+            Control: canvas.TrackInput && (wParam & 0x0008) != 0,
+            Alt: canvas.TrackInput && GetKeyState(0x12) < 0));
+    }
+
+    private static string CanvasKeyName(int key) => key switch
+    {
+        >= 'A' and <= 'Z' or >= '0' and <= '9' => ((char)key).ToString(),
+        0x10 or 0xa0 or 0xa1 => "Shift",
+        0x11 or 0xa2 or 0xa3 => "Control",
+        0x12 or 0xa4 or 0xa5 => "Alt",
+        0x20 => "Space",
+        0x25 => "Left",
+        0x26 => "Up",
+        0x27 => "Right",
+        0x28 => "Down",
+        _ => Enum.GetName((ConsoleKey)key) ?? $"VK_{key:X2}"
+    };
+
     private static int ReadSelection(NativeControl control) => (int)SendMessageW(control.Handle, control.Kind switch
     {
         "ListBox" => 0x0188, // LB_GETCURSEL
@@ -826,7 +917,7 @@ internal sealed class Win32UiBackend : IUiBackend
         int index = selection ?? ReadSelection(control);
         if (control.NativeSelection == index) return;
         control.NativeSelection = index;
-        events.Add(new UiBackendEvent("Change", control.Id, SelectedIndex: index));
+        QueueEvent(new UiBackendEvent("Change", control.Id, SelectedIndex: index));
     }
 
     private void ApplySelectionControl(NativeControl control, Placement placement)
@@ -966,13 +1057,13 @@ internal sealed class Win32UiBackend : IUiBackend
         {
             if (grid.RecordActions && cellEditor is null && message.WParam == 0x2d) // Insert
             {
-                events.Add(new UiBackendEvent("RowInsert", grid.Id, GridRevision: grid.GridRevision));
+                QueueEvent(new UiBackendEvent("RowInsert", grid.Id, GridRevision: grid.GridRevision));
                 return true;
             }
             int row = ReadSelection(grid);
             if (grid.RecordActions && cellEditor is null && message.WParam == 0x2e && row >= 0) // Delete
             {
-                events.Add(new UiBackendEvent("RowDelete", grid.Id, RowIndex: row, GridRevision: grid.GridRevision));
+                QueueEvent(new UiBackendEvent("RowDelete", grid.Id, RowIndex: row, GridRevision: grid.GridRevision));
                 return true;
             }
             if ((message.WParam == 0x71 || message.WParam == 0x0d) && grid.EditableColumns.Length > 0 && row >= 0)
@@ -1062,7 +1153,7 @@ internal sealed class Win32UiBackend : IUiBackend
         if (index < 0 || index >= editor.Columns.Length) return;
         string value = GetText(editor.Entry);
         CloseCellEditor();
-        events.Add(new UiBackendEvent("CellEdit", editor.Id, value, RowIndex: editor.Row,
+        QueueEvent(new UiBackendEvent("CellEdit", editor.Id, value, RowIndex: editor.Row,
             ColumnIndex: editor.Columns[index], GridRevision: editor.Revision));
     }
 

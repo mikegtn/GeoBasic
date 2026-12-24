@@ -27,7 +27,7 @@ internal sealed partial class BasicUiElement
     private readonly List<BasicUiElement> children = [];
     private readonly Dictionary<string, UiBinding> bindings = new(StringComparer.OrdinalIgnoreCase);
     private string text = string.Empty;
-    private bool enabled = true, visible = true, isChecked;
+    private bool enabled = true, visible = true, isChecked, trackInput;
     private string orientation = "Vertical";
     private int width, height, row, column, rowSpan = 1, columnSpan = 1, spacing = 6, selectedIndex = -1;
     private long selectionRevision;
@@ -102,6 +102,7 @@ internal sealed partial class BasicUiElement
                 "COLUMNS" => BasicArray.FromValues("String", columns, span),
                 "DATA" => data,
                 "CANVAS" => Kind == "Canvas" ? canvas : throw new BasicException(span, "Canvas is only valid on a Canvas element."),
+                "TRACKINPUT" => Kind == "Canvas" ? trackInput : throw new BasicException(span, "TrackInput is only valid on a Canvas element."),
                 "EDITABLE" => IsEditableGrid,
                 "EDITABLECOLUMNS" => BasicArray.FromValues("String", EditableGridHeadings, span),
                 "FORMDIRTY" => IsFormDirty,
@@ -114,7 +115,7 @@ internal sealed partial class BasicUiElement
     internal static string? PropertyType(string name) => name.ToUpperInvariant() switch
     {
         "TEXT" or "ORIENTATION" => "String",
-        "CHECKED" or "ENABLED" or "VISIBLE" => "Boolean",
+        "CHECKED" or "ENABLED" or "VISIBLE" or "TRACKINPUT" => "Boolean",
         "WIDTH" or "HEIGHT" or "ROW" or "COLUMN" or "ROWSPAN" or "COLUMNSPAN" or "SPACING" or "SELECTEDINDEX" => "Integer",
         "ITEMS" or "COLUMNS" => "String[]",
         "DATA" => "CsvTable",
@@ -207,6 +208,10 @@ internal sealed partial class BasicUiElement
                 case "CANVAS" when Kind == "Canvas" && (value is null || value is BasicUiCanvas):
                     if (ReferenceEquals(canvas, value)) return;
                     canvas = (BasicUiCanvas?)value;
+                    break;
+                case "TRACKINPUT" when Kind == "Canvas" && value is bool newTrackInput:
+                    if (trackInput == newTrackInput) return;
+                    trackInput = newTrackInput;
                     break;
                 case "SELECTEDINDEX" when value is long newIndex && IsSelectionControl:
                     if (newIndex < -1) throw new BasicException(span, "SelectedIndex must be -1 or non-negative.");
@@ -497,14 +502,15 @@ internal sealed partial class BasicUiElement
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
                 headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
                 EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0,
-                image?.WebUrl, image?.WebHtml);
+                image?.WebUrl, image?.WebHtml, trackInput);
         }
     }
 }
 
 internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1,
     int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null,
-    DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null, int? x = null, int? y = null, long? canvasRevision = null)
+    DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null, int? x = null, int? y = null, long? canvasRevision = null,
+    string button = "", string key = "", bool shift = false, bool control = false, bool alt = false)
 {
     internal BasicUiElement? Target => target;
     internal DatabaseUiEdit? DatabaseEdit => edit;
@@ -526,6 +532,11 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
         "X" => (long?)x,
         "Y" => (long?)y,
         "CANVASREVISION" => canvasRevision,
+        "BUTTON" => button,
+        "KEY" => key,
+        "SHIFT" => shift,
+        "CONTROL" => control,
+        "ALT" => alt,
         _ => throw new BasicException(span, $"UIEvent has no property '{name}'.")
     };
 }
@@ -799,6 +810,14 @@ internal sealed partial class BasicUiWindow : IDisposable
             var target = item.ElementId is long id ? Root.Find(id) : null;
             if (target is not null)
             {
+                bool canvas = target.Kind == "Canvas";
+                bool trackedInput = item.Kind is "PointerMove" or "RightClick" or "MiddleClick" or "DoubleClick" or "KeyDown";
+                if (trackedInput && (!canvas || !(bool)target.ReadMember("TrackInput", span)!))
+                {
+                    // Tracking may have been disabled after the backend queued this input.
+                    if (watch.Elapsed >= timeout) return null;
+                    continue;
+                }
                 if (item.Kind.Equals("CellEdit", StringComparison.OrdinalIgnoreCase))
                 {
                     if (item.RowIndex is not int editRow || item.ColumnIndex is not int editColumn ||
@@ -844,12 +863,17 @@ internal sealed partial class BasicUiWindow : IDisposable
                 var kind = item.Kind.Equals("Click", StringComparison.OrdinalIgnoreCase) ? "Click" :
                     item.Kind.Equals("Change", StringComparison.OrdinalIgnoreCase) ? "Change" : item.Kind;
                 int selection = target.IsSelectionControl ? (int)(long)target.ReadMember("SelectedIndex", span)! : -1;
+                bool rasterPosition = canvas && kind != "KeyDown" && item.X.HasValue && item.Y.HasValue;
+                string button = rasterPosition ? item.Button ?? (kind == "Click" ? "Left" : string.Empty) : string.Empty;
                 var result = new BasicUiEvent(kind, target,
                     item.Text ?? (string)target.ReadMember(target.IsSelectionControl ? "SelectedText" : "Text", span)!,
                     item.Checked ?? (bool)target.ReadMember("Checked", span)!, selection,
-                    x: target.Kind == "Canvas" ? item.X : null, y: target.Kind == "Canvas" ? item.Y : null,
-                    canvasRevision: target.Kind == "Canvas" ? item.CanvasRevision : null);
-                Refresh(context, span, skipBusyQueries: true);
+                    x: rasterPosition ? item.X : null, y: rasterPosition ? item.Y : null,
+                    canvasRevision: rasterPosition ? item.CanvasRevision : null, button: button,
+                    key: canvas && kind == "KeyDown" ? item.Key ?? string.Empty : string.Empty,
+                    shift: canvas && item.Shift, control: canvas && item.Control, alt: canvas && item.Alt);
+                // Motion reports the displayed frame and does not modify bindings.
+                if (kind != "PointerMove") Refresh(context, span, skipBusyQueries: true);
                 return result;
             }
             // An element may have been removed after the toolkit queued its event.

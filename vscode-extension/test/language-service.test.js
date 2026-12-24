@@ -356,6 +356,13 @@ test('canvas types, drawing overloads, coordinates and masked secret dialogs exp
     assert.equal(ls.hoverSymbol(source, all, line, 'other').type, 'UICanvas');
     assert.equal(ls.hoverSymbol(source, all, line, 'secret').type, 'String?');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.X').type, 'Integer?');
+    assert.ok(names(ls.completionSymbols(source, all, line, 'view.')).includes('TrackInput'));
+    assert.equal(ls.hoverSymbol(source, all, line, 'view.TrackInput').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.Button').type, 'String');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.Key').type, 'String');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.Shift').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.Control').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.Alt').type, 'Boolean');
     assert.ok(names(ls.completionSymbols(source, all, line, 'view.Canvas.')).includes('DrawPolygon'));
     assert.ok(names(ls.completionSymbols(source, all, line, 'canvas.')).includes('PushTransform'));
     const ctor = ls.signatureAt(source, all, line, 'New UICanvas(').symbol;

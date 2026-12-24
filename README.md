@@ -2,9 +2,11 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.43.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.43.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the fourth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.44.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.44.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the fifth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-Version 0.43 completes milestone 43. The [self-hosting compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts. The comparison suite checks bytecode and execution against the reference compiler, including successive self-hosted generations.
+Version 0.44 adds a keyboard-driven Terminal backend and opt-in pointer movement, mouse buttons, double-clicks and keypresses for raster canvases. The [canvas designer](examples/ui-canvas-designer.bas) saves and reopens window layouts as XML and can add event stubs to an existing BASIC skeleton while preserving the code you have written.
+
+The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
 ## Released compiler commands
 
@@ -808,6 +810,7 @@ GeoBasic describes windows, containers and controls using toolkit-independent na
 | `Tk` | Tk | Python with tkinter |
 | `GTK` or `GNOME` | GTK 4 | Python with [PyGObject and GTK 4](https://pygobject.gnome.org/getting_started.html) |
 | `Qt` or `KDE` | Qt 6 Widgets | Python with [PySide6](https://doc.qt.io/qtforpython-6/gettingstarted.html) |
+| `Terminal` | Character-cell controls | Interactive terminal |
 
 Backend names are case-insensitive. `Native` chooses Windows on Windows and Tk on other supported hosts. The `Headless` adapter supports testing without displaying a window.
 
@@ -851,6 +854,18 @@ The abstraction includes panels, labels, text boxes, buttons, check boxes, menus
 
 Grid layouts position children using Row and Column, with RowSpan and ColumnSpan for larger controls. MenuBar contains menus and their commands, and `window.ShowDialog("Confirm", "Exit", "Close the form?")` returns Yes, No or Cancel. Message, OpenFile and SaveFile dialogs are also available.
 
+### Terminal windows
+
+Select `New UIWindow("Station enquiry", "Terminal")` to draw a window in the current terminal. Use the same XML layout and `NextEvent()` loop as a graphical application. The Terminal backend requires interactive input and output.
+
+Run the station enquiry example from the repository root with the source-built CLI. [Example source](examples/ui-terminal.bas)
+
+```powershell
+dotnet run --project src/GeoBasic.Cli -- run examples/ui-terminal.bas
+```
+
+Use Tab or Shift+Tab to move focus. Type in the station field, with Ctrl+U to clear it. Use the arrow keys to choose a direction and press Space to toggle the express checkbox. Press Enter on **Show selection** to display the current choices, or Esc to close the window. Page Up and Page Down scroll a form that extends beyond the terminal.
+
 ### Canvas and image drawing
 
 `New UICanvas(width, height)` creates an independent drawing surface for graphs, pictures and map layers. Attach it to a Canvas control and refresh the window after a sequence of drawing operations. A canvas can also be bound to a public member of a data-model object.
@@ -867,6 +882,12 @@ drawing.Save("route.png")
 ```
 
 The surface supports lines, rectangles, ellipses, polygons, polylines, text and composition of other canvases. Translate, Scale, Rotate, PushTransform, PopTransform and ResetTransform control the coordinates of subsequent drawing. Load imports raster images, Resize scales or crops/extends the surface, Clone makes an independent copy, and Save exports PNG, JPEG or WebP. Canvas clicks provide logical image coordinates and the displayed raster revision, independent of the native widget's size. All four toolkits use the same image data and coordinate model.
+
+Set `window.Find("drawing").TrackInput = True` to receive `PointerMove`, `RightClick`, `MiddleClick`, `DoubleClick` and focused `KeyDown` events on a raster canvas. Read pointer coordinates from `event.X` and `event.Y`, the mouse button from `event.Button` and the key name from `event.Key`. `event.Shift`, `event.Control` and `event.Alt` report modifiers. In a terminal, use the arrow keys on the focused canvas to move its cursor and Enter to click. [Canvas input example](examples/ui-canvas-input.bas)
+
+```powershell
+dotnet run --project src/GeoBasic.Cli -- run examples/ui-canvas-input.bas
+```
 
 ### Live web canvases
 
@@ -1061,7 +1082,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.35.0.vsix
+code --install-extension vscode-extension/geobasic-0.36.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -1100,7 +1121,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.43](docs/GeoBook-0.43.pdf) is the fourth edition of the language handbook, covering milestones 1–43. [Appendix A](docs/GeoBook-0.43-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+[The GeoBook 0.44](docs/GeoBook-0.44.pdf) is the fifth edition of the language handbook, covering milestones 1–44. [Appendix A](docs/GeoBook-0.44-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 
