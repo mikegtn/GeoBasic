@@ -838,7 +838,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.43. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.45, in development. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -887,7 +887,7 @@ typeArguments = "(", "Of", type, { ",", type }, ")" ;
 qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
-statement     = simple, EOL | ifStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
+statement     = simple, EOL | ifStatement | selectStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
 simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement | waitStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
@@ -902,6 +902,11 @@ asyncHandler  = qualifiedName | memberExpression ;
 callStatement = callExpression ;
 ifStatement   = "If", expression, "Then", EOL, block,
                 [ "Else", EOL, block ], "End", "If", EOL ;
+selectStatement = "Select", "Case", expression, EOL, { EOL },
+                ( caseClause, { caseClause }, [ caseElse ] | caseElse ),
+                "End", "Select", EOL ;
+caseClause    = "Case", expression, { ",", expression }, EOL, block ;
+caseElse      = "Case", "Else", EOL, block ;
 whileStatement = "While", expression, EOL, block, "End", "While", EOL ;
 forStatement  = "For", identifier, [ "As", type ], "=", expression,
                 "To", expression, [ "Step", expression ], EOL,
