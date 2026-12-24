@@ -2108,11 +2108,35 @@ Supported expressions comprise numeric, text and Boolean literals, local and cro
 | Category | Functions |
 |---|---|
 | Aggregates | SUM, PRODUCT, AVERAGE, MIN, MAX, COUNT, COUNTA |
+| Conditional aggregates | SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS |
 | Logic | IF, IFERROR, AND, OR, NOT, TRUE, FALSE |
 | Mathematics | ABS, INT, ROUND, MOD, SQRT, POWER |
 | Text | LEN, LOWER, UPPER, CONCAT, CONCATENATE |
 | Arrays and matrices | TRANSPOSE, SEQUENCE, MMULT, SUMPRODUCT, ROWS, COLUMNS |
-| Lookup | INDEX (one-based positions), MATCH (exact match) |
+| Lookup | INDEX (one-based positions), MATCH (exact match), VLOOKUP, XLOOKUP |
+
+Conditional aggregates select the cells of a range that satisfy a criterion. A number, Boolean or plain text criterion selects equal values. Criterion text can begin with `=`, `<>`, `<`, `<=`, `>` or `>=`, for example `=SUMIF(A2:A9,">="&D1,B2:B9)`. Numeric, Boolean and error-code text is compared as that type. Text comparisons ignore case. With equality and `<>`, `*` matches any text, `?` matches one character and `~` makes a following `*`, `?` or `~` literal. A wildcard pattern can contain up to 255 characters.
+
+| Criterion | Cells selected |
+|---|---|
+| `10` or `"10"` | The number 10 and text that represents it |
+| `">5"` | Numbers above 5, excluding text, Booleans and blank cells |
+| `"B*"` | Text beginning with B |
+| `""` | Blank cells and empty text |
+| `"="` | Blank cells |
+| `"<>"` | Cells that are not blank, including errors |
+| `"<>x"` | Every cell other than the text x, including blank cells and errors |
+| A reference to a blank cell | The number zero |
+
+SUMIF and AVERAGEIF take the criteria range, the criterion and an optional value range. A referenced value range of another size is taken from its top-left cell with the shape of the criteria range. SUMIFS and AVERAGEIFS take the value range first, followed by pairs of criteria range and criterion. COUNTIFS takes only the pairs. All ranges of these plural forms must have the same shape, otherwise the result is `#VALUE!`. Errors in a criteria range do not propagate, whereas an error in a selected value does. An average without a selected number produces `#DIV/0!`.
+
+VLOOKUP takes a search value, a table, a one-based result column and an optional approximate flag. The flag defaults to TRUE and requires a first column in ascending order, from which the last key not above the search value is selected. FALSE finds the first equal key and accepts wildcards in text. A result column beyond the table produces `#REF!`.
+
+XLOOKUP takes a search value, a one-dimensional lookup range, a result range, an optional value for a missing key, a match mode and a search mode. Match mode 0 is exact, -1 and 1 accept the nearest smaller or larger key, and 2 accepts wildcards. Search mode 1 starts at the first key and -1 at the last. The binary search modes 2 and -2 are accepted and give the results of the corresponding scan. A result range with several columns, or several rows for a horizontal lookup, returns the complete matching row or column, which SetArrayFormula can place in a rectangle. Several search values require a result range of one column or row. The regular-expression match mode is unsupported and produces `#VALUE!`.
+
+Lookups compare values of the same type, so text does not match an equal number. Blank and error keys are skipped, except that XLOOKUP with a blank search value finds a blank key. A missing key produces `#N/A`. Optional arguments of VLOOKUP and XLOOKUP can be left empty, as in `=XLOOKUP(D1,A2:A9,B2:B9,,-1)`.
+
+XLOOKUP is saved with the reserved name each format requires, `_xlfn.XLOOKUP` in XLSX and `COM.MICROSOFT.XLOOKUP` in ODS. These names appear in formula text after reopening and are accepted in new formulas. An ODS workbook created by GeoBasic declares wildcard matching for other applications. An existing ODS workbook keeps its own setting, which other applications may use to interpret criteria differently. GeoBasic always applies the wildcard rules above.
 
 SetSharedFormula copies the supplied formula from the top-left cell of the specified rectangle to every cell in the rectangle. Relative row and column references adjust by the displacement. Absolute references and quoted string literals are preserved. A reference displaced beyond the worksheet limits becomes `#REF!`. XLSX shared formula groups and repeated ODS formula rows and cells are expanded into individual formulas on import. Shared formulas may be written as equivalent independent formulas.
 
