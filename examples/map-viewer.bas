@@ -1,5 +1,5 @@
 ' Run from the repository root. Supply Windows, Tk, GTK or Qt on standard input.
-' The route is schematic; the OSM basemap is opt-in.
+' Scroll over the map to zoom around the pointer. The OSM basemap is opt-in.
 Import Map
 
 Dim view = Map.Create(800, 420)
@@ -13,63 +13,63 @@ view.Render()
 
 Dim window = New UIWindow("GeoBasic map", ReadLine())
 window.LoadFile("examples/ui-map.xml")
-window.Find("drawing").Canvas = view.Canvas
+Dim drawing = window.Find("drawing")
+drawing.Canvas = view.Canvas
+drawing.TrackInput = True
 Dim status = window.Find("status")
 Try
     window.Show()
     While window.IsOpen
         Dim event = window.NextEvent()
         If event <> Nothing Then
-            If event.Kind = "Click" Then
+            Dim scrollZoom = event.Kind = "Scroll" And event.Name = "drawing" And event.X <> Nothing And event.Y <> Nothing And event.DeltaY <> 0
+            If event.Kind = "Click" Or scrollZoom Then
                 Try
-                    If event.Name = "drawing" And event.X <> Nothing And event.Y <> Nothing Then
-                        Dim selected = view.Select(ToInt(event.X), ToInt(event.Y))
-                        If selected = Nothing Then
-                            status.Text = "No feature selected."
-                        Else
-                            status.Text = selected.JsonGet("feature").JsonGet("properties").JsonGet("name").JsonString()
-                        End If
-                    End If
-                    If event.Name = "zoomIn" Then
-                        view.ZoomBy(1)
-                    End If
-                    If event.Name = "zoomOut" Then
-                        view.ZoomBy(-1)
-                    End If
-                    If event.Name = "west" Then
-                        view.Pan(90, 0)
-                    End If
-                    If event.Name = "east" Then
-                        view.Pan(-90, 0)
-                    End If
-                    If event.Name = "north" Then
-                        view.Pan(0, 90)
-                    End If
-                    If event.Name = "south" Then
-                        view.Pan(0, -90)
-                    End If
-                    If event.Name = "fit" Then
-                        view.FitLayers()
-                    End If
-                    If event.Name = "stations" Then
-                        stations.Visible = Not stations.Visible
-                    End If
-                    If event.Name = "osm" Then
-                        If view.Basemap = "None" Then
-                            view.SetBasemap("OSM")
-                        Else
-                            view.SetBasemap("None")
-                        End If
-                    End If
-                    If event.Name = "export" Then
-                        Dim path = window.ShowDialog("SaveFile", "Save Leaflet map", "map.html")
-                        If path <> "" Then
-                            view.SaveLeaflet(path)
-                            status.Text = "Browser map saved."
-                        End If
-                    End If
-                    If event.Name = "close" Then
-                        window.Close()
+                    If scrollZoom Then
+                        view.ZoomBy(event.DeltaY, ToInt(event.X), ToInt(event.Y))
+                        status.Text = "Zoom " & ToStr(view.Zoom)
+                    Else
+                        Select Case event.Name
+                            Case "drawing"
+                                If event.X <> Nothing And event.Y <> Nothing Then
+                                    Dim selected = view.Select(ToInt(event.X), ToInt(event.Y))
+                                    If selected = Nothing Then
+                                        status.Text = "No feature selected."
+                                    Else
+                                        status.Text = selected.JsonGet("feature").JsonGet("properties").JsonGet("name").JsonString()
+                                    End If
+                                End If
+                            Case "zoomIn"
+                                view.ZoomBy(1)
+                            Case "zoomOut"
+                                view.ZoomBy(-1)
+                            Case "west"
+                                view.Pan(90, 0)
+                            Case "east"
+                                view.Pan(-90, 0)
+                            Case "north"
+                                view.Pan(0, 90)
+                            Case "south"
+                                view.Pan(0, -90)
+                            Case "fit"
+                                view.FitLayers()
+                            Case "stations"
+                                stations.Visible = Not stations.Visible
+                            Case "osm"
+                                If view.Basemap = "None" Then
+                                    view.SetBasemap("OSM")
+                                Else
+                                    view.SetBasemap("None")
+                                End If
+                            Case "export"
+                                Dim path = window.ShowDialog("SaveFile", "Save Leaflet map", "map.html")
+                                If path <> "" Then
+                                    view.SaveLeaflet(path)
+                                    status.Text = "Browser map saved."
+                                End If
+                            Case "close"
+                                window.Close()
+                        End Select
                     End If
                     If window.IsOpen Then
                         view.Render()

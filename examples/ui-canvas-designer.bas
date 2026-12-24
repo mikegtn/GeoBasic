@@ -104,8 +104,8 @@ Function EditorXml() As String
     xml = xml & "<StackPanel Orientation=""Horizontal"" Spacing=""8"">"
     xml = xml & "<Label Text=""Window title"" Width=""105""/><TextBox Name=""title"" Text=""Designed UI"" Width=""430""/>"
     xml = xml & "</StackPanel>"
-    xml = xml & "<Label Text=""Click a cell or choose a row and column. Select Apply to place the control.""/>"
-    xml = xml & "<Canvas Name=""design"" Height=""288""/>"
+    xml = xml & "<Label Text=""Choose a cell and select Apply to place a control. Drag a placed control to move it.""/>"
+    xml = xml & "<Canvas Name=""design"" Height=""288"" TrackInput=""True""/>"
     xml = xml & "<Grid Spacing=""5"" Height=""60"">"
     xml = xml & "<Label Text=""Row"" Row=""0"" Column=""0"" Width=""64""/>"
     xml = xml & "<Label Text=""Column"" Row=""0"" Column=""1"" Width=""64""/>"
@@ -158,6 +158,29 @@ Sub DrawDesign(canvas As UICanvas, controls As DesignControl[], selected As Inte
             canvas.DrawRectangle(x + 2, y + 2, 156, 44, "#0049A1", False, 3)
         End If
     Next index
+End Sub
+
+Function CanvasCell(event As UIEvent) As Integer
+    If event.X = Nothing Or event.Y = Nothing Then
+        Return -1
+    End If
+    Dim x = ToInt(event.X)
+    Dim y = ToInt(event.Y)
+    If x < 0 Or x >= 640 Or y < 0 Or y >= 288 Then
+        Return -1
+    End If
+    Return (y \ 48) * 4 + (x \ 160)
+End Function
+
+Sub DrawMovePreview(canvas As UICanvas, controls As DesignControl[], selected As Integer, destination As Integer)
+    DrawDesign(canvas, controls, selected)
+    If destination >= 0 Then
+        Dim colour = "#18764C"
+        If controls[destination] <> Nothing Then
+            colour = "#A82320"
+        End If
+        canvas.DrawRectangle((destination Mod 4) * 160 + 5, (destination \ 4) * 48 + 5, 150, 38, colour, False, 3)
+    End If
 End Sub
 
 Function CellDescription(index As Integer) As String
@@ -220,6 +243,41 @@ Function HasPendingControl(window As UIWindow, control As DesignControl, index A
         caption = control.Text
     End If
     Return window.Find("kind").SelectedText <> kind Or window.Find("name").Text <> name Or window.Find("caption").Text <> caption
+End Function
+
+Function MoveControl(window As UIWindow, controls As DesignControl[], source As Integer, destination As Integer, selected As Integer) As Integer
+    Dim status = window.Find("status")
+    If destination < 0 Or controls[source] = Nothing Then
+        status.Text = "Drag cancelled."
+        Return selected
+    End If
+    If source = destination Then
+        status.Text = "Selected " & controls[source].Name & " in " & CellDescription(source) & "."
+        Return selected
+    End If
+    If controls[destination] <> Nothing Then
+        status.Text = "The destination in " & CellDescription(destination) & " is occupied."
+        Return selected
+    End If
+    If selected = destination And HasPendingControl(window, Nothing, selected) Then
+        status.Text = "Apply or discard the draft in " & CellDescription(destination) & " before moving a control there."
+        Return selected
+    End If
+
+    controls[destination] = controls[source]
+    controls[source] = Nothing
+    If selected = source Then
+        selected = destination
+        ' Move the selected cell without reloading its inspector draft.
+        window.Find("row").SelectedIndex = selected \ 4
+        window.Find("column").SelectedIndex = selected Mod 4
+    Else
+        If selected = destination Then
+            SelectCell(window, controls, selected)
+        End If
+    End If
+    status.Text = "Moved " & controls[destination].Name & " to " & CellDescription(destination) & "."
+    Return selected
 End Function
 
 Function BasicString(value As String) As String
@@ -466,6 +524,8 @@ Dim canvas = New UICanvas(640, 288)
 designer.Find("design").Canvas = canvas
 Dim controls = New DesignControl[24]
 Dim selected = 0
+Dim dragSource = -1
+Dim dragDestination = -1
 Dim layoutPath = FullPath("designed-ui.xml")
 Dim savedXml = LayoutXml(controls, designer.Find("title").Text)
 SelectCell(designer, controls, selected)
@@ -484,8 +544,55 @@ Try
                     nextCell = row * 4 + column
                 End If
             End If
-            If event.Kind = "Click" And event.Name = "design" And event.X <> Nothing And event.Y <> Nothing Then
-                nextCell = (ToInt(event.Y) \ 48) * 4 + (ToInt(event.X) \ 160)
+            If event.Name = "design" Then
+                Select Case event.Kind
+                    Case "Click"
+                        Dim cell = CanvasCell(event)
+                        If cell >= 0 Then
+                            nextCell = cell
+                        End If
+                    Case "Hover"
+                        Dim cell = CanvasCell(event)
+                        If cell >= 0 And controls[cell] <> Nothing Then
+                            Dim control = controls[cell]
+                            Dim tooltip = control.Name & " (" & control.Kind & ")"
+                            If control.Text <> "" Then
+                                tooltip = tooltip & ". " & control.Text
+                            End If
+                            designer.ShowTooltip(event, tooltip)
+                        End If
+                    Case "DragStart"
+                        Dim cell = CanvasCell(event)
+                        If cell >= 0 And controls[cell] <> Nothing Then
+                            dragSource = cell
+                            dragDestination = -1
+                        End If
+                    Case "DragMove"
+                        If dragSource >= 0 Then
+                            Dim cell = CanvasCell(event)
+                            If cell = dragSource Then
+                                cell = -1
+                            End If
+                            If cell <> dragDestination Then
+                                dragDestination = cell
+                                DrawMovePreview(canvas, controls, selected, cell)
+                                designer.Refresh()
+                            End If
+                        End If
+                    Case "Drop", "DragCancel"
+                        If dragSource >= 0 Then
+                            Dim destination = -1
+                            If event.Kind = "Drop" Then
+                                destination = CanvasCell(event)
+                            End If
+                            selected = MoveControl(designer, controls, dragSource, destination, selected)
+                            nextCell = selected
+                            dragSource = -1
+                            dragDestination = -1
+                            DrawDesign(canvas, controls, selected)
+                            designer.Refresh()
+                        End If
+                End Select
             End If
             If nextCell <> selected Then
                 selected = nextCell
@@ -497,10 +604,14 @@ Try
                 Try
                     If event.Name = "apply" Then
                         ApplyControl(designer, controls, selected)
+                        dragSource = -1
+                        dragDestination = -1
                         DrawDesign(canvas, controls, selected)
                     End If
                     If event.Name = "delete" Then
                         controls[selected] = Nothing
+                        dragSource = -1
+                        dragDestination = -1
                         SelectCell(designer, controls, selected)
                         DrawDesign(canvas, controls, selected)
                     End If
@@ -515,6 +626,8 @@ Try
                                 layoutPath = path
                                 savedXml = LayoutXml(controls, layout.Title)
                                 selected = 0
+                                dragSource = -1
+                                dragDestination = -1
                                 SelectCell(designer, controls, selected)
                                 DrawDesign(canvas, controls, selected)
                                 designer.Find("status").Text = "Opened " & path

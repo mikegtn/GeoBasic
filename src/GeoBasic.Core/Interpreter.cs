@@ -546,8 +546,14 @@ public static partial class Interpreter
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void ExecuteStatement(Stmt statement, Scope scope)
         {
-            DebugPoint(statement.Span, scope);
-            AsyncStatementBoundary();
+            // Recording the selector and matched clause is part of the enclosing Select statement.
+            bool generated = statement is DimStmt { Name: var variableName } && variableName.StartsWith('$') ||
+                statement is AssignStmt { Target: NameExpr { Name: var targetName } } && targetName.StartsWith('$');
+            if (!generated)
+            {
+                DebugPoint(statement.Span, scope);
+                AsyncStatementBoundary();
+            }
             switch (statement)
             {
                 case DimStmt declaration:

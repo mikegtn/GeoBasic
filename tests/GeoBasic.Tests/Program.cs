@@ -42,6 +42,13 @@ if (args is ["--ui-canvas-conformance"])
     return 0;
 }
 
+if (args is ["--select-case-conformance"])
+{
+    SelectCaseTests.Run();
+    Console.WriteLine("PASS Select Case in source and bytecode");
+    return 0;
+}
+
 if (args is ["--map-conformance"])
 {
     MapLanguageTests.Run();
@@ -1812,6 +1819,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("toolkit-neutral web canvas presentation", UiCanvasTests.RunWeb),
     ("canvas controls, coordinates, secret dialogs and input masks", UiCanvasSecretTests.Run),
     ("canvas pointer, button and keyboard input", UiCanvasInputTests.Run),
+    ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),

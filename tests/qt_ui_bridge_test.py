@@ -16,7 +16,8 @@ os.environ['QT_QPA_PLATFORM'] = 'offscreen'
 BRIDGE = Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core' / 'QtUiBridge.py'
 sys.path.insert(0, str(BRIDGE.parent))
 
-from PySide6.QtCore import QCoreApplication, QEvent, QPoint, Qt, QTimer
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QPointF, Qt, QTimer
+from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox
 
@@ -94,6 +95,31 @@ class QtBridgeTests(unittest.TestCase):
         self.assertTrue(widget.image.isNull())
         self.assertIsNone(widget.canvas_rect())
         self.assertEqual(self.messages, [])
+
+    def test_tracked_canvas_drag_and_scroll(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        self.snapshot['root']['children'] = [
+            control(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2,
+                    width=80, height=80, trackInput=True)]
+        self.update()
+        widget = self.widget(21)
+        left, top, width, height = widget.canvas_rect()
+        start = QPoint(left + width // 8, top + height // 4)
+        end = QPoint(left + 7 * width // 8, top + 3 * height // 4)
+        QTest.mousePress(widget, Qt.MouseButton.LeftButton, pos=start)
+        self.assertFalse(any(item['kind'] == 'Click' for item in self.messages))
+        self.messages.clear()
+        QTest.mouseMove(widget, end)
+        QTest.mouseRelease(widget, Qt.MouseButton.LeftButton, pos=end)
+        gestures = [item for item in self.messages if item['kind'] != 'PointerMove']
+        self.assertEqual([(item['kind'], item['x'], item['y']) for item in gestures],
+                         [('DragStart', 0, 0), ('DragMove', 3, 1), ('Drop', 3, 1)])
+        self.messages.clear()
+        wheel = QWheelEvent(QPointF(end), QPointF(widget.mapToGlobal(end)), QPoint(), QPoint(30, 60),
+                            Qt.MouseButton.NoButton, Qt.KeyboardModifier.ControlModifier, Qt.ScrollPhase.NoScrollPhase, False)
+        QCoreApplication.sendEvent(widget, wheel)
+        self.assertEqual([(item['kind'], item['x'], item['y'], item['deltaX'], item['deltaY'], item['control'])
+                          for item in self.messages], [('Scroll', 3, 1, 0.25, 0.5, True)])
 
     def test_web_canvas_switches_between_native_browser_and_raster(self):
         png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
