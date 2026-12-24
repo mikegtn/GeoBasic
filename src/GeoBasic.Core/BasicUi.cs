@@ -510,9 +510,12 @@ internal sealed partial class BasicUiElement
 internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1,
     int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null,
     DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null, int? x = null, int? y = null, long? canvasRevision = null,
-    string button = "", string key = "", bool shift = false, bool control = false, bool alt = false)
+    string button = "", string key = "", bool shift = false, bool control = false, bool alt = false,
+    double deltaX = 0, double deltaY = 0, long hoverId = 0, IUiBackend? hoverBackend = null)
 {
     internal BasicUiElement? Target => target;
+    internal long HoverId => hoverId;
+    internal IUiBackend? HoverBackend => hoverBackend;
     internal DatabaseUiEdit? DatabaseEdit => edit;
     internal DatabaseUiRecordProposal? DatabaseRecord => recordProposal;
     internal object? BindingToken => bindingToken;
@@ -537,6 +540,8 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
         "SHIFT" => shift,
         "CONTROL" => control,
         "ALT" => alt,
+        "DELTAX" => deltaX,
+        "DELTAY" => deltaY,
         _ => throw new BasicException(span, $"UIEvent has no property '{name}'.")
     };
 }
@@ -708,6 +713,20 @@ internal sealed partial class BasicUiWindow : IDisposable
         Root.RefreshForms(span);
     }
 
+    internal void ShowTooltip(BasicUiEvent? hovered, string text, SourceSpan span)
+    {
+        if (hovered is not { HoverId: > 0, Target: { } target })
+            throw new BasicException(span, "ShowTooltip requires a Canvas Hover event.");
+        if (text.Contains('\0'))
+            throw new BasicException(span, "Tooltip text cannot contain NUL characters.");
+        lock (backendGate)
+        {
+            if (backend is not { } current || !ReferenceEquals(current, hovered.HoverBackend) || target.Owner != this)
+                return;
+            InvokeBackend(() => current.ShowTooltip(new UiTooltipRequest(target.Id, hovered.HoverId, text)), span);
+        }
+    }
+
     internal string ShowDialog(string kind, string title, string message, CancellationToken cancellation, SourceSpan span)
     {
         cancellation.ThrowIfCancellationRequested();
@@ -811,10 +830,18 @@ internal sealed partial class BasicUiWindow : IDisposable
             if (target is not null)
             {
                 bool canvas = target.Kind == "Canvas";
-                bool trackedInput = item.Kind is "PointerMove" or "RightClick" or "MiddleClick" or "DoubleClick" or "KeyDown";
-                if (trackedInput && (!canvas || !(bool)target.ReadMember("TrackInput", span)!))
+                bool trackedInput = item.Kind is "PointerMove" or "RightClick" or "MiddleClick" or "DoubleClick" or "KeyDown" or
+                    "DragStart" or "DragMove" or "Drop" or "DragCancel" or "Scroll" or "Hover";
+                // A capture cancellation completes an in-progress drag even if tracking was just disabled.
+                if (trackedInput && (!canvas || (item.Kind != "DragCancel" && !(bool)target.ReadMember("TrackInput", span)!)))
                 {
                     // Tracking may have been disabled after the backend queued this input.
+                    if (watch.Elapsed >= timeout) return null;
+                    continue;
+                }
+                bool hover = item.Kind == "Hover";
+                if (hover && (item.HoverId <= 0 || !item.X.HasValue || !item.Y.HasValue))
+                {
                     if (watch.Elapsed >= timeout) return null;
                     continue;
                 }
@@ -864,16 +891,20 @@ internal sealed partial class BasicUiWindow : IDisposable
                     item.Kind.Equals("Change", StringComparison.OrdinalIgnoreCase) ? "Change" : item.Kind;
                 int selection = target.IsSelectionControl ? (int)(long)target.ReadMember("SelectedIndex", span)! : -1;
                 bool rasterPosition = canvas && kind != "KeyDown" && item.X.HasValue && item.Y.HasValue;
-                string button = rasterPosition ? item.Button ?? (kind == "Click" ? "Left" : string.Empty) : string.Empty;
+                bool buttonEvent = rasterPosition || canvas && kind == "DragCancel";
+                string button = buttonEvent ? item.Button ?? (kind == "Click" ? "Left" : string.Empty) : string.Empty;
+                bool scroll = canvas && kind == "Scroll";
                 var result = new BasicUiEvent(kind, target,
                     item.Text ?? (string)target.ReadMember(target.IsSelectionControl ? "SelectedText" : "Text", span)!,
                     item.Checked ?? (bool)target.ReadMember("Checked", span)!, selection,
                     x: rasterPosition ? item.X : null, y: rasterPosition ? item.Y : null,
                     canvasRevision: rasterPosition ? item.CanvasRevision : null, button: button,
                     key: canvas && kind == "KeyDown" ? item.Key ?? string.Empty : string.Empty,
-                    shift: canvas && item.Shift, control: canvas && item.Control, alt: canvas && item.Alt);
-                // Motion reports the displayed frame and does not modify bindings.
-                if (kind != "PointerMove") Refresh(context, span, skipBusyQueries: true);
+                    shift: canvas && item.Shift, control: canvas && item.Control, alt: canvas && item.Alt,
+                    deltaX: scroll ? item.DeltaX : 0, deltaY: scroll ? item.DeltaY : 0,
+                    hoverId: hover ? item.HoverId : 0, hoverBackend: hover ? current : null);
+                // Motion and hover report the displayed frame without modifying bindings.
+                if (kind is not ("PointerMove" or "DragMove" or "Hover")) Refresh(context, span, skipBusyQueries: true);
                 return result;
             }
             // An element may have been removed after the toolkit queued its event.

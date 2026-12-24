@@ -5,15 +5,16 @@ import json
 import queue
 import sys
 import threading
+from html import escape
 
-from PySide6.QtCore import QCoreApplication, QEvent, QRect, QSize, Qt, QTimer, QUrl
+from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QPainter, QPixmap, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox,
                               QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
                               QListWidget, QMenuBar, QSizePolicy, QVBoxLayout,
-                              QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QWidget)
-from UiBridgeCommon import (assemble_secret, canvas_key_name, fit_image, logical_point, secret_paste,
-                            token_matches, valid_secret)
+                              QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolTip, QWidget)
+from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, assemble_secret, canvas_key_name,
+                            fit_image, logical_point, secret_paste, token_matches, valid_secret)
 
 
 def emit(message):
@@ -35,6 +36,9 @@ class CanvasWidget(QWidget):
     def __init__(self, parent, input_event):
         super().__init__(parent)
         self.input_event = input_event
+        self.gesture = CanvasGesture(input_event)
+        self.hover = CanvasHover(input_event, self.schedule_hover, self.cancel_hover,
+                                 self.show_tooltip, QToolTip.hideText)
         self.image = QPixmap()
         self.image_model = None
         self.track_input = False
@@ -44,18 +48,40 @@ class CanvasWidget(QWidget):
         self.browser_layout.setContentsMargins(0, 0, 0, 0)
         self.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
 
+    def schedule_hover(self, delay, callback):
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.timeout.connect(callback)
+        timer.timeout.connect(timer.deleteLater)
+        timer.start(delay)
+        return timer
+
+    @staticmethod
+    def cancel_hover(timer):
+        timer.stop()
+        timer.deleteLater()
+
+    def show_tooltip(self, x, y, text):
+        point = self.mapToGlobal(QPoint(round(x), round(y)))
+        # A Qt tooltip detects rich text, so quote the caller's literal text.
+        contents = escape(text).replace('\n', '<br>')
+        QToolTip.showText(point, '<span>' + contents + '</span>', self)
+
     def set_image(self, control):
         model = (control.get('canvasRevision', 0), control.get('canvasPng'),
                  control.get('canvasWidth', 0), control.get('canvasHeight', 0),
                  control.get('canvasWebUrl'), control.get('canvasWebHtml'))
-        track_input = bool(control.get('trackInput') and model[1] and model[4:] == (None, None))
+        track_input = bool(control.get('trackInput') and control['enabled'] and model[1] and model[4:] == (None, None))
         if track_input != self.track_input:
+            self.gesture.cancel()
+            self.hover.clear()
             self.track_input = track_input
             self.last_motion = None
             self.setFocusPolicy(Qt.FocusPolicy.StrongFocus if track_input else Qt.FocusPolicy.NoFocus)
             self.setMouseTracking(track_input)
         if model == self.image_model:
             return
+        self.hover.clear()
         image = QPixmap()
         url, html = model[4:]
         if url is not None or html is not None:
@@ -123,16 +149,26 @@ class CanvasWidget(QWidget):
         return None
 
     def mouse_click(self, event, double=False):
+        self.hover.clear()
         button = {Qt.MouseButton.LeftButton: 'Left', Qt.MouseButton.MiddleButton: 'Middle',
                   Qt.MouseButton.RightButton: 'Right'}.get(event.button())
         if not self.isEnabled() or button is None or (not self.track_input and button != 'Left'):
             return False
         position = self.position(event)
+        if self.track_input and button == 'Left':
+            # QWidget delivers mouse events through release via its automatic grab.
+            if position is not None:
+                self.setFocus(Qt.FocusReason.MouseFocusReason)
+            self.gesture.begin(event.position().x(), event.position().y(), position, self.modifiers(event), double)
+            if position is not None:
+                event.accept()
+                return True
+            return False
         if position is None:
             return False
         if self.track_input:
             self.setFocus(Qt.FocusReason.MouseFocusReason)
-            kind = 'DoubleClick' if double else 'Click' if button == 'Left' else button + 'Click'
+            kind = 'DoubleClick' if double else button + 'Click'
             self.input_event(kind, button=button, **position, **self.modifiers(event))
         else:
             self.input_event('Click', **position)
@@ -150,19 +186,64 @@ class CanvasWidget(QWidget):
     def mouseMoveEvent(self, event):
         if self.track_input and self.isEnabled():
             position = self.position(event)
+            modifiers = self.modifiers(event)
+            self.hover.move(event.position().x(), event.position().y(),
+                            None if self.gesture.pressed or event.buttons() else position, modifiers)
+            if self.gesture.move(event.position().x(), event.position().y(), position, modifiers,
+                                 QApplication.startDragDistance()):
+                self.last_motion = None
+                event.accept()
+                return
             if position is not None:
-                position.update(self.modifiers(event))
+                position.update(modifiers)
             if position != self.last_motion:
                 self.last_motion = position
                 if position is not None:
                     self.input_event('PointerMove', **position)
         super().mouseMoveEvent(event)
 
+    def mouseReleaseEvent(self, event):
+        self.hover.clear()
+        if event.button() == Qt.MouseButton.LeftButton and self.gesture.end(
+                event.position().x(), event.position().y(), self.position(event), self.modifiers(event),
+                QApplication.startDragDistance()):
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def event(self, event):
+        if event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate):
+            gesture = getattr(self, 'gesture', None)
+            if gesture is not None:
+                gesture.cancel()
+        if event.type() in (QEvent.Type.UngrabMouse, QEvent.Type.WindowDeactivate, QEvent.Type.Hide,
+                            QEvent.Type.Resize, QEvent.Type.EnabledChange):
+            hover = getattr(self, 'hover', None)
+            if hover is not None:
+                hover.clear()
+        return super().event(event)
+
     def leaveEvent(self, event):
+        self.hover.clear()
         self.last_motion = None
         super().leaveEvent(event)
 
+    def wheelEvent(self, event):
+        self.hover.clear()
+        if self.track_input and self.isEnabled():
+            position = self.position(event)
+            if position is not None:
+                angles, pixels = event.angleDelta(), event.pixelDelta()
+                delta_x = angles.x() / 120.0 if angles.x() else pixels.x() / PIXELS_PER_SCROLL_NOTCH
+                delta_y = angles.y() / 120.0 if angles.y() else pixels.y() / PIXELS_PER_SCROLL_NOTCH
+                if delta_x or delta_y:
+                    self.input_event('Scroll', deltaX=delta_x, deltaY=delta_y, **position, **self.modifiers(event))
+                    event.accept()
+                    return
+        super().wheelEvent(event)
+
     def keyPressEvent(self, event):
+        self.hover.clear()
         if self.track_input and self.isEnabled():
             text = event.text()
             try:
@@ -800,6 +881,11 @@ class QtBridge:
                     self.apply(message['window'], show=True)
                 elif command == 'update':
                     self.apply(message['window'])
+                elif command == 'tooltip':
+                    request = message['tooltip']
+                    node = self.nodes.get(request['elementId'])
+                    if node is not None and node['kind'] == 'Canvas':
+                        node['widget'].hover.tooltip(request['hoverId'], request['text'])
                 elif command == 'dialog':
                     self.output(dict(type='ack', id=message['id'], value=self.show_dialog(message['dialog'])))
                     continue

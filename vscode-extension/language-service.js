@@ -1084,6 +1084,7 @@ function uiMembers(type) {
             routine('Show', [], '', 'Opens the window using the selected UI backend.'),
             routine('Close', [], '', 'Closes the window.'),
             routine('Refresh', [], '', 'Refreshes the window and its bound data.'),
+            routine('ShowTooltip', ['event As UIEvent', 'text As String'], '', 'Shows text beside the pointer for the current Hover event on a tracked raster canvas. An empty string hides the tooltip.'),
             routine('ShowDialog', ['kind As String', 'title As String'], 'String', 'Shows a modal Message, Confirm, OpenFile, SaveFile, Password, Secret or MFA dialog. Confirm returns Yes, No or Cancel. Use ShowSecret to distinguish cancellation from empty input.',
                 [['kind As String', 'title As String', 'message As String'], ['kind As String', 'title As String', 'message As String', 'mask As String'],
                     ['kind As String', 'title As String', 'message As String', 'mask As String', 'individualCells As Boolean'],
@@ -1113,7 +1114,7 @@ function uiMembers(type) {
             property('Columns', 'String[]', 'DataGrid headings or public member names used by BindRows.'),
             property('Data', 'CsvTable', 'DataGrid rows, including the last committed result of an editable database binding.'),
             property('Canvas', 'UICanvas', 'Drawing surface attached to a Canvas element. Call window.Refresh() after drawing to publish the updated image.'),
-            property('TrackInput', 'Boolean', 'Enables pointer movement, additional click types and focused key input for a raster Canvas. Defaults to False.'),
+            property('TrackInput', 'Boolean', 'Enables pointer movement, hover, additional clicks, drag, drop, scroll and focused key input for a raster Canvas. Defaults to False.'),
             property('Editable', 'Boolean', 'Read-only flag indicating whether a DataGrid has an editable database binding.'),
             property('EditableColumns', 'String[]', 'Read-only array of projected output column names that permit database edits.'),
             property('FormMode', 'String', 'Current record form mode: Empty, Edit or Insert.'),
@@ -1147,7 +1148,7 @@ function uiMembers(type) {
             routine('Unbind', ['property As String'], 'Boolean', 'Removes a property binding.')
         ];
         case 'uievent': return [
-            property('Kind', 'String', 'Click, Change, CellEdit, RowInsert, RowDelete, Close, PointerMove, RightClick, MiddleClick, DoubleClick or KeyDown.'),
+            property('Kind', 'String', 'Click, Change, CellEdit, RowInsert, RowDelete, Close, PointerMove, RightClick, MiddleClick, DoubleClick, KeyDown, DragStart, DragMove, Drop, DragCancel, Scroll or Hover.'),
             property('Name', 'String', 'Target element name.'),
             property('Target', 'UIElement', 'Target control, or Nothing for a window close.'),
             property('Text', 'String', 'Text associated with the event. For CellEdit, the proposed cell value before validation or persistence.'),
@@ -1165,7 +1166,9 @@ function uiMembers(type) {
             property('Key', 'String', 'Name of the key in a Canvas KeyDown event, or an empty string.'),
             property('Shift', 'Boolean', 'True when Shift was held during the Canvas input event.'),
             property('Control', 'Boolean', 'True when Ctrl was held during the Canvas input event.'),
-            property('Alt', 'Boolean', 'True when Alt was held during the Canvas input event.')
+            property('Alt', 'Boolean', 'True when Alt was held during the Canvas input event.'),
+            property('DeltaX', 'Double', 'Horizontal Canvas scroll in wheel units. Positive values scroll right. Zero for other events.'),
+            property('DeltaY', 'Double', 'Vertical Canvas scroll in wheel units. Positive values scroll up. Zero for other events.')
         ];
         case 'uicanvas': {
             const shape = ['x As Number', 'y As Number', 'width As Number', 'height As Number', 'color As String'];

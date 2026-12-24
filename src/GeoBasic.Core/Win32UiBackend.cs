@@ -9,7 +9,7 @@ namespace GeoBasic.Core;
 
 /// <summary>Native Windows controls on an independent STA message-loop thread.</summary>
 [SupportedOSPlatform("windows")]
-internal sealed class Win32UiBackend : IUiBackend
+internal sealed partial class Win32UiBackend : IUiBackend
 {
     private const string ClassName = "GeoBasic.NativeWindow";
     private const string EditorClassName = "GeoBasic.CellEditor";
@@ -17,6 +17,7 @@ internal sealed class Win32UiBackend : IUiBackend
     private const string SecretClassName = "GeoBasic.SecretDialog";
     private const int EditorColumnId = 110, EditorValueId = 111, EditorOkId = 1, EditorCancelId = 2;
     private const uint WorkMessage = 0x8000 + 17, SelectionMessage = 0x8000 + 18;
+    private const uint MouseWheel = 0x020a, MouseHorizontalWheel = 0x020e;
     private const uint WindowStyle = 0x00cf0000 | 0x02000000;
     private const int ChildStyle = 0x40000000 | 0x04000000;
     private const int TabStop = 0x00010000;
@@ -63,6 +64,12 @@ internal sealed class Win32UiBackend : IUiBackend
     private sealed record CellEditor(nint Window, nint ColumnChoice, nint Entry, long Id, long Revision,
         int Row, int[] Columns, string[] Values);
     private sealed record CanvasBitmap(int Width, int Height, byte[] Pixels);
+    private sealed class CanvasPress(Point pixel, UiBackendEvent start)
+    {
+        public Point Pixel { get; } = pixel;
+        public UiBackendEvent Start { get; } = start;
+        public bool Dragging { get; set; }
+    }
     private sealed class SecretEditor(nint window, UiSecretDialogRequest request, nint[] entries, nint status)
     {
         public nint Window { get; } = window;
@@ -97,6 +104,8 @@ internal sealed class Win32UiBackend : IUiBackend
         public CanvasBitmap? Canvas { get; set; }
         public bool TrackInput { get; set; }
         public string? DoubleClickButton { get; set; }
+        public CanvasPress? PrimaryPress { get; set; }
+        public bool SuppressPrimaryRelease { get; set; }
         public string? CanvasWebUrl { get; set; }
         public string? CanvasWebHtml { get; set; }
         public WindowsWebView? WebView { get; set; }
@@ -157,8 +166,9 @@ internal sealed class Win32UiBackend : IUiBackend
     {
         lock (eventGate)
         {
-            bool move = item.Kind == "PointerMove";
-            if (move && pendingPointerMove is { } previous && previous.Value.ElementId == item.ElementId)
+            bool move = item.Kind is "PointerMove" or "DragMove";
+            if (move && pendingPointerMove is { } previous && previous.Value.Kind == item.Kind &&
+                previous.Value.ElementId == item.ElementId)
             {
                 previous.Value = item;
                 return;
@@ -193,6 +203,7 @@ internal sealed class Win32UiBackend : IUiBackend
         RunOnUiThread(() =>
         {
             if (secretEditor is not null) throw new InvalidOperationException("A secret dialog is already open.");
+            CancelCanvasHover();
             result = ShowCancelableDialog(handle, request);
         }, modal: true);
         request.Cancellation.ThrowIfCancellationRequested();
@@ -203,7 +214,11 @@ internal sealed class Win32UiBackend : IUiBackend
     {
         request.Cancellation.ThrowIfCancellationRequested();
         string? result = null;
-        RunOnUiThread(() => result = ShowNativeSecretDialog(request), modal: true);
+        RunOnUiThread(() =>
+        {
+            CancelCanvasHover();
+            result = ShowNativeSecretDialog(request);
+        }, modal: true);
         request.Cancellation.ThrowIfCancellationRequested();
         return result;
     }
@@ -268,6 +283,8 @@ internal sealed class Win32UiBackend : IUiBackend
                 if (ProcessCellEditorKey(ref message)) continue;
                 if (cellEditor is { } editor && IsDialogMessageW(editor.Window, ref message)) continue;
                 var current = Volatile.Read(ref handle);
+                if (message.Id is MouseWheel or MouseHorizontalWheel &&
+                    ForwardCanvasWheel(current, message.Window, message.Id, message.WParam, message.LParam)) continue;
                 if (current != 0 && !WebViewOwnsMessage(message.Window) && IsDialogMessageW(current, ref message)) continue;
                 TranslateMessage(ref message);
                 DispatchMessageW(ref message);
@@ -348,14 +365,21 @@ internal sealed class Win32UiBackend : IUiBackend
                 }
                 return 0;
             case 0x0005: // WM_SIZE
+                CancelCanvasHover();
                 if (snapshot is not null && !updating && Volatile.Read(ref handle) != 0) ApplyLayout(snapshot);
                 return 0;
             case 0x0003: // WM_MOVE
+                CancelCanvasHover();
                 foreach (var moved in controls.Values) moved.WebView?.NotifyPositionChanged();
                 return 0;
+            case 0x0006 when ((long)wParam & 0xffff) == 0: // WM_ACTIVATE / WA_INACTIVE
+                CancelCanvasHover();
+                return DefWindowProcW(window, message, wParam, lParam);
             case 0x001a: // WM_SETTINGCHANGE
                 RefreshSystemFont();
                 return DefWindowProcW(window, message, wParam, lParam);
+            case MouseWheel or MouseHorizontalWheel when ForwardCanvasWheel(window, window, message, wParam, lParam):
+                return 0;
             case 0x0111: // WM_COMMAND
                 if (updating) return 0;
                 int notification = (int)((unchecked((ulong)wParam) >> 16) & 0xffff);
@@ -416,6 +440,7 @@ internal sealed class Win32UiBackend : IUiBackend
                 DestroyWindow(window);
                 return 0;
             case 0x0002: // WM_DESTROY
+                CancelCanvasHover();
                 if (secretEditor is { } secret) CloseSecretEditor(secret);
                 CloseCellEditor();
                 foreach (var closing in controls.Values) closing.WebView?.Dispose();
@@ -472,6 +497,8 @@ internal sealed class Win32UiBackend : IUiBackend
             foreach (var control in controls.Values.Where(control => !ids.Contains(control.Id)).ToArray())
             {
                 if (cellEditor?.Id == control.Id) CloseCellEditor();
+                CancelCanvasHover(control);
+                CancelCanvasPress(control);
                 controls.Remove(control.Id);
                 byHandle.Remove(control.Handle);
                 deliveredText.TryRemove(control.Id, out _);
@@ -680,6 +707,12 @@ internal sealed class Win32UiBackend : IUiBackend
     private void ApplyCanvas(NativeControl control, UiControlSnapshot element)
     {
         control.TrackInput = element.TrackInput;
+        if (!control.TrackInput || !control.Enabled || !control.Visible || element.CanvasPng is null ||
+            element.CanvasWebUrl is not null || element.CanvasWebHtml is not null)
+        {
+            CancelCanvasHover(control);
+            CancelCanvasPress(control);
+        }
         if (!control.TrackInput || element.CanvasPng is null) control.DoubleClickButton = null;
         if (element.CanvasWebUrl is not null || element.CanvasWebHtml is not null)
         {
@@ -723,6 +756,7 @@ internal sealed class Win32UiBackend : IUiBackend
             control.CanvasWebHtml = null;
         }
         if (control.CanvasRevision == element.CanvasRevision && control.CanvasPng == element.CanvasPng) return;
+        CancelCanvasHover(control);
         CanvasBitmap? bitmap = null;
         if (element.CanvasPng is not null)
         {
@@ -801,10 +835,12 @@ internal sealed class Win32UiBackend : IUiBackend
                 {
                     case 0x0014: return 1; // WM_ERASEBKGND; WM_PAINT fills the entire client.
                     case 0x0005: // WM_SIZE
+                        backend.CancelCanvasHover(canvas);
                         ResizeWebView(canvas);
                         InvalidateRect(window, 0, false);
                         return 0;
                     case 0x0003: // WM_MOVE
+                        backend.CancelCanvasHover(canvas);
                         canvas.WebView?.NotifyPositionChanged();
                         return 0;
                     case 0x0007: // WM_SETFOCUS
@@ -822,16 +858,32 @@ internal sealed class Win32UiBackend : IUiBackend
                         // Keep Tab with the dialog manager. Other keys belong to the focused canvas.
                         return lParam != 0 && wParam != 0x09 ? 0x0004 : 0; // DLGC_WANTMESSAGE
                     case 0x0100 or 0x0104 when tracked && wParam != 0x09 && GetFocus() == window: // WM_KEYDOWN / WM_SYSKEYDOWN
+                        backend.CancelCanvasHover(canvas);
                         backend.QueueEvent(new UiBackendEvent("KeyDown", canvas.Id, Key: CanvasKeyName((int)wParam),
                             Shift: GetKeyState(0x10) < 0, Control: GetKeyState(0x11) < 0,
                             Alt: GetKeyState(0x12) < 0 || ((long)lParam & (1L << 29)) != 0));
                         return message == 0x0104 ? DefWindowProcW(window, message, wParam, lParam) : 0;
                     case 0x0102 when tracked: // WM_CHAR is the translation of a key already reported.
                         return 0;
-                    case >= 0x0200 and <= 0x0209 when tracked || message == 0x0202: // WM_MOUSEMOVE and button messages
-                        if (rasterInput)
-                            backend.QueueCanvasPointer(canvas, message, wParam, lParam);
+                    case 0x001f or 0x0215: // WM_CANCELMODE / WM_CAPTURECHANGED
+                        backend.CancelCanvasHover(canvas);
+                        backend.CancelCanvasPress(canvas);
+                        break;
+                    case 0x02a1 when tracked: // WM_MOUSEHOVER
+                        backend.ReportCanvasHover(canvas, MessagePoint(lParam), wParam);
                         return 0;
+                    case 0x02a3: // WM_MOUSELEAVE
+                        backend.CancelCanvasHover(canvas);
+                        break;
+                    case MouseWheel or MouseHorizontalWheel when tracked:
+                        if (backend.QueueCanvasWheel(canvas, message, wParam, lParam)) return 0;
+                        break;
+                    case >= 0x0200 and <= 0x0209 when tracked || (message == 0x0202 && rasterInput):
+                        backend.QueueCanvasPointer(canvas, message, wParam, lParam);
+                        return 0;
+                    case 0x0201 or 0x0203: // A fresh untracked primary press starts a new click.
+                        canvas.SuppressPrimaryRelease = false;
+                        break;
                 }
             }
             return DefWindowProcW(window, message, wParam, lParam);
@@ -849,6 +901,12 @@ internal sealed class Win32UiBackend : IUiBackend
 
     private void QueueCanvasPointer(NativeControl canvas, uint message, nint wParam, nint lParam)
     {
+        var pixel = MessagePoint(lParam);
+        var point = LogicalCanvasPoint(canvas, pixel);
+        if (message == 0x0200 && point.HasValue && canvas.PrimaryPress is null && ((long)wParam & MouseButtonMask) == 0)
+            TrackCanvasHover(canvas, pixel);
+        else
+            CancelCanvasHover(canvas);
         string? button = message switch
         {
             0x0201 or 0x0202 or 0x0203 => "Left",
@@ -856,6 +914,17 @@ internal sealed class Win32UiBackend : IUiBackend
             0x0207 or 0x0208 or 0x0209 => "Middle",
             _ => null
         };
+        if (message is 0x0201 or 0x0203) // WM_LBUTTONDOWN / WM_LBUTTONDBLCLK
+        {
+            CancelCanvasPress(canvas);
+            canvas.SuppressPrimaryRelease = false;
+            if (point.HasValue)
+            {
+                SetFocus(canvas.Handle);
+                canvas.PrimaryPress = new CanvasPress(pixel, CanvasPointerEvent(canvas, "DragStart", point, "Left", wParam));
+                SetCapture(canvas.Handle);
+            }
+        }
         if (message is 0x0201 or 0x0204 or 0x0207)
         {
             if (canvas.DoubleClickButton == button) canvas.DoubleClickButton = null;
@@ -869,11 +938,35 @@ internal sealed class Win32UiBackend : IUiBackend
         bool doubleClick = button is not null && canvas.DoubleClickButton == button;
         if (doubleClick) canvas.DoubleClickButton = null;
 
-        if (canvas.Canvas is not { } bitmap || !GetClientRect(canvas.Handle, out var client)) return;
-        var bounds = CanvasBounds(client, bitmap);
-        int x = unchecked((short)((long)lParam & 0xffff));
-        int y = unchecked((short)(((long)lParam >> 16) & 0xffff));
-        if (x < bounds.Left || x >= bounds.Right || y < bounds.Top || y >= bounds.Bottom) return;
+        if (message == 0x0200 && canvas.PrimaryPress is { } moving)
+        {
+            if ((wParam & 0x0001) == 0) CancelCanvasPress(canvas); // MK_LBUTTON
+            else if (StartCanvasDrag(moving, pixel))
+            {
+                if (point.HasValue) QueueEvent(CanvasPointerEvent(canvas, "DragMove", point, "Left", wParam));
+                return;
+            }
+        }
+        if (message == 0x0202) // WM_LBUTTONUP
+        {
+            if (canvas.SuppressPrimaryRelease)
+            {
+                canvas.SuppressPrimaryRelease = false;
+                return;
+            }
+            if (canvas.PrimaryPress is { } releasing)
+            {
+                bool dragged = StartCanvasDrag(releasing, pixel);
+                ReleaseCanvasPress(canvas);
+                if (dragged)
+                {
+                    QueueEvent(CanvasPointerEvent(canvas, point.HasValue ? "Drop" : "DragCancel", point, "Left", wParam));
+                    return;
+                }
+            }
+        }
+
+        if (point is null) return;
         if (button is not null) SetFocus(canvas.Handle);
         string kind = doubleClick ? "DoubleClick" : button switch
         {
@@ -882,14 +975,83 @@ internal sealed class Win32UiBackend : IUiBackend
             "Middle" => "MiddleClick",
             _ => "PointerMove"
         };
-        QueueEvent(new UiBackendEvent(kind, canvas.Id,
-            X: (int)((long)(x - bounds.Left) * bitmap.Width / (bounds.Right - bounds.Left)),
-            Y: (int)((long)(y - bounds.Top) * bitmap.Height / (bounds.Bottom - bounds.Top)),
-            CanvasRevision: canvas.CanvasRevision, Button: canvas.TrackInput ? button : null,
+        QueueEvent(CanvasPointerEvent(canvas, kind, point, button, wParam));
+    }
+
+    private bool StartCanvasDrag(CanvasPress press, Point pixel)
+    {
+        if (!press.Dragging && (Math.Abs(pixel.X - press.Pixel.X) >= Math.Max(1, GetSystemMetrics(68)) || // SM_CXDRAG
+            Math.Abs(pixel.Y - press.Pixel.Y) >= Math.Max(1, GetSystemMetrics(69)))) // SM_CYDRAG
+        {
+            press.Dragging = true;
+            QueueEvent(press.Start);
+        }
+        return press.Dragging;
+    }
+
+    private static void ReleaseCanvasPress(NativeControl canvas)
+    {
+        // ReleaseCapture can send WM_CAPTURECHANGED synchronously.
+        canvas.PrimaryPress = null;
+        if (GetCapture() == canvas.Handle) ReleaseCapture();
+    }
+
+    private void CancelCanvasPress(NativeControl canvas)
+    {
+        if (canvas.PrimaryPress is not { } press) return;
+        canvas.SuppressPrimaryRelease = true;
+        if (canvas.DoubleClickButton == "Left") canvas.DoubleClickButton = null;
+        ReleaseCanvasPress(canvas);
+        if (press.Dragging)
+            QueueEvent(new UiBackendEvent("DragCancel", canvas.Id, Button: "Left"));
+    }
+
+    private bool ForwardCanvasWheel(nint owner, nint source, uint message, nint wParam, nint lParam)
+    {
+        if (owner == 0 || !IsWindowEnabled(owner) || source != owner && !IsChild(owner, source)) return false;
+        // Windows may deliver wheel messages to the focused control instead of the hovered one.
+        return byHandle.TryGetValue(WindowFromPoint(MessagePoint(lParam)), out var hovered) &&
+            QueueCanvasWheel(hovered, message, wParam, lParam);
+    }
+
+    private bool QueueCanvasWheel(NativeControl canvas, uint message, nint wParam, nint lParam)
+    {
+        if (updating || !canvas.TrackInput || !canvas.Enabled || !canvas.Visible || canvas.Canvas is null) return false;
+        CancelCanvasHover(canvas);
+        var pixel = MessagePoint(lParam);
+        if (!ScreenToClient(canvas.Handle, ref pixel) || LogicalCanvasPoint(canvas, pixel) is not { } point) return false;
+        double delta = unchecked((short)(((long)wParam >> 16) & 0xffff)) / 120.0; // WHEEL_DELTA
+        if (delta != 0)
+            QueueEvent(CanvasPointerEvent(canvas, "Scroll", point, null, wParam) with
+            {
+                DeltaX = message == MouseHorizontalWheel ? delta : 0,
+                DeltaY = message == MouseWheel ? delta : 0
+            });
+        return true;
+    }
+
+    private static Point MessagePoint(nint lParam) => new()
+    {
+        X = unchecked((short)((long)lParam & 0xffff)),
+        Y = unchecked((short)(((long)lParam >> 16) & 0xffff))
+    };
+
+    private static (int X, int Y)? LogicalCanvasPoint(NativeControl canvas, Point pixel)
+    {
+        if (canvas.Canvas is not { } bitmap || !GetClientRect(canvas.Handle, out var client)) return null;
+        var bounds = CanvasBounds(client, bitmap);
+        if (pixel.X < bounds.Left || pixel.X >= bounds.Right || pixel.Y < bounds.Top || pixel.Y >= bounds.Bottom) return null;
+        return ((int)((long)(pixel.X - bounds.Left) * bitmap.Width / (bounds.Right - bounds.Left)),
+            (int)((long)(pixel.Y - bounds.Top) * bitmap.Height / (bounds.Bottom - bounds.Top)));
+    }
+
+    private static UiBackendEvent CanvasPointerEvent(NativeControl canvas, string kind, (int X, int Y)? point,
+        string? button, nint wParam) =>
+        new(kind, canvas.Id, X: point?.X, Y: point?.Y,
+            CanvasRevision: point.HasValue ? canvas.CanvasRevision : null, Button: canvas.TrackInput ? button : null,
             Shift: canvas.TrackInput && (wParam & 0x0004) != 0,
             Control: canvas.TrackInput && (wParam & 0x0008) != 0,
-            Alt: canvas.TrackInput && GetKeyState(0x12) < 0));
-    }
+            Alt: canvas.TrackInput && GetKeyState(0x12) < 0);
 
     private static string CanvasKeyName(int key) => key switch
     {
@@ -1755,6 +1917,8 @@ internal sealed class Win32UiBackend : IUiBackend
     [StructLayout(LayoutKind.Sequential)]
     private struct Rect { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)]
+    private struct Point { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)]
     private struct PaintInfo
     {
         public nint Dc;
@@ -1882,6 +2046,12 @@ internal sealed class Win32UiBackend : IUiBackend
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(nint window);
     [DllImport("user32.dll")] private static extern nint GetFocus();
     [DllImport("user32.dll")] private static extern short GetKeyState(int key);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+    [DllImport("user32.dll")] private static extern nint SetCapture(nint window);
+    [DllImport("user32.dll")] private static extern nint GetCapture();
+    [DllImport("user32.dll")] private static extern bool ReleaseCapture();
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")] private static extern bool ScreenToClient(nint window, ref Point point);
     [DllImport("user32.dll")] private static extern bool OpenClipboard(nint owner);
     [DllImport("user32.dll")] private static extern bool CloseClipboard();
     [DllImport("user32.dll")] private static extern nint GetClipboardData(uint format);

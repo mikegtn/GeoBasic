@@ -190,8 +190,17 @@ internal class PythonUiBackend : IUiBackend
         }
     }
 
+    public void ShowTooltip(UiTooltipRequest request)
+    {
+        lock (gate)
+        {
+            if (userClosed || closing || process is null) return;
+            Send("tooltip", null, CommandTimeout, tooltip: request);
+        }
+    }
+
     private string? Send(string command, UiWindowSnapshot? window, TimeSpan timeout, UiDialogRequest? dialog = null,
-        CancellationToken cancellation = default, UiSecretDialogRequest? secret = null)
+        CancellationToken cancellation = default, UiSecretDialogRequest? secret = null, UiTooltipRequest? tooltip = null)
     {
         var pending = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
         long id;
@@ -203,7 +212,7 @@ internal class PythonUiBackend : IUiBackend
         }
         try
         {
-            string request = JsonSerializer.Serialize(new { id, command, window, dialog, secret }, Json);
+            string request = JsonSerializer.Serialize(new { id, command, window, dialog, secret, tooltip }, Json);
             using var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
             deadline.CancelAfter(timeout);
             try
@@ -328,9 +337,9 @@ internal class PythonUiBackend : IUiBackend
     {
         lock (eventGate)
         {
-            bool motion = item.Kind == "PointerMove";
-            // Replace adjacent motion for the same canvas without reordering clicks or keys.
-            if (motion && lastMotion is { } pending && pending.Value.ElementId == item.ElementId)
+            bool motion = item.Kind is "PointerMove" or "DragMove";
+            // Preserve gesture edges and keep ordinary pointer and drag motion distinct.
+            if (motion && lastMotion is { } pending && pending.Value.Kind == item.Kind && pending.Value.ElementId == item.ElementId)
             {
                 pending.Value = item;
                 return;
