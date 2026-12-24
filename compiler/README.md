@@ -224,17 +224,30 @@ An allocation profile of self-compilation attributed about 1.5 GB of 2.4 GB to o
 
 Reference fields of objects are now stored in the object, as scalar fields already were. A `Cell` is created only when a caller captures a field's address. Syntax nodes have many reference fields, so this reduces both the retained syntax tree and the time spent collecting it. The compiler source and bytecode format are unchanged.
 
-The seven-sample paired comparison against `5def34e` ran on 24 December 2026 on a four-processor Linux x64 cloud machine, so its times are not comparable with the Windows results above. Both revisions used the same fixed source snapshot. All 140 timed artifacts were identical across the two compilers and revisions.
+The seven-sample paired comparison ran on 24 December 2026 on the Intel Core Ultra 7 356H Windows 11 x64 machine used above. It compares the 0.45 development code (`5f16408`) with and without this change, using the 0.45 compiler source as the fixed target. All 140 timed artifacts were identical across the two compilers and revisions.
 
 | Workload | GeoBasic before | GeoBasic after | C# before | C# after | GeoBasic time change |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Procedural example | 0.503 s | 0.495 s | 0.194 s | 0.195 s | −1.6% |
-| Generic interfaces | 0.571 s | 0.564 s | 0.212 s | 0.212 s | −1.2% |
-| 5,000 statements | 2.479 s | 1.775 s | 0.267 s | 0.266 s | −28.4% |
-| 70 MiB artifact | 1.194 s | 1.194 s | 0.564 s | 0.560 s | 0.0% |
-| Fixed compiler source | 3.848 s | 2.834 s | 0.409 s | 0.415 s | −26.4% |
+| Procedural example | 0.495 s | 0.477 s | 0.159 s | 0.158 s | −3.6% |
+| Generic interfaces | 0.564 s | 0.531 s | 0.173 s | 0.176 s | −6.0% |
+| 5,000 statements | 1.733 s | 1.534 s | 0.246 s | 0.248 s | −11.5% |
+| 70 MiB artifact | 1.292 s | 1.279 s | 0.588 s | 0.609 s | −1.0% |
+| Fixed compiler source | 2.803 s | 2.329 s | 0.392 s | 0.390 s | −16.9% |
 
-The two small workloads and the 70 MiB artifact show no change clear of the noise. The C# compiler remains approximately 6.8 times faster for the fixed compiler source.
+Every paired self-compilation sample was faster. The 70 MiB artifact shows no change clear of the noise, and one of the seven 5,000-statement pairs was slower. The C# compiler remains approximately six times faster for the fixed compiler source.
+
+The gain depends on the host. The same comparison of the 0.44 code (`5def34e`) on a four-processor Linux x64 cloud machine reduced self-compilation from 3.848 s to 2.834 s (−26.4%) and the 5,000 statements from 2.479 s to 1.775 s (−28.4%).
+
+A three-sample phase profile on the Windows machine measured the following median internal timings for the fixed compiler source.
+
+| Phase | Before | After |
+| --- | ---: | ---: |
+| Dependency lexing | 458 ms | 358 ms |
+| Dependency parsing | 493 ms | 427 ms |
+| Semantic checking | 282 ms | 235 ms |
+| Metadata serialization | 332 ms | 306 ms |
+| Instruction encoding | 180 ms | 136 ms |
+| Total internal compilation | 2,160 ms | 1,768 ms |
 
 ## Language coverage
 
