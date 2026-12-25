@@ -73,7 +73,11 @@ public sealed record DimStmt(string Name, string? TypeName, Expr? Initializer, S
 }
 public sealed record AssignStmt(Expr Target, Expr Value, SourceSpan Span) : Stmt(Span);
 public sealed record PrintStmt(Expr Value, SourceSpan Span) : Stmt(Span);
-public sealed record ExprStmt(Expr Expression, SourceSpan Span) : Stmt(Span);
+public sealed record ExprStmt(Expr Expression, SourceSpan Span) : Stmt(Span)
+{
+    // Rebound on type checking when the call is Watch, whose handler is a routine name and not a value.
+    internal AsyncStmt? BoundWatch { get; set; }
+}
 public sealed record ReturnStmt(Expr? Value, SourceSpan Span) : Stmt(Span);
 public sealed record IfStmt(Expr Condition, IReadOnlyList<Stmt> Then, IReadOnlyList<Stmt> Else, SourceSpan Span) : Stmt(Span);
 public sealed record WhileStmt(Expr Condition, IReadOnlyList<Stmt> Body, SourceSpan Span) : Stmt(Span);

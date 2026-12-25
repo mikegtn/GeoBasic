@@ -12,6 +12,13 @@ if (args is ["--native-win32"])
     return 0;
 }
 
+if (args is ["--file-operations"])
+{
+    FileOperationTests.RunAll();
+    Console.WriteLine("PASS file operations");
+    return 0;
+}
+
 if (args is ["--ui-responsive"])
 {
     UiResponsiveTests.PropertyAndMarkup();
@@ -59,6 +66,30 @@ if (args is ["--select-case-conformance"])
     return 0;
 }
 
+if (args is ["--credentials-conformance"])
+{
+    CredentialTests.Run();
+    Console.WriteLine("PASS Credentials module (source, bytecode and imported modules)");
+    return 0;
+}
+
+// Writes to the credential store of the signed-in user, so it runs only when asked for.
+if (args is ["--credential-store"])
+{
+    CredentialTests.RealStore();
+    Console.WriteLine("PASS operating system credential store");
+    return 0;
+}
+
+if (args is ["--url-conformance"])
+{
+    UrlTests.EncodingAndDecoding();
+    UrlTests.LanguageCalls();
+    UrlTests.ResponseAddress();
+    Console.WriteLine("PASS URL encoding, response addresses and query values (source and bytecode)");
+    return 0;
+}
+
 if (args is ["--map-conformance"])
 {
     MapLanguageTests.Run();
@@ -89,6 +120,13 @@ if (args is ["--distribution-conformance"])
     ModuleStoreTests.Run();
     ModuleRepositoryTests.Run();
     Console.WriteLine("PASS installed module lifecycle, dependency validation, named imports and the module repository");
+    return 0;
+}
+
+if (args is ["--environment"])
+{
+    EnvironmentTests.Run();
+    Console.WriteLine("PASS environment variables (source and bytecode)");
     return 0;
 }
 
@@ -1693,6 +1731,19 @@ var integrationTests = new (string Name, Action Run)[]
     ("interactive incomplete dependency recovery", ModuleTests.SessionIncompleteDependencyRecovery),
     ("interactive module cache persists until reset", ModuleTests.SessionModuleCache),
     ("structured line and directory operations", ExtendedLibraryTests.TextFiles),
+    ("directory listing and wildcard searching", FileOperationTests.ListingAndSearching),
+    ("moving, renaming and copying files and directories", FileOperationTests.MovingAndCopying),
+    ("replacing a file in one step", FileOperationTests.ReplacingFiles),
+    ("file and directory deletion", FileOperationTests.Deleting),
+    ("protected files cannot be deleted or replaced", FileOperationTests.ProtectedFiles),
+    ("temporary files and directories", FileOperationTests.TemporaryFiles),
+    ("path parts and standard directories", FileOperationTests.PathsAndLocations),
+    ("file dates and access rights", FileOperationTests.DatesAndAccessRights),
+    ("file modes and symbolic links", FileOperationTests.UnixModesAndLinks),
+    ("file operation failures leave files unchanged", FileOperationTests.Failures),
+    ("file operations are rejected in transactions", FileOperationTests.Transactions),
+    ("watching files and directories", FileOperationTests.Watching),
+    ("Watch handlers and user declarations", FileOperationTests.WatchBinding),
     ("binary encoding, concatenation and hashing", CompilerPrimitiveTests.BinaryEncodingAndHashing),
     ("256 MiB binary payloads and file boundaries", CompilerPrimitiveTests.BinaryCapacity),
     ("unchanged MCP binary media capacity", CompilerPrimitiveTests.McpMediaCapacity),
@@ -1700,6 +1751,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("batch binary packing and file-size boundary", CompilerPrimitiveTests.BinaryPacking),
     ("character classification and absolute path resolution", CompilerPrimitiveTests.CharacterAndPathOperations),
     ("binary and character primitive failures", CompilerPrimitiveTests.PrimitiveFailures),
+    ("environment variables, absence and defaults", EnvironmentTests.ReadingVariables),
+    ("environment values stay out of compiled programs", EnvironmentTests.SecretsStayOutOfCompiledPrograms),
+    ("environment name case follows the operating system", EnvironmentTests.NamesFollowTheOperatingSystem),
+    ("a declared Environment routine takes priority", EnvironmentTests.DeclaredRoutineTakesPriority),
+    ("environment name and argument failures", EnvironmentTests.Failures),
     ("compiler routines check and compile files without executing them", ExtendedLibraryTests.CompilerRoutines),
     ("compiler routines preserve diagnostics and reject transactional effects", ExtendedLibraryTests.CompilerFailuresAndTransactions),
     ("CSV file roundtrip with multiline quoted fields", ExtendedLibraryTests.CsvRoundTrip),
@@ -1803,6 +1859,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("HTTP POST, DELETE, custom headers and authentication", HttpTests.ExtendedRequests),
     ("HTTP response metadata and asynchronous responses", HttpTests.ResponseMetadata),
     ("optional Math library numerical accuracy, imports and bytecode", MathLibraryTests.Run),
+    ("Credentials module, its limits and its refusal to imported modules", CredentialTests.Run),
     ("native API transport and authentication", ApiTransportTests.Run),
     ("native API inheritance, override and bytecode", ApiLanguageTests.Run),
     ("optional Inference library providers in source and bytecode", InferenceTests.Run),
@@ -1813,6 +1870,9 @@ var integrationTests = new (string Name, Action Run)[]
     ("hardware-aware local inference and model lifecycle", LocalInferenceTests.Run),
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
+    ("URL encoding and decoding", UrlTests.EncodingAndDecoding),
+    ("URL encoding calls in source, bytecode and native execution", UrlTests.LanguageCalls),
+    ("HTTP response address and query values", UrlTests.ResponseAddress),
     ("binary HTTP request and response bodies", HttpTests.BinaryRequests),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),
     ("typed JSON deserialisation and serialisation of HTTP data", HttpTests.TypedJsonRequests),

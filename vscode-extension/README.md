@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.38.0.vsix
+code --install-extension .\geobasic-0.39.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted GeoBasic compiler for source checking and compilation. The extension also includes `runtime/geobasic-cs.dll`, which uses the reference C# compiler. To select the reference compiler, or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an ARM64 machine, use the native ARM64 .NET runtime for native execution. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
@@ -17,7 +17,7 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 142 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 172 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures, including `Select Case` (type `selectcase`).
@@ -42,7 +42,7 @@ The function-call forms `Len(greeting)`, `ArrayAppend(numbers, 42)` and `Sum(ext
 
 ## Optional native libraries
 
-Use `Import Math` for numerical and statistical routines such as `Math.Hypot`, `Math.Mean`, `Math.NormalCdf` and `Math.LinearRegression`. Use `Import Inference` for `Inference.Query`, `Inference.Chat` and their endpoint and MCP-enabled variants. Use `Import Map` for geographic maps and coordinate transformations. These modules have completion, hover help and overload signatures without separate `.bas` module files. A matching local file still takes precedence. Text and JSON inference responses retain their existing String and JsonValue member completion.
+Use `Import Math` for numerical and statistical routines such as `Math.Hypot`, `Math.Mean`, `Math.NormalCdf` and `Math.LinearRegression`. Use `Import Inference` for `Inference.Query`, `Inference.Chat` and their endpoint and MCP-enabled variants. Use `Import Map` for geographic maps and coordinate transformations. Use `Import Credentials` for `Credentials.Read`, `Credentials.Save` and `Credentials.Remove`, which keep secrets in the credential store of the operating system (GeoBasic 0.47 or later). These modules have completion, hover help and overload signatures without separate `.bas` module files. A matching local file still takes precedence. Text and JSON inference responses retain their existing String and JsonValue member completion.
 
 `Inference.Stream` and `StreamAt` return an `InferenceStream` with `Read()` returning String?, `Result` returning JsonValue, and `Close()`. `Inference.Conversation` and its restore and endpoint variants return an `InferenceConversation` with typed `Ask`, `AskJson`, `AskWithTools`, `Stream`, `History`, `TurnCount` and `Reset` members. `Inference.QueryJson`, `ChatJson`, `Models` and their endpoint variants return JsonValue. Completion, hover help, overload signatures and inferred member types are supported for all these routines.
 
@@ -93,11 +93,13 @@ Use the `async` snippet for `Async(Sender(arguments) As Integer?, Handler)`. Com
 
 The `wait` snippet provides the equivalent blocking form `Wait(Sender(arguments) As Integer?, Handler, Seconds(60))`. The optional timeout defaults to 60 seconds. Wait supplies sender and handler completion, result type hints and timeout signature help.
 
+The `watch` snippet provides `Watch(path, Handler, Seconds(60))`, which calls a handler when a file or directory changes. Completion suggests handlers that accept a String, in this form and in `path.Watch(Handler)`.
+
 During debugging, Async senders appear as separate threads in Call Stack. Set a breakpoint inside a sender or method, then select the suspended thread to inspect its parameters, object and local variables. Step Into at the scheduling statement can enter the sender's first source statement. Step Over, Step Into and Step Out apply to the selected thread. Sender failures propagate to the scheduling execution as runtime exceptions.
 
 ## HTTP requests
 
-Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only status, body and header properties. Completion and contextual help expose these members in ordinary code and Async completion handlers.
+Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only address, status, body and header properties, and the query values of its address. Completion and contextual help expose these members in ordinary code and Async completion handlers.
 
 `JsonSerialize(value)` serialises a typed value to JSON text. `JsonDeserialize(Of T)(source)` accepts text or a JsonValue and returns the specified type. The editor provides type completion, contextual signatures and member completion on the deserialised value, including for user types imported from compiled modules.
 

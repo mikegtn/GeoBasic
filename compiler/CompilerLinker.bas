@@ -51,7 +51,7 @@ Module CompilerLinker
         End If
 
         Dim key = CompilerSyntax.NameKey(declaration.Target)
-        Dim bundled = key = "MATH" Or key = "INFERENCE" Or key = "MAP"
+        Dim bundled = key = "MATH" Or key = "INFERENCE" Or key = "MAP" Or key = "CREDENTIALS"
         If isEntry And bundled And CompilerSyntax.NameKey(FileName(sourcePath)) = key & ".BAS" Then
             Return ""
         End If
@@ -101,6 +101,13 @@ Module CompilerLinker
         Return ""
     End Function
 
+    ' Secrets belong to the program, which decides what to pass to the modules it imports.
+    Sub RequireProgram(declaration As CompilerSyntax.ImportDeclaration, moduleName As String)
+        If moduleName <> "" And CompilerSyntax.NameKey(declaration.Target) = "CREDENTIALS" Then
+            CompilerSyntax.Fail(declaration.Span, "Only a program can import Credentials, but '" & moduleName & "' is a module. Read the secret in the program and pass it to the module.")
+        End If
+    End Sub
+
     Class SourceUnit
         Public Tree As CompilerSyntax.ProgramTree
         Public VisibleModules As Dictionary(Of String, Boolean)
@@ -148,7 +155,7 @@ Module CompilerLinker
 
         Private Sub LoadImports(unit As SourceUnit)
             For Each declaration In unit.Tree.Imports
-                Dim imported = Me.LoadImport(declaration, unit.FilePath, unit.Tree.ModuleName = "")
+                Dim imported = Me.LoadImport(declaration, unit.FilePath, unit.Tree.ModuleName)
                 Dim key = CompilerSyntax.NameKey(imported.Tree.ModuleName)
                 If Not unit.VisibleModules.ContainsKey(key) Then
                     unit.VisibleModules.Add(key, True)
@@ -156,15 +163,17 @@ Module CompilerLinker
             Next declaration
         End Sub
 
-        Private Function LoadImport(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String, isEntry As Boolean) As SourceUnit
+        Private Function LoadImport(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String, importingModule As String) As SourceUnit
             If Not declaration.IsPath And Me.ByName.ContainsKey(CompilerSyntax.NameKey(declaration.Target)) Then
                 Dim registered = Me.ByName[CompilerSyntax.NameKey(declaration.Target)]
                 If registered.Bundled Then
+                    RequireProgram(declaration, importingModule)
                     Return registered
                 End If
             End If
-            Dim path = ImportPath(declaration, sourcePath, isEntry)
+            Dim path = ImportPath(declaration, sourcePath, importingModule = "")
             If path = "" Then
+                RequireProgram(declaration, importingModule)
                 Dim moduleKey = CompilerSyntax.NameKey(declaration.Target)
                 If Me.ByName.ContainsKey(moduleKey) Then
                     CompilerSyntax.Fail(declaration.Span, "Module name '" & declaration.Target & "' is already declared.")
@@ -548,6 +557,9 @@ Module CompilerLinker
             End If
             If statement.Value <> Nothing Then
                 Me.RewriteExpression(statement.Value, locals)
+                If statement.Kind = "ExprStmt" Then
+                    Me.RewriteWatchHandler(statement.Value, locals)
+                End If
             End If
             If statement.Target <> Nothing Then
                 Me.RewriteExpression(statement.Target, locals)
@@ -604,6 +616,29 @@ Module CompilerLinker
             Me.RewriteExpression(receiver, locals)
         End Sub
 
+        ' A handler given to Watch is written as an argument, but names a routine in this unit.
+        ' An argument that is not a local value has no other meaning within a module.
+        Private Sub RewriteWatchHandler(callNode As CompilerSyntax.Expression, locals As List(Of String))
+            If callNode.Kind <> "CallExpr" Then
+                Return
+            End If
+            If CompilerSyntax.NameKey(callNode.Left.Text) <> "WATCH" Then
+                Return
+            End If
+            Dim position = 0
+            If callNode.Left.Kind = "BuiltinNameExpr" Then
+                position = 1
+            End If
+            If callNode.Left.Kind = "NameExpr" Or position >= callNode.Arguments.Count Then
+                Return
+            End If
+            Dim handler = callNode.Arguments[position]
+            Dim key = CompilerSyntax.NameKey(handler.Text)
+            If handler.Kind = "NameExpr" And Not locals.Contains(key) And Me.LocalRoutines.ContainsKey(key) Then
+                handler.Text = Me.Qualify(handler.Text)
+            End If
+        End Sub
+
         Private Sub RewriteCallee(callee As CompilerSyntax.Expression, locals As List(Of String))
             If callee.Kind = "MemberExpr" And callee.Left.Kind = "NameExpr" Then
                 Dim qualifier = CompilerSyntax.NameKey(callee.Left.Text)
@@ -633,6 +668,10 @@ Module CompilerLinker
             If expression.Kind = "MemberExpr" Then
                 Me.RewriteMember(expression, locals)
                 Return
+            End If
+            ' A compiled module can name a native routine without an import that the linker would see.
+            If expression.Kind = "BuiltinNameExpr" And Me.Unit.Tree.ModuleName <> "" And Left(CompilerSyntax.NameKey(expression.Text), 12) = "CREDENTIALS." Then
+                CompilerSyntax.Fail(expression.Span, "Only a program can use Credentials, but '" & Me.Unit.Tree.ModuleName & "' is a module.")
             End If
             If expression.Kind = "CallExpr" Then
                 Me.RewriteCallee(expression.Left, locals)

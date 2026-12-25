@@ -260,7 +260,7 @@ internal static class ModuleLinker
                 Value = RewriteExpression(assignment.Value, locals)
             },
             PrintStmt print => print with { Value = RewriteExpression(print.Value, locals) },
-            ExprStmt expression => expression with { Expression = RewriteExpression(expression.Expression, locals) },
+            ExprStmt expression => expression with { Expression = RewriteWatchHandler(RewriteExpression(expression.Expression, locals), locals) },
             ReturnStmt returned => returned with { Value = OptionalExpression(returned.Value, locals) },
             IfStmt conditional => conditional with
             {
@@ -338,6 +338,9 @@ internal static class ModuleLinker
 
         private Expr RewriteExpression(Expr expression, HashSet<string> locals) => expression switch
         {
+            // A compiled module can name a native routine without an import that the loader would see.
+            BuiltinNameExpr builtin when Module is not null && OptionalLibraryModules.IsCredentialRoutine(builtin.Name) =>
+                throw new BasicException(builtin.Span, $"Only a program can use Credentials, but '{Module}' is a module."),
             LiteralExpr or NameExpr or BaseExpr or BuiltinNameExpr => expression,
             MemberExpr member => RewriteMemberAccess(member, locals),
             IndexExpr index => index with
@@ -374,6 +377,28 @@ internal static class ModuleLinker
             },
             _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
         };
+
+        // A handler given to Watch is written as an argument, but names a routine in this unit.
+        // An argument that is not a local value has no other meaning within a module.
+        private Expr RewriteWatchHandler(Expr expression, HashSet<string> locals)
+        {
+            if (expression is not CallExpr call)
+                return expression;
+            int position = call.Callee switch
+            {
+                BuiltinNameExpr name when FileSystemLibrary.IsWatch(name.Name) => 1,
+                MemberExpr member when FileSystemLibrary.IsWatch(member.Name) => 0,
+                _ => call.Arguments.Count
+            };
+            if (position >= call.Arguments.Count || call.Arguments[position] is not NameExpr handler ||
+                locals.Contains(handler.Name) || !routines.Contains(handler.Name))
+                return expression;
+            return call with
+            {
+                Arguments = call.Arguments.Select((argument, index) =>
+                    index == position ? handler with { Name = Qualify(handler.Name) } : argument).ToArray()
+            };
+        }
 
         private Expr RewriteAsyncReference(Expr reference, HashSet<string> locals) =>
             reference is NameExpr name

@@ -32,7 +32,8 @@ def main():
     reference = args.reference.resolve(strict=True)
     suffix = ".exe" if os.name == "nt" else ""
 
-    with tempfile.TemporaryDirectory(prefix="geobasic-dual-") as directory:
+    # Windows can hold a program that has just finished for a moment longer, which must not fail the checks.
+    with tempfile.TemporaryDirectory(prefix="geobasic-dual-", ignore_cleanup_errors=True) as directory:
         working = Path(directory)
         environment = os.environ.copy()
         environment["GEOBASIC_MODULE_STORE"] = str(working / "module-store")

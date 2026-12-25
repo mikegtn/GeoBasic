@@ -56,7 +56,7 @@ public static partial class Interpreter
                     return window.NextEvent(UiEventTimeout(arguments, span), ActiveCancellation, this, span, () =>
                     {
                         CheckDebugWait();
-                        bool ready = !dispatchingAsync && pendingAsync.Any(work => work.Sender.IsCompleted);
+                        bool ready = !dispatchingAsync && pendingAsync.Any(work => work.IsReady);
                         AsyncStatementBoundary();
                         if (ready) window.Refresh(this, span, skipBusyQueries: true);
                     });

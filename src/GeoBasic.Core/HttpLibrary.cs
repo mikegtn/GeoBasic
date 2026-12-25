@@ -134,7 +134,8 @@ internal static class HttpLibrary
             }
             string text = response.Content.ReadAsStringAsync(token).GetAwaiter().GetResult();
             return detailed
-                ? new BasicHttpResponse((long)response.StatusCode, response.ReasonPhrase ?? string.Empty, text,
+                ? new BasicHttpResponse(uri.GetComponents(UriComponents.HttpRequestUrl, UriFormat.UriEscaped),
+                    (long)response.StatusCode, response.ReasonPhrase ?? string.Empty, text,
                     response.Content.ReadAsByteArrayAsync(token).GetAwaiter().GetResult(), response.Content.Headers.ContentType?.ToString(),
                     response.Headers.Concat(response.Content.Headers).Concat(response.TrailingHeaders))
                 : text;

@@ -17,7 +17,6 @@ internal static class StructuredFileLibrary
         ["AppendText"] = new("Void", "String", "String"),
         ["FileSize"] = new("Integer", "String"),
         ["DirectoryExists"] = new("Boolean", "String"),
-        ["ListFiles"] = new("String[]", "String"),
         ["CreateDirectory"] = new("Void", "String"),
         ["ParseCsv"] = new("CsvTable", "String"),
         ["ReadCsv"] = new("CsvTable", "String"),
@@ -57,7 +56,7 @@ internal static class StructuredFileLibrary
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name);
 
     internal static bool IsExternalOperation(string operation) => operation is
-        "READLINES" or "WRITELINES" or "APPENDTEXT" or "FILESIZE" or "DIRECTORYEXISTS" or "LISTFILES" or
+        "READLINES" or "WRITELINES" or "APPENDTEXT" or "FILESIZE" or "DIRECTORYEXISTS" or
         "CREATEDIRECTORY" or "READCSV" or "WRITECSV" or "READJSON" or "WRITEJSON";
 
     internal static string CheckCall(string name, IReadOnlyList<string> argumentTypes, SourceSpan span)
@@ -90,7 +89,6 @@ internal static class StructuredFileLibrary
                 "APPENDTEXT" => AppendText(Text(args[0]), Text(args[1])),
                 "FILESIZE" => new FileInfo(Text(args[0])).Length,
                 "DIRECTORYEXISTS" => Directory.Exists(Text(args[0])),
-                "LISTFILES" => ListFiles(Text(args[0]), span),
                 "CREATEDIRECTORY" => CreateDirectory(Text(args[0])),
                 "PARSECSV" => CsvTable.Parse(Text(args[0]), span),
                 "READCSV" => CsvTable.Parse(File.ReadAllText(Text(args[0]), Utf8), span),
@@ -197,16 +195,6 @@ internal static class StructuredFileLibrary
         using var stream = new FileStream(path, FileMode.Append, FileAccess.Write);
         stream.Write(encoded);
         return null;
-    }
-
-    private static BasicArray ListFiles(string directory, SourceSpan span)
-    {
-        var paths = Directory.EnumerateFiles(directory)
-            .Take(BasicArray.MaxLength + 1)
-            .Select(Path.GetFullPath)
-            .OrderBy(path => path, StringComparer.Ordinal)
-            .ToArray();
-        return BasicArray.FromValues("String", paths, span);
     }
 
     private static object? CreateDirectory(string path)

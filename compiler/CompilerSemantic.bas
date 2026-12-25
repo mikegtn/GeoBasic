@@ -1133,46 +1133,119 @@ Module CompilerSemantic
                 senderType = "Nothing"
             End If
             Me.RequireAssignable(resultType, senderType, node.Value.Span, operation & " sender result")
-            Dim handler As CompilerSyntax.Routine
-            If node.Target.Kind = "NameExpr" Then
-                Dim key = CompilerSyntax.NameKey(node.Target.Text)
-                If Not Me.Routines.ContainsKey(key) Then
-                    CompilerSyntax.Fail(node.Target.Span, operation & " handler must name a user routine.")
-                End If
-                handler = Me.Routines[key]
-            Else
-                If node.Target.Kind <> "MemberExpr" Then
-                    CompilerSyntax.Fail(node.Target.Span, operation & " handler must name a user routine or method.")
-                End If
-                If CompilerSyntax.NameKey(node.Target.Text) = "NEW" Then
-                    CompilerSyntax.Fail(node.Target.Span, operation & " handler cannot be a constructor.")
-                End If
-                Dim receiverType = Me.CheckReceiverType(node.Target.Left, locals)
-                Dim resolved = Me.ResolveReferenceMember(receiverType, node.Target.Text)
-                If resolved = Nothing Or resolved.Declaration.Method = Nothing Then
-                    CompilerSyntax.Fail(node.Target.Span, operation & " handler must name a method.")
-                End If
-                Me.CheckResolvedAccess(resolved, node.Target.Span)
-                If node.Target.Left.Kind = "BaseExpr" And resolved.Declaration.Method.VirtualKind = 3 Then
-                    CompilerSyntax.Fail(node.Target.Span, "Cannot access an abstract base member.")
-                End If
-                handler = resolved.Declaration.Method
-            End If
-            If handler.Parameters.Count <> 1 Then
-                CompilerSyntax.Fail(node.Target.Span, operation & " handler must have exactly one parameter.")
-            End If
-            Dim parameter = handler.Parameters[0]
-            Me.RequireAssignable(Me.CanonicalType(parameter.TypeName, parameter.Span), resultType, node.Target.Span, operation & " handler parameter")
+            Me.CheckAsyncHandler(node.Target, resultType, operation, locals)
             If node.Limit <> Nothing Then
                 If Not node.IsWait Then
                     CompilerSyntax.Fail(node.Limit.Span, "Only Wait may have a timeout.")
                 End If
-                Dim timeoutType = Me.CheckValue(node.Limit, locals)
-                If Not IsNumeric(timeoutType) And timeoutType <> "Duration" Then
-                    CompilerSyntax.Fail(node.Limit.Span, "Wait timeout must be a Duration or number of seconds.")
-                End If
+                Me.CheckTimeout(node.Limit, operation, locals)
             End If
         End Sub
+
+        Private Sub CheckTimeout(timeout As CompilerSyntax.Expression, operation As String, locals As Scope)
+            Dim timeoutType = Me.CheckValue(timeout, locals)
+            If Not IsNumeric(timeoutType) And timeoutType <> "Duration" Then
+                CompilerSyntax.Fail(timeout.Span, operation & " timeout must be a Duration or number of seconds.")
+            End If
+        End Sub
+
+        Private Sub CheckAsyncHandler(reference As CompilerSyntax.Expression, resultType As String, operation As String, locals As Scope)
+            Dim handler As CompilerSyntax.Routine
+            If reference.Kind = "NameExpr" Then
+                Dim key = CompilerSyntax.NameKey(reference.Text)
+                If Not Me.Routines.ContainsKey(key) Then
+                    CompilerSyntax.Fail(reference.Span, operation & " handler must name a user routine.")
+                End If
+                handler = Me.Routines[key]
+            Else
+                If reference.Kind <> "MemberExpr" Then
+                    CompilerSyntax.Fail(reference.Span, operation & " handler must name a user routine or method.")
+                End If
+                If CompilerSyntax.NameKey(reference.Text) = "NEW" Then
+                    CompilerSyntax.Fail(reference.Span, operation & " handler cannot be a constructor.")
+                End If
+                Dim receiverType = Me.CheckReceiverType(reference.Left, locals)
+                Dim resolved = Me.ResolveReferenceMember(receiverType, reference.Text)
+                If resolved = Nothing Or resolved.Declaration.Method = Nothing Then
+                    CompilerSyntax.Fail(reference.Span, operation & " handler must name a method.")
+                End If
+                Me.CheckResolvedAccess(resolved, reference.Span)
+                If reference.Left.Kind = "BaseExpr" And resolved.Declaration.Method.VirtualKind = 3 Then
+                    CompilerSyntax.Fail(reference.Span, "Cannot access an abstract base member.")
+                End If
+                handler = resolved.Declaration.Method
+            End If
+            If handler.Parameters.Count <> 1 Then
+                CompilerSyntax.Fail(reference.Span, operation & " handler must have exactly one parameter.")
+            End If
+            Dim parameter = handler.Parameters[0]
+            Me.RequireAssignable(Me.CanonicalType(parameter.TypeName, parameter.Span), resultType, reference.Span, operation & " handler parameter")
+        End Sub
+
+        ' Watch(path, handler[, timeout]) and path.Watch(handler[, timeout]) schedule their handler
+        ' as Async does, but deliver a path to it for every change. A user's own Watch takes precedence.
+        Private Function BindWatch(node As CompilerSyntax.Expression, locals As Scope) As CompilerSyntax.Statement
+            Dim callee = node.Left
+            If callee = Nothing Then
+                Return Nothing
+            End If
+            If CompilerSyntax.NameKey(callee.Text) <> "WATCH" Then
+                Return Nothing
+            End If
+            Dim path As CompilerSyntax.Expression
+            Dim first = 0
+            If callee.Kind = "MemberExpr" Then
+                If callee.Left.Kind = "BaseExpr" Or Me.IsUserRoutine(Me.CurrentModulePrefix & callee.Text) Then
+                    Return Nothing
+                End If
+                If Me.CheckReceiverType(callee.Left, locals) <> "String" Then
+                    Return Nothing
+                End If
+                path = callee.Left
+            Else
+                If (callee.Kind = "NameExpr" And Me.IsUserRoutine(callee.Text)) Or node.Arguments.Count = 0 Then
+                    Return Nothing
+                End If
+                path = node.Arguments[0]
+                first = 1
+            End If
+            If node.TypeArguments <> Nothing Then
+                CompilerSyntax.Fail(node.Span, "Explicit generic arguments require a generic routine or method.")
+            End If
+            Dim count = node.Arguments.Count - first
+            If count <> 1 And count <> 2 Then
+                CompilerSyntax.Fail(node.Span, "Watch expects a path, a handler and an optional timeout.")
+            End If
+            Dim sender = New CompilerSyntax.Expression("CallExpr", node.Span)
+            sender.Left = New CompilerSyntax.Expression("BuiltinNameExpr", callee.Span)
+            sender.Left.Text = "Watch"
+            sender.Text = "Watch"
+            sender.Arguments = New List(Of CompilerSyntax.Expression)()
+            sender.Arguments.Add(path)
+            Me.RequireAssignable("String", Me.CheckValue(path, locals), path.Span, "Watch path")
+            Dim result = New CompilerSyntax.Statement("AsyncStmt", node.Span)
+            result.DeclaredType = "String"
+            result.Target = node.Arguments[first]
+            Me.CheckAsyncHandler(result.Target, "String", "Watch", locals)
+            If count = 2 Then
+                Dim timeout = node.Arguments[first + 1]
+                Me.CheckTimeout(timeout, "Watch", locals)
+                sender.Arguments.Add(timeout)
+            End If
+            result.Value = sender
+            result.BoundSender = sender
+            Return result
+        End Function
+
+        Private Function IsUserRoutine(name As String) As Boolean
+            If Me.Routines.ContainsKey(CompilerSyntax.NameKey(name)) Then
+                Return True
+            End If
+            If Me.GenericContext = Nothing Then
+                Return False
+            End If
+            Return Me.GenericContext.HasRoutine(name)
+        End Function
 
         Private Function CheckStatement(node As CompilerSyntax.Statement, locals As Scope, returnType As String) As Boolean
             If node.Kind = "DimStmt" Then
@@ -1192,7 +1265,10 @@ Module CompilerSemantic
                 If node.Value.Kind <> "CallExpr" Then
                     CompilerSyntax.Fail(node.Span, "Only a routine call can be used as a statement.")
                 End If
-                Me.CheckExpression(node.Value, locals)
+                node.BoundWatch = Me.BindWatch(node.Value, locals)
+                If node.BoundWatch = Nothing Then
+                    Me.CheckExpression(node.Value, locals)
+                End If
                 Return False
             End If
             If node.Kind = "ReturnStmt" Then
