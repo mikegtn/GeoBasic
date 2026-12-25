@@ -10,42 +10,17 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'repository'))
 import build as repository  # noqa: E402
+from module_signing import ThrowawayKey  # noqa: E402
 
 RUNTIMES = []
-SIGNING_PROGRAM = Path(repository.__file__).with_name('sign.cs')
 KEY_VARIABLE = 'GEOBASIC_MODULE_REPOSITORY_KEY'
-
-
-class Signer:
-    """Runs repository/sign.cs with a key that is only used in these tests."""
-    passphrase = 'a passphrase for tests'
-
-    def __init__(self, folder):
-        self.key = folder / 'keys' / 'test.pem'
-        subprocess.run(['dotnet', 'build', str(SIGNING_PROGRAM), '-o', str(folder / 'signer')], check=True,
-                       capture_output=True)
-        self.program = folder / 'signer' / 'sign.dll'
-
-    def run(self, *arguments, answers=None, key=None):
-        return subprocess.run(['dotnet', str(self.program), *map(str, arguments), '--key', str(key or self.key)],
-                              input='\n'.join(answers or [self.passphrase]) + '\n', capture_output=True, encoding='utf-8')
-
-    def output(self, *arguments, **options):
-        result = self.run(*arguments, **options)
-        if result.returncode != 0:
-            raise AssertionError(result.stderr)
-        return result.stdout
 
 
 def setUpModule():
     global SIGNER
-    temporary = tempfile.TemporaryDirectory()
-    unittest.addModuleCleanup(temporary.cleanup)
-    SIGNER = Signer(Path(temporary.name).resolve())
-    created = SIGNER.output('new-key', answers=[SIGNER.passphrase] * 2)
-    os.environ[KEY_VARIABLE] = SIGNER.output('public-key').strip()
+    SIGNER = ThrowawayKey()
+    os.environ[KEY_VARIABLE] = SIGNER.public
     unittest.addModuleCleanup(os.environ.pop, KEY_VARIABLE)
-    assert created.strip().endswith(os.environ[KEY_VARIABLE])
 
 
 def module(name, value='1', imports=(), declared=None):
@@ -72,7 +47,7 @@ class BuildTests(unittest.TestCase):
 
     def build(self, reference=None, sign=True):
         if sign:
-            SIGNER.output('sign', '--modules', self.modules)
+            SIGNER.sign_modules(self.modules)
         self.count += 1
         self.site = self.root / f'site-{self.count}'
         return repository.build(self.modules, self.site, RUNTIMES, reference)
@@ -133,12 +108,9 @@ class BuildTests(unittest.TestCase):
     def test_signatures(self):
         self.add('Alpha', module('Alpha'))
         self.rejects('Alpha: the module is not signed', sign=False)
-        self.assertIn('Signed Alpha 1.0.0', SIGNER.output('sign', '--modules', self.modules))
+        published = self.build()['modules'][0]['signature']
         signature = self.modules / 'Alpha/module.sig'
-        original = signature.read_bytes()
-        self.assertIn('already signed', SIGNER.output('sign', '--modules', self.modules))
-        self.assertEqual(signature.read_bytes(), original)
-        self.assertEqual(self.build(sign=False)['modules'][0]['signature'], original.decode().strip())
+        self.assertEqual(signature.read_text(encoding='ascii').strip(), published)
 
         # A signature belongs to one version of one source.
         for source, version in ((module('Alpha', '2'), '1.0.0'), (module('Alpha'), '1.0.1')):
@@ -147,25 +119,6 @@ class BuildTests(unittest.TestCase):
         signature.write_text('damaged', encoding='ascii')
         self.rejects('module.sig is damaged', sign=False)
         self.build()
-
-    def test_signing_key(self):
-        original = SIGNER.key.read_bytes()
-        self.assertIn(b'BEGIN ENCRYPTED PRIVATE KEY', original)
-        if os.name == 'posix':
-            self.assertEqual(SIGNER.key.stat().st_mode & 0o777, 0o600)
-        new = self.root / 'new.pem'
-        for command, key, answers, message in (
-                ('new-key', SIGNER.key, [SIGNER.passphrase] * 2, 'already exists'),
-                ('public-key', SIGNER.key, ['not the passphrase'], 'Check the passphrase'),
-                ('public-key', new, [SIGNER.passphrase], 'There is no key'),
-                ('new-key', new, ['short'], 'at least 12 characters'),
-                ('new-key', new, ['a long passphrase', 'a different one'], 'are different')):
-            with self.subTest(message=message):
-                result = SIGNER.run(command, answers=answers, key=key)
-                self.assertEqual(result.returncode, 1)
-                self.assertIn(message, result.stderr)
-        self.assertEqual(SIGNER.key.read_bytes(), original)
-        self.assertFalse(new.exists())
 
     def test_versions(self):
         def git(*arguments):

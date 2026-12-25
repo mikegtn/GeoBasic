@@ -24,11 +24,8 @@ and GeoBasic installs it only if it is signed with the publisher's private key. 
    }
    ```
 
-3. Sign the module. This adds a `module.sig` file, which you commit with the other two:
-
-   ```powershell
-   dotnet run repository/sign.cs -- sign
-   ```
+3. Sign the module with the publisher's signing tool, which is not in this repository. It checks and compiles the module,
+   then adds a `module.sig` file. Commit that file with the other two.
 
 4. Check the result on your computer. This needs a GeoBasic version that has your public key:
 
@@ -39,24 +36,17 @@ and GeoBasic installs it only if it is signed with the publisher's private key. 
 5. Open a pull request and merge it to `main`. The website updates a few minutes later. Browsers and GeoBasic can see
    the previous catalogue for up to ten minutes after that.
 
-To publish a change, edit the source, raise the version and sign it again. The build stops if the source changes and the version does
-not, because `geobasic search-updates` compares versions. To withdraw a module, delete its folder. Copies that are
-already installed keep working.
+To publish a change, edit the source, raise the version and sign it again. The build stops if the source changes and the
+version does not, because `geobasic search-updates` compares versions. To withdraw a module, delete its folder. Copies
+that are already installed keep working.
 
 Pull requests to branches other than `main` can hold unsigned modules. The build signs those with a temporary key, so
 that it can check everything else.
 
 ## The signing key
 
-The private key stays on the publisher's computer, encrypted with a passphrase. It is never committed, and GitHub does
-not have it. Create it once, with the .NET 10 SDK:
-
-```powershell
-dotnet run repository/sign.cs -- new-key
-```
-
-The key is saved in `.geobasic/module-signing-key.pem` in your user folder. Keep a copy of the file and its passphrase
-somewhere safe. The command also prints the public key. Add it as a line in
+The private key and the signing tool stay on the publisher's computer. The key is encrypted with a passphrase, and
+GitHub does not have it. Its public half is a line in
 [ModuleSigningKeys.txt](../src/GeoBasic.Core/ModuleSigningKeys.txt), which is built into GeoBasic.
 
 GeoBasic accepts a signature from any key in that file. To change the key, add the new line, release GeoBasic, and sign

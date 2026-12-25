@@ -14,7 +14,7 @@ internal static class ModuleSignature
     /// <summary>The keys accepted for the official repository.</summary>
     internal static IReadOnlyList<string> OfficialKeys { get; } = ReadOfficialKeys();
 
-    /// <summary>The exact text that a publisher signs. repository/sign.cs writes the same text.</summary>
+    /// <summary>The exact text that a publisher signs.</summary>
     internal static byte[] Statement(string name, string version, string sha256) =>
         Encoding.UTF8.GetBytes($"GeoBasic module 1\n{name}\n{version}\n{sha256}\n");
 

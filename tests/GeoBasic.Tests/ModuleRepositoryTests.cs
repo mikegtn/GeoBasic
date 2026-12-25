@@ -162,7 +162,7 @@ internal static class ModuleRepositoryTests
         foreach (string key in new[] { "text", Convert.ToBase64String(new byte[91]) })
         {
             Environment.SetEnvironmentVariable(KeyVariable, key);
-            Reject(() => Install("Canals"), "must be a public key");
+            Reject(() => Install("Canals"), "must be an ECDSA P-256 public key");
         }
         Check(ModuleSignature.OfficialKeys.Count != 0 && ModuleSignature.OfficialKeys.All(ModuleSignature.IsKey), "Every built-in key can be read.");
     }

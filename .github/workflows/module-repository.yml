@@ -16,6 +16,7 @@ on:
       - 'src/GeoBasic.Core/Module*.cs'
       - 'src/GeoBasic.Cli/ModuleCommands.cs'
       - 'tests/module_repository_test.py'
+      - 'tests/module_signing.py'
       - 'tests/sharepoint_module_test.py'
 
 permissions:
@@ -54,13 +55,8 @@ jobs:
       - name: Sign with a temporary key
         if: github.ref != 'refs/heads/main' && github.base_ref != 'main'
         run: |
-          passphrase="$(openssl rand -hex 16)"
-          sign() {
-            printf '%s\n%s\n' "$passphrase" "$passphrase" | dotnet run repository/sign.cs -- "$1" --key "$RUNNER_TEMP/key.pem"
-          }
-          sign new-key
-          sign sign
-          echo "GEOBASIC_MODULE_REPOSITORY_KEY=$(sign public-key)" >> "$GITHUB_ENV"
+          key="$(python3 tests/module_signing.py repository/modules)"
+          echo "GEOBASIC_MODULE_REPOSITORY_KEY=$key" >> "$GITHUB_ENV"
       - name: Build the website and install every module from it
         env:
           PUBLISHED: ${{ github.event.pull_request.base.sha || github.event.before }}

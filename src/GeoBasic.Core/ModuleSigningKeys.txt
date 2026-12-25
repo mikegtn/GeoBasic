@@ -1,4 +1,4 @@
 # Public keys whose signatures GeoBasic accepts for modules from modules.geoshade.uk.
-# Each line is one ECDSA P-256 key, as printed by: dotnet run repository/sign.cs -- public-key
+# Each line is one ECDSA P-256 public key in Base64.
 # To change the key, add the new line, release GeoBasic, sign every module again, then remove the old line.
 MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEqCTwnwFAPBppYj5miht6q+p9hcsBZxH4Nr5s6VZFJkTL6TVsk9b+1EIpBdALEJxETVFBdSIeWp0HuKgwQarB/A==

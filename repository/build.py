@@ -5,7 +5,7 @@ Each module is a folder named after the module:
 
     modules/Railway/Railway.bas    the module's source
     modules/Railway/module.json    {"version": "1.0.0", "description": "One sentence."}
-    modules/Railway/module.sig     the publisher's signature, written by sign.cs
+    modules/Railway/module.sig     the publisher's signature
 
 The build stops with an explanation if a module could not be installed from the finished site. See README.md.
 """
@@ -83,7 +83,7 @@ def read_signature(name, text):
             return text.strip()
     except binascii.Error:
         pass
-    raise BuildError(f'{name}: module.sig is damaged. Run: dotnet run repository/sign.cs -- sign')
+    raise BuildError(f'{name}: module.sig is damaged. The publisher needs to sign the module again.')
 
 
 def read_modules(folder):
@@ -102,7 +102,7 @@ def read_modules(folder):
         if files - {'module.sig'} != {f'{name}.bas', 'module.json'}:
             raise BuildError(f'{name}: the folder must contain only {name}.bas, module.json and module.sig.')
         if 'module.sig' not in files:
-            raise BuildError(f'{name}: the module is not signed. Run: dotnet run repository/sign.cs -- sign')
+            raise BuildError(f'{name}: the module is not signed. The publisher needs to sign it.')
         signature = read_signature(name, (path / 'module.sig').read_text(encoding='ascii', errors='replace'))
         source = (path / f'{name}.bas').read_bytes()
         if not 0 < len(source) <= SOURCE_LIMIT:

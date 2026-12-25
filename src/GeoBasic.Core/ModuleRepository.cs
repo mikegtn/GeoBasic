@@ -189,7 +189,7 @@ public static partial class ModuleRepository
         if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(OverrideVariable)) &&
             Environment.GetEnvironmentVariable(KeyVariable)?.Trim() is { Length: > 0 } key)
             return ModuleSignature.IsKey(key) ? [key]
-                : throw new ModuleRepositoryException($"{KeyVariable} must be a public key printed by repository/sign.cs.");
+                : throw new ModuleRepositoryException($"{KeyVariable} must be an ECDSA P-256 public key in Base64.");
         return ModuleSignature.OfficialKeys;
     }
 
