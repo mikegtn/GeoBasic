@@ -193,7 +193,7 @@ public static partial class Interpreter
                     return RequireRoutine(routine);
                 return CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || name.ToUpperInvariant() is
                     "LEN" or "LEFT" or "RIGHT" or "MID" or "TRIM" or "UCASE" or "LCASE" or "INSTR" or "INSTRANY" or "INSTRNOTANY" or "REPLACE" or
-                    "CHARCODE" or "CHARFROMCODE" or "CHARISLETTER" or "CHARISDIGIT" or "CHARISWHITESPACE" or
+                    "URLENCODE" or "URLDECODE" or "CHARCODE" or "CHARFROMCODE" or "CHARISLETTER" or "CHARISDIGIT" or "CHARISWHITESPACE" or
                     "TOINT" or "TODBL" or "TOBOOL" or "TOSTR" or "ABS" or "MIN" or "MAX" or "SQRT" or "ROUND" or
                     "FLOOR" or "CEILING" or "TODAY" or "NOW";
             }

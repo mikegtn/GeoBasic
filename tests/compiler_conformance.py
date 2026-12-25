@@ -214,6 +214,14 @@ def language_parity(runtime, compilers, directory):
             "Bristol reservation rejected", "Weston-super-Mare reserved", "1", "2",
         ],
         "wait": ["Result: 42", "Completion handler returned", "Result: 20"],
+        "file-operations": [
+            "bristol.csv is in inbox", "Still there: True", "Platform count confirmed",
+            "Changed today: True", "Work folder left: False",
+        ],
+        "file-watch": [
+            "The program carries on while it watches", "booking.txt: Two seats to Bath Spa",
+            "booking.txt has been dealt with",
+        ],
     }
     for name, expected in examples.items():
         source = (ROOT / "examples" / f"{name}.bas").read_text(encoding="utf-8")
@@ -225,6 +233,50 @@ def language_parity(runtime, compilers, directory):
         "Main program continues", "Notification sent", "Completed without a value",
         "Result: 42", "Result: 42",
     ], unordered=True)
+
+    (directory / "FixtureWatch.bas").write_text('''Module FixtureWatch
+    Class Counter(Of T)
+        Public Last As T
+        Public Sub Changed(path As String)
+            Print "generic " & path.FileName()
+        End Sub
+        Public Sub Begin(folder As String)
+            folder.Watch(Me.Changed, 0.5)
+        End Sub
+    End Class
+    Sub Changed(path As String)
+        Print "module " & path.FileName()
+    End Sub
+    Sub Begin(folder As String)
+        folder.Watch(Changed, Seconds(0.5))
+        Watch(folder, Changed, 0.5)
+    End Sub
+End Module
+''', encoding="utf-8")
+    compare(runtime, compilers, directory, "watch-binding", '''Import FixtureWatch
+Class Train
+    Public Sub Watch(text As String)
+        Print "method " & text
+    End Sub
+End Class
+Dim folder = CreateTempDirectory()
+Dim train = New Train()
+train.Watch(folder.FileExtension() & "own")
+Dim counter = New FixtureWatch.Counter(Of Integer)()
+counter.Begin(folder)
+FixtureWatch.Begin(folder)
+Watch(folder, FixtureWatch.Changed, 0.5)
+WriteText(folder.JoinPath("a.txt"), "1")
+''', ["method own", "generic a.txt", "module a.txt", "module a.txt", "module a.txt"])
+    for name, source, diagnostic in [
+        ("watch-value", 'Print Watch(".", 1)', "Watch"),
+        ("watch-arguments", 'Sub Changed(path As String)\nEnd Sub\n".".Watch(Changed, 1, 2)', "Watch expects"),
+        ("watch-handler", 'Sub Changed(count As Integer)\nEnd Sub\n".".Watch(Changed)', "Watch handler parameter"),
+        ("watch-timeout", 'Sub Changed(path As String)\nEnd Sub\nWatch(".", Changed, "1")', "Watch timeout"),
+        ("list-files-arguments", 'Print ListFiles().Length', "'ListFiles' expects 1 or 2 or 3 arguments, but received 0."),
+        ("writable-value", 'Writable("a", "b")', "'Writable' expects Boolean for argument 2, but received String."),
+    ]:
+        rejects(runtime, compilers, directory, name, source, diagnostic)
 
     compare(runtime, compilers, directory, "custom-accessors", '''Interface ICounter
     Property Value As Integer
@@ -285,6 +337,25 @@ Catch outer
     Print outer.Message
 End Try
 ''', ["6", "9", "again"])
+
+    environment = dict(os.environ, GEOBASIC_PARITY_SET="clé=42")
+    environment.pop("GEOBASIC_PARITY_MISSING", None)
+    compare(runtime, compilers, directory, "environment", '''Dim key = Environment("GEOBASIC_PARITY_SET")
+Dim missing As String? = Environment("GEOBASIC_PARITY_MISSING")
+Dim port As String = Environment("GEOBASIC_PARITY_MISSING", "8080")
+Print ToStr(key)
+Print missing = Nothing
+Print port
+Transaction
+    Print "GEOBASIC_PARITY_SET".Environment("unused")
+End Transaction
+''', ["clé=42", "True", "8080", "clé=42"], env=environment)
+    rejects(runtime, compilers, directory, "environment-needs-conversion",
+            'Dim key As String = Environment("GEOBASIC_PARITY_MISSING")\n', "String?")
+    rejects(runtime, compilers, directory, "environment-default-type",
+            'Print Environment("GEOBASIC_PARITY_MISSING", 8080)\n', "expects String for argument 2")
+    rejects(runtime, compilers, directory, "environment-arity",
+            'Print Environment()\n', "expects 1 or 2 arguments")
 
     rejects(runtime, compilers, directory, "base-instance-in-constructor-arguments", '''
 Class Base
@@ -650,6 +721,25 @@ Print s
 Print CAFÉ
 Print ſub()
 ''', ["1", "2", "3", "7"])
+        compare(runtime, compilers, directory, "url-text", '''Dim name = "Bath & Wells"
+Print name.URLEncode()
+Print URLDecode(name.URLEncode()) = name
+Function FirstValue(response As HttpResponse, query As String) As String
+    Dim values As Dictionary(Of String,String[]) = response.QueryValues()
+    Return response.Url & values[query][0]
+End Function
+Dim response As HttpResponse
+Try
+    Print FirstValue(response, "name")
+Catch error
+    Print error.Message
+End Try
+''', ["Bath%20%26%20Wells", "True", "Cannot access a member of Nothing."])
+        rejects(runtime, compilers, directory, "url-encode-number", "Print URLEncode(42)\n", "URLEncode")
+        rejects(runtime, compilers, directory, "query-values-argument",
+                'Dim response As HttpResponse\nPrint response.QueryValues("name").Count\n', "QueryValues")
+        rejects(runtime, compilers, directory, "response-url-assignment",
+                'Dim response As HttpResponse\nresponse.Url = ""\n', "read-only")
         compare(runtime, compilers, directory, "batched-output", "Print 1\n" * 1000, ["1"] * 1000)
         # The first 512 tokens end with an escaped string and newline. The next
         # batch must preserve Unicode spelling, mixed newlines and source spans.

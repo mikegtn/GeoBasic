@@ -121,7 +121,8 @@ internal static class HttpResponseTests
                 return;
             var response = getFrames()[0].Variables.Single(variable => variable.Name == "response");
             var properties = response.ReadChildren!(0, 0).ToDictionary(property => property.Name);
-            if (response.Type != "HttpResponse" || response.ChildCount != 6 ||
+            if (response.Type != "HttpResponse" || response.ChildCount != 7 ||
+                !properties["Url"].Value.EndsWith("/metadata") ||
                 properties["StatusCode"].Value != "401" || properties["ReasonPhrase"].Value != "Unauthorized" ||
                 properties["Body"].Value != "denied" || properties["IsSuccess"].Value != "False")
                 throw new InvalidOperationException("Incorrect HTTP response debugger variables.");

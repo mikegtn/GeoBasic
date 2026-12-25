@@ -267,12 +267,13 @@ public static partial class Interpreter
                 case BasicHttpResponse response:
                     var responseProperties = new[]
                     {
+                        DescribeValue("Url", "String", response.Url),
                         DescribeValue("StatusCode", "Integer", response.StatusCode),
                         DescribeValue("ReasonPhrase", "String", response.ReasonPhrase),
                         DescribeValue("Body", "String", response.Body),
                         DescribeValue("Data", McpBindings.BinaryType, response.ReadData(default)),
                         DescribeValue("IsSuccess", "Boolean", response.IsSuccess),
-                        DescribeValue("Headers", BasicHttpResponse.HeadersTypeName, response.HeadersSnapshot(default))
+                        DescribeValue("Headers", BasicHttpResponse.ValuesTypeName, response.HeadersSnapshot(default))
                     };
                     return new DebugVariable(name, type, $"HttpResponse ({response.StatusCode} {response.ReasonPhrase})",
                         responseProperties.Length, ReadChildren: (start, count) => ReadPage(responseProperties.Length,

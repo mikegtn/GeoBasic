@@ -29,6 +29,8 @@ internal static class StandardLibrary
         ["InStrAny"] = new("Integer", "String", "String", "Integer"),
         ["InStrNotAny"] = new("Integer", "String", "String", "Integer"),
         ["Replace"] = new("String", "String", "String", "String"),
+        ["URLEncode"] = new("String", "String"),
+        ["URLDecode"] = new("String", "String"),
         ["CharCode"] = new("Integer", "String"),
         ["CharFromCode"] = new("String", "Integer"),
         ["CharIsLetter"] = new("Boolean", "String"),
@@ -53,12 +55,13 @@ internal static class StandardLibrary
         ["ModuleFile"] = new("String", "String"),
         ["CheckFile"] = new("Void", "String"),
         ["CompileFile"] = new("Void", "String", "String"),
+        ["Environment"] = new("String?", "String"),
         ["Today"] = new("String"),
         ["Now"] = new("String")
     };
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
-        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) ||
+        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) || FileSystemLibrary.IsBuiltIn(name) ||
         HttpLibrary.IsBuiltIn(name) || BinaryLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name) || OptionalLibraryModules.IsRoutine(name);
 
     // Resolve a user-declared routine before consulting this classification.
@@ -68,7 +71,7 @@ internal static class StandardLibrary
         string operation = name.ToUpperInvariant();
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
             "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" ||
-            StructuredFileLibrary.IsExternalOperation(operation) ||
+            StructuredFileLibrary.IsExternalOperation(operation) || FileSystemLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
             (OptionalLibraryModules.IsMapRoutine(name) && MapLibrary.IsExternalOperation(name)) ||
@@ -90,6 +93,8 @@ internal static class StandardLibrary
             return DateTimeLibrary.CheckCall(name, argumentTypes, span);
         if (StructuredFileLibrary.IsBuiltIn(name))
             return StructuredFileLibrary.CheckCall(name, argumentTypes, span);
+        if (FileSystemLibrary.IsBuiltIn(name))
+            return FileSystemLibrary.CheckCall(name, argumentTypes, span);
 
         if (HttpLibrary.IsBuiltIn(name))
             return HttpLibrary.CheckCall(name, argumentTypes, span);
@@ -104,9 +109,13 @@ internal static class StandardLibrary
         if (OptionalLibraryModules.IsCredentialRoutine(name))
             return CredentialLibrary.CheckCall(name, argumentTypes, span);
 
-        var signature = name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) && argumentTypes.Count == 2
-            ? new Signature("String", "String", "String")
-            : Signatures[name];
+        var signature = Signatures[name];
+        bool optionalSecond = name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Environment", StringComparison.OrdinalIgnoreCase);
+        if (optionalSecond && argumentTypes.Count == 2)
+            signature = new Signature("String", "String", "String");
+        else if (optionalSecond && argumentTypes.Count != 1)
+            throw new BasicException(span, $"'{name}' expects 1 or 2 arguments, but received {argumentTypes.Count}.");
 
         if (argumentTypes.Count != signature.Parameters.Length)
             throw new BasicException(span, $"'{name}' expects {signature.Parameters.Length} arguments, but received {argumentTypes.Count}.");
@@ -146,6 +155,8 @@ internal static class StandardLibrary
                 return DateTimeLibrary.Invoke(name, arguments, span);
             if (StructuredFileLibrary.IsBuiltIn(name))
                 return StructuredFileLibrary.Invoke(name, arguments, span);
+            if (FileSystemLibrary.IsBuiltIn(name))
+                return FileSystemLibrary.Invoke(name, arguments, span);
             if (HttpLibrary.IsBuiltIn(name))
                 return HttpLibrary.Invoke(name, arguments, span, cancellationToken);
             if (BinaryLibrary.IsBuiltIn(name))
@@ -172,6 +183,8 @@ internal static class StandardLibrary
                 "INSTRANY" => InStrAny(Text(arguments[0]), Text(arguments[1]), (long)arguments[2]!, span),
                 "INSTRNOTANY" => InStrNotAny(Text(arguments[0]), Text(arguments[1]), (long)arguments[2]!, span),
                 "REPLACE" => Replace(name, Text(arguments[0]), Text(arguments[1]), Text(arguments[2]), span),
+                "URLENCODE" => UrlText.Encode(Text(arguments[0]), span),
+                "URLDECODE" => UrlText.Decode(Text(arguments[0]), span),
                 "CHARCODE" => CharCode(Text(arguments[0]), span),
                 "CHARFROMCODE" => CharFromCode((long)arguments[0]!, span),
                 "CHARISLETTER" => CharIsLetter(Text(arguments[0]), span),
@@ -198,6 +211,8 @@ internal static class StandardLibrary
                 "MODULEFILE" => ModuleStore.Resolve(Text(arguments[0]), span, null) ?? "",
                 "CHECKFILE" => CheckFile(Text(arguments[0])),
                 "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
+                "ENVIRONMENT" => EnvironmentValue(Text(arguments[0]), span) ??
+                    (arguments.Count == 2 ? Text(arguments[1]) : null),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
                 "NOW" => DateTime.UtcNow.ToString("O", Culture),
                 _ => throw new InvalidOperationException($"Unknown built-in routine '{name}'.")
@@ -365,6 +380,10 @@ internal static class StandardLibrary
                 result = VmValue.FromInteger(InStrAny(text, Text(arguments[1].ToObject()), arguments[2].IntegerValue, span)); return true;
             case "INSTRNOTANY" when arguments.Length == 3:
                 result = VmValue.FromInteger(InStrNotAny(text, Text(arguments[1].ToObject()), arguments[2].IntegerValue, span)); return true;
+            case "URLENCODE" when arguments.Length == 1:
+                result = VmValue.FromObject(UrlText.Encode(text, span)); return true;
+            case "URLDECODE" when arguments.Length == 1:
+                result = VmValue.FromObject(UrlText.Decode(text, span)); return true;
             case "CHARCODE" when arguments.Length == 1:
                 result = VmValue.FromInteger(CharCode(text, span)); return true;
             case "CHARISLETTER" when arguments.Length == 1:
@@ -454,6 +473,14 @@ internal static class StandardLibrary
         byte[] encoded = Utf8.GetBytes(text);
         File.WriteAllBytes(path, encoded);
         return null;
+    }
+
+    // A program reads the environment of the process running it. The compilers record only the call.
+    private static string? EnvironmentValue(string variable, SourceSpan span)
+    {
+        if (variable.Length == 0 || variable.AsSpan().IndexOfAny('=', '\0') >= 0)
+            throw new BasicException(span, "Environment requires a variable name that is not empty and contains no equals sign or null character.");
+        return Environment.GetEnvironmentVariable(variable);
     }
 
     private static object? CheckFile(string path)

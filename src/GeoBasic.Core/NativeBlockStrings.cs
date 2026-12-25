@@ -138,6 +138,13 @@ internal sealed partial class NativeBlock
                         ? nameof(StandardLibrary.InStrAny) : nameof(StandardLibrary.InStrNotAny)));
                     result = ValueType.Integer;
                     return true;
+                case "URLENCODE": case "URLDECODE":
+                    Arguments(ValueType.String);
+                    Span();
+                    il.Emit(OpCodes.Call, typeof(UrlText).GetMethod(name.Equals("URLEncode", StringComparison.OrdinalIgnoreCase)
+                        ? nameof(UrlText.Encode) : nameof(UrlText.Decode), Members)!);
+                    result = ValueType.String;
+                    return true;
                 case "CHARCODE":
                     Arguments(ValueType.String);
                     Span();

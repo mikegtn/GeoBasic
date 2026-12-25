@@ -29,6 +29,10 @@ public static class ClrStringRuntime
         StandardLibrary.InStrAny(text, characters, start, context.SpanAt(span));
     public static long InStrNotAny(string text, string characters, long start, ClrClassFaultContext context, int span) =>
         StandardLibrary.InStrNotAny(text, characters, start, context.SpanAt(span));
+    public static string UrlEncode(string text, ClrClassFaultContext context, int span) =>
+        UrlText.Encode(text, context.SpanAt(span));
+    public static string UrlDecode(string text, ClrClassFaultContext context, int span) =>
+        UrlText.Decode(text, context.SpanAt(span));
     public static long CharCode(string text, ClrClassFaultContext context, int span) =>
         StandardLibrary.CharCode(text, context.SpanAt(span));
     public static string CharFromCode(long code, ClrClassFaultContext context, int span) =>
