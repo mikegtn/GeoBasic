@@ -122,11 +122,48 @@ internal static class Win32UiBackendTests
         Require(!File.Exists(fileToSave), "File selection should not create a file.");
         CancelDialog(backend, "Confirm");
         CancelDialog(backend, "OpenFile");
+        VerifyResponsive(backend, window, owner, root);
         VerifyCanvas(backend, window, owner, root);
         VerifyWebPage(backend, window, owner, root);
         VerifySecretDialogs(backend, owner);
         backend.Close();
         Console.WriteLine("PASS native Win32 menus, layouts, selection controls, editable data grid, canvas, secret dialogs and cancellation");
+    }
+
+    private static void VerifyResponsive(IUiBackend backend, UiWindowSnapshot window, nint owner, UiControlSnapshot root)
+    {
+        // The long label proves that text beside a growing control is measured with the native font.
+        var caption = Control(60, "Label", "A label which is much wider than the usual hundred pixels");
+        var query = Control(61, "TextBox");
+        var go = Control(62, "Button", "Find") with { Width = 90 };
+        var search = Control(63, "StackPanel") with { Orientation = "Horizontal", Children = [caption, query, go] };
+        var table = Control(64, "DataGrid") with { Columns = ["Station", "Code"], Rows = [["Bath Spa", "BTH"]], Height = 80 };
+        var close = Control(65, "Button", "Close");
+        var resolved = UiResponsiveLayout.Resolve(root with { Responsive = true, Children = [
+            search with { Responsive = true }, table, close] });
+        backend.Update(window with { Width = 700, Height = 400, Root = resolved });
+        nint entry = Child(owner, "EDIT"), grid = Child(owner, "SysListView32"), label = Child(owner, "STATIC");
+
+        (int Width, int Height) Size(nint control)
+        {
+            Require(GetWindowRect(control, out var bounds), "A responsive control has no bounds.");
+            return (bounds.Right - bounds.Left, bounds.Bottom - bounds.Top);
+        }
+
+        var before = (Owner: Size(owner), Entry: Size(entry), Grid: Size(grid), Label: Size(label));
+        int Column(int index) => (int)SendMessageW(grid, 0x101d, index, 0); // LVM_GETCOLUMNWIDTH
+        int columnBefore = Column(0);
+        Require(before.Label.Width > 250, $"The label is {before.Label.Width} pixels wide, which truncates its text.");
+        // Resize the native window as a user does, without a new snapshot from the program.
+        Require(SetWindowPos(owner, 0, 0, 0, before.Owner.Width + 240, before.Owner.Height + 160, 0x0002 | 0x0004 | 0x0010),
+            "Could not resize the native window.");
+        var after = (Entry: Size(entry), Grid: Size(grid), Label: Size(label));
+        Require(Math.Abs(after.Entry.Width - before.Entry.Width - 240) <= 3 && after.Entry.Height == before.Entry.Height &&
+            after.Label == before.Label, $"The text box went from {before.Entry} to {after.Entry} in a window 240 pixels wider.");
+        Require(Math.Abs(after.Grid.Width - before.Grid.Width - 240) <= 3 && Math.Abs(after.Grid.Height - before.Grid.Height - 160) <= 3,
+            $"The table went from {before.Grid} to {after.Grid} in a window 240 by 160 pixels larger.");
+        Require(Column(0) > columnBefore + 100, "The table's columns did not use its new width.");
+        Require(backend.NextEvent(TimeSpan.FromMilliseconds(50), default) is null, "Resizing generated an input event.");
     }
 
     private static string CanvasImage(SKColor color)
@@ -670,6 +707,7 @@ internal static class Win32UiBackendTests
     [DllImport("user32.dll")] private static extern int GetMenuItemCount(nint menu);
     [DllImport("user32.dll")] private static extern uint GetMenuItemID(nint menu, int position);
     [DllImport("user32.dll")] private static extern uint GetMenuState(nint menu, uint item, uint flags);
+    [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Rect bounds);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect bounds);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);

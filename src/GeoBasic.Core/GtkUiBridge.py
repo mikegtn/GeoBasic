@@ -6,12 +6,40 @@ import os
 import queue
 import sys
 import threading
-from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, assemble_secret, canvas_key_name,
-                            fit_image, logical_point, secret_paste, token_matches, valid_secret)
+from functools import lru_cache
+from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, ResponsivePlan, assemble_secret,
+                            canvas_key_name, fit_image, logical_point, secret_paste, token_matches, valid_secret)
 
 
 def emit(message):
     print(json.dumps(message, ensure_ascii=True), flush=True)
+
+
+@lru_cache(maxsize=None)
+def responsive_layout(gtk, gdk):
+    """Declare the layout manager once a caller has supplied GTK."""
+    class ResponsiveLayout(gtk.LayoutManager):
+        plan, widgets = None, ()
+
+        def measure_child(self, index, axis):
+            orientation = gtk.Orientation.VERTICAL if axis else gtk.Orientation.HORIZONTAL
+            return self.widgets[index].measure(orientation, -1)[:2]
+
+        def do_get_request_mode(self, _widget):
+            return gtk.SizeRequestMode.CONSTANT_SIZE
+
+        def do_measure(self, _widget, orientation, _for_size):
+            axis = 1 if orientation == gtk.Orientation.VERTICAL else 0
+            minimum, natural = self.plan.extent(axis, self.measure_child) if self.plan else (0, 0)
+            return minimum, natural, -1, -1
+
+        def do_allocate(self, _widget, width, height, _baseline):
+            area = gdk.Rectangle()
+            for index, *bounds in self.plan.place(width, height, self.measure_child) if self.plan else ():
+                area.x, area.y, area.width, area.height = bounds
+                self.widgets[index].size_allocate(area, -1)
+
+    return ResponsiveLayout
 
 
 class GtkBridge:
@@ -63,7 +91,11 @@ class GtkBridge:
         ident, kind = control['id'], control['kind']
         gtk = self.gtk
         native_input = None
-        if kind in ('Panel', 'StackPanel'):
+        responsive = bool(control.get('responsiveLayout'))
+        if responsive:
+            widget = gtk.Box()
+            widget.set_layout_manager(responsive_layout(gtk, self.gdk)())
+        elif kind in ('Panel', 'StackPanel'):
             widget = gtk.Box(orientation=gtk.Orientation.VERTICAL, spacing=6)
         elif kind == 'Grid':
             widget = gtk.Grid()
@@ -148,7 +180,7 @@ class GtkBridge:
         else:
             raise ValueError('Unknown GTK control kind: ' + kind)
 
-        node = dict(widget=widget, input=native_input, kind=kind, pending=[], model=None, data=None,
+        node = dict(widget=widget, input=native_input, kind=kind, responsive=responsive, pending=[], model=None, data=None,
                     selection_revision=0, selection_ack=0)
         if kind == 'DataGrid':
             node.update(editable_columns=(), grid_revision=0, focus_column=-1, editor=None)
@@ -638,11 +670,12 @@ class GtkBridge:
                     node['browser'].stop_loading()
             self.detach(node['widget'])
 
-    def reconcile(self, control, parent, seen, enabled=True):
+    def reconcile(self, control, parent, seen, enabled=True, arranged=False):
         ident, kind = control['id'], control['kind']
         seen.add(ident)
         node = self.nodes.get(ident)
-        if node is not None and node['kind'] != kind:
+        if node is not None and (node['kind'] != kind or node['responsive'] != bool(control.get('responsiveLayout'))):
+            # Children move to the replacement container with their native state intact.
             self.destroy_node(ident)
             node = None
         if node is None:
@@ -665,6 +698,9 @@ class GtkBridge:
         widget.set_visible(control['visible'])
         widget.set_name(control['name'] or kind)
         width, height = control['width'], control['height']
+        if arranged:
+            # The enclosing responsive layout applies the explicit sizes itself.
+            width = height = 0
         widget.set_size_request(width if width > 0 else -1, height if height > 0 else -1)
         margin = 8 if (parent is self.window or parent is self.menu_host) and kind != 'MenuBar' else 0
         widget.set_margin_top(margin)
@@ -677,7 +713,21 @@ class GtkBridge:
             node['pending'].clear()
             node['model'] = None
 
-        if kind in ('Panel', 'StackPanel'):
+        if node['responsive']:
+            widgets, previous = [], None
+            for child in control['children']:
+                if child['kind'] == 'MenuBar':
+                    continue
+                child_widget = self.reconcile(child, widget, seen, arranged=True)
+                if child_widget.get_prev_sibling() is not previous:
+                    widget.reorder_child_after(child_widget, previous)
+                previous = child_widget
+                if child['visible']:
+                    widgets.append(child_widget)
+            layout = widget.get_layout_manager()
+            layout.plan, layout.widgets = ResponsivePlan(control), widgets
+            layout.layout_changed()
+        elif kind in ('Panel', 'StackPanel'):
             orientation = self.gtk.Orientation
             widget.set_orientation(orientation.VERTICAL if control['orientation'] == 'Vertical'
                                    else orientation.HORIZONTAL)
@@ -715,8 +765,9 @@ class GtkBridge:
             self.update_menu(node, control, enabled and control['enabled'])
         elif kind == 'Canvas':
             self.update_canvas(node, control)
-            widget.set_size_request(width if width > 0 else node['model'][2] or -1,
-                                    height if height > 0 else node['model'][3] or -1)
+            if not arranged:
+                widget.set_size_request(width if width > 0 else node['model'][2] or -1,
+                                        height if height > 0 else node['model'][3] or -1)
         return widget
 
     def apply(self, snapshot, show=False):

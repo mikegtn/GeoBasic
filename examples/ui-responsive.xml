@@ -1,0 +1,19 @@
+<Window Title="GeoBasic responsive window" Width="720" Height="440" Responsive="True">
+  <StackPanel Spacing="10">
+    <StackPanel Orientation="Horizontal" Spacing="8">
+      <Label Text="Find a station" />
+      <TextBox Name="query" />
+      <Button Name="find" Text="Find" Width="90" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" Spacing="8">
+      <ListBox Name="routes" Width="180" Items="All routes|Main line|Severn Beach|Weston-super-Mare" />
+      <DataGrid Name="stations" Width="480" Columns="Station|Code|Route" />
+    </StackPanel>
+    <!-- These two buttons keep their widths instead of sharing the row. -->
+    <StackPanel Orientation="Horizontal" Spacing="8" Responsive="False">
+      <Button Name="clear" Text="Show all" Width="110" />
+      <Button Name="close" Text="Close" Width="110" />
+    </StackPanel>
+    <Label Name="status" />
+  </StackPanel>
+</Window>
