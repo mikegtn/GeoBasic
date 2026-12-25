@@ -173,9 +173,16 @@ public static partial class Interpreter
                             {
                                 var receiver = Pop();
                                 var instance = receiver.Value.ToObject();
-                                Push(instance is ObjectInstance objectInstance
-                                    ? ObjectMemberAddress(objectInstance, BoundObjectMember(objectInstance), span)
-                                    : MemberAddress(instance, instruction.Text!, instruction.Flag,
+                                if (instance is ObjectInstance objectInstance)
+                                {
+                                    var member = BoundObjectMember(objectInstance);
+                                    if (member.StorageSlot >= 0)
+                                        PushValue(VmValue.FromObjectFieldAddress(objectInstance, member.StorageSlot));
+                                    else
+                                        Push(ObjectMemberAddress(objectInstance, member, span));
+                                }
+                                else
+                                    Push(MemberAddress(instance, instruction.Text!, instruction.Flag,
                                         scope, span, instructions[receiver.Address].Span));
                                 break;
                             }
@@ -202,7 +209,7 @@ public static partial class Interpreter
                                 var value = TakeValue();
                                 var addressEntry = Pop();
                                 var addressValue = addressEntry.Value;
-                                if (!addressValue.TryStoreArrayAddress(value))
+                                if (!addressValue.TryStoreObjectFieldAddress(value) && !addressValue.TryStoreArrayAddress(value))
                                 {
                                     if (addressValue.TryStoreDictionaryIntegerAddress(value, instructions[addressEntry.Address].Span))
                                         break;
@@ -470,8 +477,8 @@ public static partial class Interpreter
                                 int end = instruction.Operand;
                                 if (end <= currentAddress || end >= limit || instructions[end].Code != OpCode.EndTransaction)
                                     throw InvalidBytecode("invalid transaction region");
-                                var result = RunTransaction(scope, span, () => ExecuteBytecodeRange(body, new Scope(scope),
-                                    currentAddress + 1, end, caught, debugStatements));
+                                var result = ExecuteTransactionRegion(body, scope, currentAddress + 1, end,
+                                    caught, debugStatements, span);
                                 if (result.HasReturned)
                                     return result;
                                 address = end + 1;
@@ -638,6 +645,13 @@ public static partial class Interpreter
                 ReturnBytecodeFrame(frame);
             }
         }
+
+        // Keep this closure out of ExecuteBytecodeRange. A lambda there would capture
+        // the instruction loop's locals and allocate an environment per instruction.
+        private BytecodeResult ExecuteTransactionRegion(BytecodeBody body, Scope scope, int start, int end,
+            BasicException? caught, bool debugStatements, SourceSpan span) =>
+            RunTransaction(scope, span, () => ExecuteBytecodeRange(body, new Scope(scope),
+                start, end, caught, debugStatements));
 
         private BytecodeResult ExecuteTryRegion(BytecodeBody body, Scope scope, int address, int limit,
             BasicException? enclosingCatch, bool debugStatements, out int nextAddress)

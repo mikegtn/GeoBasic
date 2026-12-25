@@ -5,6 +5,7 @@ internal static class ObjectOptimizationTests
     public static void ExecutionParity()
     {
         CompactFieldStorageIdentity();
+        ReferenceFieldAssignmentOrder();
         NativeEngagement();
         Verify("""
             Class Counter
@@ -190,6 +191,20 @@ internal static class ObjectOptimizationTests
         copy.Fields["Number"].Assign(99L);
         Require((long)retainedField.Value! == 19);
 
+        // A captured reference field and direct access share one storage slot,
+        // whichever thread creates the address, and instances share no records.
+        int label = Slot("Label");
+        Parallel.For(0, addresses.Length, i => addresses[i] = instance.AtSlot(label));
+        Require(addresses.All(address => ReferenceEquals(address, addresses[0])));
+        instance.AssignFieldVm(label, VmValue.FromObject("direct"));
+        Require((string)addresses[0].Value! == "direct");
+        addresses[0].Assign("captured");
+        Require((string)instance.ReadFieldVm(label).ToObject()! == "captured");
+        var second = new Interpreter.ObjectInstance(layout, Default);
+        Require((string)second.ReadFieldVm(label).ToObject()! == string.Empty);
+        var secondData = (BasicRecord)second.AtSlot(data).Value!;
+        Require(!ReferenceEquals(secondData, instance.AtSlot(data).Value) && (long)secondData.Fields["Number"].Value! == 0);
+
         var debug = instance.DebugStorage().ToDictionary(item => item.Key, item => item.Value);
         Require(ReferenceEquals(debug["Parent.Number"], instance.AtSlot(inherited)) &&
             ReferenceEquals(debug["Child.Number"], instance.AtSlot(derived)));
@@ -200,6 +215,62 @@ internal static class ObjectOptimizationTests
                 throw new InvalidOperationException("Compact object field storage lost value or address identity.");
         }
     }
+
+    // The receiver is captured before the right-hand side replaces it, and a
+    // record field keeps value semantics and its storage across a rollback.
+    private static void ReferenceFieldAssignmentOrder() => Verify("""
+        Type Payload
+            Number As Integer
+        End Type
+        Enum State
+            Idle = 4
+            Busy = 5
+        End Enum
+        Class Holder
+            Public Label As String
+            Public Data As Payload
+            Public Mode As State
+            Public Peer As Holder
+            Public Maybe As Integer?
+        End Class
+        Class Owner
+            Public Current As Holder
+            Public Function Replace(text As String) As String
+                Me.Current = New Holder()
+                Return text
+            End Function
+        End Class
+        Dim owner = New Owner()
+        owner.Current = New Holder()
+        Dim original = owner.Current
+        owner.Current.Label = owner.Replace("captured")
+        Print original.Label & "|" & owner.Current.Label
+        Print ToInt(original.Mode)
+        Dim value As Payload
+        value.Number = 3
+        original.Data = value
+        value.Number = 9
+        Print original.Data.Number
+        Print owner.Current.Data.Number
+        original.Maybe = 7
+        Try
+            Transaction
+                original.Data = value
+                original.Label = "changed"
+                original.Mode = State.Busy
+                original.Peer = original
+                original.Maybe = Nothing
+                Throw "undo"
+            End Transaction
+        Catch problem
+            Print problem.Message
+        End Try
+        Print original.Data.Number
+        Print original.Label
+        Print ToInt(original.Mode)
+        Print original.Peer = Nothing
+        Print original.Maybe
+        """, "captured|\n4\n3\n0\nundo\n3\ncaptured\n4\nTrue\n7");
 
     private static void NativeEngagement()
     {

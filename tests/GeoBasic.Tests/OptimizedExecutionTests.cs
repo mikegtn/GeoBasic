@@ -2,12 +2,46 @@ using GeoBasic.Core;
 
 internal static class OptimizedExecutionTests
 {
+    // Executing an instruction must not allocate. A closure in the VM's loop
+    // once created an environment for every instruction of every program.
+    private static void InstructionLoopAllocation()
+    {
+        static long Measure(int iterations)
+        {
+            var syntax = Parser.Parse($"""
+                Dim count As Integer = 0
+                Dim flag As Integer? = 1
+                While count < {iterations}
+                    If flag <> Nothing Then
+                        count = count + 1
+                    End If
+                End While
+                Print count
+                """);
+            TypeChecker.Check(syntax);
+            var code = BytecodeCompiler.Compile(syntax);
+            using var output = new StringWriter();
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            Interpreter.Execute(syntax, output, null, code);
+            long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            if (output.ToString().Trim() != iterations.ToString())
+                throw new InvalidOperationException("Instruction allocation fixture produced the wrong result.");
+            return allocated;
+        }
+
+        Measure(10);
+        long perIteration = (Measure(21_000) - Measure(1_000)) / 20_000;
+        if (perIteration > 100)
+            throw new InvalidOperationException($"The instruction loop allocated {perIteration} bytes per iteration.");
+    }
+
     public static void ExecutionParity()
     {
         PrimitiveRoutineEngagement();
         PrimitiveStorageAndPlan();
         LegacyArtifactCompatibility();
         PrimitiveDebuggerParity();
+        InstructionLoopAllocation();
         VerifyProgram("primitive local scopes", """
             Function Scoped(seed As Integer) As Integer
                 Dim total As Integer = 0
