@@ -98,8 +98,29 @@ The backends differ in these ways:
 
 The module renews a sign-in while the program runs, and never saves it. If a program must run without a person, keep the
 text from `SavedSignIn` and pass it to `ResumeSignIn` next time. Save the new text at the end of each run, because it can
-change. Anyone who has this text can use the drive, so protect it like a password. To cancel it, remove the application
-from your Microsoft or Dropbox account.
+change. Anyone who has this text can use the drive, so protect it like a password. The Credentials module keeps it in the
+operating system's own credential store:
+
+```basic
+Import CloudDrive
+Import Credentials
+
+Dim drive = CloudDrive.Open("Dropbox", "abcdefghijklmno")
+Dim saved = Credentials.Read("Report backup, Dropbox")
+If saved = Nothing Then
+    drive.SignIn(CloudDrive.Access.Write)
+Else
+    drive.ResumeSignIn(ToStr(saved))
+End If
+
+drive.Upload("July.docx", "Reports/July.docx")
+Credentials.Save("Report backup, Dropbox", drive.SavedSignIn())
+```
+
+Credentials holds up to 2,560 bytes. This has not been tried with a real OneDrive sign-in, which may be longer.
+`Credentials.Save` raises an exception if the text does not fit.
+
+To cancel a saved sign-in, remove the application from your Microsoft or Dropbox account.
 
 ## Set up OneDrive, once
 
