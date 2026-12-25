@@ -64,12 +64,15 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 145);
+    assert.equal(builtinList.length, 172);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
-        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment']) {
+        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment',
+        'ListDirectories', 'CopyFile', 'CopyDirectory', 'MoveFile', 'MoveDirectory', 'RenameFile', 'RenameDirectory', 'ReplaceFile', 'DeleteFile',
+        'DeleteDirectory', 'CreateTempFile', 'CreateTempDirectory', 'DateCreated', 'DateModified', 'Readable', 'Writable', 'JoinPath', 'FileName',
+        'FileExtension', 'ParentDirectory', 'CurrentDirectory', 'HomeDirectory', 'DocumentsDirectory', 'AppDataDirectory', 'TempDirectory', 'Watch', 'StopWatching']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
@@ -1470,4 +1473,44 @@ test('Async syntax provides typed result signature and contextual sender and han
     assert.equal(waitSignature.symbol.name, 'Wait');
     assert.equal(waitSignature.activeParameter, 2);
     assert.match(waitSignature.symbol.parameters[2], /Duration or Number/);
+});
+
+test('Watch suggests handlers which accept a path in both call forms', () => {
+    const doc = ls.parseDocument([
+        'Sub Changed(path As String)',
+        'End Sub',
+        'Sub Incompatible(value As Integer)',
+        'End Sub',
+        'Class Folder',
+        '    Public Sub Watch(count As Integer)',
+        '    End Sub',
+        '    Public Sub Arrived(path As String)',
+        '    End Sub',
+        'End Class',
+        'Dim inbox = "inbox"',
+        'Dim folder = New Folder()',
+        'inbox.Watch(Changed)'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = before => names(ls.completionSymbols(doc, all, 12, before));
+    assert.ok(complete('inbox.').includes('Watch'));
+    for (const call of ['Watch(inbox, ', 'inbox.Watch(', 'HomeDirectory().Watch(']) {
+        assert.ok(complete(call).includes('Changed'), call);
+        assert.ok(!complete(call).includes('Incompatible'), call);
+        assert.ok(complete(call + 'folder.').includes('Arrived'), call);
+        assert.ok(!complete(call + 'folder.').includes('Watch'), call);
+    }
+    assert.ok(complete('Watch(').includes('inbox'));
+    assert.ok(complete('inbox.Watch(Changed, ').includes('Seconds'));
+    assert.ok(complete('folder.Watch(').includes('Incompatible'));
+    const help = ls.signatureAt(doc, all, 12, 'inbox.Watch(Changed, ');
+    assert.equal(ls.labelFor(help.symbol), 'Watch(Handler, timeout As Duration or Number)');
+    assert.equal(help.activeParameter, 1);
+});
+
+test('access rights are read with one argument and changed with two', () => {
+    const doc = ls.parseDocument('Dim locked = "report.txt".Writable()\nDim path = "report.txt"\nPrint locked', entryPath);
+    assert.equal(ls.hoverSymbol(doc, [doc], 2, 'locked').type, 'Boolean');
+    const help = ls.signatureAt(doc, [doc], 2, 'path.Writable(');
+    assert.deepEqual(help.signatures.map(ls.labelFor), ['Writable() As Boolean', 'Writable(allowed As Boolean)']);
 });

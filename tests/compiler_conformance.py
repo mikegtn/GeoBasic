@@ -206,6 +206,14 @@ def language_parity(runtime, compilers, directory):
             "Bristol reservation rejected", "Weston-super-Mare reserved", "1", "2",
         ],
         "wait": ["Result: 42", "Completion handler returned", "Result: 20"],
+        "file-operations": [
+            "bristol.csv is in inbox", "Still there: True", "Platform count confirmed",
+            "Changed today: True", "Work folder left: False",
+        ],
+        "file-watch": [
+            "The program carries on while it watches", "booking.txt: Two seats to Bath Spa",
+            "booking.txt has been dealt with",
+        ],
     }
     for name, expected in examples.items():
         source = (ROOT / "examples" / f"{name}.bas").read_text(encoding="utf-8")
@@ -217,6 +225,50 @@ def language_parity(runtime, compilers, directory):
         "Main program continues", "Notification sent", "Completed without a value",
         "Result: 42", "Result: 42",
     ], unordered=True)
+
+    (directory / "FixtureWatch.bas").write_text('''Module FixtureWatch
+    Class Counter(Of T)
+        Public Last As T
+        Public Sub Changed(path As String)
+            Print "generic " & path.FileName()
+        End Sub
+        Public Sub Begin(folder As String)
+            folder.Watch(Me.Changed, 0.5)
+        End Sub
+    End Class
+    Sub Changed(path As String)
+        Print "module " & path.FileName()
+    End Sub
+    Sub Begin(folder As String)
+        folder.Watch(Changed, Seconds(0.5))
+        Watch(folder, Changed, 0.5)
+    End Sub
+End Module
+''', encoding="utf-8")
+    compare(runtime, compilers, directory, "watch-binding", '''Import FixtureWatch
+Class Train
+    Public Sub Watch(text As String)
+        Print "method " & text
+    End Sub
+End Class
+Dim folder = CreateTempDirectory()
+Dim train = New Train()
+train.Watch(folder.FileExtension() & "own")
+Dim counter = New FixtureWatch.Counter(Of Integer)()
+counter.Begin(folder)
+FixtureWatch.Begin(folder)
+Watch(folder, FixtureWatch.Changed, 0.5)
+WriteText(folder.JoinPath("a.txt"), "1")
+''', ["method own", "generic a.txt", "module a.txt", "module a.txt", "module a.txt"])
+    for name, source, diagnostic in [
+        ("watch-value", 'Print Watch(".", 1)', "Watch"),
+        ("watch-arguments", 'Sub Changed(path As String)\nEnd Sub\n".".Watch(Changed, 1, 2)', "Watch expects"),
+        ("watch-handler", 'Sub Changed(count As Integer)\nEnd Sub\n".".Watch(Changed)', "Watch handler parameter"),
+        ("watch-timeout", 'Sub Changed(path As String)\nEnd Sub\nWatch(".", Changed, "1")', "Watch timeout"),
+        ("list-files-arguments", 'Print ListFiles().Length', "'ListFiles' expects 1 or 2 or 3 arguments, but received 0."),
+        ("writable-value", 'Writable("a", "b")', "'Writable' expects Boolean for argument 2, but received String."),
+    ]:
+        rejects(runtime, compilers, directory, name, source, diagnostic)
 
     compare(runtime, compilers, directory, "custom-accessors", '''Interface ICounter
     Property Value As Integer

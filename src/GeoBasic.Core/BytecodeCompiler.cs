@@ -164,6 +164,9 @@ internal static class BytecodeCompiler
                     Expression(print.Value);
                     Emit(OpCode.Print, print.Span);
                     break;
+                case ExprStmt { BoundWatch: { } watch }:
+                    ScheduleAsync(watch);
+                    break;
                 case ExprStmt expression:
                     Expression(expression.Expression);
                     Emit(OpCode.Pop, expression.Span);

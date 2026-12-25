@@ -12,6 +12,13 @@ if (args is ["--native-win32"])
     return 0;
 }
 
+if (args is ["--file-operations"])
+{
+    FileOperationTests.RunAll();
+    Console.WriteLine("PASS file operations");
+    return 0;
+}
+
 if (args is ["--ui-responsive"])
 {
     UiResponsiveTests.PropertyAndMarkup();
@@ -1709,6 +1716,19 @@ var integrationTests = new (string Name, Action Run)[]
     ("interactive incomplete dependency recovery", ModuleTests.SessionIncompleteDependencyRecovery),
     ("interactive module cache persists until reset", ModuleTests.SessionModuleCache),
     ("structured line and directory operations", ExtendedLibraryTests.TextFiles),
+    ("directory listing and wildcard searching", FileOperationTests.ListingAndSearching),
+    ("moving, renaming and copying files and directories", FileOperationTests.MovingAndCopying),
+    ("replacing a file in one step", FileOperationTests.ReplacingFiles),
+    ("file and directory deletion", FileOperationTests.Deleting),
+    ("protected files cannot be deleted or replaced", FileOperationTests.ProtectedFiles),
+    ("temporary files and directories", FileOperationTests.TemporaryFiles),
+    ("path parts and standard directories", FileOperationTests.PathsAndLocations),
+    ("file dates and access rights", FileOperationTests.DatesAndAccessRights),
+    ("file modes and symbolic links", FileOperationTests.UnixModesAndLinks),
+    ("file operation failures leave files unchanged", FileOperationTests.Failures),
+    ("file operations are rejected in transactions", FileOperationTests.Transactions),
+    ("watching files and directories", FileOperationTests.Watching),
+    ("Watch handlers and user declarations", FileOperationTests.WatchBinding),
     ("binary encoding, concatenation and hashing", CompilerPrimitiveTests.BinaryEncodingAndHashing),
     ("256 MiB binary payloads and file boundaries", CompilerPrimitiveTests.BinaryCapacity),
     ("unchanged MCP binary media capacity", CompilerPrimitiveTests.McpMediaCapacity),

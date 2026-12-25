@@ -1545,7 +1545,13 @@ function expressionAt(line, column) {
     }
 }
 
-function asyncCallContext(call) {
+function asyncCallContext(call, current) {
+    if (call && /(?:^|\.)\s*Watch$/i.test(call.name)) {
+        // A program can declare its own Watch, which does not take a handler.
+        const symbol = resolveChain(chainParts(call.name), current)?.symbol;
+        return symbol?.category && symbol.parameters.indexOf('Handler') === call.activeParameter
+            ? { stage: 'handler', resultType: 'String' } : undefined;
+    }
     if (!call || !['async', 'wait'].includes(key(call.name)) || call.activeParameter > 1) return undefined;
     const sender = call.arguments[0] || '';
     let depth = 0;
@@ -1584,7 +1590,7 @@ function completionSymbols(doc, all, line, before, installedModules = []) {
                 .map(name => ({ name, kind: 'module', description: `Installed GeoBasic module ${name}.` }))];
     const current = context(doc, all, line);
     const call = callAt(before);
-    const async = asyncCallContext(call);
+    const async = asyncCallContext(call, current);
     const typeArguments = /^Of(?:\s|$)/i.test(call?.arguments[0] || '');
     const typeSymbol = symbol => ['class', 'interface', 'type', 'enum'].includes(symbol.kind);
     const match = re(String.raw`(${memberChain})\s*\.\s*(${identifier})?$`).exec(expressionCode(before));

@@ -61,7 +61,7 @@ internal static class StandardLibrary
     };
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
-        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) ||
+        CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) || FileSystemLibrary.IsBuiltIn(name) ||
         HttpLibrary.IsBuiltIn(name) || BinaryLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name) || OptionalLibraryModules.IsRoutine(name);
 
     // Resolve a user-declared routine before consulting this classification.
@@ -71,7 +71,7 @@ internal static class StandardLibrary
         string operation = name.ToUpperInvariant();
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
             "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" ||
-            StructuredFileLibrary.IsExternalOperation(operation) ||
+            StructuredFileLibrary.IsExternalOperation(operation) || FileSystemLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
             (OptionalLibraryModules.IsMapRoutine(name) && MapLibrary.IsExternalOperation(name));
@@ -92,6 +92,8 @@ internal static class StandardLibrary
             return DateTimeLibrary.CheckCall(name, argumentTypes, span);
         if (StructuredFileLibrary.IsBuiltIn(name))
             return StructuredFileLibrary.CheckCall(name, argumentTypes, span);
+        if (FileSystemLibrary.IsBuiltIn(name))
+            return FileSystemLibrary.CheckCall(name, argumentTypes, span);
 
         if (HttpLibrary.IsBuiltIn(name))
             return HttpLibrary.CheckCall(name, argumentTypes, span);
@@ -150,6 +152,8 @@ internal static class StandardLibrary
                 return DateTimeLibrary.Invoke(name, arguments, span);
             if (StructuredFileLibrary.IsBuiltIn(name))
                 return StructuredFileLibrary.Invoke(name, arguments, span);
+            if (FileSystemLibrary.IsBuiltIn(name))
+                return FileSystemLibrary.Invoke(name, arguments, span);
             if (HttpLibrary.IsBuiltIn(name))
                 return HttpLibrary.Invoke(name, arguments, span, cancellationToken);
             if (BinaryLibrary.IsBuiltIn(name))

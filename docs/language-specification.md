@@ -44,7 +44,7 @@ Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll an
 
 Version 0.46 adds the Responsive property, which lets a window or container share its space among the controls it holds as the window is resized. The command line can also search an online module repository and install or update modules from it. HTTP requests and responses can carry binary data.
 
-Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. It also adds the Environment routine, which reads environment variables so that API keys, passwords and settings can stay out of source files.
+Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. The Environment routine reads environment variables so that API keys, passwords and settings can stay out of source files. File routines list, search, copy, move, rename, replace and delete files and directories, create temporary ones, and read their dates and access rights in the same way on Windows and Linux. Watch calls a handler when a file or directory changes.
 
 ## 1. Source text
 
@@ -446,9 +446,9 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads and queries), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads, queries, Watch and StopWatching), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric, path and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
 
-Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. Ready asynchronous completion handlers remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
+Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. A running Watch only looks at the file system, so it does not prevent a transaction. Ready asynchronous completion handlers, including those of a Watch, remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
 The interpreter and bytecode virtual machine capture and restore state while preserving reference identity, and suspend verified CLR execution of transactional code so all updates obey the transaction boundary. Bytecode uses structured TransactionEnter and EndTransaction instructions. Debugger inspection within the block exposes provisional values, and buffered output becomes visible when the outer transaction commits.
 
@@ -516,6 +516,33 @@ The timeout defaults to 60 seconds. An explicit timeout may be a positive finite
 Wait(Sender(21) As Integer?, Handler, Seconds(10))
 Print "The completion handler has returned"
 ```
+
+### Watching files and directories
+
+`Watch(path, Handler[, timeout])` calls a handler each time a file changes, or each time an entry directly inside a directory changes (0.47). The receiver-style form `path.Watch(Handler[, timeout])` is equivalent. Watch is a statement with no value. It uses the same queue as Async: the program continues, and the handler runs on the calling runtime's execution thread at statement boundaries.
+
+```basic
+Dim inbox = HomeDirectory().JoinPath("inbox")
+
+Sub Arrived(path As String)
+    If path.FileExists() Then
+        Print path.FileName() & " has " & ToStr(path.FileSize()) & " bytes"
+    Else
+        Print path.FileName() & " has gone"
+    End If
+End Sub
+
+inbox.Watch(Arrived, Minutes(5))
+Print "The program continues while it watches"
+```
+
+The handler follows the same binding rules as an Async handler and accepts one parameter compatible with String. It receives the full path of an entry which has been created, changed or deleted, once for each change noticed. Test whether the path still exists before using it. A rename is reported as two paths, one gone and one created. Entries which exist when the watch starts are not reported until they change. Changes made by the program itself, including those made by the handler, are reported too.
+
+The timeout is the total time for which to watch. It may be a positive finite Integer or Double representing seconds, or a positive Duration. The watch ends without an error when that time has passed, after any changes already noticed have been handled. Without a timeout, the watch continues until `StopWatching(path)` is called or the program is stopped, because program completion waits for outstanding watches as it does for Async jobs. StopWatching ends every watch which this execution started on that path and discards changes which have not been handled. It has no effect if there are none.
+
+A watch looks at the size and modification date of each entry about five times a second, and less often if the directory is large or slow to read. It reports a change once the entry has stayed the same between two looks, so a file is normally reported once it has been written. A file which keeps changing is reported about every two seconds. Changes which cancel each other between two looks are not noticed. Entries inside subdirectories are not watched. A subdirectory is reported when it is created or deleted.
+
+A watched file does not need to exist, but its directory must. If a watched directory is deleted, its entries are reported as deleted and the watch continues in case it returns. An error raised by the handler propagates normally. Watch cannot start within a transaction.
 
 ## 7. Classes and objects
 
@@ -1425,10 +1452,104 @@ Today and Now continue to return formatted date/time Strings as documented in th
 | AppendText | (String, String) → Sub | Appends exact text, creating the file when necessary |
 | FileSize | (String) → Integer | File length in bytes |
 | DirectoryExists | (String) → Boolean | Tests for a directory; returns False when absent, invalid or inaccessible |
-| ListFiles | (String) → String[] | Files directly within a directory, absolute paths sorted ordinally |
+| ListFiles | (String [, String [, Boolean]]) → String[] | Files in a directory, as absolute paths sorted ordinally |
 | CreateDirectory | (String) → Sub | Creates the directory and missing parents |
 
-Paths are resolved relative to the process working directory. Text operations use UTF-8 by default and recognise Unicode byte-order marks on reads. Writes use UTF-8 without a byte-order mark and encode the text before opening a destination file, so an invalid Unicode string cannot truncate an existing file. ReadLines and ListFiles respect the array length limit.
+Paths are resolved relative to the process working directory. Text operations use UTF-8 by default and recognise Unicode byte-order marks on reads. Writes use UTF-8 without a byte-order mark and encode the text before opening a destination file, so an invalid Unicode string cannot truncate an existing file. ReadLines, ListFiles and ListDirectories respect the array length limit.
+
+### Managing files and directories
+
+Version 0.47 adds the routines in this section, together with the optional arguments of ListFiles. They behave in the same way on Windows and Linux except where stated. All of them can be called receiver-style, as in `path.DeleteFile()`.
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| ListDirectories | (String [, String [, Boolean]]) → String[] | Directories in a directory, as absolute paths sorted ordinally |
+| CopyFile | (String, String [, Boolean]) → Sub | Copies a file to a destination path |
+| CopyDirectory | (String, String) → Sub | Copies a directory and its contents to a new path |
+| MoveFile | (String, String [, Boolean]) → Sub | Moves a file to a destination path |
+| MoveDirectory | (String, String) → Sub | Moves a directory to a new path on the same drive |
+| RenameFile | (String, String) → String | Gives a file a new name in the same directory and returns its full path |
+| RenameDirectory | (String, String) → String | Gives a directory a new name in the same parent and returns its full path |
+| ReplaceFile | (String, String) → Sub | Replaces the second file with the first in one step |
+| DeleteFile | (String) → Sub | Deletes a file permanently |
+| DeleteDirectory | (String [, Boolean]) → Sub | Deletes an empty directory, or one with its contents when the second argument is True |
+| CreateTempFile | ([String]) → String | Creates an empty file with a unique name and returns its full path |
+| CreateTempDirectory | ([String]) → String | Creates a directory with a unique name and returns its full path |
+| DateCreated | (String) → DateTime | UTC creation date of a file or directory |
+| DateModified | (String) → DateTime | UTC date on which a file or directory was last modified |
+| StopWatching | (String) → Sub | Ends the watches on a path, as described in section 6 |
+
+```basic
+For Each file In ListFiles("reports", "*.csv", True)
+    file.CopyFile(JoinPath("archive", file.FileName()))
+Next file
+
+Dim draft = CreateTempFile(CurrentDirectory())
+WriteText(draft, "Platform count confirmed")
+draft.ReplaceFile("report.txt")
+```
+
+**Listing.** The second argument of ListFiles and ListDirectories is a pattern for the name, in which `*` matches any characters and `?` matches one. Patterns ignore case on every operating system, match names and not paths, and cannot be empty or contain a slash or backslash. When the third argument is True, subdirectories are searched too. Hidden entries are included. A link to a directory is listed, but its contents are not searched. A subdirectory which cannot be read is an error.
+
+**Copying and moving.** The destination is the new path of the file or directory itself, so it must include the name. CopyFile and MoveFile raise an error if the destination exists, unless the third argument is True. CopyDirectory and MoveDirectory never replace or merge with an existing entry, and a directory cannot be placed inside itself. MoveFile can move a file to another drive, but MoveDirectory cannot. Copies keep read-only settings and Linux permissions. CopyDirectory copies links as links, which on Windows needs permission to create them. An error during CopyDirectory leaves the part already copied in place.
+
+**Renaming.** The second argument is a plain name. An existing entry with that name is an error. A change of letter case alone is allowed.
+
+**Replacing.** ReplaceFile gives an existing file new contents without a moment at which another program could find it missing or half written. Write the new contents to a temporary file in the same directory as the destination, then call ReplaceFile with both paths. It writes the contents to the disk before exchanging the files, keeps the destination's permissions, and removes the temporary file. If the destination does not exist, the temporary file takes its name and keeps its own permissions. The two files must be in the same directory.
+
+**Deleting.** Deleted entries do not go to the Recycle Bin. A path which does not exist is an error, and so is using the routine for files on a directory or the reverse. DeleteFile, DeleteDirectory and the replacing forms refuse to remove anything for which Writable returns False. DeleteDirectory checks this for all its contents before it removes any of them. Deleting a link leaves the file or directory it points to unchanged. DeleteDirectory refuses a root directory, the current directory and any directory which contains the current directory.
+
+**Temporary files.** CreateTempFile and CreateTempDirectory use the directory supplied, or the system's temporary directory. On Linux, only the user running the program can open them. On Windows, the permissions of the parent directory apply. They remain until the program deletes them.
+
+**Dates.** DateCreated returns the oldest date recorded if a Linux file system does not keep a creation date. Copying a file keeps its modification date.
+
+Windows drops dots and spaces from the end of a name, so a path containing such a name would reach a different file. The routines in this section, except the two for listing, treat it as an error on Windows.
+
+### Paths and standard directories
+
+These routines work with the text of a path or report where a directory is. They do not read or change any file, the entries they name may not exist, and they may be called within Transaction (0.47).
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| JoinPath | (String, String) → String | Joins two parts of a path, adding a separator if neither has one there |
+| FileName | (String) → String | Last name in a path |
+| FileExtension | (String) → String | Extension of the last name, including its dot, or an empty String |
+| ParentDirectory | (String) → String | Path without its last name, or an empty String if there is no more |
+| CurrentDirectory | () → String | Directory against which relative paths are resolved |
+| HomeDirectory | () → String | User's home directory |
+| DocumentsDirectory | () → String | User's documents directory |
+| AppDataDirectory | () → String | Directory in which programs keep the user's own data on this computer |
+| TempDirectory | () → String | System's temporary directory |
+
+JoinPath uses the separator of the operating system running the program, and does not resolve `..` in either part. FileName, FileExtension and ParentDirectory ignore a separator at the end of the path. On Linux, a backslash is an ordinary character in a name. FullPath resolves a relative path to an absolute one.
+
+AppDataDirectory is the local application data directory on Windows, and `~/.local/share` on Linux unless the system sets another. Create a directory for the program within it. JoinPath does not restrict its result to the first directory, so check names which come from outside the program before joining them.
+
+### Access rights
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| Readable | (String) → Boolean | Whether the program can read a file or directory (0.47) |
+| Readable | (String, Boolean) → Sub | Allows or prevents reading (0.47) |
+| Writable | (String) → Boolean | Whether the program can change a file or directory (0.47) |
+| Writable | (String, Boolean) → Sub | Allows or prevents changes (0.47) |
+
+```basic
+"report.txt".Writable(False)
+Print "report.txt".Writable()     ' False
+"report.txt".Writable(True)
+```
+
+With one argument, the routines return False if the entry does not exist. With two, a missing entry is an error, and asking for a setting which already applies has no effect. Links are followed.
+
+| Call | Windows | Linux |
+|---|---|---|
+| Writable(path, False) | Sets the read-only attribute of a file | Removes write permission from everyone |
+| Writable(path, True) | Clears the read-only attribute of a file | Gives write permission to the owner |
+| Readable(path, False) | Error, because Windows has no such setting | Removes read permission from everyone |
+| Readable(path, True) | Error, unless it is already readable | Gives read permission to the owner |
+
+Windows applies its read-only attribute to files, so changing Writable for a directory is an error there. Neither routine changes Windows security permissions. If those still prevent changes after Writable(path, True), the call raises an error. The Linux administrator account can read and write everything, so for that account the routines report the owner's permission instead. Linux execute permission has no Windows equivalent, and there is no routine for it.
 
 ### CSV tables
 
@@ -2484,7 +2605,7 @@ The virtual machine uses a stack of operand values and explicit instructions for
 - Allocate objects and arrays, declare variables, print values and return from routines.
 - Enter protected instruction ranges, handle exceptions, raise or rethrow errors and execute cleanup ranges.
 - Initialise a typed For Each sequence, advance its loop-local variable and dispose of the iteration scope.
-- Schedule an asynchronous sender with its captured arguments, receiver when applicable, declared result type and completion handler.
+- Schedule an asynchronous sender with its captured arguments, receiver when applicable, declared result type and completion handler, or a watch on a file or directory with its handler.
 
 Each routine, constructor and property accessor has its own instruction body. Instructions carry original source positions for runtime diagnostics. Routine nesting, object identity, numeric overflow, array bounds and property semantics follow the same rules as interpreted execution.
 
@@ -2588,4 +2709,4 @@ Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow 
 
 Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.
 
-Version 0.47 adds the URLEncode, URLDecode and Environment routines, and the Url property and QueryValues method on HttpResponse. It reserves no new keywords or type names, and user-declared routines with these names retain priority in complete program files. The additions use existing native routine and member-call bytecode. Earlier compiled programs remain supported.
+Version 0.47 adds the URLEncode, URLDecode, Environment, ListDirectories, CopyFile, CopyDirectory, MoveFile, MoveDirectory, RenameFile, RenameDirectory, ReplaceFile, DeleteFile, DeleteDirectory, CreateTempFile, CreateTempDirectory, DateCreated, DateModified, Readable, Writable, JoinPath, FileName, FileExtension, ParentDirectory, CurrentDirectory, HomeDirectory, DocumentsDirectory, AppDataDirectory, TempDirectory, Watch and StopWatching routines, optional arguments for ListFiles, and the Url property and QueryValues method on HttpResponse. It reserves no new keywords or type names, and user-declared routines with the same names retain priority in complete program files. ListFiles with one argument behaves as before. The additions use existing native routine and member-call bytecode, and Watch uses the existing asynchronous call instruction. Earlier compiled programs remain supported. Compiled programs which use the additions need version 0.47 or later to run.
