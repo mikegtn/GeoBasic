@@ -44,6 +44,8 @@ Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll an
 
 Version 0.46 adds the Responsive property, which lets a window or container share its space among the controls it holds as the window is resized. The command line can also search an online module repository and install or update modules from it. HTTP requests and responses can carry binary data.
 
+Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values.
+
 ## 1. Source text
 
 A program is a UTF-8 text file, conventionally using the extension `.bas`. The first line is line 1 and the first character of a line is column 1. CRLF and LF line endings are equivalent. A final newline is optional.
@@ -1001,6 +1003,8 @@ Character positions and lengths count UTF-16 code units, matching the underlying
 | InStrAny | (String, String, Integer) → Integer | First position of any specified UTF-16 code unit at or after the one-based start, or 0 |
 | InStrNotAny | (String, String, Integer) → Integer | First position of a UTF-16 code unit outside the specified set at or after the one-based start, or 0 |
 | Replace | (String, String, String) → String | Replaces every ordinal occurrence |
+| URLEncode | (String) → String | Percent-encodes text for one part of a URL (0.47) |
+| URLDecode | (String) → String | Decodes percent-encoded text (0.47) |
 | CharCode | (String) → Integer | Numeric value of a single UTF-16 code unit |
 | CharFromCode | (Integer) → String | Creates a String containing a single UTF-16 code unit |
 | CharIsLetter | (String) → Boolean | Tests whether a code unit is a Unicode letter |
@@ -1010,6 +1014,19 @@ Character positions and lengths count UTF-16 code units, matching the underlying
 A requested substring length must be non-negative. Left and Right clamp length to the available text. Mid requires a start of at least 1 and clamps its length to the remaining text; a start beyond the end returns an empty string. InStr returns 1 for an empty search string. InStrAny and InStrNotAny require a start of at least 1. Both return 0 when the start is beyond the text or no qualifying code unit exists. For an empty character set, InStrAny returns 0 and InStrNotAny returns the start if it is within the text. Replace requires a nonempty search string. Len on a Nothing array reference is a runtime error.
 
 CharFromCode accepts an Integer in the range 0–65535 and returns the corresponding UTF-16 code unit. CharCode and the three classification routines require a String containing exactly one UTF-16 code unit. They support individual surrogate code units, which are neither letters, decimal digits nor whitespace. These routines perform no file operations.
+
+URLEncode encodes text as UTF-8 and leaves only unreserved characters unchanged: the letters A to Z in either case, the digits 0 to 9, hyphens, full stops, underscores and tildes. Every other byte becomes a percent sign and two upper-case hexadecimal digits, so a space becomes `%20`. The characters which separate the parts of a URL are encoded too. Encode each path name, query name and query value before joining them. Text containing an unpaired surrogate is an error.
+
+URLDecode decodes each percent escape once and accepts hexadecimal digits in either case. A percent sign without two hexadecimal digits after it, or escapes which are not valid UTF-8, are errors. URLDecode leaves a plus sign unchanged, as it is an ordinary character in a path. Web forms write a space as a plus sign, so decode their text with `text.Replace("+", " ").URLDecode()`. Divide a path or query string into its parts before decoding them.
+
+```basic
+Dim place = "Bath & Wells"
+Dim address = "https://example.com/stations/" & place.URLEncode()
+Print address                          ' https://example.com/stations/Bath%20%26%20Wells
+Print URLDecode("Bath%20%26%20Wells")  ' Bath & Wells
+```
+
+URLEncode does not make a name safe to use as a path. It leaves `..` unchanged, and decoded text can contain slashes. Check names which come from outside the program.
 
 ### Explicit conversion
 
@@ -1149,6 +1166,7 @@ HttpResponse is an immutable native reference type produced by HttpRequest. Its 
 
 | Member | Type | Meaning |
 |---|---|---|
+| Url | String | Address which was requested (0.47) |
 | StatusCode | Integer | Numeric HTTP status code |
 | ReasonPhrase | String | Reason phrase supplied by the response |
 | Body | String | Decoded response text |
@@ -1156,6 +1174,18 @@ HttpResponse is an immutable native reference type produced by HttpRequest. Its 
 | IsSuccess | Boolean | True for status codes from 200 to 299 inclusive |
 | Headers | Dictionary(Of String,String[]) | Snapshot of response and content headers, with lower-case keys |
 | HeaderValues(name As String) | String[] | All values for a case-insensitive header name, or an empty array if absent |
+| QueryValues() | Dictionary(Of String,String[]) | Decoded names and values in the query string of Url (0.47) |
+
+Url is the absolute address in its encoded form, after `.` and `..` have been resolved in its path. It omits any user name, password or fragment in the address supplied, because these are not sent. For a redirect response, it is the address which returned the redirect. The new address is in the Location header.
+
+QueryValues returns the names in the order in which they first occur. Names are case-sensitive, and a name which occurs more than once keeps all its values. A name without a value has an empty String, and the dictionary is empty if the address has no query string. A plus sign is read as a space, as in web forms. A name or value which is not valid UTF-8 is an error. Each call returns an independent dictionary.
+
+```basic
+Dim response = HttpRequest("GET", "https://example.com/search?near=Bristol&near=Bath&place=" & URLEncode("Bath & Wells"))
+Dim query = response.QueryValues()
+Print query["place"][0]            ' Bath & Wells
+Print query["near"].Join(", ")     ' Bristol, Bath
+```
 
 The MimeType of Data comes from the response's Content-Type header, or is `application/octet-stream` if that is missing or invalid. A response over 256 MiB raises an error when Data is read. Header values may occur more than once. They are retained as separate strings. The Headers property and HeaderValues method return independent collections, so changing a returned dictionary or array does not change the response.
 
@@ -2535,3 +2565,5 @@ Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas c
 Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.
 
 Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.
+
+Version 0.47 adds the URLEncode and URLDecode routines, and the Url property and QueryValues method on HttpResponse. It reserves no new keywords or type names, and user-declared routines named URLEncode or URLDecode retain priority in complete program files. The additions use existing native routine and member-call bytecode. Earlier compiled programs remain supported.

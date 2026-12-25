@@ -17,6 +17,7 @@ Module CompilerLibrary
             Me.Register("INSTRANY", "Integer|String|String|Integer")
             Me.Register("INSTRNOTANY", "Integer|String|String|Integer")
             Me.Register("REPLACE", "String|String|String|String")
+            Me.Register("URLENCODE URLDECODE", "String|String")
             Me.Register("CHARCODE FILESIZE", "Integer|String")
             Me.Register("CHARFROMCODE", "String|Integer")
             Me.Register("CHARISLETTER CHARISDIGIT CHARISWHITESPACE FILEEXISTS DIRECTORYEXISTS", "Boolean|String")

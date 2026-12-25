@@ -123,6 +123,26 @@
     "category": "Strings"
   },
   {
+    "name": "URLEncode",
+    "kind": "routine",
+    "parameters": [
+      "text As String"
+    ],
+    "type": "String",
+    "description": "Percent-encodes text as UTF-8 for one name in a path or one name or value in a query string. Letters, digits, hyphens, full stops, underscores and tildes are unchanged. Encode each part before joining it with / & or =.",
+    "category": "Strings"
+  },
+  {
+    "name": "URLDecode",
+    "kind": "routine",
+    "parameters": [
+      "text As String"
+    ],
+    "type": "String",
+    "description": "Decodes percent-encoded UTF-8 text once. A plus sign is unchanged. An incomplete escape or invalid UTF-8 raises a language exception.",
+    "category": "Strings"
+  },
+  {
     "name": "CharCode",
     "kind": "routine",
     "parameters": ["text As String"],

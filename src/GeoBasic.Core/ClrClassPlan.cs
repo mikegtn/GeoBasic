@@ -446,7 +446,7 @@ internal sealed class ClrClassPlan
 
         return name.ToUpperInvariant() is "LEN" or "TOSTR" or "LEFT" or "RIGHT" or "MID" or
             "TRIM" or "UCASE" or "LCASE" or "INSTR" or "INSTRANY" or "INSTRNOTANY" or "REPLACE" or "SPLIT" or "JOIN" or
-            "CHARCODE" or "CHARFROMCODE" or "CHARISLETTER" or "CHARISDIGIT" or "CHARISWHITESPACE";
+            "URLENCODE" or "URLDECODE" or "CHARCODE" or "CHARFROMCODE" or "CHARISLETTER" or "CHARISDIGIT" or "CHARISWHITESPACE";
     }
 
     private void ValidateCollectionCall(string definition, string name)

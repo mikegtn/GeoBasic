@@ -1064,6 +1064,8 @@ public static partial class Interpreter
             BasicDictionary dictionary => dictionary.Invoke(prepared.Name, arguments, span),
             BasicHttpResponse response when prepared.Name.Equals("HeaderValues", StringComparison.OrdinalIgnoreCase) =>
                 response.HeaderValues((string)arguments[0]!, span),
+            BasicHttpResponse response when prepared.Name.Equals("QueryValues", StringComparison.OrdinalIgnoreCase) =>
+                response.QueryValues(span),
             BasicMcpServer server => CallMcpMethod(server, prepared.Name, arguments, span),
             BasicBinaryData binary => CallBinaryMethod(binary, prepared.Name, arguments, span),
             BasicInferenceConversation or BasicInferenceStream => CallInferenceMethod(prepared.Receiver, prepared.Name, arguments, span),
