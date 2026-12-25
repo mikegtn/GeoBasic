@@ -71,7 +71,8 @@ internal static class StandardLibrary
             StructuredFileLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
-            (OptionalLibraryModules.IsMapRoutine(name) && MapLibrary.IsExternalOperation(name));
+            (OptionalLibraryModules.IsMapRoutine(name) && MapLibrary.IsExternalOperation(name)) ||
+            OptionalLibraryModules.IsCredentialRoutine(name);
     }
 
     // Typed JSON calls require the current execution's declarations and are bound
@@ -100,6 +101,8 @@ internal static class StandardLibrary
             return InferenceLibrary.CheckCall(name, argumentTypes, span);
         if (OptionalLibraryModules.IsMapRoutine(name))
             return MapLibrary.CheckCall(name, argumentTypes, span);
+        if (OptionalLibraryModules.IsCredentialRoutine(name))
+            return CredentialLibrary.CheckCall(name, argumentTypes, span);
 
         var signature = name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) && argumentTypes.Count == 2
             ? new Signature("String", "String", "String")
@@ -153,6 +156,8 @@ internal static class StandardLibrary
                 return InferenceLibrary.Invoke(name, arguments, span, cancellationToken);
             if (OptionalLibraryModules.IsMapRoutine(name))
                 return MapLibrary.Invoke(name, arguments, span);
+            if (OptionalLibraryModules.IsCredentialRoutine(name))
+                return CredentialLibrary.Invoke(name, arguments, span, cancellationToken);
 
             return name.ToUpperInvariant() switch
             {

@@ -138,6 +138,9 @@ Module CompilerLibrary
             Me.Register("MAP.CREATE", "MapView|Integer|Integer")
             Me.Register("MAP.ATTACH", "MapView|UICanvas")
             Me.Register("MAP.PROJECT", "Double[]|Number|Number|String|String")
+            Me.Register("CREDENTIALS.READ", "String?|String")
+            Me.Register("CREDENTIALS.SAVE", "Void|String|String")
+            Me.Register("CREDENTIALS.REMOVE", "Boolean|String")
         End Sub
 
         Private Sub Register(names As String, description As String)

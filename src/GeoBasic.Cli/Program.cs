@@ -32,6 +32,7 @@ if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
           {{commandName}} update-module <file.blc>  Replace an installed compiled module
           {{commandName}} remove-module <name>      Remove an installed module by name
           {{commandName}} query-modules [--json]    List available modules and locations
+          {{commandName}} save-credential <name>    Ask for a secret and save it for programs that import Credentials
           {{commandName}} disassemble <file.blc>     Display compiled instructions
           {{commandName}} symbols <file.blc>         Display compiled module declarations as JSON
           {{commandName}} run -                     Read a program from standard input
@@ -48,7 +49,8 @@ bool fileCommand = args.Length == 2 && (args[0] is "run" or "check" or "disassem
 bool compileCommand = args.Length is 2 or 3 && args[0] == "compile";
 bool linkCommand = args[0] == "link";
 bool moduleCommand = ModuleCommands.IsCommand(args[0]);
-if (!fileCommand && !compileCommand && !linkCommand && !moduleCommand)
+bool credentialCommand = args[0] == "save-credential";
+if (!fileCommand && !compileCommand && !linkCommand && !moduleCommand && !credentialCommand)
 {
     Console.Error.WriteLine($"Invalid GeoBasic command or arguments. Run {commandName} --help for usage.");
     return 2;
@@ -61,6 +63,8 @@ try
         return StandaloneLinker.Link(args, Console.Out);
     if (moduleCommand)
         return ModuleCommands.Execute(args, Console.Out);
+    if (credentialCommand)
+        return CredentialCommand.Execute(args, Console.In, Console.Out);
     if (args[0] == "compile")
     {
         var outputPath = args.Length == 3 ? args[2] : Path.ChangeExtension(args[1], ".blc");
@@ -99,7 +103,7 @@ catch (BasicException ex)
     Console.Error.WriteLine($"{ex.Span.SourceName ?? filename}:{ex.Span.Line}:{ex.Span.Column}: error: {ex.Message}");
     return 1;
 }
-catch (ModuleRepositoryException ex)
+catch (Exception ex) when (ex is ModuleRepositoryException or CredentialStoreException)
 {
     Console.Error.WriteLine($"error: {ex.Message}");
     return 1;
