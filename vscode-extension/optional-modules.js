@@ -77,6 +77,13 @@ inference.push(routine('LocalChat', localChat, 'JsonValue', 'Runs role/content m
 inference.push(routine('LocalStream', localChat, 'InferenceStream', 'Streams a response locally from a cached model. Read returns the next delta or Nothing at completion. ' + deviceHelp,
     localChatOverloads));
 
+const credentialName = 'name As String';
+const credentials = [
+    routine('Read', [credentialName], 'String?', 'Reads a secret from Windows Credential Manager or the Linux Secret Service. Returns Nothing if none is saved with this name. Raises an exception if the store is locked or unavailable.'),
+    routine('Save', [credentialName, 'secret As String'], 'Void', 'Saves a secret of up to 2,560 bytes for the signed-in user, and replaces any with the same name. Other programs that the user runs can read it.'),
+    routine('Remove', [credentialName], 'Boolean', 'Removes a saved secret. Returns False if there was none with this name.')
+];
+
 const modules = {
     math: { name: 'Math', fileName: '<GeoBasic>/Math.bas', declarations: math, imports: [], scopes: [], variables: [] },
     inference: { name: 'Inference', fileName: '<GeoBasic>/Inference.bas', declarations: inference, imports: [], scopes: [], variables: [] },
@@ -85,7 +92,8 @@ const modules = {
         routine('Attach', ['canvas As UICanvas'], 'MapView', 'Creates a map using an existing toolkit-neutral UICanvas.'),
         routine('Project', ['x As Number', 'y As Number', 'sourceCRS As String', 'targetCRS As String'], 'Double[]',
             'Transforms a longitude/latitude or easting/northing coordinate pair. Supports WGS84 (EPSG:4326), Web Mercator (EPSG:3857), British National Grid (EPSG:27700) and WGS84 UTM (EPSG:32601–32660, 32701–32760).')
-    ], imports: [], scopes: [], variables: [] }
+    ], imports: [], scopes: [], variables: [] },
+    credentials: { name: 'Credentials', fileName: '<GeoBasic>/Credentials.bas', declarations: credentials, imports: [], scopes: [], variables: [] }
 };
 
 function bundledModule(name) {

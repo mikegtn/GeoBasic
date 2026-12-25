@@ -95,6 +95,13 @@
       }
     },
     {
+      "match": "\\b(?i:(Credentials))\\s*\\.\\s*(?i:(Read|Save|Remove))\\b(?=\\s*\\()",
+      "captures": {
+        "1": { "name": "support.module.geobasic" },
+        "2": { "name": "support.function.builtin.geobasic" }
+      }
+    },
+    {
       "name": "support.function.builtin.geobasic",
       "match": "\\b(?i:Len|ArrayLen|Left|Right|Mid|Trim|UCase|LCase|InStr|InStrAny|InStrNotAny|Replace|CharCode|CharFromCode|CharIsLetter|CharIsDigit|CharIsWhitespace|ToInt|ToDbl|ToBool|ToStr|Abs|Min|Max|Sqrt|Round|Floor|Ceiling|ReadLine|ReadText|WriteText|FileExists|FullPath|ModuleFile|CheckFile|CompileFile|Today|Now|ArrayCopy|ArraySlice|ArrayAppend|ArrayInsert|ArrayRemoveAt|ArrayConcat|ArrayReverse|ArraySort|ArrayIndexOf|ArrayContains|Split|Join|Sum|Average|UtcNow|UtcToday|MakeDate|MakeDateTime|ParseDateTime|FormatDateTime|Year|Month|Day|Hour|Minute|Second|DayOfWeek|AddMonths|AddYears|Days|Hours|Minutes|Seconds|TotalDays|TotalHours|TotalMinutes|TotalSeconds|ParseDuration|FormatDuration|ReadLines|WriteLines|AppendText|FileSize|DirectoryExists|ListFiles|CreateDirectory|ParseCsv|ReadCsv|WriteCsv|CsvText|CsvCreate|CsvAppendRow|CsvSetCell|CsvRows|CsvColumns|CsvCell|CsvRow|ParseJson|ReadJson|WriteJson|JsonText|JsonKind|JsonGet|JsonAt|JsonKeys|JsonLength|JsonString|JsonInt|JsonDbl|JsonBool|JsonNull|JsonFromString|JsonFromInt|JsonFromDbl|JsonFromBool|JsonObject|JsonArray|JsonSet|JsonAppend|JsonSerialize|JsonDeserialize|HttpGet|HttpPut|HttpPost|HttpDelete|HttpRequest|HttpBasicAuth|HttpBearerAuth|ReadBinary|MCPBinaryCount|MCPBinary|BinaryByte|BinaryInt32|BinaryInt64|BinaryDouble|BinaryUtf8|BinaryConcat|BinaryPack|BinarySha256|BinaryEquals|BinaryByteAt|BinaryInt32At|BinarySlice|BinaryUtf8Text)\\b(?=\\s*\\()"
     },

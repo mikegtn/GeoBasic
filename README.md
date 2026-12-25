@@ -1120,6 +1120,26 @@ view.SaveLeaflet("stations.html")
 
 Run `examples/map-viewer.bas` from the repository root and enter Windows, Tk, GTK or Qt when prompted. This example uses a schematic route and station points, and includes layer visibility, zoom, pan, selection and browser export.
 
+## Keep secrets out of programs
+
+Import the bundled `Credentials` module to keep passwords, keys and saved sign-ins in Windows Credential Manager or the Linux Secret Service. First save the secret. The command asks for it without showing it:
+
+```powershell
+geobasic save-credential "Timetable service"
+```
+
+A program can then read it:
+
+```basic
+Import Credentials
+
+Dim key = Credentials.Read("Timetable service")    ' Nothing if it isn't saved
+```
+
+`Credentials.Save` and `Credentials.Remove` let a program keep a value that changes, such as a sign-in that is renewed on each run. Other programs that you run can read the same secrets. Imported modules cannot use `Credentials`, so your program decides which secrets to pass to them. A Linux server without a desktop session usually has no credential store, and the routines then raise an error.
+
+See the [credentials example](examples/credentials.bas) and the [Credentials module specification](docs/language-specification.md#optional-credentials-module).
+
 ## Visual Studio Code
 
 The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and provides syntax highlighting, completion, contextual help, signature hints, diagnostics and source-level debugging. It reads declarations directly from imported `.blc` files through the bundled runtime, so editor help works even when their original source files are unavailable. Generic and inferred type arguments, generic interfaces, constraints, polymorphic methods, For Each variables, collection members, Async sender/handler references, analytic database queries and UI query bindings participate in completion, signature hints and hover help.

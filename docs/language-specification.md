@@ -44,6 +44,8 @@ Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll an
 
 Version 0.46 adds the Responsive property, which lets a window or container share its space among the controls it holds as the window is resized. The command line can also search an online module repository and install or update modules from it. HTTP requests and responses can carry binary data.
 
+Version 0.47 adds the optional Credentials module, which keeps secrets in the credential store of the operating system, and the save-credential command.
+
 ## 1. Source text
 
 A program is a UTF-8 text file, conventionally using the extension `.bas`. The first line is line 1 and the first character of a line is column 1. CRLF and LF line endings are equivalent. A final newline is optional.
@@ -810,7 +812,7 @@ Only explicitly imported modules are visible as qualifiers in each source unit. 
 
 ### Qualified references
 
-If no matching local file exists, a named import searches the per-user central compiled-module store and then any packaged compiled modules alongside the runtime. Both locations use case-insensitive matches of the module name with a .blc extension. Ambiguous matches raise a diagnostic. The bundled native names Math, Inference and Map resolve to the native runtime when no local module matches. Each source unit must explicitly import the module whose qualified routines it calls. An ordinary entry program with the same filename stem as a bundled module can import that bundled module by name. Quoted imports always resolve the specified file.
+If no matching local file exists, a named import searches the per-user central compiled-module store and then any packaged compiled modules alongside the runtime. Both locations use case-insensitive matches of the module name with a .blc extension. Ambiguous matches raise a diagnostic. The bundled native names Math, Inference, Map and Credentials resolve to the native runtime when no local module matches. Each source unit must explicitly import the module whose qualified routines it calls. An ordinary entry program with the same filename stem as a bundled module can import that bundled module by name. Quoted imports always resolve the specified file.
 
 The per-user store is %LOCALAPPDATA%\GeoBasic\modules on Windows or $XDG_DATA_HOME/geobasic/modules on Unix systems, with ~/.local/share/geobasic/modules as the Unix fallback. GEOBASIC_MODULE_STORE provides an absolute-path override. The CLI manages valid compiled named modules with install-module, update-module, remove-module and query-modules. Install preserves existing names, Update requires an existing installed name, and Remove accepts the declared module name. Changes that would invalidate existing working installed or packaged modules are rejected. Compiled named dependencies must resolve from the installed module’s destination. Native module names are reserved in the managed store.
 
@@ -1966,6 +1968,40 @@ LeafletHtml and SaveLeaflet create a self-contained HTML snapshot with the pinne
 
 Map.Project, map property reads, Layer, CoordinateToScreen, ScreenToCoordinate and LeafletHtml may be called inside Transaction blocks. Native map creation, mutations, rendering and file operations are excluded from transactions.
 
+### Optional Credentials module
+
+`Import Credentials` lets a program keep passwords, keys and saved sign-ins in the credential store of the operating system, instead of in its source or in an ordinary file. The module is available from version 0.47. It uses Windows Credential Manager on Windows and the Secret Service, such as GNOME Keyring, on Linux. The same program works on both.
+
+| Routine | Arguments | Result | Meaning |
+| --- | --- | --- | --- |
+| Credentials.Read | name As String | String? | The saved secret, or Nothing if there is none with that name |
+| Credentials.Save | name, secret As String | None | Saves the secret, and replaces any with the same name |
+| Credentials.Remove | name As String | Boolean | Removes the secret. False if there was none with that name |
+
+```basic
+Import Credentials
+
+Dim key = Credentials.Read("Timetable service")
+If key = Nothing Then
+    Throw "Save the key first: geobasic save-credential ""Timetable service"""
+End If
+```
+
+The `geobasic save-credential <name>` command asks for a secret without showing it, and saves it for programs to read. If its input is redirected, it reads the first line instead. It does not accept the secret as an argument, because shells keep a history of commands.
+
+A name has between 1 and 128 characters, with no spaces at either end and no control characters. Names are case-insensitive. A secret can have up to 2,560 bytes of UTF-8 text and cannot contain character code 0. The size limit is that of Windows, and applies on every system.
+
+Secrets belong to the user who is signed in to the computer. The operating system encrypts them on disk and keeps them from other users. It does not keep them from other programs that the same user runs, including other GeoBasic programs. All GeoBasic programs share one set of names, so choose a name that says which program or service it is for.
+
+Only a program can import Credentials. A named module that imports it produces an error, whether it is source or compiled. The program reads the secret and passes it to the module, which makes clear which modules receive it.
+
+Read, Save and Remove raise an exception if the store cannot be used. They never save a secret anywhere else. Read returns Nothing only if the store has no such secret, and raises an exception if the store is locked. The usual causes are:
+
+- **Linux without a desktop session.** Servers and containers often have no Secret Service, or one that nobody has unlocked. The libsecret library must also be installed. On a desktop, the system may ask the user to unlock the store, and the program waits for the answer.
+- **Windows over SSH.** Windows does not provide Credential Manager to network sessions or to some services.
+
+On such systems, supply the secret in another way, such as an environment variable. The three routines are external operations, so they cannot be used inside a Transaction.
+
 ### Databases
 
 The native `Database` type represents an explicitly opened connection to a database driver. `New Database(driver, source)` selects a registered driver by its case-insensitive name and passes a driver-specific connection string to it. The supplied relational names are `SQLite`, `PostgreSQL`, `MySQL` and `SQLServer`. SQLite's `Data Source=:memory:` creates a temporary database for the lifetime of that connection, while `Data Source=stations.sqlite` opens or creates a persistent file. Server drivers connect to an existing database using their respective ADO.NET connection strings. The `Spreadsheet` driver opens or creates an XLSX or ODS workbook and presents a materialised editable snapshot. Opening an already open connection is idempotent. Close releases its resources. The runtime also disposes connections at the end of execution. Drivers can be added by embedding hosts through the public C# `IDatabaseDriver`, `IDatabaseConnection` and `DatabaseDrivers.Register` APIs.
@@ -2535,3 +2571,5 @@ Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas c
 Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.
 
 Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.
+
+Version 0.47 adds Credentials to the bundled native module names, using the existing native routine-call bytecode. It reserves no new keywords or type names. A local or already installed module named Credentials still takes precedence, but a module of that name can no longer be installed in the central store. Earlier compiled programs remain supported.
