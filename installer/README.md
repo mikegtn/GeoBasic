@@ -20,23 +20,23 @@ an appropriate publicly trusted code-signing identity instead. See the
 
 Keep the MSIX and accompanying public certificate together. From an elevated
 PowerShell prompt in the installer directory, trust the GeoBasic certificate.
-For version 0.45.0:
+For version 0.46.0:
 
 ```powershell
-Import-Certificate -FilePath .\GeoBasic-0.45.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath .\GeoBasic-0.46.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 ```
 
 Install the MSIX for the current Windows user from PowerShell, or open it in
 Windows App Installer:
 
 ```powershell
-Add-AppxPackage -Path .\GeoBasic-0.45.0-win-x64.msix
+Add-AppxPackage -Path .\GeoBasic-0.46.0-win-x64.msix
 geobasic --help
 geobasic-cs --help
 geobasic query-modules
 ```
 
-For Windows on Arm, use `GeoBasic-0.45.0-win-arm64.msix` instead. It contains native Arm64 launchers and requires an Arm64 device.
+For Windows on Arm, use `GeoBasic-0.46.0-win-arm64.msix` instead. It contains native Arm64 launchers and requires an Arm64 device.
 
 New terminal windows can resolve the installation through the Windows application
 execution aliases, which can be managed under Settings > Apps > Advanced app
@@ -87,6 +87,18 @@ geobasic query-modules
 geobasic update-module Survey.blc
 geobasic remove-module Survey
 ```
+
+From 0.46, `install-module` and `update-module` also accept the name of a module
+in the online repository, without the `.blc` extension. Use `search-module` to
+find one and `search-updates` to list newer versions:
+
+```powershell
+geobasic search-module "Sur*"
+geobasic install-module Survey
+geobasic search-updates
+```
+
+GeoBasic installs a module only if it is signed by the repository's publisher.
 
 The per-user module store is created on use under
 `%LOCALAPPDATA%\GeoBasic\modules`. The installed and unpackaged GeoBasic

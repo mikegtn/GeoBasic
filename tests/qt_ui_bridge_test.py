@@ -21,6 +21,7 @@ from PySide6.QtGui import QWheelEvent
 from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QBoxLayout, QCheckBox, QDialogButtonBox, QLabel, QLineEdit, QPushButton, QGridLayout, QListWidget, QComboBox, QTableWidget, QMenuBar, QMessageBox, QToolTip
 
+import ui_responsive_fixture as responsive
 from QtUiBridge import QtBridge, Window
 
 
@@ -450,6 +451,54 @@ class QtBridgeTests(unittest.TestCase):
             dict(type='error', id=3, message='Unknown Qt bridge command'),
             dict(type='ack', id=4),
         ])
+
+    def responsive_bounds(self, idents, width, height):
+        # Resize as a user does, without a new snapshot from the program.
+        self.root.resize(width, height)
+        self.app.processEvents()
+        self.assertEqual((self.root.width(), self.root.height()), (width, height))
+        return {ident: (*widget.mapTo(self.root, QPoint(0, 0)).toTuple(), widget.width(), widget.height())
+                for ident in idents for widget in [self.widget(ident)]}
+
+    def test_responsive_containers_resize_with_the_window(self):
+        library = (responsive.CAPTION, responsive.QUERY, responsive.GO, responsive.SHELVES,
+                   responsive.BOOKS, responsive.REFRESH, responsive.STATUS)
+        self.snapshot = responsive.library()
+        self.update()
+        small = self.responsive_bounds(library, 700, 460)
+        responsive.verify_library(small, self.responsive_bounds(library, 1000, 700), (300, 240))
+        table = self.widget(responsive.BOOKS)
+        self.assertAlmostEqual(table.columnWidth(0), table.columnWidth(1), delta=2)
+        self.assertGreater(table.columnWidth(0), 200)
+        responsive.verify_fits(self.responsive_bounds(library, 460, 240), 460, 240)
+
+        # Turning the property off and on again keeps the same native widgets.
+        entry = self.widget(responsive.QUERY)
+        page = self.snapshot['root']['children'][0]
+        for container in (self.snapshot['root'], page, *page['children'][:2]):
+            container['responsiveLayout'] = False
+        self.update()
+        self.assertIsInstance(self.widget(1).layout(), QBoxLayout)
+        self.snapshot = responsive.library(1000, 700)
+        self.update()
+        self.assertIs(self.widget(responsive.QUERY), entry)
+        responsive.verify_library(small, self.responsive_bounds(library, 1000, 700), (300, 240))
+
+        # A control removed, hidden or shown between snapshots leaves a consistent layout.
+        page = self.snapshot['root']['children'][0]
+        page['children'][2]['visible'] = False
+        del page['children'][1]['children'][2]
+        self.update()
+        self.assertFalse(self.widget(responsive.STATUS).isVisible())
+        remaining = self.responsive_bounds((responsive.SHELVES, responsive.BOOKS), 1000, 700)
+        self.assertGreater(remaining[responsive.BOOKS][2], 700)
+
+        form = (responsive.FORM_LABEL, responsive.FORM_ENTRY, responsive.FORM_BUTTON, responsive.FORM_TABLE)
+        self.snapshot = responsive.form()
+        self.update()
+        small = self.responsive_bounds(form, 700, 460)
+        responsive.verify_form(small, self.responsive_bounds(form, 1000, 700), (300, 240))
+        responsive.verify_fits(self.responsive_bounds(form, 420, 220), 420, 220)
 
 
 if __name__ == '__main__':

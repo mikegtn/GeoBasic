@@ -18,6 +18,7 @@ from gi.repository import Gdk, GLib, Gtk
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core'))
 from GtkUiBridge import GtkBridge
 from UiBridgeCommon import fit_image
+import ui_responsive_fixture as responsive
 
 
 def control(ident, kind, **properties):
@@ -57,6 +58,53 @@ def wait_for_size(window, width, height):
         f'Expected window allocation {width}x{height}, '
         f'got {window.get_width()}x{window.get_height()}'
     )
+
+
+def responsive_bounds(window, bridge, idents, width, height):
+    # Resize the window itself, without a new snapshot from the program.
+    window.set_default_size(width, height)
+    layout = Gdk.ToplevelLayout.new()
+    layout.set_resizable(True)
+    window.get_surface().present(layout)
+    wait_for_size(window, width, height)
+    bounds = {}
+    for ident in idents:
+        found, area = bridge.nodes[ident]['widget'].compute_bounds(window)
+        assert found
+        bounds[ident] = tuple(round(value) for value in (area.get_x(), area.get_y(), area.get_width(), area.get_height()))
+    return bounds
+
+
+def test_responsive_containers():
+    messages = []
+    window = Gtk.Window()
+    bridge = GtkBridge(Gtk, Gdk, window, GLib.MainLoop(), messages.append)
+    snapshot = responsive.library()
+    bridge.apply(snapshot, show=True)
+    library = (responsive.CAPTION, responsive.QUERY, responsive.GO, responsive.SHELVES,
+               responsive.BOOKS, responsive.REFRESH, responsive.STATUS)
+    small = responsive_bounds(window, bridge, library, 700, 460)
+    responsive.verify_library(small, responsive_bounds(window, bridge, library, 1000, 700), (300, 240))
+    responsive.verify_fits(responsive_bounds(window, bridge, library, 480, 260), 480, 260)
+
+    # Turning the property off and on again keeps the same native controls.
+    entry = bridge.nodes[responsive.QUERY]['widget']
+    entry.set_text('unsent draft')
+    page = snapshot['root']['children'][0]
+    for container in (snapshot['root'], page, *page['children'][:2]):
+        container['responsiveLayout'] = False
+    bridge.apply(snapshot)
+    assert isinstance(bridge.nodes[1]['widget'].get_layout_manager(), Gtk.BoxLayout)
+    bridge.apply(responsive.library(1000, 700))
+    assert bridge.nodes[responsive.QUERY]['widget'] is entry and entry.get_text() == 'unsent draft'
+    responsive.verify_library(small, responsive_bounds(window, bridge, library, 1000, 700), (300, 240))
+
+    bridge.apply(responsive.form())
+    form = (responsive.FORM_LABEL, responsive.FORM_ENTRY, responsive.FORM_BUTTON, responsive.FORM_TABLE)
+    small = responsive_bounds(window, bridge, form, 700, 460)
+    responsive.verify_form(small, responsive_bounds(window, bridge, form, 1000, 700), (300, 240))
+    responsive.verify_fits(responsive_bounds(window, bridge, form, 420, 220), 420, 220)
+    window.close()
 
 
 def test_extended_controls():
@@ -434,8 +482,9 @@ def main():
     assert not bridge.poll()
     assert messages == [dict(type='ack', id=2)]
     test_extended_controls()
+    test_responsive_containers()
     test_canvas_and_secret()
-    print('PASS GTK native controls, visible window resizing, user signals, reconciliation, menus, grid, selections and dialogs')
+    print('PASS GTK native controls, visible window resizing, responsive containers, user signals, reconciliation, menus, grid, selections and dialogs')
 
 
 if __name__ == '__main__':

@@ -3,7 +3,7 @@ using System.Text;
 
 namespace GeoBasic.Core;
 
-/// <summary>Native text-based HTTP requests.</summary>
+/// <summary>Native HTTP requests with text or binary bodies.</summary>
 internal static class HttpLibrary
 {
     private static readonly HttpClient Client = new(new SocketsHttpHandler
@@ -23,7 +23,10 @@ internal static class HttpLibrary
         ["String", "String"],
         ["String", "String", "String"],
         ["String", "String", HeadersType],
-        ["String", "String", "String", HeadersType]
+        ["String", "String", "String", HeadersType],
+        // Binary data always states its content type. This also tells a Nothing body apart from omitted headers.
+        ["String", McpBindings.BinaryType, "String"],
+        ["String", McpBindings.BinaryType, "String", HeadersType]
     ];
     private static readonly Dictionary<string, string[][]> Signatures = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -91,7 +94,9 @@ internal static class HttpLibrary
 
         // The checked overloads permit a body and content type in that order,
         // followed by the optional dictionary. A dictionary can be passed directly.
-        string? body = index < arguments.Count && arguments[index] is string ? (string)arguments[index++]! : null;
+        if (index + 1 < arguments.Count && arguments[index] is null)
+            throw new BasicException(span, $"'{name}' requires a BinaryData value for its body.");
+        object? body = index < arguments.Count && arguments[index] is string or BasicBinaryData ? arguments[index++] : null;
         string? contentType = index < arguments.Count && arguments[index] is string ? (string)arguments[index++]! : null;
         var headers = SnapshotHeaders(index < arguments.Count ? (BasicDictionary?)arguments[index] : null, name, span);
         return SendCore(name, method, uri, body, contentType, headers, detailed, span, cancellationToken);
@@ -106,7 +111,8 @@ internal static class HttpLibrary
             ValidateHeaders(headers, name, span), true, span, cancellationToken, responseLimit);
     }
 
-    private static object SendCore(string name, string method, Uri uri, string? body, string? contentType,
+    // The body is a String, BasicBinaryData or null.
+    private static object SendCore(string name, string method, Uri uri, object? body, string? contentType,
         Dictionary<string, string> headers, bool detailed, SourceSpan span, CancellationToken cancellationToken, long? responseLimit = null)
     {
         try
@@ -129,6 +135,7 @@ internal static class HttpLibrary
             string text = response.Content.ReadAsStringAsync(token).GetAwaiter().GetResult();
             return detailed
                 ? new BasicHttpResponse((long)response.StatusCode, response.ReasonPhrase ?? string.Empty, text,
+                    response.Content.ReadAsByteArrayAsync(token).GetAwaiter().GetResult(), response.Content.Headers.ContentType?.ToString(),
                     response.Headers.Concat(response.Content.Headers).Concat(response.TrailingHeaders))
                 : text;
         }
@@ -178,7 +185,7 @@ internal static class HttpLibrary
         }
     }
 
-    private static HttpRequestMessage CreateRequest(string name, string method, Uri uri, string? body, string? contentType,
+    private static HttpRequestMessage CreateRequest(string name, string method, Uri uri, object? body, string? contentType,
         Dictionary<string, string> headers, SourceSpan span)
     {
         if (headers.Remove("Content-Type", out string? headerContentType))
@@ -240,15 +247,21 @@ internal static class HttpLibrary
     private static bool IsToken(string value) => value.Length > 0 &&
         value.All(character => char.IsAsciiLetterOrDigit(character) || "!#$%&'*+-.^_`|~".Contains(character));
 
-    private static HttpContent CreateContent(string body, string contentType, string name, SourceSpan span)
+    private static HttpContent CreateContent(object body, string contentType, string name, SourceSpan span)
     {
         if (contentType.Any(character => character != '\t' && char.IsControl(character)) ||
             !MediaTypeHeaderValue.TryParse(contentType, out var mediaType) || mediaType.MediaType is null || mediaType.MediaType.Contains('*'))
             throw new BasicException(span, $"'{name}' requires a valid content type.");
+        if (body is BasicBinaryData data)
+        {
+            var binary = new ReadOnlyMemoryContent(data.Bytes);
+            binary.Headers.ContentType = mediaType;
+            return binary;
+        }
         if (mediaType.CharSet is { } charset && !charset.Trim('"').Equals("utf-8", StringComparison.OrdinalIgnoreCase))
             throw new BasicException(span, $"'{name}' sends UTF-8 text. Specify a UTF-8 content type.");
         mediaType.CharSet = "utf-8";
-        var content = new StringContent(body, Encoding.UTF8);
+        var content = new StringContent((string)body, Encoding.UTF8);
         content.Headers.ContentType = mediaType;
         return content;
     }

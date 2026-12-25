@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.45**
+**Language version 0.46**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -41,6 +41,8 @@ Version 0.43 adds general-purpose binary encoding, reading, hashing, character c
 Version 0.44 adds the Terminal backend and opt-in raster canvas input with pointer movement, extra click types, keystrokes and modifier keys. The new Canvas and UIEvent properties use the existing native member-call bytecode.
 
 Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll and hover events on tracked raster canvases. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP.
+
+Version 0.46 adds the Responsive property, which lets a window or container share its space among the controls it holds as the window is resized. The command line can also search an online module repository and install or update modules from it. HTTP requests and responses can carry binary data.
 
 ## 1. Source text
 
@@ -832,13 +834,37 @@ An in-scope variable or parameter takes priority over a module qualifier in memb
 
 An enumeration defined in a module can be accessed as ModuleName.EnumName.MemberName. Printing its values produces the fully qualified member name. Printing a class or record value declared in a module displays its qualified type name.
 
+### Module repository
+
+From 0.46, the CLI can install modules by name from the online repository at https://modules.geoshade.uk. The GEOBASIC_MODULE_REPOSITORY environment variable selects another repository. It must be an HTTPS address, or an HTTP address on the same computer. GEOBASIC_MODULE_REPOSITORY_KEY gives the public key of that repository's publisher, and has no effect on the default repository.
+
+| Command | Behaviour |
+|---|---|
+| search-module pattern | Lists matching modules with their latest version and description. A pattern containing * or ? must match the whole name. Other text matches any part of a name. Matching is case-insensitive |
+| search-updates | Lists modules installed from the repository for which it has a newer version |
+| install-module name | Installs the latest version of a module that is not in the store |
+| update-module name | Replaces an installed module if the repository has a newer version |
+| remove-module name | Removes an installed module |
+
+An argument to install-module or update-module that contains a dot, slash, backslash or colon is a compiled file. Any other argument is a module name. The two search commands accept --json.
+
+The repository supplies source code. Installation proceeds in this order, and stops at the first step that fails without changing the store:
+
+1. Every module that the source imports must be installed or part of GeoBasic. Otherwise the error lists the missing modules in the order to install them.
+2. The repository's catalogue must hold a valid signature of the module's name, version and SHA-256 checksum. GeoBasic contains the public keys that it accepts.
+3. The size and SHA-256 checksum of the downloaded source must match the catalogue.
+4. The running version of GeoBasic compiles the source. If this fails, the error gives the compiler's message and the likely cause: an earlier GeoBasic version, or an earlier version of an imported module, than the one the module was checked with.
+5. The compiled module passes the same checks as one installed from a file, including that no installed module would stop working.
+
+Versions have three numbers, which are compared in order as integers. The source of each installed repository module is kept in the sources directory of the store, so error locations and the debugger can refer to it. Import resolution does not search that directory. Installing or updating a module from a compiled file discards its repository version, and search-updates then lists it as installed from a file.
+
 ### Static checking and diagnostics
 
 Module loading, name resolution, and static type checking are completed for the entire dependency graph before any entry-program statement executes. A missing file, mismatched module declaration, duplicate module name, import cycle or invalid imported declaration terminates checking. Diagnostics identify the importing declaration or the failing source file and its line and column. A runtime error inside an imported routine or member identifies the source in which the operation occurs.
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.45. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause.
+The following EBNF describes version 0.46. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1102,12 +1128,16 @@ The HTTP library uses absolute HTTP or HTTPS URLs. H in the signatures below den
 | HttpDelete | (String [, H]) | String |
 | HttpPost | (String, String [, String] [, H]) | String |
 | HttpPut | (String, String [, String] [, H]) | String |
+| HttpPost, HttpPut | (String, BinaryData, String [, H]) | String |
 | HttpRequest | (String, String [, H]) | HttpResponse |
 | HttpRequest | (String, String, String [, String] [, H]) | HttpResponse |
+| HttpRequest | (String, String, BinaryData, String [, H]) | HttpResponse |
 | HttpBasicAuth | (String, String) | String |
 | HttpBearerAuth | (String) | String |
 
 HttpGet and HttpDelete send GET and DELETE requests respectively. HttpPost and HttpPut send the specified String body as UTF-8. HttpRequest takes the HTTP method and URL as its first two arguments, and accepts any valid HTTP method token. Its optional body is UTF-8 text. A request body defaults to `text/plain`. An explicit content type or a Content-Type request header may override that default, and the charset, when supplied, must be UTF-8. Supplying both an explicit content type and a Content-Type header is an error.
+
+From 0.46, HttpPost, HttpPut and HttpRequest also accept a BinaryData body, whose bytes are sent unchanged. It requires an explicit content type argument, which can be the value's own MimeType. A Nothing body is an error. API request methods accept text bodies only.
 
 The headers dictionary is optional, and Nothing denotes an empty set of request headers. Header names are case-insensitive on the wire. Invalid names and values, duplicate names differing only in case and connection or framing headers managed by the HTTP runtime raise a language exception. Each request uses its own supplied headers. HttpBasicAuth encodes a username and password as UTF-8 and returns a Basic Authorization value. HttpBearerAuth returns a Bearer Authorization value. Assign the resulting String to the `Authorization` request header. Other authentication schemes and API keys may be supplied through ordinary request headers. The library does not follow redirects or persist cookies between requests.
 
@@ -1122,11 +1152,12 @@ HttpResponse is an immutable native reference type produced by HttpRequest. Its 
 | StatusCode | Integer | Numeric HTTP status code |
 | ReasonPhrase | String | Reason phrase supplied by the response |
 | Body | String | Decoded response text |
+| Data | BinaryData | Response bytes before decoding (0.46) |
 | IsSuccess | Boolean | True for status codes from 200 to 299 inclusive |
 | Headers | Dictionary(Of String,String[]) | Snapshot of response and content headers, with lower-case keys |
 | HeaderValues(name As String) | String[] | All values for a case-insensitive header name, or an empty array if absent |
 
-Header values may occur more than once. They are retained as separate strings. The Headers property and HeaderValues method return independent collections, so changing a returned dictionary or array does not change the response.
+The MimeType of Data comes from the response's Content-Type header, or is `application/octet-stream` if that is missing or invalid. A response over 256 MiB raises an error when Data is read. Header values may occur more than once. They are retained as separate strings. The Headers property and HeaderValues method return independent collections, so changing a returned dictionary or array does not change the response.
 
 ```basic
 Sub Complete(response As HttpResponse)
@@ -1536,6 +1567,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 |---|---|
 | Title | String (read/write) |
 | Width, Height | Integer (read/write) |
+| Responsive | Boolean (read/write, defaults to False) |
 | Backend | String (read-only) |
 | IsOpen | Boolean (read-only) |
 | Root | UIElement (read-only) |
@@ -1556,6 +1588,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Enabled, Visible, Checked | Boolean (read/write) |
 | Width, Height | Integer (read/write) |
 | Row, Column, RowSpan, ColumnSpan, Spacing | Integer (read/write) |
+| Responsive | Boolean (read/write, Panel, StackPanel and Grid) |
 | Items, Columns | String[] (read/write snapshot) |
 | Data | CsvTable (read/write) |
 | Canvas | UICanvas (read/write, Canvas controls) |
@@ -1625,6 +1658,47 @@ Bind associates a control property with a public readable field or property on a
 #### Layouts and menus
 
 Panel and StackPanel arrange their children according to Orientation. Grid arranges its children at zero-based Row and Column positions. RowSpan and ColumnSpan default to one and allow a control to span multiple tracks. Spacing sets the gap between children or tracks. Row, Column and the spans accept values up to 1000. A window may have one MenuBar directly under its root. MenuBar contains Menu elements, and a Menu may contain MenuItem, Separator and further Menu elements. Selecting an enabled menu item generates a Click event with the item's name and target. Menu visibility and enabled state are updated from the shared model.
+
+#### Responsive containers
+
+Set `Responsive` to True on a window, Panel, StackPanel or Grid to resize its contents with the space available to it. In XML, use `Responsive="True"`. Setting it on the window applies it to the whole layout.
+
+```xml
+<Window Title="Stations" Width="720" Height="440" Responsive="True">
+  <StackPanel Spacing="10">
+    <StackPanel Orientation="Horizontal">
+      <Label Text="Find a station" />
+      <TextBox Name="query" />
+      <Button Name="find" Text="Find" Width="90" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal">
+      <ListBox Name="routes" Width="180" />
+      <DataGrid Name="stations" Width="480" Columns="Station|Code" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" Responsive="False">
+      <Button Name="clear" Text="Show all" />
+      <Button Name="close" Text="Close" />
+    </StackPanel>
+  </StackPanel>
+</Window>
+```
+
+In this window the text box widens beside its label and button. The list and table take the remaining height and divide the width in proportion to 180 and 480. The last row keeps its ordinary layout.
+
+A container without its own setting uses that of its parent, and the outermost container uses that of the window. `Responsive="False"` keeps the ordinary layout for a container and everything inside it, except containers which set the property to True. Reading the property returns the setting in effect. LoadXml and LoadFile keep the window's current setting when the markup omits the attribute. The property can be changed while the window is open and can be the target of a one-way binding. Using it on any other element raises an error.
+
+In a responsive container, Width and Height are starting sizes. Spare space is shared as follows.
+
+| Direction | Controls that grow |
+|---|---|
+| Width | TextBox, ComboBox, ListBox, DataGrid and Canvas controls, and containers holding them. If there are none, Label, Button and CheckBox controls share the width. |
+| Height | ListBox, DataGrid and Canvas controls, and containers holding them. If there are none, each Grid spreads its rows. |
+
+Controls that grow in the same direction share the space in proportion to their starting sizes. In a Grid, the columns and rows that hold these controls grow and the others keep their size. Single-line controls keep their height. A Button fills its Grid cell unless the row holds a list, table or canvas.
+
+When the window becomes smaller, the controls that grow give up space first, down to a small usable size. GTK and Qt stop the window from becoming smaller than its contents need. Windows and Tk clip controls which no longer fit. The Terminal backend uses the full terminal width and gives spare rows to lists and tables.
+
+A responsive container inside an ordinary container takes the space its siblings leave. An ordinary container with an explicit Width or Height keeps that size. Resizing the window does not change the Width and Height values that the program reads, move controls between rows or generate an event.
 
 #### Canvas drawing surfaces
 
@@ -2459,3 +2533,5 @@ Version 0.43 adds the InStrAny, InStrNotAny, CharCode, CharFromCode, CharIsLette
 Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas controls and the Button, Key, Shift, Control and Alt properties on UIEvent. It reserves no new keywords or type names. The PointerMove, RightClick, MiddleClick, DoubleClick and KeyDown event kinds are delivered only when TrackInput is True. It defaults to False, so canvases in existing programs continue to report only primary clicks. The new properties use existing native member-call bytecode. Earlier compiled programs remain supported.
 
 Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.
+
+Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.

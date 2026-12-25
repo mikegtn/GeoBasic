@@ -12,6 +12,16 @@ if (args is ["--native-win32"])
     return 0;
 }
 
+if (args is ["--ui-responsive"])
+{
+    UiResponsiveTests.PropertyAndMarkup();
+    UiResponsiveTests.WindowsLayout();
+    UiResponsiveTests.GridsAndNesting();
+    UiResponsiveTests.TerminalLayout();
+    Console.WriteLine("PASS responsive UI containers");
+    return 0;
+}
+
 if (args is ["--database-conformance"])
 {
     DatabaseConformanceTests.RunConfigured();
@@ -77,7 +87,8 @@ if (args is ["--m42-conformance"])
 if (args is ["--distribution-conformance"])
 {
     ModuleStoreTests.Run();
-    Console.WriteLine("PASS installed module lifecycle, dependency validation and named imports");
+    ModuleRepositoryTests.Run();
+    Console.WriteLine("PASS installed module lifecycle, dependency validation, named imports and the module repository");
     return 0;
 }
 
@@ -1802,6 +1813,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("hardware-aware local inference and model lifecycle", LocalInferenceTests.Run),
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
+    ("binary HTTP request and response bodies", HttpTests.BinaryRequests),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),
     ("typed JSON deserialisation and serialisation of HTTP data", HttpTests.TypedJsonRequests),
     ("typed JSON binding, source-less modules and bytecode", TypedJsonBindingTests.BindAndLink),
@@ -1826,6 +1838,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("Map tiled basemaps and caching", MapTilesTests.Run),
     ("Map portable Leaflet export", MapLeafletTests.Run),
     ("central compiled module installation, updates and named imports", ModuleStoreTests.Run),
+    ("module repository search, installation, updates and failures", ModuleRepositoryTests.Run),
+    ("Responsive container property, markup and inheritance", UiResponsiveTests.PropertyAndMarkup),
+    ("Responsive Windows layout growth, shrinkage and compatibility", UiResponsiveTests.WindowsLayout),
+    ("Responsive grids, nesting and fixed sections", UiResponsiveTests.GridsAndNesting),
+    ("Responsive Terminal layout", UiResponsiveTests.TerminalLayout),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>

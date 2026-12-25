@@ -15,7 +15,7 @@ string commandName = typeof(SelfHostedCompiler).Assembly.GetName().Name!;
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine($$"""
-        GeoBasic 0.45.0
+        GeoBasic 0.46.0
         Compiler: {{SelfHostedCompiler.Identity}}
 
         Usage:
@@ -24,6 +24,10 @@ if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
           {{commandName}} compile <file.bas> [file.blc]  Compile a program or module to bytecode
           {{commandName}} link <program.blc> [output] [--rid RID] [--template PATH]
                                              Create a standalone native executable
+          {{commandName}} search-module <name>      Find modules in the online repository. The name can use * and ?
+          {{commandName}} search-updates            List installed modules with a newer version in the repository
+          {{commandName}} install-module <name>     Check, compile and install a module from the repository
+          {{commandName}} update-module <name>      Update an installed module if the repository has a newer version
           {{commandName}} install-module <file.blc> Install a compiled module in the central store
           {{commandName}} update-module <file.blc>  Replace an installed compiled module
           {{commandName}} remove-module <name>      Remove an installed module by name
@@ -60,10 +64,7 @@ try
     if (args[0] == "compile")
     {
         var outputPath = args.Length == 3 ? args[2] : Path.ChangeExtension(args[1], ".blc");
-        if (SelfHostedCompiler.IsEnabled)
-            SelfHostedCompiler.CompileFile(args[1], outputPath);
-        else
-            BasicEngine.CompileFile(args[1], outputPath);
+        SelfHostedCompiler.Compile(args[1], outputPath);
         Console.WriteLine($"Compiled {Path.GetFullPath(outputPath)}");
     }
     else if (args[0] == "disassemble")
@@ -96,6 +97,11 @@ try
 catch (BasicException ex)
 {
     Console.Error.WriteLine($"{ex.Span.SourceName ?? filename}:{ex.Span.Line}:{ex.Span.Column}: error: {ex.Message}");
+    return 1;
+}
+catch (ModuleRepositoryException ex)
+{
+    Console.Error.WriteLine($"error: {ex.Message}");
     return 1;
 }
 catch (IOException ex)

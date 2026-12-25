@@ -10,11 +10,11 @@ from html import escape
 from PySide6.QtCore import QCoreApplication, QEvent, QPoint, QRect, QSize, Qt, QTimer, QUrl
 from PySide6.QtGui import QPainter, QPixmap, QKeySequence
 from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QCheckBox, QComboBox,
-                              QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLineEdit,
-                              QListWidget, QMenuBar, QSizePolicy, QVBoxLayout,
+                              QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLayout,
+                              QLineEdit, QListWidget, QMenuBar, QSizePolicy, QVBoxLayout,
                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolTip, QWidget)
-from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, assemble_secret, canvas_key_name,
-                            fit_image, logical_point, secret_paste, token_matches, valid_secret)
+from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, ResponsivePlan, assemble_secret,
+                            canvas_key_name, fit_image, logical_point, secret_paste, token_matches, valid_secret)
 
 
 def emit(message):
@@ -281,7 +281,24 @@ class DataGrid(QTableWidget):
         super().__init__(parent)
         self.edit_cell = edit_cell
         self.record_action = record_action
+        self.fit_columns = False
+        self.fitted = None
         self.cellDoubleClicked.connect(lambda row, column: self.edit_cell(row, column))
+
+    def share_width(self):
+        # In a responsive container the columns divide the table's width. A width
+        # chosen by dragging a heading remains until the table's own width changes.
+        state = (self.fit_columns, self.viewport().width(), self.columnCount())
+        if state == self.fitted:
+            return
+        self.fitted = state
+        if self.fit_columns and state[2]:
+            for column in range(state[2] - 1):
+                self.setColumnWidth(column, max(40, state[1] // state[2]))
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        self.share_width()
 
     def keyPressEvent(self, event):
         if event.key() in (Qt.Key.Key_Insert, Qt.Key.Key_Delete):
@@ -293,6 +310,66 @@ class DataGrid(QTableWidget):
                 event.accept()
                 return
         super().keyPressEvent(event)
+
+
+class ResponsiveLayout(QLayout):
+    """Places a responsive container's children as its resolved snapshot describes."""
+
+    def __init__(self):
+        super().__init__()
+        self.setContentsMargins(0, 0, 0, 0)
+        self.items = []
+        self.plan = None
+
+    def update_plan(self, control, widgets):
+        shown = [widget for child, widget in zip(
+            (child for child in control['children'] if child['kind'] != 'MenuBar'), widgets) if child['visible']]
+        if [item.widget() for item in self.items] != shown:
+            while self.items:
+                self.takeAt(0)
+            for widget in shown:
+                self.addWidget(widget)
+        self.plan = ResponsivePlan(control)
+        self.invalidate()
+
+    def measure_child(self, index, axis):
+        item = self.items[index]
+        minimum, natural = item.minimumSize(), item.sizeHint()
+        return (minimum.height(), natural.height()) if axis else (minimum.width(), natural.width())
+
+    def extent(self, part):
+        if self.plan is None or len(self.plan.children) != len(self.items):
+            return QSize()
+        return QSize(*(self.plan.extent(axis, self.measure_child)[part] for axis in (0, 1)))
+
+    def sizeHint(self):
+        return self.extent(1)
+
+    def minimumSize(self):
+        return self.extent(0)
+
+    def expandingDirections(self):
+        return Qt.Orientation.Horizontal | Qt.Orientation.Vertical
+
+    def setGeometry(self, area):
+        super().setGeometry(area)
+        # A removed widget leaves the layout before the snapshot describing its absence arrives.
+        if self.plan is None or len(self.plan.children) != len(self.items):
+            return
+        for index, x, y, width, height in self.plan.place(area.width(), area.height(), self.measure_child):
+            self.items[index].widget().setGeometry(area.x() + x, area.y() + y, width, height)
+
+    def addItem(self, item):
+        self.items.append(item)
+
+    def count(self):
+        return len(self.items)
+
+    def itemAt(self, index):
+        return self.items[index] if 0 <= index < len(self.items) else None
+
+    def takeAt(self, index):
+        return self.items.pop(index) if 0 <= index < len(self.items) else None
 
 
 class QtBridge:
@@ -339,9 +416,7 @@ class QtBridge:
         layout = None
         if kind in ('StackPanel', 'Panel', 'Grid'):
             widget = QWidget(parent)
-            layout = QGridLayout(widget) if kind == 'Grid' else QBoxLayout(QBoxLayout.Direction.TopToBottom, widget)
-            layout.setContentsMargins(0, 0, 0, 0)
-            layout.setSpacing(6)
+            layout = self.create_layout(widget, kind, bool(control.get('responsiveLayout')))
         elif kind == 'Label':
             widget = QLabel(parent)
             widget.setTextFormat(Qt.TextFormat.PlainText)
@@ -385,6 +460,21 @@ class QtBridge:
             node.update(editable_columns=(), grid_revision=0, editor=None)
         self.nodes[ident] = node
         return node
+
+    @staticmethod
+    def create_layout(widget, kind, responsive):
+        layout = (ResponsiveLayout() if responsive else QGridLayout() if kind == 'Grid' else
+                  QBoxLayout(QBoxLayout.Direction.TopToBottom))
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(6)
+        previous = widget.layout()
+        if previous is not None:
+            # A widget accepts a new layout only once its old one belongs elsewhere.
+            while previous.count():
+                previous.takeAt(0)
+            QWidget().setLayout(previous)
+        widget.setLayout(layout)
+        return layout
 
     def set_input(self, node, value, getter, setter):
         # A model refresh acknowledges a delivered edit. Keep newer queued edits
@@ -546,6 +636,8 @@ class QtBridge:
                             item.setFlags(item.flags() | flag if c in editable else item.flags() & ~flag)
                             item.setToolTip('Double-click or press F2 to edit' if c in editable else '')
                 node['editable_columns'] = editable
+            widget.fit_columns = bool(control.get('flexible'))
+            widget.share_width()
             node['grid_revision'] = control.get('gridRevision', 0) or 0
             node['record_actions'] = control.get('editableColumns') is not None
             getter = lambda: self.table_selection(widget)
@@ -609,7 +701,7 @@ class QtBridge:
         while layout.count() > len(widgets):
             layout.takeAt(len(widgets))
 
-    def reconcile(self, control, parent, enabled, seen):
+    def reconcile(self, control, parent, enabled, seen, arranged=False):
         ident, kind = control['id'], control['kind']
         seen.add(ident)
         node = self.nodes.get(ident)
@@ -620,10 +712,15 @@ class QtBridge:
             node = self.create_node(control, parent)
 
         widget, layout = node['widget'], node['layout']
+        responsive = bool(control.get('responsiveLayout'))
+        if layout is not None and responsive != isinstance(layout, ResponsiveLayout):
+            layout = node['layout'] = self.create_layout(widget, kind, responsive)
+            node['arrangement'] = None
         if widget.parentWidget() is not parent:
             widget.setParent(parent)
         widget.setObjectName(control['name'])
-        widget.setMinimumSize(control['width'], control['height'])
+        # A responsive layout applies the explicit sizes of its children itself.
+        widget.setMinimumSize(*((0, 0) if arranged else (control['width'], control['height'])))
         enabled = enabled and control['enabled']
         widget.setEnabled(enabled)
 
@@ -644,6 +741,9 @@ class QtBridge:
             self.update_menu(node, control, enabled)
         elif kind == 'Canvas':
             widget.set_image(control)
+        elif responsive:
+            layout.update_plan(control, [self.reconcile(child, widget, enabled, seen, arranged=True)
+                                         for child in control['children'] if child['kind'] != 'MenuBar'])
         elif layout is not None:
             layout.setSpacing(control.get('spacing', 6))
             descriptions = [child for child in control['children'] if child['kind'] != 'MenuBar']

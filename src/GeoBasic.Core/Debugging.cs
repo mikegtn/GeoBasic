@@ -270,6 +270,7 @@ public static partial class Interpreter
                         DescribeValue("StatusCode", "Integer", response.StatusCode),
                         DescribeValue("ReasonPhrase", "String", response.ReasonPhrase),
                         DescribeValue("Body", "String", response.Body),
+                        DescribeValue("Data", McpBindings.BinaryType, response.ReadData(default)),
                         DescribeValue("IsSuccess", "Boolean", response.IsSuccess),
                         DescribeValue("Headers", BasicHttpResponse.HeadersTypeName, response.HeadersSnapshot(default))
                     };
@@ -347,13 +348,14 @@ public static partial class Interpreter
                         DescribeValue("MimeType", "String", binary.MimeType), DescribeValue("Length", "Integer", binary.Length));
                 case BasicUiWindow window:
                     return DescribeUiFields(name, type, (string)window.ReadMember("Title", default), UiBindings.WindowType,
-                        property => window.ReadMember(property, default), ["Title", "Width", "Height", "Root", "Backend", "IsOpen"]);
+                        property => window.ReadMember(property, default), ["Title", "Width", "Height", "Responsive", "Root", "Backend", "IsOpen"]);
                 case BasicUiElement element:
                     return DescribeUiFields(name, type, element.Name.Length == 0 ? element.Kind : element.Name,
                         UiBindings.ElementType, property => element.ReadMember(property, default),
                         ["Kind", "Name", "Text", "Enabled", "Visible", "Checked", "Width", "Height", "Orientation", "Row", "Column",
                             "RowSpan", "ColumnSpan", "Spacing", "Items", "Columns", "Data", "SelectedIndex", "SelectedText", "Children",
-                            "Editable", "EditableColumns", "FormMode", "FormDirty", .. (element.Kind == "Canvas" ? new[] { "Canvas" } : Array.Empty<string>())]);
+                            "Editable", "EditableColumns", "FormMode", "FormDirty", .. (element.Kind == "Canvas" ? new[] { "Canvas" } : Array.Empty<string>()),
+                            .. (element.IsLayoutContainer ? new[] { "Responsive" } : Array.Empty<string>())]);
                 case BasicUiEvent uiEvent:
                     return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
                         property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex",

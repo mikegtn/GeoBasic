@@ -2,9 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.45.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.45.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the sixth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.46.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.46.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the seventh edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-Version 0.45 adds `Select Case`, hover, scroll and drag events with tooltips on raster canvases, and the `SUMIF`, `COUNTIF` and `AVERAGEIF` families, `VLOOKUP` and `XLOOKUP` in spreadsheet formulas. It also shortens compilation with the self-hosted compiler. In the [canvas designer](examples/ui-canvas-designer.bas) you can now drag a control to another cell, and the [map viewer](examples/map-viewer.bas) zooms around the pointer. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
+Version 0.46 adds [`Responsive` windows and containers](examples/ui-responsive.bas), which resize their contents with the window. It can search the online repository at [modules.geoshade.uk](https://modules.geoshade.uk) and install signed modules by name. The first is the [SharePoint module](docs/sharepoint.md), which reads and writes files and lists on SharePoint Online sites. HTTP requests and responses can now carry binary data. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -204,6 +204,27 @@ dotnet publish src/GeoBasic.Cli -c Release -r win-x64 --self-contained true -p:P
 The repository's `scripts/Publish-Standalone.ps1` also collects the dependency licence notices alongside each template. Include these notices when distributing linked applications.
 
 Self-contained programs retain their console input and output and may be copied into other installer packages. Application data files, external services and optional native UI toolkits remain the application's responsibility. Link the program before applying an Authenticode signature.
+
+## Install modules from the online repository
+
+From 0.46, GeoBasic can find and install modules from [modules.geoshade.uk](https://modules.geoshade.uk):
+
+```powershell
+geobasic search-module Railway
+geobasic search-module "Rail*"
+geobasic install-module Railway
+geobasic search-updates
+geobasic update-module Railway
+geobasic remove-module Railway
+```
+
+A search matches any part of a name in either case. With the wildcards `*` and `?`, it matches the whole name. Put quotation marks around a wildcard on Linux, so that the shell does not replace it with file names. Add `--json` to `search-module` or `search-updates` for output that a program can read.
+
+`install-module` checks that the module has its publisher's signature, downloads the source, checks it against the signed SHA-256 checksum, compiles it with your version of GeoBasic and installs it in the central store. If the module needs others that are not installed, or does not compile with your version, nothing is installed and the message lists the commands that fix it. `update-module` does the same when the repository has a newer version, and keeps the installed version if any step fails. `search-updates` lists every installed module with a newer version.
+
+The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different repository. The [repository folder](repository/README.md) holds the published modules and explains how to publish one.
+
+The [SharePoint module](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules
 
@@ -854,6 +875,31 @@ The abstraction includes panels, labels, text boxes, buttons, check boxes, menus
 
 Grid layouts position children using Row and Column, with RowSpan and ColumnSpan for larger controls. MenuBar contains menus and their commands, and `window.ShowDialog("Confirm", "Exit", "Close the form?")` returns Yes, No or Cancel. Message, OpenFile and SaveFile dialogs are also available.
 
+### Responsive windows
+
+From 0.46, add `Responsive="True"` to a window, Panel, StackPanel or Grid to resize its contents with the window. Text boxes, lists, tables and canvases take the spare space, while buttons and labels beside them keep their size.
+
+```xml
+<Window Title="Stations" Width="720" Height="440" Responsive="True">
+  <StackPanel>
+    <StackPanel Orientation="Horizontal">
+      <Label Text="Find a station" />
+      <TextBox Name="query" />
+      <Button Name="find" Text="Find" />
+    </StackPanel>
+    <DataGrid Name="stations" Columns="Station|Code|Route" />
+  </StackPanel>
+</Window>
+```
+
+Containers inside a responsive window follow its setting. Use `Responsive="False"` on a container, such as a row of buttons, to keep its ordinary layout. The specification lists [which controls grow](docs/language-specification.md#responsive-containers).
+
+Run the [station finder](examples/ui-responsive.bas) from the repository root and resize its window.
+
+```powershell
+dotnet run --project src/GeoBasic.Cli -- run examples/ui-responsive.bas
+```
+
 ### Terminal windows
 
 Select `New UIWindow("Station enquiry", "Terminal")` to draw a window in the current terminal. Use the same XML layout and `NextEvent()` loop as a graphical application. The Terminal backend requires interactive input and output.
@@ -1086,7 +1132,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.37.0.vsix
+code --install-extension vscode-extension/geobasic-0.38.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -1116,16 +1162,16 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type, plus nested Transaction blocks with state rollback and buffered output.
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.
 - Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
-- Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with headers, authentication and response inspection.
+- Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with text or binary bodies, headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON and binary media results.
-- Backend-neutral UI windows, menus, dialogs, grid layouts, object and database query bindings for ListBox, ComboBox and DataGrid, validated transactional DataGrid editing, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
+- Backend-neutral UI windows, menus, dialogs, grid and responsive layouts, object and database query bindings for ListBox, ComboBox and DataGrid, validated transactional DataGrid editing, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.
 - Portable database connections, parameterised CRUD, typed result mapping, schema and migrations, joins, aggregate and window functions, common table expressions, set operations, SQLite, PostgreSQL, MySQL, SQL Server and automatic native transaction enlistment.
 - Case-insensitive names, lexical scopes, static type checking and source-located errors.
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.45](docs/GeoBook-0.45.pdf) is the sixth edition of the language handbook, covering the language through version 0.45. [Appendix A](docs/GeoBook-0.45-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+[The GeoBook 0.46](docs/GeoBook-0.46.pdf) is the seventh edition of the language handbook, covering the language through version 0.46. [Appendix A](docs/GeoBook-0.46-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 

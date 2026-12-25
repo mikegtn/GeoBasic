@@ -5,13 +5,18 @@ internal sealed class BasicHttpResponse
 {
     internal const string HeadersTypeName = "Dictionary(Of String,String[])";
     private readonly Dictionary<string, string[]> headers;
+    private readonly byte[] content;
+    private readonly string? contentType;
+    private BasicBinaryData? data;
 
-    public BasicHttpResponse(long statusCode, string reasonPhrase, string body,
+    public BasicHttpResponse(long statusCode, string reasonPhrase, string body, byte[] content, string? contentType,
         IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
     {
         StatusCode = statusCode;
         ReasonPhrase = reasonPhrase;
         Body = body;
+        this.content = content;
+        this.contentType = contentType;
         this.headers = headers.GroupBy(header => header.Key, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(group => group.Key.ToLowerInvariant(),
                 group => group.SelectMany(header => header.Value).ToArray(),
@@ -22,6 +27,10 @@ internal sealed class BasicHttpResponse
     public string ReasonPhrase { get; }
     public string Body { get; }
     public bool IsSuccess => StatusCode is >= 200 and < 300;
+
+    /// <summary>The response's original bytes. Every read returns the same reference.</summary>
+    public BasicBinaryData ReadData(SourceSpan span) =>
+        LazyInitializer.EnsureInitialized(ref data, () => BasicBinaryData.FromResponse(content, contentType, span));
 
     // The language's arrays and dictionaries are mutable. Each read returns
     // independent storage, preserving the response and all repeated values.
@@ -41,6 +50,7 @@ internal sealed class BasicHttpResponse
         "STATUSCODE" => StatusCode,
         "REASONPHRASE" => ReasonPhrase,
         "BODY" => Body,
+        "DATA" => ReadData(span),
         "ISSUCCESS" => IsSuccess,
         "HEADERS" => HeadersSnapshot(span),
         _ => throw new InvalidOperationException($"Unresolved HTTP response member '{name}'.")

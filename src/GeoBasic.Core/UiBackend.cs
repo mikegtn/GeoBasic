@@ -10,7 +10,29 @@ public sealed record UiControlSnapshot(long Id, string Kind, string Name, string
     IReadOnlyList<IReadOnlyList<string>>? Rows = null, int SelectedIndex = -1, long SelectionRevision = 0,
     IReadOnlyList<int>? EditableColumns = null, long GridRevision = 0,
     string? CanvasPng = null, long CanvasRevision = 0, int CanvasWidth = 0, int CanvasHeight = 0,
-    string? CanvasWebUrl = null, string? CanvasWebHtml = null, bool TrackInput = false);
+    string? CanvasWebUrl = null, string? CanvasWebHtml = null, bool TrackInput = false)
+{
+    /// <summary>Whether this container and the elements it holds resize with the window.</summary>
+    public bool Responsive { get; init; }
+
+    /// <summary>Whether this container needs the sizing rules below: it is responsive, or holds a container which is.</summary>
+    public bool ResponsiveLayout { get; init; }
+
+    /// <summary>Whether Width and Height are starting sizes that the layout may change.</summary>
+    public bool Flexible { get; init; }
+
+    /// <summary>This element's share of a stack's spare length. Zero keeps its own size.</summary>
+    public int Grow { get; init; }
+
+    /// <summary>Fill, Center or Top: how the element uses the height it is given. Null leaves the choice to the toolkit.</summary>
+    public string? VerticalFit { get; init; }
+
+    /// <summary>Each Grid column's share of the spare width. Zero keeps the column at its content's size.</summary>
+    public IReadOnlyList<int>? ColumnWeights { get; init; }
+
+    /// <summary>Each Grid row's share of the spare height. Zero keeps the row at its content's size.</summary>
+    public IReadOnlyList<int>? RowWeights { get; init; }
+}
 
 /// <summary>The complete state supplied to a UI toolkit adapter.</summary>
 public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);

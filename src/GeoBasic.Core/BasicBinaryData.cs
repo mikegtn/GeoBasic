@@ -33,6 +33,7 @@ internal sealed class BasicBinaryData
     }
 
     internal string MimeType { get; }
+    internal ReadOnlyMemory<byte> Bytes => bytes;
     internal long Length => bytes.Length;
     internal string Base64 => Convert.ToBase64String(bytes.Span);
 
@@ -41,6 +42,15 @@ internal sealed class BasicBinaryData
         if (ownedBytes.Length > MaxBytes)
             throw new BasicException(span, SizeLimitMessage);
         return new BasicBinaryData(ownedBytes, DefaultMimeType, span);
+    }
+
+    /// <summary>Wraps a received payload. A missing or invalid media type becomes the default.</summary>
+    internal static BasicBinaryData FromResponse(byte[] ownedBytes, string? mimeType, SourceSpan span)
+    {
+        if (ownedBytes.Length > MaxBytes)
+            throw new BasicException(span, SizeLimitMessage);
+        bool valid = mimeType?.Length <= 1024 && MediaTypeHeaderValue.TryParse(mimeType, out _);
+        return new BasicBinaryData(ownedBytes, valid ? mimeType! : DefaultMimeType, span);
     }
 
     internal static BasicBinaryData Concatenate(BasicArray parts, SourceSpan span)

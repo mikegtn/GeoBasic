@@ -225,17 +225,19 @@ internal sealed class TerminalUiBackend : IUiBackend
     {
         if (window is null) return;
         (columns, rows) = terminal.Size;
-        int width = Math.Min(Math.Max(24, window.Width / 8), Math.Max(1, columns - 1));
-        var layout = TerminalUiLayout.Build(window.Root, Math.Max(1, width - 4), focused, textCursor, canvasX, canvasY);
+        // A responsive window uses the whole terminal instead of its requested width.
+        int preferredWidth = window.Root.ResponsiveLayout ? int.MaxValue : Math.Max(24, window.Width / 8);
+        int width = Math.Min(preferredWidth, Math.Max(1, columns - 1));
+        int available = Math.Max(1, rows - 5);
+        var layout = TerminalUiLayout.Build(window.Root, Math.Max(1, width - 4), focused, textCursor, canvasX, canvasY, available);
         var stop = layout.Stops.Find(item => item.Control.Id == focused);
         if (stop is null && layout.Stops.Count > 0)
         {
             Focus(layout.Stops[0]);
             stop = layout.Stops[0];
-            layout = TerminalUiLayout.Build(window.Root, Math.Max(1, width - 4), focused, textCursor, canvasX, canvasY);
+            layout = TerminalUiLayout.Build(window.Root, Math.Max(1, width - 4), focused, textCursor, canvasX, canvasY, available);
         }
         view = layout;
-        int available = Math.Max(1, rows - 5);
         if (followFocus && stop is not null)
         {
             int activeLine = stop.Line + (stop.Control.Kind == "Canvas" ? Math.Clamp(canvasY, 0, stop.Height - 1) : 0);

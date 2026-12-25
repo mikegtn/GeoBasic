@@ -19,7 +19,7 @@ internal static class UiBindings
         {
             "TITLE" or "BACKEND" => "String",
             "WIDTH" or "HEIGHT" => "Integer",
-            "ISOPEN" => "Boolean",
+            "ISOPEN" or "RESPONSIVE" => "Boolean",
             "ROOT" => ElementType,
             _ => null
         },
@@ -47,7 +47,7 @@ internal static class UiBindings
     };
 
     internal static bool IsWritable(string type, string property) =>
-        type == WindowType && property.ToUpperInvariant() is "TITLE" or "WIDTH" or "HEIGHT" ||
+        type == WindowType && property.ToUpperInvariant() is "TITLE" or "WIDTH" or "HEIGHT" or "RESPONSIVE" ||
         type == ElementType && BasicUiElement.PropertyType(property) is not null;
 
     internal static bool HasMethod(string type, string name) => type switch

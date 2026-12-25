@@ -32,7 +32,7 @@ Module CompilerNative
             Dim contracts = New List(Of String)()
             contracts.Add("TITLE/BACKEND=String")
             contracts.Add("WIDTH/HEIGHT=Integer")
-            contracts.Add("ISOPEN=Boolean")
+            contracts.Add("ISOPEN/RESPONSIVE=Boolean")
             contracts.Add("ROOT=UIElement")
             Return LookupContract(name, contracts)
         End If
@@ -40,7 +40,7 @@ Module CompilerNative
             Dim contracts = New List(Of String)()
             contracts.Add("KIND/NAME/SELECTEDTEXT/FORMMODE/TEXT/ORIENTATION=String")
             contracts.Add("CHILDREN=UIElement[]")
-            contracts.Add("EDITABLE/FORMDIRTY/CHECKED/ENABLED/VISIBLE/TRACKINPUT=Boolean")
+            contracts.Add("EDITABLE/FORMDIRTY/CHECKED/ENABLED/VISIBLE/TRACKINPUT/RESPONSIVE=Boolean")
             contracts.Add("EDITABLECOLUMNS/ITEMS/COLUMNS=String[]")
             contracts.Add("WIDTH/HEIGHT/ROW/COLUMN/ROWSPAN/COLUMNSPAN/SPACING/SELECTEDINDEX=Integer")
             contracts.Add("DATA=CsvTable")
@@ -133,6 +133,7 @@ Module CompilerNative
             Dim contracts = New List(Of String)()
             contracts.Add("STATUSCODE=Integer")
             contracts.Add("REASONPHRASE/BODY=String")
+            contracts.Add("DATA=BinaryData")
             contracts.Add("ISSUCCESS=Boolean")
             contracts.Add("HEADERS=Dictionary(Of String,String[])")
             Return LookupContract(name, contracts)
@@ -439,10 +440,10 @@ Module CompilerNative
         Dim typeKey = CompilerSyntax.NameKey(typeName)
         Dim key = CompilerSyntax.NameKey(name)
         If typeKey = "UIWINDOW" Then
-            Return key = "TITLE" Or key = "WIDTH" Or key = "HEIGHT"
+            Return key = "TITLE" Or key = "WIDTH" Or key = "HEIGHT" Or key = "RESPONSIVE"
         End If
         If typeKey = "UIELEMENT" Then
-            Dim writable = "|TEXT|ORIENTATION|CHECKED|ENABLED|VISIBLE|WIDTH|HEIGHT|ROW|COLUMN|ROWSPAN|COLUMNSPAN|SPACING|SELECTEDINDEX|ITEMS|COLUMNS|DATA|CANVAS|TRACKINPUT|"
+            Dim writable = "|TEXT|ORIENTATION|CHECKED|ENABLED|VISIBLE|WIDTH|HEIGHT|ROW|COLUMN|ROWSPAN|COLUMNSPAN|SPACING|SELECTEDINDEX|ITEMS|COLUMNS|DATA|CANVAS|TRACKINPUT|RESPONSIVE|"
             Return InStr(writable, "|" & key & "|") > 0
         End If
         If typeKey = "MAPVIEW" Then

@@ -259,6 +259,47 @@ internal static class HttpTests
         });
     }
 
+    public static void BinaryRequests()
+    {
+        ExpectCheckError("Print HttpPut(\"\", BinaryByte(1))", "expects String");
+        ExpectCheckError("Print HttpPost(\"\", BinaryByte(1), Nothing)", "expects String");
+        ExpectCheckError("Print HttpRequest(\"PUT\", \"\", BinaryByte(1))", "for argument 3");
+        ForBoth((run, server) =>
+        {
+            using var output = new StringWriter();
+            run($$"""
+                Dim parts = New BinaryData[2]
+                parts[0] = BinaryByte(255)
+                parts[1] = BinaryByte(0)
+                Dim data = BinaryConcat(parts)
+                Dim headers = New Dictionary(Of String,String)()
+                headers["Content-Range"] = "bytes 0-1/2"
+                Dim reply = HttpRequest("PUT", "{{server.Url}}/binary", data, "application/pdf", headers)
+                Print reply.Data.BinaryEquals(data)
+                Print reply.Data.MimeType
+                Print reply.Data = reply.Data
+                Print HttpPost("{{server.Url}}/binary-text", data, data.MimeType)
+                Print HttpRequest("GET", "{{server.Url}}/get?value=42").Data.BinaryUtf8Text()
+                Dim missing As BinaryData
+                Try
+                    Print HttpRequest("PUT", "{{server.Url}}/never", missing, "application/pdf").Body
+                Catch error
+                    Print error.Message
+                End Try
+                Try
+                    Print HttpPut("{{server.Url}}/never", data, "not a type")
+                Catch error
+                    Print error.Message
+                End Try
+                """, output, TextReader.Null);
+            string[] lines = Lines(output);
+            Require(lines.Length == 7 && lines[0] == "True" && lines[1] == "application/pdf" && lines[2] == "True" &&
+                lines[3] == "2 bytes" && lines[4] == "café" && lines[5].Contains("requires a BinaryData value") &&
+                lines[6].Contains("valid content type"), "Unexpected binary HTTP results: " + output);
+            server.VerifyRequests(3);
+        });
+    }
+
     public static void AsyncRequests()
     {
         ForBoth((run, server) =>
@@ -440,6 +481,9 @@ internal static class HttpTests
                         "/typed-json" when request.StartsWith("GET ") =>
                             "{\"results\":[{\"name\":\"Bath\",\"position\":{\"latitude\":51.4}}],\"counts\":{\"found\":1},\"extra\":true}",
                         "/typed-echo" when request.StartsWith("POST ") && contentType.Contains("application/json") => text,
+                        "/binary" when request.StartsWith("PUT ") && contentType.EndsWith(": application/pdf") &&
+                            HeaderValue(headers, "Content-Range") == "bytes 0-1/2" => "",
+                        "/binary-text" when request.StartsWith("POST ") && contentType.EndsWith(": application/octet-stream") => $"{body.Length} bytes",
                         "/metadata" => "denied",
                         "/redirect" => "redirect",
                         "/async" when request.StartsWith("GET ") => WaitForCaller(),
@@ -462,9 +506,10 @@ internal static class HttpTests
                         "/redirect" => "Location: /missing\r\n",
                         _ => ""
                     };
-                    byte[] responseBody = Encoding.UTF8.GetBytes(response);
-                    string responseContentType = path is "/typed-json" or "/typed-echo" or "/v1/openapi.json" ? "application/json" : "text/plain";
-                    byte[] responseHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {responseContentType}; charset=utf-8\r\nContent-Length: {responseBody.Length}\r\n{extraHeaders}Connection: close\r\n\r\n");
+                    byte[] responseBody = path == "/binary" ? body : Encoding.UTF8.GetBytes(response);
+                    string responseContentType = path is "/typed-json" or "/typed-echo" or "/v1/openapi.json" ? "application/json; charset=utf-8"
+                        : path == "/binary" ? "application/pdf" : "text/plain; charset=utf-8";
+                    byte[] responseHeader = Encoding.ASCII.GetBytes($"HTTP/1.1 {status}\r\nContent-Type: {responseContentType}\r\nContent-Length: {responseBody.Length}\r\n{extraHeaders}Connection: close\r\n\r\n");
                     stream.Write(responseHeader);
                     stream.Write(responseBody);
                     Interlocked.Increment(ref requestCount);
