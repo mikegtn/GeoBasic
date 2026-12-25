@@ -933,11 +933,10 @@
   {
     "name": "ListFiles",
     "kind": "routine",
-    "parameters": [
-      "path As String"
-    ],
+    "parameters": ["path As String"],
+    "overloads": [["path As String", "pattern As String"], ["path As String", "pattern As String", "includeSubdirectories As Boolean"]],
     "type": "String[]",
-    "description": "Files directly within a directory, absolute paths sorted ordinally.",
+    "description": "Files in a directory, as absolute paths sorted ordinally. Optionally supply a name pattern using * and ?, and True to search subdirectories too.",
     "category": "Additional file operations"
   },
   {
@@ -948,6 +947,233 @@
     ],
     "type": "",
     "description": "Creates the directory and missing parents.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "ListDirectories",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "overloads": [["path As String", "pattern As String"], ["path As String", "pattern As String", "includeSubdirectories As Boolean"]],
+    "type": "String[]",
+    "description": "Directories in a directory, as absolute paths sorted ordinally. Optionally supply a name pattern using * and ?, and True to search subdirectories too.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "CopyFile",
+    "kind": "routine",
+    "parameters": ["source As String", "destination As String"],
+    "overloads": [["source As String", "destination As String", "replace As Boolean"]],
+    "type": "",
+    "description": "Copies a file to a new path, which must include its name. An existing destination is an error unless replace is True.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "CopyDirectory",
+    "kind": "routine",
+    "parameters": ["source As String", "destination As String"],
+    "type": "",
+    "description": "Copies a directory and its contents to a new path, which must not exist.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "MoveFile",
+    "kind": "routine",
+    "parameters": ["source As String", "destination As String"],
+    "overloads": [["source As String", "destination As String", "replace As Boolean"]],
+    "type": "",
+    "description": "Moves a file to a new path, which must include its name. An existing destination is an error unless replace is True.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "MoveDirectory",
+    "kind": "routine",
+    "parameters": ["source As String", "destination As String"],
+    "type": "",
+    "description": "Moves a directory to a new path on the same drive. The new path must not exist.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "RenameFile",
+    "kind": "routine",
+    "parameters": ["path As String", "name As String"],
+    "type": "String",
+    "description": "Gives a file a new name in the same directory and returns its new full path.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "RenameDirectory",
+    "kind": "routine",
+    "parameters": ["path As String", "name As String"],
+    "type": "String",
+    "description": "Gives a directory a new name in the same parent directory and returns its new full path.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "ReplaceFile",
+    "kind": "routine",
+    "parameters": ["newContents As String", "destination As String"],
+    "type": "",
+    "description": "Replaces the destination with another file from the same directory in one step, so it is never missing or half written.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "DeleteFile",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "",
+    "description": "Deletes a file permanently. A missing file, or one that is not Writable, is an error.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "DeleteDirectory",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "overloads": [["path As String", "withContents As Boolean"]],
+    "type": "",
+    "description": "Deletes an empty directory permanently. Pass True as the second argument to delete its contents too.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "CreateTempFile",
+    "kind": "routine",
+    "parameters": [],
+    "overloads": [["directory As String"]],
+    "type": "String",
+    "description": "Creates an empty file with a unique name and returns its full path. Uses the temporary directory unless another is supplied. The program deletes the file when it has finished.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "CreateTempDirectory",
+    "kind": "routine",
+    "parameters": [],
+    "overloads": [["directory As String"]],
+    "type": "String",
+    "description": "Creates a directory with a unique name and returns its full path. Uses the temporary directory unless another is supplied. The program deletes the directory when it has finished.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "DateCreated",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "DateTime",
+    "description": "UTC creation date of a file or directory.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "DateModified",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "DateTime",
+    "description": "UTC date on which a file or directory was last modified.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "Readable",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "overloads": [["path As String", "allowed As Boolean"]],
+    "overloadTypes": [""],
+    "type": "Boolean",
+    "description": "Whether the program can read a file or directory. Pass a Boolean to allow or prevent reading on Linux. Windows has no equivalent setting to change.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "Writable",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "overloads": [["path As String", "allowed As Boolean"]],
+    "overloadTypes": [""],
+    "type": "Boolean",
+    "description": "Whether the program can change a file or directory. Pass a Boolean to allow or prevent changes, using the read-only attribute on Windows and the file mode on Linux.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "JoinPath",
+    "kind": "routine",
+    "parameters": ["first As String", "second As String"],
+    "type": "String",
+    "description": "Joins two parts of a path, adding a separator if neither has one there. Does not access a file.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "FileName",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "String",
+    "description": "Last name in a path. Does not access a file.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "FileExtension",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "String",
+    "description": "Extension of the last name in a path, including its dot, or an empty String. Does not access a file.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "ParentDirectory",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "String",
+    "description": "Path without its last name, or an empty String if there is no more. Does not access a file.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "CurrentDirectory",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "Directory against which relative paths are resolved.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "HomeDirectory",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "User's home directory.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "DocumentsDirectory",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "User's documents directory.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "AppDataDirectory",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "Directory in which programs keep the user's own data on this computer.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "TempDirectory",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "System's temporary directory.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "Watch",
+    "kind": "routine",
+    "parameters": ["path As String", "Handler"],
+    "overloads": [["path As String", "Handler", "timeout As Duration or Number"]],
+    "type": "",
+    "description": "Calls a handler with the full path of each file that changes, or of each entry that changes directly inside a directory. The program continues while it watches. The optional timeout is the total time to watch, as a Duration or a positive number of seconds. Without one, watching continues until StopWatching.",
+    "category": "Additional file operations"
+  },
+  {
+    "name": "StopWatching",
+    "kind": "routine",
+    "parameters": ["path As String"],
+    "type": "",
+    "description": "Ends the watches on a file or directory. Changes that have not been handled are discarded.",
     "category": "Additional file operations"
   },
   {
