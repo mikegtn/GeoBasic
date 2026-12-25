@@ -546,8 +546,8 @@ class TkUiBridgeTest(unittest.TestCase):
         self.root.deiconify()
         library = (responsive.CAPTION, responsive.QUERY, responsive.GO, responsive.SHELVES,
                    responsive.BOOKS, responsive.REFRESH, responsive.STATUS)
-        # Tk includes the spacing around each control in the proportions it keeps.
-        spacing = 20
+        # Tk includes the spacing around each control in the proportions it keeps, then rounds to whole pixels.
+        spacing = 24
         self.snapshot = responsive.library()
         self.apply()
         small = self.responsive_bounds(library, 700, 460)

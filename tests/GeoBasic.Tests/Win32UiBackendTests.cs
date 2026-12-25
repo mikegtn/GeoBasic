@@ -164,6 +164,14 @@ internal static class Win32UiBackendTests
             $"The table went from {before.Grid} to {after.Grid} in a window 240 by 160 pixels larger.");
         Require(Column(0) > columnBefore + 100, "The table's columns did not use its new width.");
         Require(backend.NextEvent(TimeSpan.FromMilliseconds(50), default) is null, "Resizing generated an input event.");
+
+        // A table with more rows than fit keeps its columns clear of the vertical scroll bar.
+        table = table with { Rows = [.. Enumerable.Range(1, 60).Select(row => new[] { "Station " + row, "S" + row })] };
+        resolved = UiResponsiveLayout.Resolve(root with { Responsive = true, Children = [
+            search with { Responsive = true }, table, close] });
+        backend.Update(window with { Width = 700, Height = 400, Root = resolved });
+        long scrollBars = GetWindowLongPtrW(grid, -16) & 0x00300000; // WS_VSCROLL | WS_HSCROLL
+        Require(scrollBars == 0x00200000, $"A long table has scroll bars 0x{scrollBars:X}, rather than only a vertical one.");
     }
 
     private static string CanvasImage(SKColor color)
@@ -709,6 +717,7 @@ internal static class Win32UiBackendTests
     [DllImport("user32.dll")] private static extern uint GetMenuState(nint menu, uint item, uint flags);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern nint GetWindowLongPtrW(nint window, int index);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect bounds);
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref ScreenPoint point);
     [DllImport("user32.dll")] private static extern nint GetDC(nint window);

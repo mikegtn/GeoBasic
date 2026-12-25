@@ -1087,7 +1087,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
     {
         var element = placement.Element;
         bool rebuilt = element.Kind == "DataGrid"
-            ? PopulateGrid(control, element, placement.Width)
+            ? PopulateGrid(control, element, placement.Width, placement.Height)
             : PopulateList(control, element);
         if (rebuilt)
         {
@@ -1136,7 +1136,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
         return true;
     }
 
-    private static bool PopulateGrid(NativeControl control, UiControlSnapshot element, int width)
+    private static bool PopulateGrid(NativeControl control, UiControlSnapshot element, int width, int height)
     {
         var columns = element.Columns ?? [];
         var rows = element.Rows ?? [];
@@ -1182,6 +1182,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
             control.LastColumns = columns.ToArray();
             control.LastRows = rows.Select(row => row.ToArray()).ToArray();
         }
+        if (GridNeedsScrollBar(control.Handle, rows.Count, height - 4)) width -= GetSystemMetrics(2); // SM_CXVSCROLL
         int columnWidth = Math.Max(80, (width - 4) / Math.Max(1, columns.Count));
         if (changed || control.ColumnWidth != columnWidth)
         {
@@ -1190,6 +1191,22 @@ internal sealed partial class Win32UiBackend : IUiBackend
             control.ColumnWidth = columnWidth;
         }
         return changed;
+    }
+
+    private static bool GridNeedsScrollBar(nint grid, int rows, int height)
+    {
+        if (rows == 0) return false;
+        nint memory = Marshal.AllocHGlobal(Marshal.SizeOf<Rect>());
+        try
+        {
+            Marshal.StructureToPtr(default(Rect), memory, false); // LVIR_BOUNDS
+            if (SendMessageW(grid, ListViewFirst + 14, 0, memory) == 0) return false; // LVM_GETITEMRECT
+            var row = Marshal.PtrToStructure<Rect>(memory);
+            nint header = SendMessageW(grid, ListViewFirst + 31, 0, 0); // LVM_GETHEADER
+            int headerHeight = GetWindowRect(header, out var bounds) ? bounds.Bottom - bounds.Top : 0;
+            return headerHeight + (long)rows * (row.Bottom - row.Top) > height;
+        }
+        finally { Marshal.FreeHGlobal(memory); }
     }
 
     private static nint SendStructure<T>(nint window, uint message, nint parameter, T value) where T : struct
