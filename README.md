@@ -226,7 +226,7 @@ The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different reposi
 
 The repository has these modules:
 
-- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods.
+- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. It needs GeoBasic 0.47.
 - [SharePoint](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules

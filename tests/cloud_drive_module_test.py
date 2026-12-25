@@ -6,12 +6,14 @@ import argparse
 import base64
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
@@ -163,6 +165,9 @@ class Folder:
         (path / 'Reports').mkdir(parents=True)
         (path / 'Reports/Budget £.txt').write_text('Café', encoding='utf-8')
         (path / 'Reports/Empty.bin').write_bytes(b'')
+        changed = datetime.fromisoformat(MODIFIED).timestamp()
+        for item in (*path.rglob('*.*'), path / 'Reports'):
+            os.utime(item, (changed, changed))
 
     def setup(self):
         return f'Dim drive = CloudDrive.Open("iCloud", "{self.path}")\n'
@@ -258,20 +263,48 @@ Work(drive)
         Print item.Path & "|" & ToStr(item.IsFolder) & "|" & ToStr(item.Size) & "|" & ToStr(item.HasModified) & "|" & FormatDateTime(item.Modified, "yyyy-MM-dd HH:mm")
     Next item
 Next folder
-Print ToStr(drive.SupportsFolderListing) & ToStr(drive.SupportsDelete)
-''' .replace('["", "Reports"]', 'Split("|Reports", "|")') + self.attempts('drive.Delete("Reports/Empty.bin")', 'drive.Delete("Reports")', 'drive.Delete("Reports")')
-        files = ['Reports/Budget £.txt|False|5|{}', 'Reports/Empty.bin|False|0|{}']
-        for make, folder_date in ((OneDrive, 'True|2026-12-01 09:30'), (Dropbox, 'False|0001-01-01 00:00')):
+'''.replace('["", "Reports"]', 'Split("|Reports", "|")') + self.attempts('drive.Delete("Reports/Empty.bin")', 'drive.Delete("Reports")', 'drive.Delete("Reports")')
+        files = ['Reports/Budget £.txt|False|5|True|2026-12-01 09:30', 'Reports/Empty.bin|False|0|True|2026-12-01 09:30']
+        for make, folder_date in ((OneDrive, 'True|2026-12-01 09:30'), (Dropbox, 'False|0001-01-01 00:00'), (self.local, 'True|2026-12-01 09:30')):
             for drive in self.run_program(program, make):
-                self.assertEqual(drive.output[:-1], ['Reports|True|0|' + folder_date, *(line.format('True|2026-12-01 09:30') for line in files),
-                                                     'TrueTrue', 'no error', 'no error'])
+                self.assertEqual(drive.output[:-1], ['Reports|True|0|' + folder_date, *files, 'no error', 'no error'])
                 self.assertTrue(drive.output[-1].startswith("FAILED Could not delete 'Reports'. "), drive.output[-1])
                 self.assertEqual(drive.files, {})
-        for drive in self.run_program(program, self.local):
-            error = "FAILED Could not delete '{}'. The iCloud backend cannot delete files."
-            self.assertEqual(drive.output, [*(line.format('False|0001-01-01 00:00') for line in files), 'FalseFalse',
-                                            error.format('Reports/Empty.bin'), error.format('Reports'), error.format('Reports')])
-            self.assertEqual(len(drive.files), 3)
+
+    def test_folders_on_this_computer(self):
+        def prepare(drive):
+            for name in ('Reports/2026/June/Plan.txt', 'Reports/2026/July/Plan.txt'):
+                (drive.path / name).parent.mkdir(parents=True)
+                (drive.path / name).write_text('Plan')
+            (drive.path / 'Reports/2026/July/Plan.txt').chmod(0o444)
+
+        program = '''Sub Show(drive As CloudDrive.Drive, folder As String)
+    For Each item In drive.Items(folder)
+        Print item.Path & "|" & item.Name & "|" & ToStr(item.IsFolder)
+        If item.IsFolder Then
+            Show(drive, item.Path)
+        End If
+    Next item
+End Sub
+Show(drive, "")
+Print ToStr(drive.WriteText("Reports/2026/New.txt", "x").HasModified)
+''' + self.attempts('drive.Delete("Reports/2026")', 'drive.Delete("Reports/2026/July/Plan.txt")', 'drive.Delete("Reports/2026/June")',
+                     'drive.Delete("")', 'drive.Delete("..")', 'Print drive.Items("Reports/Empty.bin").Count')
+        for drive in self.run_program(program, self.local, prepare):
+            self.assertEqual(drive.output[:8], [
+                'Reports|Reports|True', 'Reports/2026|2026|True', 'Reports/2026/July|July|True', 'Reports/2026/July/Plan.txt|Plan.txt|False',
+                'Reports/2026/June|June|True', 'Reports/2026/June/Plan.txt|Plan.txt|False', 'Reports/Budget £.txt|Budget £.txt|False',
+                'Reports/Empty.bin|Empty.bin|False'])
+            # A file marked read-only stops the deletion before anything has gone.
+            self.assertRegex(drive.output[9], "^FAILED Could not delete 'Reports/2026'. '.*Plan.txt' is protected.")
+            self.assertRegex(drive.output[10], "^FAILED Could not delete 'Reports/2026/July/Plan.txt'. '.*Plan.txt' is protected.")
+            self.assertEqual([drive.output[8], *drive.output[11:]], [
+                'True', 'no error', 'FAILED A file or folder path is required.',
+                "FAILED '..' is not a valid path. Use names separated by forward slashes, such as Reports/June.docx.",
+                "FAILED Could not list 'Reports/Empty.bin'. There is no folder with this path."])
+            self.assertEqual(set(drive.files), {'Reports', 'Reports/Budget £.txt', 'Reports/Empty.bin', 'Reports/2026', 'Reports/2026/New.txt',
+                                                'Reports/2026/July', 'Reports/2026/July/Plan.txt'})
+            (drive.path / 'Reports/2026/July/Plan.txt').chmod(0o644)  # so that Windows can clear the folder
 
     def test_large_files(self):
         content = bytes(range(251)) * ((2 * CHUNK + 1000) // 251)

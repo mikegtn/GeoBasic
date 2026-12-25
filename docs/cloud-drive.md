@@ -1,7 +1,7 @@
 # The CloudDrive module
 
 The CloudDrive module reads and writes files on cloud drives. A program uses the same methods for every drive, and
-chooses the backend by name. It needs GeoBasic 0.46 or later.
+chooses the backend by name. It needs GeoBasic 0.47 or later.
 
 | Backend | Reaches the drive through | The source is |
 |---|---|---|
@@ -35,7 +35,7 @@ To use a different drive, change the first line after the import. The rest of th
 
 ```basic
 Dim drive = CloudDrive.Open("Dropbox", "abcdefghijklmno")
-Dim drive = CloudDrive.Open("iCloud", "C:\Users\Sam\iCloudDrive")
+Dim drive = CloudDrive.Open("iCloud", JoinPath(HomeDirectory(), "iCloudDrive"))
 ```
 
 Write a routine that takes a `CloudDrive.Drive`, and it works with all of them.
@@ -58,19 +58,27 @@ Paths start at the top of the drive and use forward slashes, such as `Reports/Ju
 | `CreateFolder(path As String)` | Creates a folder and any missing folders above it |
 | `Delete(path As String)` | Deletes a file, or a folder and its contents |
 | `Backend As String` | The backend's name |
-| `SupportsFolderListing As Boolean`, `SupportsDelete As Boolean` | False for `iCloud` and `Folder` |
 
 A `DriveItem` has `Name`, `Path`, `IsFolder`, `Size`, `HasModified` and `Modified` (UTC). A file can be up to 256 MiB,
 which is the limit for `BinaryData`. Files over 5 MiB are sent and received in parts.
 
 `Write`, `WriteText` and `Upload` replace a file without asking. Create a file's folder before writing to it, because not
-every backend creates missing folders. Deleted files go to the recycle bin on OneDrive and to **Deleted files** on Dropbox.
+every backend creates missing folders.
+
+`Delete` removes a folder with everything in it. What you can get back depends on the drive:
+
+| Backend | Deleted files |
+|---|---|
+| `OneDrive` | Go to the OneDrive recycle bin |
+| `Dropbox` | Go to **Deleted files** on the Dropbox website |
+| `iCloud` | Do not go to the Windows Recycle Bin. Apple says that files deleted from iCloud Drive stay in [Recently Deleted](https://support.apple.com/guide/icloud/recover-deleted-files-mmae56ea1ca5/icloud) on iCloud.com for 30 days, but this has not been tested with files that this module deletes |
+| `Folder` | Are gone, unless the software that looks after the folder keeps a copy |
 
 The backends differ in these ways:
 
-- `iCloud` and `Folder` cannot delete, and `Items` leaves out folders, because GeoBasic 0.46 has no routines for either.
-  You can still use a folder whose name you know.
-- `HasModified` is False for items on `iCloud` and `Folder`, and for folders on Dropbox. `Modified` then has no meaning.
+- `HasModified` is False for folders on Dropbox. `Modified` then has no meaning.
+- `iCloud` and `Folder` do not delete a file that is marked read-only, or a folder that contains one. Nothing is deleted
+  in that case.
 - Dropbox cannot download some online documents, such as Paper documents. OneDrive cannot download notebooks.
 
 ## Sign in

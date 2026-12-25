@@ -62,19 +62,6 @@ Abstract Class Drive
         End Get
     End Property
 
-    ' False if Items leaves out folders.
-    Public Overridable ReadOnly Property SupportsFolderListing As Boolean
-        Get
-            Return True
-        End Get
-    End Property
-
-    Public Overridable ReadOnly Property SupportsDelete As Boolean
-        Get
-            Return True
-        End Get
-    End Property
-
     ' Signs in a person, with instructions and answers in the console. Does nothing if the drive needs no sign-in.
     Public Sub SignIn(level As Access)
         Dim instructions = Me.BeginSignIn(level)
@@ -172,7 +159,7 @@ Abstract Class Drive
         Me.CheckPath(path)
         Dim current = ""
         For Each name In Split(path, "/")
-            current = JoinPath(current, name)
+            current = ItemPath(current, name)
             Select Case Me.FindKind(current)
                 Case ItemKind.Missing
                     Me.AddFolder(current)
@@ -185,9 +172,6 @@ Abstract Class Drive
     ' Deletes a file, or a folder and everything in it.
     Public Sub Delete(path As String)
         Me.CheckPath(path)
-        If Not Me.SupportsDelete Then
-            Throw "Could not delete '" & path & "'. The " & Me.backendName & " backend cannot delete files."
-        End If
         Me.Remove(path)
     End Sub
 
@@ -263,7 +247,7 @@ Abstract Class WebDrive Inherits Drive
     Protected Abstract Function Expect(task As String, response As HttpResponse) As HttpResponse
 
     Protected Function EncodedClientId() As String
-        Return EncodeText(Me.clientId)
+        Return URLEncode(Me.clientId)
     End Function
 
     Protected Function Headers() As Dictionary(Of String,String)
@@ -332,7 +316,7 @@ Abstract Class WebDrive Inherits Drive
     End Function
 
     Private Sub RenewToken()
-        Me.AcceptToken(Me.RequestToken("grant_type=refresh_token&refresh_token=" & EncodeText(Me.refreshToken)))
+        Me.AcceptToken(Me.RequestToken("grant_type=refresh_token&refresh_token=" & URLEncode(Me.refreshToken)))
     End Sub
 End Class
 
@@ -356,7 +340,7 @@ Class OneDrive Inherits WebDrive
         If level = Access.Write Then
             scope = "Files.ReadWrite offline_access"
         End If
-        Dim form = "client_id=" & Me.EncodedClientId() & "&scope=" & EncodeText(scope)
+        Dim form = "client_id=" & Me.EncodedClientId() & "&scope=" & URLEncode(scope)
         Dim response = PostForm(Me.AccountAddress("devicecode"), form)
         If Not response.IsSuccess Then
             Throw SignInFailure(Me.Backend, response)
@@ -371,8 +355,8 @@ Class OneDrive Inherits WebDrive
         If Me.deviceCode = "" Then
             Throw "Call BeginSignIn before CompleteSignIn."
         End If
-        Dim grant = EncodeText("urn:ietf:params:oauth:grant-type:device_code")
-        Dim response = Me.RequestToken("grant_type=" & grant & "&device_code=" & EncodeText(Me.deviceCode))
+        Dim grant = URLEncode("urn:ietf:params:oauth:grant-type:device_code")
+        Dim response = Me.RequestToken("grant_type=" & grant & "&device_code=" & URLEncode(Me.deviceCode))
         Dim reason = TextMember(ReadAnswer(response), "error")
         If reason = "authorization_pending" Or reason = "slow_down" Then
             Return False
@@ -532,7 +516,7 @@ Class OneDrive Inherits WebDrive
     End Function
 
     Private Function AccountAddress(operation As String) As String
-        If Me.Organisation = "" Or InStrNotAny(Me.Organisation, UrlSafe(), 1) > 0 Then
+        If Me.Organisation = "" Or URLEncode(Me.Organisation) <> Me.Organisation Then
             Throw "The organisation must be a domain or a directory (tenant) ID."
         End If
         Return Me.SignInAddress & "/" & Me.Organisation & "/oauth2/v2.0/" & operation
@@ -573,7 +557,7 @@ Class Dropbox Inherits WebDrive
         Me.verifier = RandomText()
         Dim address = Me.SignInAddress & "/oauth2/authorize?client_id=" & Me.EncodedClientId() & "&response_type=code"
         address = address & "&token_access_type=offline&code_challenge_method=S256&code_challenge=" & Challenge(Me.verifier)
-        address = address & "&scope=" & EncodeText(scope)
+        address = address & "&scope=" & URLEncode(scope)
         Dim advice = "To sign in, open this page in a web browser and allow access. Dropbox then shows a code to copy."
         Return advice & CharFromCode(10) & address
     End Function
@@ -585,7 +569,7 @@ Class Dropbox Inherits WebDrive
         If Trim(code) = "" Then
             Return False
         End If
-        Me.AcceptToken(Me.RequestToken("grant_type=authorization_code&code=" & EncodeText(Trim(code)) & "&code_verifier=" & Me.verifier))
+        Me.AcceptToken(Me.RequestToken("grant_type=authorization_code&code=" & URLEncode(Trim(code)) & "&code_verifier=" & Me.verifier))
         Me.verifier = ""
         Return True
     End Function
@@ -776,35 +760,25 @@ Class FolderDrive Inherits Drive
         End If
     End Sub
 
-    ' GeoBasic 0.46 cannot list folders or delete files.
-    Public Overrides ReadOnly Property SupportsFolderListing As Boolean
-        Get
-            Return False
-        End Get
-    End Property
-
-    Public Overrides ReadOnly Property SupportsDelete As Boolean
-        Get
-            Return False
-        End Get
-    End Property
-
     Protected Overrides Function ForbiddenCharacters() As String
         Return "\:"
     End Function
 
     Protected Overrides Function ListFolder(folder As String) As List(Of DriveItem)
-        Dim place = Me.root
-        If folder <> "" Then
-            place = Me.Place(folder) & "/"
-        End If
-        If Not DirectoryExists(place) Then
+        If Not DirectoryExists(Me.Place(folder)) Then
             Throw "Could not list " & Described(folder) & ". There is no folder with this path."
         End If
         Dim results = New List(Of DriveItem)()
-        For Each file In ListFiles(place)
-            results.Add(MakeItem(folder, Mid(file, Len(place) + 1, Len(file)), False, FileSize(file), ""))
-        Next file
+        Try
+            For Each place In ListDirectories(Me.Place(folder))
+                results.Add(Me.ItemAt(folder, place, True))
+            Next place
+            For Each place In ListFiles(Me.Place(folder))
+                results.Add(Me.ItemAt(folder, place, False))
+            Next place
+        Catch problem
+            Throw "Could not list " & Described(folder) & ". " & problem.Message
+        End Try
         Return results
     End Function
 
@@ -839,19 +813,46 @@ Class FolderDrive Inherits Drive
         End If
         Try
             data.Save(Me.Place(path))
+            Return Me.ItemAt(ParentOf(path), Me.Place(path), False)
         Catch problem
             Throw "Could not write '" & path & "'. " & problem.Message
         End Try
-        Return MakeItem(ParentOf(path), NameOf(path), False, data.Length, "")
     End Function
 
     Protected Overrides Sub AddFolder(path As String)
-        CreateDirectory(Me.Place(path))
+        Try
+            CreateDirectory(Me.Place(path))
+        Catch problem
+            Throw "Could not create the folder '" & path & "'. " & problem.Message
+        End Try
     End Sub
 
     Protected Overrides Sub Remove(path As String)
-        Throw "Could not delete '" & path & "'."
+        Dim kind = Me.FindKind(path)
+        If kind = ItemKind.Missing Then
+            Throw "Could not delete '" & path & "'. There is nothing with this path."
+        End If
+        Try
+            If kind = ItemKind.Folder Then
+                DeleteDirectory(Me.Place(path), True)
+            Else
+                DeleteFile(Me.Place(path))
+            End If
+        Catch problem
+            Throw "Could not delete '" & path & "'. " & problem.Message
+        End Try
     End Sub
+
+    Private Function ItemAt(folder As String, place As String, isFolder As Boolean) As DriveItem
+        Dim size = 0
+        If Not isFolder Then
+            size = FileSize(place)
+        End If
+        Dim result = MakeItem(folder, FileName(place), isFolder, size, "")
+        result.HasModified = True
+        result.Modified = DateModified(place)
+        Return result
+    End Function
 
     Private Function Place(path As String) As String
         Dim result = Me.root & path
@@ -963,7 +964,7 @@ End Function
 Function MakeItem(folder As String, name As String, isFolder As Boolean, size As Integer, modified As String) As DriveItem
     Dim result As DriveItem
     result.Name = name
-    result.Path = JoinPath(folder, name)
+    result.Path = ItemPath(folder, name)
     result.IsFolder = isFolder
     result.Size = size
     If modified <> "" Then
@@ -975,7 +976,7 @@ End Function
 
 ' Paths -------------------------------------------------------------------------------------------------------------
 
-Function JoinPath(folder As String, name As String) As String
+Function ItemPath(folder As String, name As String) As String
     If folder = "" Then
         Return name
     End If
@@ -1010,34 +1011,9 @@ End Function
 Function EncodePath(path As String) As String
     Dim parts = Split(path, "/")
     For index As Integer = 0 To parts.Length - 1
-        parts[index] = EncodeText(parts[index])
+        parts[index] = URLEncode(parts[index])
     Next index
     Return Join(parts, "/")
-End Function
-
-Function UrlSafe() As String
-    Return "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~"
-End Function
-
-' Percent-encodes text for one part of a path or form.
-Function EncodeText(text As String) As String
-    If text = "" Then
-        Return ""
-    End If
-    Dim bytes = BinaryUtf8(text)
-    Dim safe = UrlSafe()
-    Dim digits = "0123456789ABCDEF"
-    Dim parts = New String[bytes.Length]
-    For index As Integer = 0 To bytes.Length - 1
-        Dim code = BinaryByteAt(bytes, index)
-        Dim character = CharFromCode(code)
-        If code < 128 And InStr(safe, character) > 0 Then
-            parts[index] = character
-        Else
-            parts[index] = "%" & Mid(digits, code \ 16 + 1, 1) & Mid(digits, code Mod 16 + 1, 1)
-        End If
-    Next index
-    Return Join(parts, "")
 End Function
 
 ' Proof of the sign-in ----------------------------------------------------------------------------------------------
