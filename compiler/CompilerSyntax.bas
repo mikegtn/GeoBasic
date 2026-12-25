@@ -58,6 +58,7 @@ Module CompilerSyntax
         Public FinallyBody As List(Of Statement)
         Public IsWait As Boolean
         Public BoundSender As Expression
+        Public BoundWatch As Statement
 
         Public Sub New(kind As String, span As SourceLocation)
             Me.Kind = kind

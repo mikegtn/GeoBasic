@@ -548,6 +548,9 @@ Module CompilerLinker
             End If
             If statement.Value <> Nothing Then
                 Me.RewriteExpression(statement.Value, locals)
+                If statement.Kind = "ExprStmt" Then
+                    Me.RewriteWatchHandler(statement.Value, locals)
+                End If
             End If
             If statement.Target <> Nothing Then
                 Me.RewriteExpression(statement.Target, locals)
@@ -602,6 +605,29 @@ Module CompilerLinker
                 Return
             End If
             Me.RewriteExpression(receiver, locals)
+        End Sub
+
+        ' A handler given to Watch is written as an argument, but names a routine in this unit.
+        ' An argument that is not a local value has no other meaning within a module.
+        Private Sub RewriteWatchHandler(callNode As CompilerSyntax.Expression, locals As List(Of String))
+            If callNode.Kind <> "CallExpr" Then
+                Return
+            End If
+            If CompilerSyntax.NameKey(callNode.Left.Text) <> "WATCH" Then
+                Return
+            End If
+            Dim position = 0
+            If callNode.Left.Kind = "BuiltinNameExpr" Then
+                position = 1
+            End If
+            If callNode.Left.Kind = "NameExpr" Or position >= callNode.Arguments.Count Then
+                Return
+            End If
+            Dim handler = callNode.Arguments[position]
+            Dim key = CompilerSyntax.NameKey(handler.Text)
+            If handler.Kind = "NameExpr" And Not locals.Contains(key) And Me.LocalRoutines.ContainsKey(key) Then
+                handler.Text = Me.Qualify(handler.Text)
+            End If
         End Sub
 
         Private Sub RewriteCallee(callee As CompilerSyntax.Expression, locals As List(Of String))

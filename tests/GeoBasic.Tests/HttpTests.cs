@@ -486,6 +486,7 @@ internal static class HttpTests
                         "/binary-text" when request.StartsWith("POST ") && contentType.EndsWith(": application/octet-stream") => $"{body.Length} bytes",
                         "/metadata" => "denied",
                         "/redirect" => "redirect",
+                        _ when path.StartsWith("/query") && request.StartsWith("GET ") => path,
                         "/async" when request.StartsWith("GET ") => WaitForCaller(),
                         "/missing" => "missing",
                         "/no-content" when request.StartsWith("GET ") || request.StartsWith("DELETE ") => "",

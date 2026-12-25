@@ -64,12 +64,15 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 142);
+    assert.equal(builtinList.length, 172);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
-        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'ModuleFile']) {
+        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment',
+        'ListDirectories', 'CopyFile', 'CopyDirectory', 'MoveFile', 'MoveDirectory', 'RenameFile', 'RenameDirectory', 'ReplaceFile', 'DeleteFile',
+        'DeleteDirectory', 'CreateTempFile', 'CreateTempDirectory', 'DateCreated', 'DateModified', 'Readable', 'Writable', 'JoinPath', 'FileName',
+        'FileExtension', 'ParentDirectory', 'CurrentDirectory', 'HomeDirectory', 'DocumentsDirectory', 'AppDataDirectory', 'TempDirectory', 'Watch', 'StopWatching']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
@@ -157,7 +160,7 @@ test('HTTP response properties, header arrays and Async handlers resolve their t
     const all = [source];
     const complete = (before, line = 10) => names(ls.completionSymbols(source, all, line, before));
     const hover = (expression, line = 10) => ls.hoverSymbol(source, all, line, expression);
-    for (const member of ['StatusCode', 'ReasonPhrase', 'Body', 'Data', 'IsSuccess', 'Headers', 'HeaderValues']) {
+    for (const member of ['Url', 'StatusCode', 'ReasonPhrase', 'Body', 'Data', 'IsSuccess', 'Headers', 'HeaderValues', 'QueryValues']) {
         assert.ok(complete('Print response.').includes(member), member);
         assert.ok(complete('Print result.', 6).includes(member), member);
     }
@@ -168,6 +171,11 @@ test('HTTP response properties, header arrays and Async handlers resolve their t
     assert.equal(hover('response.Headers').type, 'Dictionary(Of String,String[])');
     assert.equal(hover('values').type, 'String[]');
     assert.equal(hover('response.Headers["set-cookie"][0]').type, 'String');
+    assert.equal(hover('response.Url').type, 'String');
+    assert.ok(complete('Print body.').includes('URLEncode'));
+    assert.ok(complete('Print response.Url.').includes('URLDecode'));
+    assert.ok(complete('Print response.QueryValues().').includes('ContainsKey'));
+    assert.deepEqual(ls.signatureAt(source, all, 10, 'Print response.QueryValues(').symbol.parameters, []);
     assert.ok(complete('Print response.Headers.').includes('ContainsKey'));
     assert.ok(complete('Print response.HeaderValues("set-cookie").').includes('Length'));
     assert.deepEqual(ls.signatureAt(source, all, 10, 'Print response.HeaderValues(').symbol.parameters, ['name As String']);
@@ -1008,6 +1016,28 @@ test('compiled metadata is preferred for named imports, and quoted paths stay ex
     assert.equal(ls.namedImportFile('Vehicles', ['Vehicles.blc', 'VEHICLES.BLC', 'Vehicles.bas']), undefined);
 });
 
+test('Environment is nullable unless the call supplies a default', () => {
+    const source = ls.parseDocument([
+        'Dim key = Environment("TIMETABLE_KEY")',
+        'Dim port = Environment("TIMETABLE_PORT", "8080")',
+        'Dim name = "TIMETABLE_PORT"',
+        'Dim received = name.Environment("8080")',
+        'Print key'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const type = name => ls.hoverSymbol(source, all, 4, name).type;
+    assert.equal(type('key'), 'String?');
+    assert.equal(type('port'), 'String');
+    assert.equal(type('received'), 'String');
+    assert.ok(names(ls.completionSymbols(source, all, 4, 'port.')).includes('Trim'));
+    const help = ls.signatureAt(source, all, 4, 'Environment("TIMETABLE_PORT", ');
+    assert.deepEqual(help.signatures.map(ls.labelFor), [
+        'Environment(name As String) As String?',
+        'Environment(name As String, defaultValue As String) As String'
+    ]);
+    assert.equal(help.activeSignature, 1);
+});
+
 test('receiver-style builtins use the first argument, expose array aliases and infer result types', () => {
     const source = ls.parseDocument([
         'Dim text As String = "hello"',
@@ -1443,4 +1473,44 @@ test('Async syntax provides typed result signature and contextual sender and han
     assert.equal(waitSignature.symbol.name, 'Wait');
     assert.equal(waitSignature.activeParameter, 2);
     assert.match(waitSignature.symbol.parameters[2], /Duration or Number/);
+});
+
+test('Watch suggests handlers which accept a path in both call forms', () => {
+    const doc = ls.parseDocument([
+        'Sub Changed(path As String)',
+        'End Sub',
+        'Sub Incompatible(value As Integer)',
+        'End Sub',
+        'Class Folder',
+        '    Public Sub Watch(count As Integer)',
+        '    End Sub',
+        '    Public Sub Arrived(path As String)',
+        '    End Sub',
+        'End Class',
+        'Dim inbox = "inbox"',
+        'Dim folder = New Folder()',
+        'inbox.Watch(Changed)'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = before => names(ls.completionSymbols(doc, all, 12, before));
+    assert.ok(complete('inbox.').includes('Watch'));
+    for (const call of ['Watch(inbox, ', 'inbox.Watch(', 'HomeDirectory().Watch(']) {
+        assert.ok(complete(call).includes('Changed'), call);
+        assert.ok(!complete(call).includes('Incompatible'), call);
+        assert.ok(complete(call + 'folder.').includes('Arrived'), call);
+        assert.ok(!complete(call + 'folder.').includes('Watch'), call);
+    }
+    assert.ok(complete('Watch(').includes('inbox'));
+    assert.ok(complete('inbox.Watch(Changed, ').includes('Seconds'));
+    assert.ok(complete('folder.Watch(').includes('Incompatible'));
+    const help = ls.signatureAt(doc, all, 12, 'inbox.Watch(Changed, ');
+    assert.equal(ls.labelFor(help.symbol), 'Watch(Handler, timeout As Duration or Number)');
+    assert.equal(help.activeParameter, 1);
+});
+
+test('access rights are read with one argument and changed with two', () => {
+    const doc = ls.parseDocument('Dim locked = "report.txt".Writable()\nDim path = "report.txt"\nPrint locked', entryPath);
+    assert.equal(ls.hoverSymbol(doc, [doc], 2, 'locked').type, 'Boolean');
+    const help = ls.signatureAt(doc, [doc], 2, 'path.Writable(');
+    assert.deepEqual(help.signatures.map(ls.labelFor), ['Writable() As Boolean', 'Writable(allowed As Boolean)']);
 });
