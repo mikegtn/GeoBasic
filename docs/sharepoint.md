@@ -3,6 +3,9 @@
 The SharePoint module reads and writes files and lists on SharePoint Online sites, through Microsoft Graph. It needs
 GeoBasic 0.46 or later. It does not work with SharePoint Server on an organisation's own servers.
 
+Version 1.0.0 has been tested against an imitation of SharePoint, and not yet on a real site. Try it on a test site
+before you rely on it.
+
 ```powershell
 geobasic install-module SharePoint
 ```
