@@ -14,7 +14,7 @@ internal static class ModuleStoreTests
             string workspace = Directory.CreateDirectory(Path.Combine(root.FullName, "program")).FullName;
             Check(ModuleStore.DirectoryPath == store, "The store override is respected.");
             MatchFileNames(root.FullName);
-            Check(ModuleStore.Query().Count(item => item.Kind == "bundled") == 3 && Directory.Exists(store),
+            Check(ModuleStore.Query().Count(item => item.Kind == "bundled") == 4 && Directory.Exists(store),
                 "Query creates the store and lists bundled modules.");
 
             string source = Compile(sources, "CentralValue", "Integer", "12");

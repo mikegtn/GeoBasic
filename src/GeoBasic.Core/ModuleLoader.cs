@@ -84,6 +84,8 @@ internal sealed class ModuleLoader(ModuleStoreChange? storeChange = null)
             // named import can still refer to such a module in the same session.
             if (!import.IsPath && byName.TryGetValue(import.Target, out var inline) && inline.FilePath is null)
             {
+                if (inline.IsBundled)
+                    OptionalLibraryModules.RequireProgram(import.Target, frame.Syntax.ModuleName, import.Span);
                 frame.Imports.Add(inline.Syntax.ModuleName!);
                 continue;
             }
@@ -94,6 +96,7 @@ internal sealed class ModuleLoader(ModuleStoreChange? storeChange = null)
             string? importPath = ResolveImportPath(import, frame.FilePath, frame.Syntax.ModuleName is null);
             if (importPath is null)
             {
+                OptionalLibraryModules.RequireProgram(import.Target, frame.Syntax.ModuleName, import.Span);
                 if (byName.ContainsKey(import.Target) || activeNames.ContainsKey(import.Target))
                     throw new BasicException(import.Span, $"Module '{import.Target}' is already defined in this program.");
                 var bundled = new SourceUnit(new ProgramSyntax([], [], [], import.Span) { ModuleName = import.Target },

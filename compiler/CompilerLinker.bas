@@ -51,7 +51,7 @@ Module CompilerLinker
         End If
 
         Dim key = CompilerSyntax.NameKey(declaration.Target)
-        Dim bundled = key = "MATH" Or key = "INFERENCE" Or key = "MAP"
+        Dim bundled = key = "MATH" Or key = "INFERENCE" Or key = "MAP" Or key = "CREDENTIALS"
         If isEntry And bundled And CompilerSyntax.NameKey(FileName(sourcePath)) = key & ".BAS" Then
             Return ""
         End If
@@ -101,6 +101,13 @@ Module CompilerLinker
         Return ""
     End Function
 
+    ' Secrets belong to the program, which decides what to pass to the modules it imports.
+    Sub RequireProgram(declaration As CompilerSyntax.ImportDeclaration, moduleName As String)
+        If moduleName <> "" And CompilerSyntax.NameKey(declaration.Target) = "CREDENTIALS" Then
+            CompilerSyntax.Fail(declaration.Span, "Only a program can import Credentials, but '" & moduleName & "' is a module. Read the secret in the program and pass it to the module.")
+        End If
+    End Sub
+
     Class SourceUnit
         Public Tree As CompilerSyntax.ProgramTree
         Public VisibleModules As Dictionary(Of String, Boolean)
@@ -148,7 +155,7 @@ Module CompilerLinker
 
         Private Sub LoadImports(unit As SourceUnit)
             For Each declaration In unit.Tree.Imports
-                Dim imported = Me.LoadImport(declaration, unit.FilePath, unit.Tree.ModuleName = "")
+                Dim imported = Me.LoadImport(declaration, unit.FilePath, unit.Tree.ModuleName)
                 Dim key = CompilerSyntax.NameKey(imported.Tree.ModuleName)
                 If Not unit.VisibleModules.ContainsKey(key) Then
                     unit.VisibleModules.Add(key, True)
@@ -156,15 +163,17 @@ Module CompilerLinker
             Next declaration
         End Sub
 
-        Private Function LoadImport(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String, isEntry As Boolean) As SourceUnit
+        Private Function LoadImport(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String, importingModule As String) As SourceUnit
             If Not declaration.IsPath And Me.ByName.ContainsKey(CompilerSyntax.NameKey(declaration.Target)) Then
                 Dim registered = Me.ByName[CompilerSyntax.NameKey(declaration.Target)]
                 If registered.Bundled Then
+                    RequireProgram(declaration, importingModule)
                     Return registered
                 End If
             End If
-            Dim path = ImportPath(declaration, sourcePath, isEntry)
+            Dim path = ImportPath(declaration, sourcePath, importingModule = "")
             If path = "" Then
+                RequireProgram(declaration, importingModule)
                 Dim moduleKey = CompilerSyntax.NameKey(declaration.Target)
                 If Me.ByName.ContainsKey(moduleKey) Then
                     CompilerSyntax.Fail(declaration.Span, "Module name '" & declaration.Target & "' is already declared.")
@@ -659,6 +668,10 @@ Module CompilerLinker
             If expression.Kind = "MemberExpr" Then
                 Me.RewriteMember(expression, locals)
                 Return
+            End If
+            ' A compiled module can name a native routine without an import that the linker would see.
+            If expression.Kind = "BuiltinNameExpr" And Me.Unit.Tree.ModuleName <> "" And Left(CompilerSyntax.NameKey(expression.Text), 12) = "CREDENTIALS." Then
+                CompilerSyntax.Fail(expression.Span, "Only a program can use Credentials, but '" & Me.Unit.Tree.ModuleName & "' is a module.")
             End If
             If expression.Kind = "CallExpr" Then
                 Me.RewriteCallee(expression.Left, locals)

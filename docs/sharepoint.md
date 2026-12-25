@@ -67,8 +67,19 @@ quick trial with `UseToken`, sign in to [Graph Explorer](https://developer.micro
 shows its access token.
 
 The module renews sign-ins while the program runs, except for tokens given to `UseToken`, which usually last about an
-hour. It never saves passwords, secrets or tokens. Do not write a client secret in a program's source. Read it from
-somewhere only the program can reach.
+hour. It never saves passwords, secrets or tokens. Do not write a client secret in a program's source. From
+GeoBasic 0.47, save it once with `geobasic save-credential SharePoint` and read it with the Credentials module:
+
+```basic
+Import Credentials
+Import SharePoint
+
+Dim secret = Credentials.Read("SharePoint")
+If secret = Nothing Then
+    Throw "Save the client secret first: geobasic save-credential SharePoint"
+End If
+site.SignInAsApplication(ToStr(secret))
+```
 
 ## Files and folders
 
