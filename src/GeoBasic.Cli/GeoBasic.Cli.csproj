@@ -8,7 +8,7 @@
     <GeoBasicCommandName Condition="'$(GeoBasicCommandName)' == ''">geobasic</GeoBasicCommandName>
     <AssemblyName>$(GeoBasicCommandName)</AssemblyName>
     <RootNamespace>GeoBasic.Cli</RootNamespace>
-    <Version>0.45.0</Version>
+    <Version>0.46.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
