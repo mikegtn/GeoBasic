@@ -2,9 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.46.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.46.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the seventh edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.47.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.47.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the eighth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-Version 0.46 adds [`Responsive` windows and containers](examples/ui-responsive.bas), which resize their contents with the window. It can search the online repository at [modules.geoshade.uk](https://modules.geoshade.uk) and install signed modules by name. The first is the [SharePoint module](docs/sharepoint.md), which reads and writes files and lists on SharePoint Online sites. HTTP requests and responses can now carry binary data. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
+Version 0.47 lets a program [search, copy, move, replace and delete files and folders](#files-and-folders) with the same calls on Windows and Linux, and [respond when a file changes](#watching-files-and-folders). `Environment` and the [Credentials module](#keep-secrets-out-of-programs) keep API keys and sign-ins out of source files. `URLEncode`, `URLDecode` and `response.QueryValues()` handle [addresses and query strings](#http-requests). The new [CloudDrive module](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -1249,7 +1249,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.38.0.vsix
+code --install-extension vscode-extension/geobasic-0.39.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -1288,7 +1288,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.46](docs/GeoBook-0.46.pdf) is the seventh edition of the language handbook, covering the language through version 0.46. [Appendix A](docs/GeoBook-0.46-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+[The GeoBook 0.47](docs/GeoBook-0.47.pdf) is the eighth edition of the language handbook, covering the language through version 0.47. [Appendix A](docs/GeoBook-0.47-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 
