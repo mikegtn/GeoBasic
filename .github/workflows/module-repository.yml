@@ -17,6 +17,7 @@ on:
       - 'src/GeoBasic.Cli/ModuleCommands.cs'
       - 'tests/module_repository_test.py'
       - 'tests/module_signing.py'
+      - 'tests/cloud_drive_module_test.py'
       - 'tests/sharepoint_module_test.py'
 
 permissions:
@@ -48,8 +49,10 @@ jobs:
             --runtime "$RUNNER_TEMP/reference/geobasic-cs.dll"
       - name: Test the modules
         run: |
-          python3 tests/sharepoint_module_test.py --runtime "$RUNNER_TEMP/self-hosted/geobasic.dll" \
-            --runtime "$RUNNER_TEMP/reference/geobasic-cs.dll"
+          for test in cloud_drive sharepoint; do
+            python3 "tests/${test}_module_test.py" --runtime "$RUNNER_TEMP/self-hosted/geobasic.dll" \
+              --runtime "$RUNNER_TEMP/reference/geobasic-cs.dll"
+          done
       # Only main and pull requests to it need the publisher's signatures. Elsewhere, a key made for this run lets
       # everything else about an unsigned module be checked.
       - name: Sign with a temporary key

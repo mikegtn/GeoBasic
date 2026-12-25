@@ -1,0 +1,221 @@
+# The CloudDrive module
+
+The CloudDrive module reads and writes files on cloud drives. A program uses the same methods for every drive, and
+chooses the backend by name. It needs GeoBasic 0.46 or later.
+
+| Backend | Reaches the drive through | The source is |
+|---|---|---|
+| `OneDrive` | Microsoft Graph, for personal, work and school accounts | An application ID |
+| `Dropbox` | The Dropbox API | An app key |
+| `iCloud` | The iCloud Drive folder on this computer | The folder's path |
+| `Folder` | Any other folder, such as one that Google Drive keeps up to date | The folder's path |
+
+Version 1.0.0 has been tested against imitations of OneDrive and Dropbox, and not yet with real accounts. Try it on files
+that you can afford to lose before you rely on it.
+
+```powershell
+geobasic install-module CloudDrive
+```
+
+```basic
+Import CloudDrive
+
+Dim drive = CloudDrive.Open("OneDrive", "11111111-2222-3333-4444-555555555555")
+drive.SignIn(CloudDrive.Access.Write)
+
+For Each item In drive.Items("Reports")
+    Print item.Name & "  " & ToStr(item.Size)
+Next item
+
+drive.Download("Reports/June.docx", "June.docx")
+drive.Upload("July.docx", "Reports/July.docx")
+```
+
+To use a different drive, change the first line after the import. The rest of the program stays the same:
+
+```basic
+Dim drive = CloudDrive.Open("Dropbox", "abcdefghijklmno")
+Dim drive = CloudDrive.Open("iCloud", "C:\Users\Sam\iCloudDrive")
+```
+
+Write a routine that takes a `CloudDrive.Drive`, and it works with all of them.
+
+## Files and folders
+
+Paths start at the top of the drive and use forward slashes, such as `Reports/June.docx`.
+
+| Drive member | Behaviour |
+|---|---|
+| `Items(folder As String) As List(Of CloudDrive.DriveItem)` | Lists a folder. Use `""` for the top of the drive |
+| `Exists(path As String) As Boolean` | Tests for a file or folder |
+| `Read(path As String) As BinaryData` | Reads a file |
+| `ReadText(path As String) As String` | Reads a UTF-8 text file |
+| `Download(path As String, localPath As String)` | Copies a file to this computer |
+| `Create(path As String, data As BinaryData) As CloudDrive.DriveItem` | Adds a file, and fails if there is already one with this path |
+| `Write(path As String, data As BinaryData) As CloudDrive.DriveItem` | Adds or replaces a file |
+| `WriteText(path As String, text As String) As CloudDrive.DriveItem` | Adds or replaces a UTF-8 text file |
+| `Upload(localPath As String, path As String) As CloudDrive.DriveItem` | Copies a file from this computer, replacing any file with this path |
+| `CreateFolder(path As String)` | Creates a folder and any missing folders above it |
+| `Delete(path As String)` | Deletes a file, or a folder and its contents |
+| `Backend As String` | The backend's name |
+| `SupportsFolderListing As Boolean`, `SupportsDelete As Boolean` | False for `iCloud` and `Folder` |
+
+A `DriveItem` has `Name`, `Path`, `IsFolder`, `Size`, `HasModified` and `Modified` (UTC). A file can be up to 256 MiB,
+which is the limit for `BinaryData`. Files over 5 MiB are sent and received in parts.
+
+`Write`, `WriteText` and `Upload` replace a file without asking. Create a file's folder before writing to it, because not
+every backend creates missing folders. Deleted files go to the recycle bin on OneDrive and to **Deleted files** on Dropbox.
+
+The backends differ in these ways:
+
+- `iCloud` and `Folder` cannot delete, and `Items` leaves out folders, because GeoBasic 0.46 has no routines for either.
+  You can still use a folder whose name you know.
+- `HasModified` is False for items on `iCloud` and `Folder`, and for folders on Dropbox. `Modified` then has no meaning.
+- Dropbox cannot download some online documents, such as Paper documents. OneDrive cannot download notebooks.
+
+## Sign in
+
+`iCloud` and `Folder` need no sign-in, and ignore these members. A program can therefore call them for any drive.
+
+| Member | Use |
+|---|---|
+| `SignIn(level As CloudDrive.Access)` | A person signs in with a web browser, following instructions in the console |
+| `BeginSignIn(level As CloudDrive.Access) As String` | Starts the same sign-in for a program with a window. Show the instructions that it returns. `""` means that no sign-in is needed |
+| `SignInNeedsCode As Boolean` | True if the person must bring a code back from the browser, as with Dropbox |
+| `CompleteSignIn(code As String) As Boolean` | Finishes the sign-in. Pass the code, or `""` if there is none. Returns False until the person has finished |
+| `SavedSignIn() As String`, `ResumeSignIn(saved As String)` | Signs in again on another day without the person |
+| `UseToken(token As String)` | Uses an access token from another program, for a few hours at most |
+
+`CloudDrive.Access` is `Read` or `Write`. Choose `Read` unless the program changes something.
+
+The module renews a sign-in while the program runs, and never saves it. If a program must run without a person, keep the
+text from `SavedSignIn` and pass it to `ResumeSignIn` next time. Save the new text at the end of each run, because it can
+change. Anyone who has this text can use the drive, so protect it like a password. To cancel it, remove the application
+from your Microsoft or Dropbox account.
+
+## Set up OneDrive, once
+
+Microsoft only accepts sign-ins from a registered application. In the
+[Microsoft Entra admin center](https://entra.microsoft.com):
+
+1. Under **App registrations**, select **New registration**. Choose **Any Entra ID Tenant + Personal Microsoft accounts**.
+2. On the application's **Overview** page, copy the **Application (client) ID**. It is not a secret.
+3. Under **API permissions**, add the Microsoft Graph delegated permission `Files.Read` for reading or `Files.ReadWrite`
+   for reading and writing.
+4. Open **Authentication** and set **Allow public client flows** to **Yes**.
+
+Microsoft [no longer registers applications](https://learn.microsoft.com/en-us/answers/questions/1663127/question-regarding-notification-about-being-requir)
+for a personal account by itself. You need a directory, which comes with a Microsoft 365 organisation or an Azure
+subscription. The registered application can then sign in personal accounts.
+
+For a quick trial without registering anything, sign in to
+[Graph Explorer](https://developer.microsoft.com/graph/graph-explorer), copy its access token and pass it to `UseToken`.
+
+An organisation can require an administrator to approve the application, or block this kind of sign-in. If the application
+is for one organisation only, say which:
+
+```basic
+Dim drive = New CloudDrive.OneDrive("11111111-2222-3333-4444-555555555555")
+drive.Organisation = "contoso.onmicrosoft.com"
+```
+
+The backend opens the OneDrive of the person who signs in. For SharePoint sites, use the
+[SharePoint module](sharepoint.md).
+
+## Set up Dropbox, once
+
+1. In the [Dropbox App Console](https://www.dropbox.com/developers/apps), select **Create app** and **Scoped access**.
+2. Choose **App folder** to limit programs to one new folder, or **Full Dropbox** for everything. With **App folder**,
+   paths start at that folder.
+3. On the **Permissions** tab, turn on `files.metadata.read` and `files.content.read`. For writing, also turn on
+   `files.content.write`. Select **Submit**.
+4. On the **Settings** tab, copy the **App key**. It is not a secret, and the module does not need the app secret.
+
+If you change the permissions later, sign in again.
+
+## Set up iCloud Drive
+
+Apple does not offer a web service for iCloud Drive files. Its developer services only reach the data that belongs to an
+app, so the `iCloud` backend uses the folder that Apple's own software keeps up to date.
+
+On Windows, install iCloud for Windows and turn on iCloud Drive. The folder is `iCloudDrive` in your user folder, such as
+`C:\Users\Sam\iCloudDrive`. On a Mac, it is `Library/Mobile Documents/com~apple~CloudDocs` in your home folder.
+
+A file that you write is on this computer at once. Apple's software uploads it afterwards, while you are signed in to
+iCloud. To make sure that files can be read without a connection, right-click the folder in File Explorer and choose
+[Always keep on this device](https://support.apple.com/guide/icloud-windows/icw8531ad6b7/icloud).
+
+## Errors
+
+Every failure raises an exception that says what could not be done, what to try and the service's own code:
+
+```text
+Could not write 'Reports/June.docx'. Someone has it open or checked out. The resource is locked. (resourceLocked HTTP 423)
+```
+
+If a service is busy, the message says how long to wait. The module does not try again by itself.
+
+## Add a backend
+
+`CloudDrive.Drive` is an abstract class. A new backend inherits it and supplies the six members below. The class
+checks paths before it calls them, and provides everything else. This one keeps files in memory, which is useful for
+testing a program:
+
+```basic
+Import CloudDrive
+
+Class MemoryDrive Inherits CloudDrive.Drive
+    Private files As Dictionary(Of String,BinaryData)
+
+    Public Sub New()
+        MyBase.New("Memory")
+        Me.files = New Dictionary(Of String,BinaryData)()
+    End Sub
+
+    Protected Overrides Function ListFolder(folder As String) As List(Of CloudDrive.DriveItem)
+        Dim results = New List(Of CloudDrive.DriveItem)()
+        For Each file In Me.files
+            If CloudDrive.ParentOf(file.Key) = folder Then
+                results.Add(CloudDrive.MakeItem(folder, CloudDrive.NameOf(file.Key), False, file.Value.Length, ""))
+            End If
+        Next file
+        Return results
+    End Function
+
+    Protected Overrides Function FindKind(path As String) As CloudDrive.ItemKind
+        If Me.files.ContainsKey(path) Then
+            Return CloudDrive.ItemKind.File
+        End If
+        Return CloudDrive.ItemKind.Missing
+    End Function
+
+    Protected Overrides Function ReadFile(path As String) As BinaryData
+        Return Me.files[path]
+    End Function
+
+    Protected Overrides Function WriteFile(path As String, data As BinaryData, canReplace As Boolean) As CloudDrive.DriveItem
+        If Me.files.ContainsKey(path) And Not canReplace Then
+            Throw "Could not write '" & path & "'. The name is already in use."
+        End If
+        Me.files[path] = data
+        Return CloudDrive.MakeItem(CloudDrive.ParentOf(path), CloudDrive.NameOf(path), False, data.Length, "")
+    End Function
+
+    Protected Overrides Sub AddFolder(path As String)
+    End Sub
+
+    Protected Overrides Sub Remove(path As String)
+        Me.files.Remove(path)
+    End Sub
+End Class
+
+Dim drive As CloudDrive.Drive = New MemoryDrive()
+drive.WriteText("Note.txt", "Hello")
+Print drive.ReadText("Note.txt")
+Print drive.Exists("Note.txt")
+drive.Delete("Note.txt")
+Print drive.Exists("Note.txt")
+```
+
+For a service on the web, inherit `CloudDrive.WebDrive` instead. It also holds the sign-in, renews it and downloads files
+in parts.
