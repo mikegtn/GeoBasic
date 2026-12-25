@@ -190,8 +190,7 @@ public static partial class ModuleRepository
             Environment.GetEnvironmentVariable(KeyVariable)?.Trim() is { Length: > 0 } key)
             return ModuleSignature.IsKey(key) ? [key]
                 : throw new ModuleRepositoryException($"{KeyVariable} must be a public key printed by repository/sign.cs.");
-        return ModuleSignature.OfficialKeys.Count != 0 ? ModuleSignature.OfficialKeys
-            : throw new ModuleRepositoryException("This development build of GeoBasic has no publisher's key, so it cannot install modules by name.");
+        return ModuleSignature.OfficialKeys;
     }
 
     // Lists modules in the order that they need to be installed.

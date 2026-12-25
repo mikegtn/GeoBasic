@@ -158,13 +158,13 @@ internal static class ModuleRepositoryTests
 
         // Without another key, a mirror needs signatures from the official publisher.
         Environment.SetEnvironmentVariable(KeyVariable, null);
-        Reject(() => Install("Canals"), ModuleSignature.OfficialKeys.Count == 0 ? "has no publisher's key" : Failure);
+        Reject(() => Install("Canals"), Failure);
         foreach (string key in new[] { "text", Convert.ToBase64String(new byte[91]) })
         {
             Environment.SetEnvironmentVariable(KeyVariable, key);
             Reject(() => Install("Canals"), "must be a public key");
         }
-        Check(ModuleSignature.OfficialKeys.All(ModuleSignature.IsKey), "Every built-in key can be read.");
+        Check(ModuleSignature.OfficialKeys.Count != 0 && ModuleSignature.OfficialKeys.All(ModuleSignature.IsKey), "Every built-in key can be read.");
     }
 
     private static string Sign(ECDsa key, string name, string version, string source) =>

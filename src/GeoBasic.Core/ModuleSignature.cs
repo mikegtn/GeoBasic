@@ -11,7 +11,7 @@ internal static class ModuleSignature
 {
     private const string ResourceName = "GeoBasic.Core.ModuleSigningKeys.txt";
 
-    /// <summary>The keys accepted for the official repository. A development build can have none.</summary>
+    /// <summary>The keys accepted for the official repository.</summary>
     internal static IReadOnlyList<string> OfficialKeys { get; } = ReadOfficialKeys();
 
     /// <summary>The exact text that a publisher signs. repository/sign.cs writes the same text.</summary>
