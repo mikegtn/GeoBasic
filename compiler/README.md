@@ -4,7 +4,7 @@ This directory contains the self-hosting compiler written in GeoBasic. The exist
 
 ## Use the released compilers
 
-GeoBasic 0.43 distributes both `geobasic`, which uses the self-hosted compiler for source-file checking and bytecode compilation, and `geobasic-cs`, which uses the C# reference compiler. Both commands execute the same verified bytecode and support the common runtime and linker commands.
+Since 0.43, GeoBasic distributes both `geobasic`, which uses the self-hosted compiler for source-file checking and bytecode compilation, and `geobasic-cs`, which uses the C# reference compiler. Both commands execute the same verified bytecode and support the common runtime and linker commands.
 
 ```powershell
 geobasic check main.bas
@@ -25,7 +25,7 @@ The available target RIDs are `win-x64`, `win-arm64`, `linux-x64` and `linux-arm
 
 ## Run the development compiler
 
-Build the 0.43 development runtime from the repository root.
+Build the development runtime from the repository root.
 
 ```powershell
 dotnet build src/GeoBasic.Cli -c Release
@@ -254,7 +254,7 @@ A three-sample phase profile on the Windows machine measured the following media
 The compiler supports the following language features.
 
 - Scalar values and nullable String and Integer types, expressions, declarations, assignments, Print and routine calls.
-- If/Else, While, For, For Each, typed Sub and Function declarations, recursive calls and Return.
+- If/Else, Select Case, While, For, For Each, typed Sub and Function declarations, recursive calls and Return.
 - Named and quoted-path imports of source and compiled modules, central module store discovery, bundled module imports and separate named `.blc` module artifacts.
 - Classes with fields, constructors, methods, properties, abstract and virtual members, inheritance and interface implementation.
 - Records, enums, arrays, generic collections and user-defined generic classes, interfaces, routines and methods, with explicit and inferred type arguments.

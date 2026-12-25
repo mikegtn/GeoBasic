@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.36.0.vsix
+code --install-extension .\geobasic-0.37.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted GeoBasic compiler for source checking and compilation. The extension also includes `runtime/geobasic-cs.dll`, which uses the reference C# compiler. To select the reference compiler, or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an ARM64 machine, use the native ARM64 .NET runtime for native execution. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
@@ -20,7 +20,7 @@ Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 - Completion (Ctrl+Space) for keywords, types, all 142 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
-- Snippets for common declarations and control structures.
+- Snippets for common declarations and control structures, including `Select Case` (type `selectcase`).
 - **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
 - **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
 
