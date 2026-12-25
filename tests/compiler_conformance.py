@@ -278,6 +278,25 @@ Catch outer
 End Try
 ''', ["6", "9", "again"])
 
+    environment = dict(os.environ, GEOBASIC_PARITY_SET="clé=42")
+    environment.pop("GEOBASIC_PARITY_MISSING", None)
+    compare(runtime, compilers, directory, "environment", '''Dim key = Environment("GEOBASIC_PARITY_SET")
+Dim missing As String? = Environment("GEOBASIC_PARITY_MISSING")
+Dim port As String = Environment("GEOBASIC_PARITY_MISSING", "8080")
+Print ToStr(key)
+Print missing = Nothing
+Print port
+Transaction
+    Print "GEOBASIC_PARITY_SET".Environment("unused")
+End Transaction
+''', ["clé=42", "True", "8080", "clé=42"], env=environment)
+    rejects(runtime, compilers, directory, "environment-needs-conversion",
+            'Dim key As String = Environment("GEOBASIC_PARITY_MISSING")\n', "String?")
+    rejects(runtime, compilers, directory, "environment-default-type",
+            'Print Environment("GEOBASIC_PARITY_MISSING", 8080)\n', "expects String for argument 2")
+    rejects(runtime, compilers, directory, "environment-arity",
+            'Print Environment()\n', "expects 1 or 2 arguments")
+
     rejects(runtime, compilers, directory, "base-instance-in-constructor-arguments", '''
 Class Base
     Public Sub New(value As Integer)

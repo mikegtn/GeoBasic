@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.46**
+**Language version 0.47 (development)**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -44,7 +44,7 @@ Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll an
 
 Version 0.46 adds the Responsive property, which lets a window or container share its space among the controls it holds as the window is resized. The command line can also search an online module repository and install or update modules from it. HTTP requests and responses can carry binary data.
 
-Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values.
+Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. It also adds the Environment routine, which reads environment variables so that API keys, passwords and settings can stay out of source files.
 
 ## 1. Source text
 
@@ -1134,6 +1134,28 @@ Combinatorial arguments must satisfy 0 ≤ k ≤ n, with n nonnegative. A count 
 ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. FullPath performs the operating system's path resolution without checking whether a file exists and may be called within Transaction. Its optional second argument is a fully qualified base directory. Today and Now return formatted Strings.
 
 CheckFile(path) checks a source or compiled file and resolves its imports using the normal compiler rules. CompileFile(sourcePath, outputPath) compiles a .bas program or named module to the specified .blc file using the same compiler as the CLI. Both routines have no return value. Neither runs the target program, and compilation replaces an existing output only after successful encoding. Compiler diagnostics raised by either routine retain the original source file, line and column in the caught Exception. I/O errors are reported as language exceptions at the call site. Both routines perform file operations and are excluded from Transaction blocks.
+
+### Environment variables
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| Environment | (String) → String? | Value of the named environment variable, or Nothing if it is not set (0.47) |
+| Environment | (String, String) → String | Value of the named environment variable, or the second argument if it is not set (0.47) |
+
+Environment reads the variables of the process running the program, at the time of the call. The compilers record only the call, so a compiled program or linked executable never contains a value that was set while it was compiled. Use it to supply API keys and passwords without writing them in source files.
+
+```basic
+Dim key = Environment("TIMETABLE_KEY")
+If key = Nothing Then
+    Throw New Exception("Set the TIMETABLE_KEY environment variable.")
+End If
+Dim authorization = HttpBearerAuth(ToStr(key))
+Dim port = ToInt(Environment("TIMETABLE_PORT", "8080"))
+```
+
+The form with one argument returns String?, which must be converted before use as a String. Compare the result with Nothing first, because ToStr converts Nothing to the text `Nothing`. A variable that is set to an empty value returns an empty String in both forms, and the default does not replace it.
+
+Names ignore case on Windows and are case-sensitive on other systems. A name that is empty, or that contains an equals sign or null character, is an error. Error messages never include a variable's value. GeoBasic has no routine for setting a variable. Environment changes nothing and may be called within Transaction. Any module that a program imports can also call it.
 
 ### HTTP requests
 
@@ -2566,4 +2588,4 @@ Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow 
 
 Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.
 
-Version 0.47 adds the URLEncode and URLDecode routines, and the Url property and QueryValues method on HttpResponse. It reserves no new keywords or type names, and user-declared routines named URLEncode or URLDecode retain priority in complete program files. The additions use existing native routine and member-call bytecode. Earlier compiled programs remain supported.
+Version 0.47 adds the URLEncode, URLDecode and Environment routines, and the Url property and QueryValues method on HttpResponse. It reserves no new keywords or type names, and user-declared routines with these names retain priority in complete program files. The additions use existing native routine and member-call bytecode. Earlier compiled programs remain supported.

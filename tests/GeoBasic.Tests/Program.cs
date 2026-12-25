@@ -101,6 +101,13 @@ if (args is ["--distribution-conformance"])
     return 0;
 }
 
+if (args is ["--environment"])
+{
+    EnvironmentTests.Run();
+    Console.WriteLine("PASS environment variables (source and bytecode)");
+    return 0;
+}
+
 if (args is ["--compiler-primitives"])
 {
     CompilerPrimitiveTests.BinaryCapacity();
@@ -1709,6 +1716,11 @@ var integrationTests = new (string Name, Action Run)[]
     ("batch binary packing and file-size boundary", CompilerPrimitiveTests.BinaryPacking),
     ("character classification and absolute path resolution", CompilerPrimitiveTests.CharacterAndPathOperations),
     ("binary and character primitive failures", CompilerPrimitiveTests.PrimitiveFailures),
+    ("environment variables, absence and defaults", EnvironmentTests.ReadingVariables),
+    ("environment values stay out of compiled programs", EnvironmentTests.SecretsStayOutOfCompiledPrograms),
+    ("environment name case follows the operating system", EnvironmentTests.NamesFollowTheOperatingSystem),
+    ("a declared Environment routine takes priority", EnvironmentTests.DeclaredRoutineTakesPriority),
+    ("environment name and argument failures", EnvironmentTests.Failures),
     ("compiler routines check and compile files without executing them", ExtendedLibraryTests.CompilerRoutines),
     ("compiler routines preserve diagnostics and reject transactional effects", ExtendedLibraryTests.CompilerFailuresAndTransactions),
     ("CSV file roundtrip with multiline quoted fields", ExtendedLibraryTests.CsvRoundTrip),
