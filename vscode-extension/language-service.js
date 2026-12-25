@@ -924,6 +924,7 @@ function httpResponseMembers() {
         { name: 'StatusCode', kind: 'property', type: 'Integer', description: 'Read-only HTTP status code.' },
         { name: 'ReasonPhrase', kind: 'property', type: 'String', description: 'Read-only HTTP reason phrase.' },
         { name: 'Body', kind: 'property', type: 'String', description: 'Read-only response body as text.' },
+        { name: 'Data', kind: 'property', type: 'BinaryData', description: 'Read-only response body as its original bytes.' },
         { name: 'IsSuccess', kind: 'property', type: 'Boolean', description: 'True when StatusCode is between 200 and 299.' },
         { name: 'Headers', kind: 'property', type: 'Dictionary(Of String,String[])',
             description: 'A fresh snapshot of response headers with lower-case names and arrays of individual values.' },

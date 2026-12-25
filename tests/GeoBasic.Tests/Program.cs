@@ -1813,6 +1813,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("hardware-aware local inference and model lifecycle", LocalInferenceTests.Run),
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
+    ("binary HTTP request and response bodies", HttpTests.BinaryRequests),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),
     ("typed JSON deserialisation and serialisation of HTTP data", HttpTests.TypedJsonRequests),
     ("typed JSON binding, source-less modules and bytecode", TypedJsonBindingTests.BindAndLink),

@@ -270,6 +270,7 @@ public static partial class Interpreter
                         DescribeValue("StatusCode", "Integer", response.StatusCode),
                         DescribeValue("ReasonPhrase", "String", response.ReasonPhrase),
                         DescribeValue("Body", "String", response.Body),
+                        DescribeValue("Data", McpBindings.BinaryType, response.ReadData(default)),
                         DescribeValue("IsSuccess", "Boolean", response.IsSuccess),
                         DescribeValue("Headers", BasicHttpResponse.HeadersTypeName, response.HeadersSnapshot(default))
                     };

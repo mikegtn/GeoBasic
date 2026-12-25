@@ -1127,12 +1127,16 @@ The HTTP library uses absolute HTTP or HTTPS URLs. H in the signatures below den
 | HttpDelete | (String [, H]) | String |
 | HttpPost | (String, String [, String] [, H]) | String |
 | HttpPut | (String, String [, String] [, H]) | String |
+| HttpPost, HttpPut | (String, BinaryData, String [, H]) | String |
 | HttpRequest | (String, String [, H]) | HttpResponse |
 | HttpRequest | (String, String, String [, String] [, H]) | HttpResponse |
+| HttpRequest | (String, String, BinaryData, String [, H]) | HttpResponse |
 | HttpBasicAuth | (String, String) | String |
 | HttpBearerAuth | (String) | String |
 
 HttpGet and HttpDelete send GET and DELETE requests respectively. HttpPost and HttpPut send the specified String body as UTF-8. HttpRequest takes the HTTP method and URL as its first two arguments, and accepts any valid HTTP method token. Its optional body is UTF-8 text. A request body defaults to `text/plain`. An explicit content type or a Content-Type request header may override that default, and the charset, when supplied, must be UTF-8. Supplying both an explicit content type and a Content-Type header is an error.
+
+From 0.46, HttpPost, HttpPut and HttpRequest also accept a BinaryData body, whose bytes are sent unchanged. It requires an explicit content type argument, which can be the value's own MimeType. A Nothing body is an error. API request methods accept text bodies only.
 
 The headers dictionary is optional, and Nothing denotes an empty set of request headers. Header names are case-insensitive on the wire. Invalid names and values, duplicate names differing only in case and connection or framing headers managed by the HTTP runtime raise a language exception. Each request uses its own supplied headers. HttpBasicAuth encodes a username and password as UTF-8 and returns a Basic Authorization value. HttpBearerAuth returns a Bearer Authorization value. Assign the resulting String to the `Authorization` request header. Other authentication schemes and API keys may be supplied through ordinary request headers. The library does not follow redirects or persist cookies between requests.
 
@@ -1147,11 +1151,12 @@ HttpResponse is an immutable native reference type produced by HttpRequest. Its 
 | StatusCode | Integer | Numeric HTTP status code |
 | ReasonPhrase | String | Reason phrase supplied by the response |
 | Body | String | Decoded response text |
+| Data | BinaryData | Response bytes before decoding (0.46) |
 | IsSuccess | Boolean | True for status codes from 200 to 299 inclusive |
 | Headers | Dictionary(Of String,String[]) | Snapshot of response and content headers, with lower-case keys |
 | HeaderValues(name As String) | String[] | All values for a case-insensitive header name, or an empty array if absent |
 
-Header values may occur more than once. They are retained as separate strings. The Headers property and HeaderValues method return independent collections, so changing a returned dictionary or array does not change the response.
+The MimeType of Data comes from the response's Content-Type header, or is `application/octet-stream` if that is missing or invalid. A response over 256 MiB raises an error when Data is read. Header values may occur more than once. They are retained as separate strings. The Headers property and HeaderValues method return independent collections, so changing a returned dictionary or array does not change the response.
 
 ```basic
 Sub Complete(response As HttpResponse)
@@ -2528,4 +2533,4 @@ Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas c
 
 Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.
 
-Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. It reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.
+Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.

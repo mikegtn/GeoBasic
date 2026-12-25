@@ -157,7 +157,7 @@ test('HTTP response properties, header arrays and Async handlers resolve their t
     const all = [source];
     const complete = (before, line = 10) => names(ls.completionSymbols(source, all, line, before));
     const hover = (expression, line = 10) => ls.hoverSymbol(source, all, line, expression);
-    for (const member of ['StatusCode', 'ReasonPhrase', 'Body', 'IsSuccess', 'Headers', 'HeaderValues']) {
+    for (const member of ['StatusCode', 'ReasonPhrase', 'Body', 'Data', 'IsSuccess', 'Headers', 'HeaderValues']) {
         assert.ok(complete('Print response.').includes(member), member);
         assert.ok(complete('Print result.', 6).includes(member), member);
     }
@@ -853,11 +853,12 @@ test('HTTP overload signature help follows optional content types and request he
         'Dim url As String',
         'Dim body As String',
         'Dim headers = New Dictionary(Of String,String)()',
-        'Dim token As String',
+        'Dim data As BinaryData',
         'Print HttpPut(url, body, headers)'
     ].join('\n'), entryPath);
     const all = [source];
     const signature = before => ls.signatureAt(source, all, 4, before);
+    assert.equal(signature('HttpPut(url, data, data.MimeType, ').symbol.parameters[1], 'body As BinaryData');
     const headerParameter = 'headers As Dictionary(Of String,String)';
     assert.equal(signature('HttpGet(url, ').symbol.parameters[1], headerParameter);
     assert.equal(signature('HttpDelete(url, ').symbol.parameters[1], headerParameter);
@@ -870,7 +871,7 @@ test('HTTP overload signature help follows optional content types and request he
     assert.equal(signature('HttpRequest("POST", url, body, headers').symbol.parameters[3], headerParameter);
     const request = signature('HttpRequest("POST", url, body, "application/json", ');
     assert.equal(request.symbol.parameters[4], headerParameter);
-    assert.equal(request.signatures.length, 6);
+    assert.equal(request.signatures.length, 8);
     assert.equal(request.signatures[request.activeSignature], request.symbol);
     assert.equal(signature('url.HttpPost(body, headers').symbol.parameters[1], headerParameter);
     assert.equal(signature('HttpBasicAuth("user", ').symbol.parameters[1], 'password As String');
