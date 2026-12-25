@@ -956,6 +956,10 @@ Module CompilerFrontend
                 Me.CloseBlock("If")
                 Return conditional
             End If
+            If Me.AtPair("Select", "Case") Then
+                Me.Advance()
+                Return Me.ParseSelectCase(head)
+            End If
             If key = "WHILE" Then
                 Me.Advance()
                 Dim loop = New CompilerSyntax.Statement("WhileStmt", head.Span)
@@ -1023,6 +1027,178 @@ Module CompilerFrontend
             callStatement.Value = target
             Me.EndLine()
             Return callStatement
+        End Function
+
+        Private Function ParseSelectCase(head As Token) As CompilerSyntax.Statement
+            Me.Expect("Case")
+            Dim selector = Me.ParseExpression(1)
+            Me.EndLine()
+            If Me.AtEnd() Then
+                Me.Diagnose("Expected Case or End Select.")
+            End If
+            If Not Me.At("Case") Then
+                Me.Diagnose("Select Case requires at least one Case clause.")
+            End If
+
+            ' Give each selection a private scope while retaining the existing bytecode forms.
+            Dim selection = New CompilerSyntax.Statement("IfStmt", head.Span)
+            Dim always = New CompilerSyntax.Expression("LiteralExpr", head.Span)
+            always.ValueType = "Boolean"
+            always.BooleanValue = True
+            selection.Value = always
+            selection.Body = New List(Of CompilerSyntax.Statement)()
+            selection.ElseBody = New List(Of CompilerSyntax.Statement)()
+            Dim local = New CompilerSyntax.Statement("DimStmt", head.Span)
+            local.Name = "$select_" & ToStr(head.Span.Line) & "_" & ToStr(head.Span.Column)
+            local.Value = selector
+            selection.Body.Add(local)
+
+            Dim cases = New List(Of CompilerSyntax.Statement)()
+            Dim fallback = New List(Of CompilerSyntax.Statement)()
+            While Me.At("Case")
+                Dim clause = Me.Take()
+                If Me.Match("Else") Then
+                    Me.EndLine()
+                    fallback = Me.ParseSelectCaseBody()
+                    If Me.At("Case") Then
+                        Me.Diagnose("Case Else must be the final clause in Select Case.")
+                    End If
+                Else
+                    Dim matches = New List(Of CompilerSyntax.Expression)()
+                    matches.Add(Me.ParseSelectMatch(local.Name))
+                    While Me.Match(",")
+                        matches.Add(Me.ParseSelectMatch(local.Name))
+                    End While
+                    Me.EndLine()
+
+                    Dim conditional = New CompilerSyntax.Statement("IfStmt", clause.Span)
+                    conditional.Value = Me.CombineSelectMatches(matches, 0, matches.Count, clause.Span)
+                    conditional.Body = Me.ParseSelectCaseBody()
+                    cases.Add(conditional)
+                End If
+            End While
+            Me.CloseBlock("Select")
+
+            If cases.Count > 32 Then
+                Me.LowerLargeSelectCase(selection.Body, cases, fallback, local.Name & "_case", head.Span)
+            Else
+                For index As Integer = cases.Count - 1 To 0 Step -1
+                    Dim conditional = cases[index]
+                    conditional.ElseBody = fallback
+                    fallback = New List(Of CompilerSyntax.Statement)()
+                    fallback.Add(conditional)
+                Next index
+                For Each statement In fallback
+                    selection.Body.Add(statement)
+                Next statement
+            End If
+
+            ' The unreachable branch preserves the original definite-return analysis.
+            Dim unreachable = New CompilerSyntax.Statement("ThrowStmt", head.Span)
+            Dim reason = New CompilerSyntax.Expression("LiteralExpr", head.Span)
+            reason.ValueType = "String"
+            reason.Text = "Invalid Select Case dispatch."
+            unreachable.Value = reason
+            selection.ElseBody.Add(unreachable)
+            Return selection
+        End Function
+
+        Private Function CombineSelectMatches(matches As List(Of CompilerSyntax.Expression), first As Integer, limit As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+            If limit - first = 1 Then
+                Return matches[first]
+            End If
+            Dim middle = (first + limit) \ 2
+            Dim either = New CompilerSyntax.Expression("BinaryExpr", span)
+            either.Text = "OR"
+            either.Left = Me.CombineSelectMatches(matches, first, middle, span)
+            either.Right = Me.CombineSelectMatches(matches, middle, limit, span)
+            Return either
+        End Function
+
+        Private Sub LowerLargeSelectCase(body As List(Of CompilerSyntax.Statement), cases As List(Of CompilerSyntax.Statement), fallback As List(Of CompilerSyntax.Statement), indexName As String, span As CompilerSyntax.SourceLocation)
+            Dim selected = New CompilerSyntax.Statement("DimStmt", span)
+            selected.Name = indexName
+            selected.Value = Me.SelectIndexValue(-1, span)
+            body.Add(selected)
+
+            ' Keep the tests flat and evaluate alternatives only until a case matches.
+            For index As Integer = 0 To cases.Count - 1
+                Dim clause = cases[index]
+                Dim guard = New CompilerSyntax.Expression("BinaryExpr", clause.Span)
+                guard.Text = "AND"
+                guard.Left = Me.CompareSelectIndex(indexName, "=", -1, clause.Span)
+                guard.Right = clause.Value
+                Dim assignment = New CompilerSyntax.Statement("AssignStmt", clause.Span)
+                assignment.Target = Me.SelectLocal(indexName, clause.Span)
+                assignment.Value = Me.SelectIndexValue(index, clause.Span)
+                Dim test = New CompilerSyntax.Statement("IfStmt", clause.Span)
+                test.Value = guard
+                test.Body = New List(Of CompilerSyntax.Statement)()
+                test.Body.Add(assignment)
+                test.ElseBody = New List(Of CompilerSyntax.Statement)()
+                body.Add(test)
+            Next index
+
+            Dim dispatch = New CompilerSyntax.Statement("IfStmt", span)
+            dispatch.Value = Me.CompareSelectIndex(indexName, ">=", 0, span)
+            dispatch.Body = Me.DispatchSelectCase(cases, 0, cases.Count, indexName, span)
+            dispatch.ElseBody = fallback
+            body.Add(dispatch)
+        End Sub
+
+        Private Function DispatchSelectCase(cases As List(Of CompilerSyntax.Statement), first As Integer, limit As Integer, indexName As String, span As CompilerSyntax.SourceLocation) As List(Of CompilerSyntax.Statement)
+            If limit - first = 1 Then
+                Return cases[first].Body
+            End If
+            Dim middle = (first + limit) \ 2
+            Dim conditional = New CompilerSyntax.Statement("IfStmt", span)
+            conditional.Value = Me.CompareSelectIndex(indexName, "<", middle, span)
+            conditional.Body = Me.DispatchSelectCase(cases, first, middle, indexName, span)
+            conditional.ElseBody = Me.DispatchSelectCase(cases, middle, limit, indexName, span)
+            Dim body = New List(Of CompilerSyntax.Statement)()
+            body.Add(conditional)
+            Return body
+        End Function
+
+        Private Function CompareSelectIndex(name As String, operator As String, value As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+            Dim comparison = New CompilerSyntax.Expression("BinaryExpr", span)
+            comparison.Text = operator
+            comparison.Left = Me.SelectLocal(name, span)
+            comparison.Right = Me.SelectIndexValue(value, span)
+            Return comparison
+        End Function
+
+        Private Function SelectLocal(name As String, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+            Dim reference = New CompilerSyntax.Expression("NameExpr", span)
+            reference.Text = name
+            Return reference
+        End Function
+
+        Private Function SelectIndexValue(value As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+            Dim literal = New CompilerSyntax.Expression("LiteralExpr", span)
+            literal.ValueType = "Integer"
+            literal.IntegerValue = value
+            Return literal
+        End Function
+
+        Private Function ParseSelectMatch(selectorName As String) As CompilerSyntax.Expression
+            Dim value = Me.ParseExpression(1)
+            Dim comparison = New CompilerSyntax.Expression("BinaryExpr", value.Span)
+            comparison.Text = "="
+            comparison.Left = Me.SelectLocal(selectorName, value.Span)
+            comparison.Right = value
+            Return comparison
+        End Function
+
+        Private Function ParseSelectCaseBody() As List(Of CompilerSyntax.Statement)
+            Dim body = New List(Of CompilerSyntax.Statement)()
+            While Not Me.At("Case") And Not Me.At("End")
+                If Me.AtEnd() Then
+                    Me.Diagnose("Expected Case or End Select.")
+                End If
+                body.Add(Me.ParseStatement())
+            End While
+            Return body
         End Function
 
         Private Function ParseAsync(head As Token, isWait As Boolean) As CompilerSyntax.Statement

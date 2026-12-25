@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.44**
+**Language version 0.45**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -39,6 +39,8 @@ Version 0.42 adds hardware-aware local model inference, native Arm64 distributio
 Version 0.43 adds general-purpose binary encoding, reading, hashing, character classification, absolute path and module-location routines. The compiler implemented in GeoBasic can compile its own source, named module artifacts and programs with compiled module imports. In the release distribution, `geobasic compile` and `geobasic check` for source files use this compiler, while `geobasic-cs` provides the original C# compiler. Both share the runtime and version 1 bytecode format. The [compiler documentation](../compiler/README.md) describes language coverage, bootstrapping and verification.
 
 Version 0.44 adds the Terminal backend and opt-in raster canvas input with pointer movement, extra click types, keystrokes and modifier keys. The new Canvas and UIEvent properties use the existing native member-call bytecode.
+
+Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll and hover events on tracked raster canvases. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP.
 
 ## 1. Source text
 
@@ -355,6 +357,23 @@ Next i
 If and While require a Boolean condition. The Else block is optional. The condition of a While statement is evaluated before each iteration.
 
 The For statement requires an Integer loop variable, Integer initial and final bounds, and an optional Integer Step. The start, end and step expressions are evaluated once in the surrounding scope before iteration. The default step is 1. The final bound is inclusive. A negative Step traverses the range in descending order. A zero Step is a runtime error. With an As clause, the loop declares a new variable local to the loop. Without an As clause, a previously declared mutable Integer must be available. The optional name after Next must match the control variable. The control variable is incremented after each iteration, including the last. When the next value exceeds the representable Integer range, the loop terminates with the last representable control value.
+
+### Select Case
+
+Select Case evaluates one expression and tests it against one or more cases.
+
+```basic
+Select Case event.Kind
+    Case "Click", "DoubleClick"
+        Print event.Button
+    Case "KeyDown"
+        Print event.Key
+    Case Else
+        Print event.Kind
+End Select
+```
+
+The selector is evaluated once. Case expressions are evaluated in order using the ordinary rules for equality. The first match runs its case body and ends the statement. Remaining tests are skipped. Each case body has its own scope. An optional Case Else must be last and runs when no case matches. Select and Case remain valid identifiers outside their statement contexts. Select Case uses the existing portable branch instructions.
 
 ### For Each iteration
 
@@ -819,7 +838,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.43. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot.
+The following EBNF describes version 0.45. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -868,7 +887,7 @@ typeArguments = "(", "Of", type, { ",", type }, ")" ;
 qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
-statement     = simple, EOL | ifStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
+statement     = simple, EOL | ifStatement | selectStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
 simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement | waitStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
 assignment    = [ "Let" ], target, "=", expression ;
@@ -883,6 +902,11 @@ asyncHandler  = qualifiedName | memberExpression ;
 callStatement = callExpression ;
 ifStatement   = "If", expression, "Then", EOL, block,
                 [ "Else", EOL, block ], "End", "If", EOL ;
+selectStatement = "Select", "Case", expression, EOL, { EOL },
+                ( caseClause, { caseClause }, [ caseElse ] | caseElse ),
+                "End", "Select", EOL ;
+caseClause    = "Case", expression, { ",", expression }, EOL, block ;
+caseElse      = "Case", "Else", EOL, block ;
 whileStatement = "While", expression, EOL, block, "End", "While", EOL ;
 forStatement  = "For", identifier, [ "As", type ], "=", expression,
                 "To", expression, [ "Step", expression ], EOL,
@@ -1522,6 +1546,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | NextEvent | ([Duration or Number]) → UIEvent |
 | ShowDialog | (String, String [, String]) → String |
 | ShowSecret | (String, String [, String [, Boolean [, Boolean]]]) → String? |
+| ShowTooltip | (UIEvent, String) → Sub |
 
 | UIElement member | Type or signature |
 |---|---|
@@ -1574,6 +1599,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | X, Y, CanvasRevision | Integer? (read-only) |
 | Button, Key | String (read-only) |
 | Shift, Control, Alt | Boolean (read-only) |
+| DeltaX, DeltaY | Double (read-only, scroll events) |
 
 The general event kinds are Click, Change, CellEdit, RowInsert, RowDelete and Close. A Click event identifies a button, menu item or primary Canvas click. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. RowInsert describes a new-record proposal, and RowDelete describes a deletion proposal with the captured zero-based RowIndex. ColumnIndex is -1 for non-cell events, ColumnName and OldText are empty and OldValue is Nothing. RowIndex is -1 for events without a specified row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
@@ -1613,8 +1639,20 @@ Set the Canvas element's `TrackInput` property to True, or use `TrackInput="True
 | RightClick, MiddleClick | Right or middle mouse button |
 | DoubleClick | Second click of a double-click recognised by the toolkit |
 | KeyDown | Key pressed while the canvas has focus |
+| DragStart | The primary pointer moves far enough from its press position to begin a drag |
+| DragMove | The primary pointer moves within the raster during a drag |
+| Drop | The primary pointer is released inside the displayed raster after dragging |
+| DragCancel | A drag ends outside the displayed raster or loses pointer capture |
+| Scroll | A wheel or touchpad scrolls over the raster |
+| Hover | The pointer rests briefly at a point inside the raster with no mouse button pressed |
 
-For movement and click events, X, Y and CanvasRevision describe the displayed raster at capture. Button is `Left`, `Right` or `Middle` on clicks and is empty on other events. When the toolkit recognises a double-click, the first click is delivered normally and the second is delivered as DoubleClick. Key holds a name such as `Left`, `Enter`, `Escape` or `A` on KeyDown and is empty otherwise. KeyDown leaves X, Y and CanvasRevision as Nothing. Shift, Control and Alt report the active modifiers and default to False. Tab and Shift+Tab move focus between controls.
+For movement and click events, X, Y and CanvasRevision describe the displayed raster at capture. Button is `Left`, `Right` or `Middle` on clicks and `Left` during a primary drag. When the toolkit recognises a double-click, the first click is delivered normally and the second is delivered as DoubleClick. Key holds a name such as `Left`, `Enter`, `Escape` or `A` on KeyDown and is empty otherwise. KeyDown leaves X, Y and CanvasRevision as Nothing. Shift, Control and Alt report the active modifiers and default to False. Tab and Shift+Tab move focus between controls.
+
+DragStart reports the original press coordinates and raster revision. DragMove and Drop report the raster coordinates where they occur. Pointer capture lets a drag continue until release or cancellation, including when the pointer leaves the control. DragCancel may have no coordinates. Completing or cancelling a drag suppresses the corresponding primary Click. Adjacent movement events may be coalesced without changing the order of drag starts, drops and cancellations.
+
+Scroll reports the raster coordinates under the pointer. DeltaX is positive for rightward scroll and DeltaY is positive for upward scroll. One wheel notch is one unit. High-resolution inputs may produce fractional values. DeltaX and DeltaY are zero on other events. The Terminal backend uses keyboard input for its canvas cursor.
+
+Hover reports X, Y and CanvasRevision at the hovered point. The program can use its layout or drawing data to determine what is there. `window.ShowTooltip(event, text)` displays plain text near the pointer for a Hover event from that window. The tooltip leaves keyboard focus in place and disappears on pointer movement or interaction. An empty string dismisses the tooltip. If the pointer has already moved away from the hovered point, the request has no effect. Hover and tooltips apply to tracked graphical raster canvases.
 
 Number denotes Integer or Double. Coordinates are pixels in the current drawing coordinate system, with the initial origin at the upper-left corner and downward-positive y. Colours are strings containing supported named colours, `#RRGGBB` RGB or `#AARRGGBB` alpha and RGB hexadecimal values.
 
@@ -2108,11 +2146,35 @@ Supported expressions comprise numeric, text and Boolean literals, local and cro
 | Category | Functions |
 |---|---|
 | Aggregates | SUM, PRODUCT, AVERAGE, MIN, MAX, COUNT, COUNTA |
+| Conditional aggregates | SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS |
 | Logic | IF, IFERROR, AND, OR, NOT, TRUE, FALSE |
 | Mathematics | ABS, INT, ROUND, MOD, SQRT, POWER |
 | Text | LEN, LOWER, UPPER, CONCAT, CONCATENATE |
 | Arrays and matrices | TRANSPOSE, SEQUENCE, MMULT, SUMPRODUCT, ROWS, COLUMNS |
-| Lookup | INDEX (one-based positions), MATCH (exact match) |
+| Lookup | INDEX (one-based positions), MATCH (exact match), VLOOKUP, XLOOKUP |
+
+Conditional aggregates select the cells of a range that satisfy a criterion. A number, Boolean or plain text criterion selects equal values. Criterion text can begin with `=`, `<>`, `<`, `<=`, `>` or `>=`, for example `=SUMIF(A2:A9,">="&D1,B2:B9)`. Numeric, Boolean and error-code text is compared as that type. Text comparisons ignore case. With equality and `<>`, `*` matches any text, `?` matches one character and `~` makes a following `*`, `?` or `~` literal. A wildcard pattern can contain up to 255 characters.
+
+| Criterion | Cells selected |
+|---|---|
+| `10` or `"10"` | The number 10 and text that represents it |
+| `">5"` | Numbers above 5, excluding text, Booleans and blank cells |
+| `"B*"` | Text beginning with B |
+| `""` | Blank cells and empty text |
+| `"="` | Blank cells |
+| `"<>"` | Cells that are not blank, including errors |
+| `"<>x"` | Every cell other than the text x, including blank cells and errors |
+| A reference to a blank cell | The number zero |
+
+SUMIF and AVERAGEIF take the criteria range, the criterion and an optional value range. A referenced value range of another size is taken from its top-left cell with the shape of the criteria range. SUMIFS and AVERAGEIFS take the value range first, followed by pairs of criteria range and criterion. COUNTIFS takes only the pairs. All ranges of these plural forms must have the same shape, otherwise the result is `#VALUE!`. Errors in a criteria range do not propagate, whereas an error in a selected value does. An average without a selected number produces `#DIV/0!`.
+
+VLOOKUP takes a search value, a table, a one-based result column and an optional approximate flag. The flag defaults to TRUE and requires a first column in ascending order, from which the last key not above the search value is selected. FALSE finds the first equal key and accepts wildcards in text. A result column beyond the table produces `#REF!`.
+
+XLOOKUP takes a search value, a one-dimensional lookup range, a result range, an optional value for a missing key, a match mode and a search mode. Match mode 0 is exact, -1 and 1 accept the nearest smaller or larger key, and 2 accepts wildcards. Search mode 1 starts at the first key and -1 at the last. The binary search modes 2 and -2 are accepted and give the results of the corresponding scan. A result range with several columns, or several rows for a horizontal lookup, returns the complete matching row or column, which SetArrayFormula can place in a rectangle. Several search values require a result range of one column or row. The regular-expression match mode is unsupported and produces `#VALUE!`.
+
+Lookups compare values of the same type, so text does not match an equal number. Blank and error keys are skipped, except that XLOOKUP with a blank search value finds a blank key. A missing key produces `#N/A`. Optional arguments of VLOOKUP and XLOOKUP can be left empty, as in `=XLOOKUP(D1,A2:A9,B2:B9,,-1)`.
+
+XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names each format requires, such as `_xlfn.XLOOKUP` in XLSX and `COM.MICROSOFT.XLOOKUP` in ODS. These names appear in formula text after reopening and are accepted in new formulas. An ODS workbook created by GeoBasic declares wildcard matching for other applications. An existing ODS workbook keeps its own setting, which other applications may use to interpret criteria differently. GeoBasic always applies the wildcard rules above.
 
 SetSharedFormula copies the supplied formula from the top-left cell of the specified rectangle to every cell in the rectangle. Relative row and column references adjust by the displacement. Absolute references and quoted string literals are preserved. A reference displaced beyond the worksheet limits becomes `#REF!`. XLSX shared formula groups and repeated ODS formula rows and cells are expanded into individual formulas on import. Shared formulas may be written as equivalent independent formulas.
 
@@ -2318,6 +2380,8 @@ Suspended values can be inspected, including array and list elements, dictionary
 
 ## 15. Version compatibility
 
+The language version and interpreter version will advance as features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
+
 Version 0.2 introduces Type and Enum as reserved keywords. Programs that used those words as identifiers in version 0.1 must rename them. User-declared routines retain priority over library routines in complete program files. Version 0.3 renames the four explicit conversion routines to ToInt, ToDbl, ToBool and ToStr. Source using CInt, CDbl, CBool or CStr must use the new names, unless it declares routines of its own with those previous names.
 
 Version 0.4 reserves Interface, Inherits, Implements, Protected, Overridable, Overrides and MyBase. Programs that previously used them as identifiers must rename them.
@@ -2382,10 +2446,16 @@ Version 0.37 introduces InferenceConversation and InferenceStream as native refe
 
 Version 0.38 introduces UICanvas, Canvas controls, optional canvas coordinates on UIEvent and masked secret dialogs through existing native object and member-call bytecode.
 
-The language version and interpreter version will advance as these features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
-
 Version 0.39 provides MapView and MapLayer through existing native object/member bytecode and adds Map to bundled module linking. Compiled modules may return these types without requiring their original source files.
 
 Version 0.40 retains bytecode format 1 and adds installed module resolution at source linking time. An ordinary compiled program remains fully linked; the standalone linker embeds that same verified bytecode in a version-compatible native launcher.
 
-Version 0.42 uses the existing native routine-call bytecode for local inference. A compiled program can call the new routines on the same supported architectures as the interpreted source. Standalone Arm64 launchers preserve the portable bytecode payload format.
+Version 0.41 introduces BinaryData as a built-in type name, the ReadBinary, MCPBinary and MCPBinaryCount routines, the CallBinary and ReadResourceBinary methods on MCPServer, and web presentation members on UICanvas. It reserves no new keywords. Declarations using BinaryData as a user-defined type must be renamed, and compiled programs containing such a declaration must be recompiled from the renamed source. The new operations use existing native object, routine and member-call bytecode. Other earlier compiled programs remain supported.
+
+Version 0.42 adds the CheckFile and CompileFile routines and uses the existing native routine-call bytecode for them and for local inference. A compiled program can call the new routines on the same supported architectures as the interpreted source. Standalone Arm64 launchers preserve the portable bytecode payload format.
+
+Version 0.43 adds the InStrAny, InStrNotAny, CharCode, CharFromCode, CharIsLetter, CharIsDigit, CharIsWhitespace, FullPath and ModuleFile routines, together with routines which encode, pack, read, slice, compare and hash BinaryData values. It reserves no new keywords or type names, and user-declared routines with the same names retain priority in complete program files. The general BinaryData limit rises from 64 MiB to 256 MiB, while MCP binary extraction and encoded canvas image ingestion retain the 64 MiB limit. The self-hosted and C# compilers both produce bytecode format 1, and earlier compiled programs remain supported.
+
+Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas controls and the Button, Key, Shift, Control and Alt properties on UIEvent. It reserves no new keywords or type names. The PointerMove, RightClick, MiddleClick, DoubleClick and KeyDown event kinds are delivered only when TrackInput is True. It defaults to False, so canvases in existing programs continue to report only primary clicks. The new properties use existing native member-call bytecode. Earlier compiled programs remain supported.
+
+Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.

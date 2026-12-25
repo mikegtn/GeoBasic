@@ -62,7 +62,13 @@ End Module
 
         program_source = working / "sample café.bas"
         program_source.write_text('''Import "FixtureShared.blc"
-Print FixtureShared.Scale(3)
+Dim scaled = FixtureShared.Scale(3)
+Select Case scaled
+    Case 11, 12
+        Print scaled
+    Case Else
+        Print "Unexpected scale"
+End Select
 Print ReadLine()
 ''', encoding="utf-8")
         program = program_source.with_suffix(".blc")

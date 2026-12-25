@@ -1,6 +1,7 @@
 """Toolkit-independent helpers used by GeoBasic's three Python UI adapters."""
 
 import unicodedata
+from itertools import count
 
 
 def token_matches(token, char):
@@ -73,6 +74,127 @@ def logical_point(rect, width, height, x, y):
         return None
     return (min(width - 1, int((x - left) * width / drawn_width)),
             min(height - 1, int((y - top) * height / drawn_height)))
+
+
+PIXELS_PER_SCROLL_NOTCH = 40.0
+
+_hover_ids = count(1)
+
+
+class CanvasHover:
+    """Emit a hover at a stationary raster point and authorise its tooltip."""
+
+    def __init__(self, emit, schedule, cancel_timer, show, hide):
+        self.emit = emit
+        self.schedule = schedule
+        self.cancel_timer = cancel_timer
+        self.show = show
+        self.hide = hide
+        self.pending = None
+        self.point = None
+        self.hover_id = None
+        self.visible = False
+
+    def move(self, x, y, position, modifiers):
+        if position is None:
+            self.clear()
+            return
+        point = (x, y, {**position, **modifiers})
+        if self.point is not None and point[:2] == self.point[:2]:
+            return
+        self.clear()
+        self.point = point
+
+        def hovered():
+            if point is not self.point:
+                return
+            self.pending = None
+            self.hover_id = next(_hover_ids)
+            self.emit('Hover', hoverId=self.hover_id, **point[2])
+
+        self.pending = self.schedule(500, hovered)
+
+    def clear(self):
+        self.point = None
+        self.hover_id = None
+        if self.pending is not None:
+            self.cancel_timer(self.pending)
+            self.pending = None
+        self.dismiss()
+
+    def dismiss(self):
+        if self.visible:
+            self.visible = False
+            self.hide()
+
+    def tooltip(self, hover_id, text):
+        if self.hover_id is None or self.hover_id != hover_id:
+            return
+        self.dismiss()
+        if text:
+            x, y, _ = self.point
+            self.show(x, y, text)
+            self.visible = True
+
+
+class CanvasGesture:
+    """Track a primary-button gesture using widget pixels and raster positions."""
+
+    def __init__(self, emit):
+        self.emit = emit
+        self.origin = None
+        self.last_click = False
+
+    @property
+    def pressed(self):
+        return self.origin is not None
+
+    def begin(self, x, y, position, modifiers, double=False):
+        self.cancel()
+        if position is None:
+            self.last_click = False
+            return
+        self.origin = (x, y, position, modifiers)
+        self.dragging = False
+        self.last_move = None
+        self.double = double and self.last_click
+        self.last_click = False
+
+    def move(self, x, y, position, modifiers, threshold=4, report=True):
+        if not self.pressed:
+            return False
+        start_x, start_y, start_position, start_modifiers = self.origin
+        if not self.dragging and max(abs(x - start_x), abs(y - start_y)) >= threshold:
+            self.dragging = True
+            self.emit('DragStart', button='Left', **start_position, **start_modifiers)
+        if self.dragging and report:
+            motion = None if position is None else {**position, **modifiers}
+            if motion != self.last_move:
+                self.last_move = motion
+                if motion is not None:
+                    self.emit('DragMove', button='Left', **motion)
+        return self.dragging
+
+    def end(self, x, y, position, modifiers, threshold=4):
+        if not self.pressed:
+            return False
+        dragging = self.move(x, y, position, modifiers, threshold, report=False)
+        self.origin = None
+        if dragging:
+            kind = 'DragCancel' if position is None else 'Drop'
+            self.emit(kind, button='Left', **(position or {}), **modifiers)
+        elif position is not None:
+            self.last_click = True
+            self.emit('DoubleClick' if self.double else 'Click', button='Left', **position, **modifiers)
+        return True
+
+    def cancel(self):
+        if not self.pressed:
+            return
+        _, _, _, modifiers = self.origin
+        self.origin = None
+        if self.dragging:
+            self.emit('DragCancel', button='Left', **modifiers)
 
 
 def canvas_key_name(name):

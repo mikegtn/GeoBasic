@@ -96,6 +96,92 @@ class TkUiBridgeTest(unittest.TestCase):
         self.assertIsNone(node['picture'])
         self.assertIsNone(node['canvas_rect'])
 
+    def test_tracked_canvas_drag_and_scroll(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        description = element(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2,
+                              width=80, height=80, trackInput=True)
+        self.snapshot['root']['children'] = [description]
+        self.apply()
+        self.bridge.paint_canvas(self.bridge.nodes[21], 80, 80)
+
+        def pointer(x, y, **extras):
+            return SimpleNamespace(x=x, y=y, state=1, **extras)
+
+        self.bridge.canvas_click(21, pointer(10, 25))
+        self.assertEqual(self.messages, [])
+        self.bridge.canvas_move(21, pointer(30, 35))
+        self.bridge.canvas_release(21, pointer(70, 50))
+        self.assertEqual([(item['kind'], item['x'], item['y']) for item in self.messages],
+                         [('DragStart', 0, 0), ('DragMove', 1, 0), ('Drop', 3, 1)])
+        self.assertTrue(all(item['button'] == 'Left' and item['shift'] and item['canvasRevision'] == 8
+                            for item in self.messages))
+        self.messages.clear()
+
+        self.bridge.canvas_click(21, pointer(10, 25))
+        self.bridge.canvas_move(21, pointer(30, 35))
+        self.bridge.canvas_release(21, pointer(82, 35))
+        self.assertEqual([item['kind'] for item in self.messages], ['DragStart', 'DragMove', 'DragCancel'])
+        self.assertNotIn('x', self.messages[-1])
+        self.messages.clear()
+
+        self.bridge.canvas_click(21, pointer(10, 25))
+        self.bridge.canvas_release(21, pointer(10, 25))
+        self.bridge.canvas_click(21, pointer(10, 25), double=True)
+        self.bridge.canvas_release(21, pointer(10, 25))
+        self.assertEqual([item['kind'] for item in self.messages], ['Click', 'DoubleClick'])
+        self.messages.clear()
+
+        # Tk reports rightward and Shift+down scrolling as a downward wheel with Shift.
+        plain = SimpleNamespace(x=70, y=50, state=0)
+        self.bridge.canvas_scroll(21, pointer(70, 50), number=5)
+        self.bridge.canvas_scroll(21, pointer(70, 50), number=4)
+        self.bridge.canvas_scroll(21, plain, number=5)
+        self.bridge.canvas_scroll(21, plain, number=4)
+        notch = 1 if self.bridge.aqua else 120
+        self.bridge.canvas_scroll(21, pointer(70, 50, delta=-notch))
+        self.bridge.canvas_scroll(21, SimpleNamespace(x=70, y=50, state=0, delta=notch))
+        self.assertEqual([(item['kind'], item['x'], item['y'], item['deltaX'], item['deltaY'])
+                          for item in self.messages],
+                         [('Scroll', 3, 1, *delta) for delta in
+                          ((1.0, 0.0), (-1.0, 0.0), (0.0, -1.0), (0.0, 1.0), (1.0, 0.0), (0.0, 1.0))])
+
+    def test_tracked_canvas_hover_and_tooltip(self):
+        png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
+        self.snapshot['root']['children'] = [
+            element(21, 'Canvas', canvasPng=png, canvasRevision=8, canvasWidth=4, canvasHeight=2,
+                    width=80, height=80, trackInput=True)]
+        self.apply()
+        node = self.bridge.nodes[21]
+        self.bridge.paint_canvas(node, 80, 80)
+
+        def hover(x, y):
+            self.messages.clear()
+            self.bridge.canvas_move(21, SimpleNamespace(x=x, y=y, state=0))
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                self.root.update()
+                found = [item for item in self.messages if item['kind'] == 'Hover']
+                if found:
+                    return found[0]
+                time.sleep(0.01)
+            self.fail('The resting pointer did not produce a Hover event.')
+
+        # Keep the real pointer from interfering with the injected positions.
+        for sequence in ('<Motion>', '<Enter>', '<Leave>'):
+            node['widget'].unbind(sequence)
+        first = hover(70, 50)
+        self.assertEqual((first['x'], first['y'], first['canvasRevision']), (3, 1, 8))
+        node['hover'].tooltip(first['hoverId'], 'Station')
+        self.assertIsNotNone(node['tooltip_window'])
+        second = hover(10, 25)
+        self.assertIsNone(node['tooltip_window'])
+        self.assertNotEqual(first['hoverId'], second['hoverId'])
+        node['hover'].tooltip(first['hoverId'], 'Stale')
+        self.assertIsNone(node['tooltip_window'])
+        node['hover'].tooltip(second['hoverId'], 'Station')
+        self.bridge.canvas_scroll(21, SimpleNamespace(x=10, y=25, state=0), number=4)
+        self.assertIsNone(node['tooltip_window'])
+
     def test_web_canvas_uses_native_client_or_reports_missing_dependency(self):
         png = 'iVBORw0KGgoAAAANSUhEUgAAAAQAAAACCAIAAADwyuo0AAAAEklEQVR4nGP4z8AARwjWfwYGAG+qB/lC/d2tAAAAAElFTkSuQmCC'
         description = element(21, 'Canvas', canvasWebUrl='https://example.com/', canvasRevision=8,

@@ -6,7 +6,7 @@ internal sealed class Cell
 {
     private readonly string typeName;
     private readonly VmValueKind storageKind;
-    private enum ReferenceArrayKind { None, String, Object }
+    private enum ReferenceArrayKind { None, String, Object, Field }
     private readonly ReferenceArrayKind referenceArrayKind;
     private long primitiveBits;
     private object? value;
@@ -64,6 +64,19 @@ internal sealed class Cell
         value = backing;
     }
 
+    // A captured object field is a stable cell over the object's own storage.
+    internal static Cell ForField(string typeName, object?[] backing, int index) =>
+        new(typeName, backing, index);
+
+    private Cell(string typeName, object?[] backing, int index)
+    {
+        this.typeName = typeName;
+        storageKind = VmValueKind.Reference;
+        referenceArrayKind = ReferenceArrayKind.Field;
+        primitiveBits = index;
+        value = backing;
+    }
+
     // A compact array element is a stable cell whose scalar bits live in the
     // backing array. Ordinary scalar cells keep their bits in the cell itself.
     private ref long PrimitiveValueRef()
@@ -81,6 +94,7 @@ internal sealed class Cell
     {
         ReferenceArrayKind.String => Volatile.Read(ref ((string[])value!)[(int)primitiveBits]),
         ReferenceArrayKind.Object => Volatile.Read(ref ((ObjectInstance?[])value!)[(int)primitiveBits]),
+        ReferenceArrayKind.Field => Volatile.Read(ref ((object?[])value!)[(int)primitiveBits]),
         _ => Volatile.Read(ref value)
     };
 
@@ -143,9 +157,22 @@ internal sealed class Cell
             Volatile.Write(ref ((ObjectInstance?[])this.value!)[(int)primitiveBits], (ObjectInstance?)value);
             return;
         }
+        if (referenceArrayKind == ReferenceArrayKind.Field)
+            StoreReference(ref ((object?[])this.value!)[(int)primitiveBits], value);
+        else
+            StoreReference(ref this.value, value);
+    }
+
+    // Apply the storage conversion and record semantics of an ordinary cell to
+    // a reference slot embedded in its owner.
+    internal static void AssignReference(ref object? storage, string typeName, VmValue value) =>
+        StoreReference(ref storage, RuntimeValues.ConvertValue(typeName, value.ToObject()));
+
+    private static void StoreReference(ref object? storage, object? value)
+    {
         // A record occupies the same storage when assigned a new value. Keep its field
         // cells addressable even when assignment happens during evaluation of another target.
-        if (Volatile.Read(ref this.value) is BasicRecord current && value is BasicRecord incoming &&
+        if (value is BasicRecord incoming && Volatile.Read(ref storage) is BasicRecord current &&
             current.TypeName.Equals(incoming.TypeName, StringComparison.OrdinalIgnoreCase))
         {
             foreach (var (name, field) in current.Fields)
@@ -153,7 +180,7 @@ internal sealed class Cell
             return;
         }
 
-        Volatile.Write(ref this.value, value);
+        Volatile.Write(ref storage, value);
     }
 
     // The original record graph is captured separately. Reattaching that exact
@@ -162,6 +189,8 @@ internal sealed class Cell
     {
         if (storageKind == VmValueKind.Reference && referenceArrayKind == ReferenceArrayKind.None)
             Volatile.Write(ref value, snapshot.ToObject());
+        else if (referenceArrayKind == ReferenceArrayKind.Field)
+            Volatile.Write(ref ((object?[])value!)[(int)primitiveBits], snapshot.ToObject());
         else
             AssignVmSnapshot(snapshot);
     }

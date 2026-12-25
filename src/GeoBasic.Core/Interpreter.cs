@@ -132,7 +132,7 @@ public static partial class Interpreter
     }
 
     internal readonly record struct ObjectStorageSlot(BoundMember Member, string TypeName, VmValue? InitialValue,
-        int PrimitiveIndex);
+        int PrimitiveIndex, int ReferenceIndex);
 
     // A class's verified member declarations, dispatch tables and field layout are
     // shared by its instances. Each instance owns only its addressable value cells.
@@ -145,6 +145,12 @@ public static partial class Interpreter
         private readonly Dictionary<ClassDecl, RoutineDecl?> constructors = new(ReferenceEqualityComparer.Instance);
         public readonly ObjectStorageSlot[] Storage;
         public readonly int PrimitiveCount;
+        public readonly int ReferenceCount;
+        private ReferenceDefaults? referenceDefaults;
+
+        // Immutable defaults can be shared by every instance. A record default is
+        // mutable storage and must be created separately for each new object.
+        private sealed record ReferenceDefaults(object?[] Values, ObjectStorageSlot[] Records);
         public readonly RoutineDecl? DeclaredConstructor;
         public string TypeName => hierarchy[^1].Name;
 
@@ -180,7 +186,8 @@ public static partial class Interpreter
                         };
                         int primitiveIndex = initial is { Kind: VmValueKind.Integer or VmValueKind.Boolean or VmValueKind.Double }
                             ? PrimitiveCount++ : -1;
-                        storage.Add(new ObjectStorageSlot(bound, storageType, initial, primitiveIndex));
+                        int referenceIndex = primitiveIndex < 0 ? ReferenceCount++ : -1;
+                        storage.Add(new ObjectStorageSlot(bound, storageType, initial, primitiveIndex, referenceIndex));
                     }
                 }
                 if (!ReferenceEquals(type, hierarchy[^1]))
@@ -189,6 +196,35 @@ public static partial class Interpreter
             Storage = storage.ToArray();
             dispatch = dispatchMembers.ToArray();
             DeclaredConstructor = constructors[hierarchy[^1]];
+        }
+
+        internal object?[] CreateReferenceStorage(Func<string, object?> defaultValue)
+        {
+            if (ReferenceCount == 0)
+                return [];
+            var defaults = Volatile.Read(ref referenceDefaults);
+            if (defaults is null)
+            {
+                var values = new object?[ReferenceCount];
+                var records = new List<ObjectStorageSlot>();
+                foreach (var slot in Storage)
+                {
+                    if (slot.ReferenceIndex < 0)
+                        continue;
+                    var value = slot.InitialValue is { } initial ? initial.ToObject() : defaultValue(slot.TypeName);
+                    if (value is BasicRecord)
+                        records.Add(slot);
+                    else
+                        values[slot.ReferenceIndex] = value;
+                }
+                defaults = new ReferenceDefaults(values, records.ToArray());
+                Volatile.Write(ref referenceDefaults, defaults);
+            }
+
+            var storage = defaults.Values.AsSpan().ToArray();
+            foreach (var slot in defaults.Records)
+                storage[slot.ReferenceIndex] = defaultValue(slot.TypeName);
+            return storage;
         }
 
         public BoundMember GetMemberAt(int slot) => dispatch[slot];
@@ -254,43 +290,28 @@ public static partial class Interpreter
         public ObjectLayout Layout { get; }
         internal BasicApi? Api { get; set; }
         private readonly long[] primitiveStorage;
-        private Cell?[]? storage;
+        private readonly object?[] referenceStorage;
+        // Fields need no wrapper unless a caller captures their address. The
+        // cell then refers to the same embedded storage as direct access.
+        private Cell?[]? addresses;
         public string TypeName => Layout.TypeName;
 
         public ObjectInstance(ObjectLayout layout, Func<string, object?> defaultValue)
         {
             Layout = layout;
             primitiveStorage = layout.PrimitiveCount == 0 ? [] : new long[layout.PrimitiveCount];
-            // Primitive fields are zero-filled and need no wrapper unless a
-            // caller captures their address. Other fields retain ordinary cells.
-            if (layout.PrimitiveCount == layout.Storage.Length)
-                return;
-            storage = new Cell?[layout.Storage.Length];
-            for (int i = 0; i < layout.Storage.Length; i++)
-            {
-                ref readonly var slot = ref layout.Storage[i];
-                if (slot.PrimitiveIndex < 0)
-                    storage[i] = new Cell(slot.TypeName, slot.InitialValue ?? VmValue.FromObject(defaultValue(slot.TypeName)));
-            }
+            referenceStorage = layout.CreateReferenceStorage(defaultValue);
         }
 
         // Database projection has converted every storage slot before creating
-        // this implicit-root instance. Initialize the owned cells directly.
+        // this implicit-root instance. Initialize the owned storage directly.
         internal ObjectInstance(ObjectLayout layout, object?[] convertedValues, int[] columnAtSlot)
         {
             Layout = layout;
             primitiveStorage = layout.PrimitiveCount == 0 ? [] : new long[layout.PrimitiveCount];
-            if (layout.PrimitiveCount != layout.Storage.Length)
-                storage = new Cell?[layout.Storage.Length];
+            referenceStorage = layout.ReferenceCount == 0 ? [] : new object?[layout.ReferenceCount];
             for (int i = 0; i < layout.Storage.Length; i++)
-            {
-                ref readonly var slot = ref layout.Storage[i];
-                var value = convertedValues[columnAtSlot[i]];
-                if (slot.PrimitiveIndex >= 0)
-                    AssignFieldVm(i, VmValue.FromObject(value));
-                else
-                    storage![i] = new Cell(slot.TypeName, value);
-            }
+                AssignFieldVm(i, VmValue.FromObject(convertedValues[columnAtSlot[i]]));
         }
 
         public BoundMember FindMember(string name, string? startType) => Layout.FindMember(name, startType);
@@ -298,17 +319,19 @@ public static partial class Interpreter
 
         public Cell AtSlot(int slot)
         {
-            var cells = Volatile.Read(ref storage);
+            var cells = Volatile.Read(ref addresses);
             if (cells is null)
             {
                 var created = new Cell?[Layout.Storage.Length];
-                cells = Interlocked.CompareExchange(ref storage, created, null) ?? created;
+                cells = Interlocked.CompareExchange(ref addresses, created, null) ?? created;
             }
             var cell = Volatile.Read(ref cells[slot]);
             if (cell is not null)
                 return cell;
             ref readonly var field = ref Layout.Storage[slot];
-            var address = new Cell(field.TypeName, field.InitialValue!.Value.Kind, primitiveStorage, field.PrimitiveIndex);
+            var address = field.PrimitiveIndex >= 0
+                ? new Cell(field.TypeName, field.InitialValue!.Value.Kind, primitiveStorage, field.PrimitiveIndex)
+                : Cell.ForField(field.TypeName, referenceStorage, field.ReferenceIndex);
             return Interlocked.CompareExchange(ref cells[slot], address, null) ?? address;
         }
 
@@ -316,9 +339,10 @@ public static partial class Interpreter
         {
             ref readonly var field = ref Layout.Storage[slot];
             int primitiveIndex = field.PrimitiveIndex;
-            return primitiveIndex >= 0
-                ? VmValue.FromPrimitiveBits(field.InitialValue!.Value.Kind, Volatile.Read(ref primitiveStorage[primitiveIndex]))
-                : AtSlot(slot).ReadVmValue(copy);
+            if (primitiveIndex >= 0)
+                return VmValue.FromPrimitiveBits(field.InitialValue!.Value.Kind, Volatile.Read(ref primitiveStorage[primitiveIndex]));
+            var snapshot = VmValue.FromObject(Volatile.Read(ref referenceStorage[field.ReferenceIndex]));
+            return copy ? snapshot.Copy() : snapshot;
         }
 
         internal void AssignFieldVm(int slot, VmValue value)
@@ -327,7 +351,7 @@ public static partial class Interpreter
             int primitiveIndex = field.PrimitiveIndex;
             if (primitiveIndex < 0)
             {
-                AtSlot(slot).AssignVmValue(value);
+                Cell.AssignReference(ref referenceStorage[field.ReferenceIndex], field.TypeName, value);
                 return;
             }
             var kind = field.InitialValue!.Value.Kind;
@@ -347,9 +371,9 @@ public static partial class Interpreter
         {
             if (primitiveStorage.Length > 0)
                 snapshot.CaptureArray(primitiveStorage);
-            foreach (var field in Layout.Storage)
-                if (field.PrimitiveIndex < 0)
-                    snapshot.Visit(AtSlot(field.Member.StorageSlot));
+            if (referenceStorage.Length > 0)
+                foreach (var value in snapshot.CaptureArray(referenceStorage))
+                    snapshot.Visit(value);
         }
 
         public IReadOnlyList<KeyValuePair<string, Cell>> DebugStorage()
@@ -522,8 +546,14 @@ public static partial class Interpreter
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
         private void ExecuteStatement(Stmt statement, Scope scope)
         {
-            DebugPoint(statement.Span, scope);
-            AsyncStatementBoundary();
+            // Recording the selector and matched clause is part of the enclosing Select statement.
+            bool generated = statement is DimStmt { Name: var variableName } && variableName.StartsWith('$') ||
+                statement is AssignStmt { Target: NameExpr { Name: var targetName } } && targetName.StartsWith('$');
+            if (!generated)
+            {
+                DebugPoint(statement.Span, scope);
+                AsyncStatementBoundary();
+            }
             switch (statement)
             {
                 case DimStmt declaration:

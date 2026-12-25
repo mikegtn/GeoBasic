@@ -4,7 +4,7 @@ This directory contains the self-hosting compiler written in GeoBasic. The exist
 
 ## Use the released compilers
 
-GeoBasic 0.43 distributes both `geobasic`, which uses the self-hosted compiler for source-file checking and bytecode compilation, and `geobasic-cs`, which uses the C# reference compiler. Both commands execute the same verified bytecode and support the common runtime and linker commands.
+Since 0.43, GeoBasic distributes both `geobasic`, which uses the self-hosted compiler for source-file checking and bytecode compilation, and `geobasic-cs`, which uses the C# reference compiler. Both commands execute the same verified bytecode and support the common runtime and linker commands.
 
 ```powershell
 geobasic check main.bas
@@ -25,7 +25,7 @@ The available target RIDs are `win-x64`, `win-arm64`, `linux-x64` and `linux-arm
 
 ## Run the development compiler
 
-Build the 0.43 development runtime from the repository root.
+Build the development runtime from the repository root.
 
 ```powershell
 dotnet build src/GeoBasic.Cli -c Release
@@ -218,12 +218,43 @@ Lexing, semantic checking and metadata construction accounted for the largest im
 
 On the 16-logical-processor test machine, three additional pairs compiled the fixed compiler source with both implementations and produced identical artifacts. Median process CPU time was 391 ms for C# across 397 ms of elapsed time, and 3,016 ms for GeoBasic across 2,727 ms of elapsed time. Both implementations consumed approximately one logical processor on average, with occasional use of additional runtime threads. Compilation phases and imported source modules currently run in sequence. Independent module lexing and parsing could use more processors if imports, diagnostics and linked declaration order are reconciled deterministically.
 
+### Runtime allocation
+
+An allocation profile of self-compilation attributed about 1.5 GB of 2.4 GB to one compiler-generated closure. A lambda for transaction regions, written inside the virtual machine's instruction loop, captured the loop's locals and created an environment object for every instruction executed. The lambda now lives in its own method. `OptimizedExecutionTests` fails if the instruction loop allocates again.
+
+Reference fields of objects are now stored in the object, as scalar fields already were. A `Cell` is created only when a caller captures a field's address. Syntax nodes have many reference fields, so this reduces both the retained syntax tree and the time spent collecting it. The compiler source and bytecode format are unchanged.
+
+The seven-sample paired comparison ran on 24 December 2026 on the Intel Core Ultra 7 356H Windows 11 x64 machine used above. It compares the 0.45 development code (`5f16408`) with and without this change, using the 0.45 compiler source as the fixed target. All 140 timed artifacts were identical across the two compilers and revisions.
+
+| Workload | GeoBasic before | GeoBasic after | C# before | C# after | GeoBasic time change |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Procedural example | 0.495 s | 0.477 s | 0.159 s | 0.158 s | −3.6% |
+| Generic interfaces | 0.564 s | 0.531 s | 0.173 s | 0.176 s | −6.0% |
+| 5,000 statements | 1.733 s | 1.534 s | 0.246 s | 0.248 s | −11.5% |
+| 70 MiB artifact | 1.292 s | 1.279 s | 0.588 s | 0.609 s | −1.0% |
+| Fixed compiler source | 2.803 s | 2.329 s | 0.392 s | 0.390 s | −16.9% |
+
+Every paired self-compilation sample was faster. The 70 MiB artifact shows no change clear of the noise, and one of the seven 5,000-statement pairs was slower. The C# compiler remains approximately six times faster for the fixed compiler source.
+
+The gain depends on the host. The same comparison of the 0.44 code (`5def34e`) on a four-processor Linux x64 cloud machine reduced self-compilation from 3.848 s to 2.834 s (−26.4%) and the 5,000 statements from 2.479 s to 1.775 s (−28.4%).
+
+A three-sample phase profile on the Windows machine measured the following median internal timings for the fixed compiler source.
+
+| Phase | Before | After |
+| --- | ---: | ---: |
+| Dependency lexing | 458 ms | 358 ms |
+| Dependency parsing | 493 ms | 427 ms |
+| Semantic checking | 282 ms | 235 ms |
+| Metadata serialization | 332 ms | 306 ms |
+| Instruction encoding | 180 ms | 136 ms |
+| Total internal compilation | 2,160 ms | 1,768 ms |
+
 ## Language coverage
 
 The compiler supports the following language features.
 
 - Scalar values and nullable String and Integer types, expressions, declarations, assignments, Print and routine calls.
-- If/Else, While, For, For Each, typed Sub and Function declarations, recursive calls and Return.
+- If/Else, Select Case, While, For, For Each, typed Sub and Function declarations, recursive calls and Return.
 - Named and quoted-path imports of source and compiled modules, central module store discovery, bundled module imports and separate named `.blc` module artifacts.
 - Classes with fields, constructors, methods, properties, abstract and virtual members, inheritance and interface implementation.
 - Records, enums, arrays, generic collections and user-defined generic classes, interfaces, routines and methods, with explicit and inferred type arguments.

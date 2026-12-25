@@ -339,7 +339,7 @@ test('editable database grids expose proposal types, metadata and transaction-aw
     assert.match(signature('grid.CommitEdit(').description, /Transaction/);
 });
 
-test('canvas types, drawing overloads, coordinates and masked secret dialogs expose contextual help', () => {
+test('canvas types, drawing overloads, tooltips and masked secret dialogs expose contextual help', () => {
     const source = ls.parseDocument([
         'Dim canvas = New UICanvas(640, 480)',
         'Dim view = New UIElement("Canvas", "map")',
@@ -363,6 +363,10 @@ test('canvas types, drawing overloads, coordinates and masked secret dialogs exp
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Shift').type, 'Boolean');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Control').type, 'Boolean');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Alt').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.DeltaX').type, 'Double');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.DeltaY').type, 'Double');
+    assert.match(ls.hoverSymbol(source, all, line, 'click.Kind').description, /DragCancel.*Scroll/);
+    assert.match(ls.hoverSymbol(source, all, line, 'click.Kind').description, /\bHover\b/);
     assert.ok(names(ls.completionSymbols(source, all, line, 'view.Canvas.')).includes('DrawPolygon'));
     assert.ok(names(ls.completionSymbols(source, all, line, 'canvas.')).includes('PushTransform'));
     const ctor = ls.signatureAt(source, all, line, 'New UICanvas(').symbol;
@@ -370,6 +374,9 @@ test('canvas types, drawing overloads, coordinates and masked secret dialogs exp
     const dialog = ls.signatureAt(source, all, line, 'window.ShowSecret(').symbol;
     assert.equal(dialog.type, 'String?');
     assert.match(dialog.description, /mask/i);
+    const tooltip = ls.signatureAt(source, all, line, 'window.ShowTooltip(click, ').symbol;
+    assert.deepEqual(tooltip.parameters, ['event As UIEvent', 'text As String']);
+    assert.match(tooltip.description, /current Hover event/);
     const drawing = ls.signatureAt(source, all, line, 'canvas.DrawRectangle(0, 0, 10, 20, "red", ').symbol;
     assert.ok(drawing.parameters.includes('fill As Boolean'));
 });

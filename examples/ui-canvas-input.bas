@@ -15,7 +15,7 @@ End Function
 
 Dim window = New UIWindow("Canvas input", "Native")
 Dim layout = "<Window Width=""600"" Height=""360""><StackPanel Spacing=""8"">"
-layout = layout & "<Label Text=""Move and click on the canvas. Click or Tab to focus it for keyboard input.""/>"
+layout = layout & "<Label Text=""Pause for coordinates. Click or Tab to focus the canvas for keys.""/>"
 layout = layout & "<Canvas Name=""drawing"" Width=""560"" Height=""240""/>"
 layout = layout & "<Label Name=""position"" Text=""Pointer position""/>"
 layout = layout & "<Label Name=""input"" Text=""Last click or key""/>"
@@ -42,16 +42,21 @@ Try
     While window.IsOpen
         Dim event = window.NextEvent()
         If event <> Nothing And event.Name = "drawing" Then
-            If event.X <> Nothing And event.Y <> Nothing Then
-                position.Text = "Pointer position " & ToStr(event.X) & ", " & ToStr(event.Y)
-            End If
-            If event.Button <> "" Then
-                input.Text = event.Kind & " " & ModifierPrefix(event) & event.Button
-            End If
-            If event.Kind = "KeyDown" Then
-                input.Text = "Key " & ModifierPrefix(event) & event.Key
-            End If
-            window.Refresh()
+            Select Case event.Kind
+                Case "Hover"
+                    window.ShowTooltip(event, "Canvas position " & ToStr(event.X) & ", " & ToStr(event.Y))
+                Case Else
+                    If event.X <> Nothing And event.Y <> Nothing Then
+                        position.Text = "Pointer position " & ToStr(event.X) & ", " & ToStr(event.Y)
+                    End If
+                    If event.Button <> "" Then
+                        input.Text = event.Kind & " " & ModifierPrefix(event) & event.Button
+                    End If
+                    If event.Kind = "KeyDown" Then
+                        input.Text = "Key " & ModifierPrefix(event) & event.Key
+                    End If
+                    window.Refresh()
+            End Select
         End If
     End While
 Finally

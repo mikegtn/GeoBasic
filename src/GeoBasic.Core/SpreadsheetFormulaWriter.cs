@@ -17,10 +17,19 @@ internal static partial class SpreadsheetWorkbookWriter
     private static readonly Regex ExcelSeparators = new(@"""(?:[^""]|"""")*""|\{[^}]*\}|;",
         RegexOptions.CultureInvariant, TimeSpan.FromSeconds(2));
 
+    private static readonly Regex PrefixedFunctions = new(
+        @"""(?:[^""]|"""")*""|'(?:[^']|'')*'|(?<![\p{L}\p{N}_.])(?:_xlfn\.|COM\.MICROSOFT\.)?(?<name>XLOOKUP|SEQUENCE|CONCAT)(?=\s*\()",
+        RegexOptions.CultureInvariant | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(2));
+
     // Formula bodies in XLSX omit the leading '='; ODF uses OpenFormula
     // references and function separators. Existing native formula XML is
     // retained when just its calculated result changes.
-    internal static string NormalizeFormula(string formula, bool ods)
+    // Functions newer than the file formats are stored under each format's reserved name.
+    internal static string NormalizeFormula(string formula, bool ods) =>
+        PrefixedFunctions.Replace(ConvertFormula(formula, ods), match => !match.Groups["name"].Success ? match.Value :
+            (ods ? "COM.MICROSOFT." : "_xlfn.") + match.Groups["name"].Value.ToUpperInvariant());
+
+    private static string ConvertFormula(string formula, bool ods)
     {
         if (string.IsNullOrWhiteSpace(formula))
             throw new InvalidOperationException("A spreadsheet formula cannot be empty.");
