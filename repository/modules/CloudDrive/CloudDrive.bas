@@ -822,7 +822,11 @@ Class FolderDrive Inherits Drive
         If Not FileExists(Me.Place(path)) Then
             Throw "Could not read '" & path & "'. There is no file with this path."
         End If
-        Return ReadBinary(Me.Place(path))
+        Try
+            Return ReadBinary(Me.Place(path))
+        Catch problem
+            Throw "Could not read '" & path & "'. " & problem.Message
+        End Try
     End Function
 
     Protected Overrides Function WriteFile(path As String, data As BinaryData, canReplace As Boolean) As DriveItem
@@ -833,7 +837,11 @@ Class FolderDrive Inherits Drive
         If ParentOf(path) <> "" And Not DirectoryExists(Me.root & ParentOf(path)) Then
             Throw "Could not write '" & path & "'. There is no folder '" & ParentOf(path) & "'."
         End If
-        data.Save(Me.Place(path))
+        Try
+            data.Save(Me.Place(path))
+        Catch problem
+            Throw "Could not write '" & path & "'. " & problem.Message
+        End Try
         Return MakeItem(ParentOf(path), NameOf(path), False, data.Length, "")
     End Function
 

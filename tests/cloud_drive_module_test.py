@@ -357,8 +357,10 @@ Print drive.SavedSignIn()
     def test_opening(self):
         program = '''Print CloudDrive.Open("ONEDRIVE", "id").Backend & CloudDrive.Open("dropbox", "key").Backend & CloudDrive.Open("folder", ".").Backend
 ''' + self.attempts('Print CloudDrive.Open("Google", "id").Backend', 'Print CloudDrive.Open("iCloud", "nowhere").Backend', 'Print CloudDrive.Open("iCloud", "").Backend',
-                    'drive.WriteText("Nowhere/x.txt", "x")', 'drive.WriteText("Reports", "x")', 'drive.WriteText("..\\x.txt", "x")')
+                    'drive.WriteText("Nowhere/x.txt", "x")', 'drive.WriteText("Reports", "x")', 'drive.WriteText("..\\x.txt", "x")',
+                    f'drive.WriteText("{"x" * 300}", "x")')
         for drive in self.run_program(program, self.local):
+            self.assertTrue(drive.output.pop().startswith(f"FAILED Could not write '{'x' * 300}'. "))
             self.assertEqual(drive.output, [
                 'OneDriveDropboxFolder', "FAILED There is no 'Google' backend. Use OneDrive, Dropbox, iCloud or Folder.",
                 "FAILED There is no folder at 'nowhere'. Check the path, and that the drive is set up on this computer.",
