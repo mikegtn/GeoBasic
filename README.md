@@ -2,9 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.44.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.44.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the fifth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.45.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.45.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the sixth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-Version 0.44 adds a keyboard-driven Terminal backend and opt-in pointer movement, mouse buttons, double-clicks and keypresses for raster canvases. The [canvas designer](examples/ui-canvas-designer.bas) saves and reopens window layouts as XML and can add event stubs to an existing BASIC skeleton while preserving the code you have written.
+Version 0.45 adds `Select Case`, hover, scroll and drag events with tooltips on raster canvases, and the `SUMIF`, `COUNTIF` and `AVERAGEIF` families, `VLOOKUP` and `XLOOKUP` in spreadsheet formulas. It also shortens compilation with the self-hosted compiler. In the [canvas designer](examples/ui-canvas-designer.bas) you can now drag a control to another cell, and the [map viewer](examples/map-viewer.bas) zooms around the pointer. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -885,7 +885,7 @@ The surface supports lines, rectangles, ellipses, polygons, polylines, text and 
 
 Set `window.Find("drawing").TrackInput = True` to receive `PointerMove`, `RightClick`, `MiddleClick`, `DoubleClick` and focused `KeyDown` events on a raster canvas. Read pointer coordinates from `event.X` and `event.Y`, the mouse button from `event.Button` and the key name from `event.Key`. `event.Shift`, `event.Control` and `event.Alt` report modifiers. In a terminal, use the arrow keys on the focused canvas to move its cursor and Enter to click. [Canvas input example](examples/ui-canvas-input.bas)
 
-The 0.45 development build adds `DragStart`, `DragMove`, `Drop`, `DragCancel` and `Scroll` on graphical canvases with input tracking enabled. The designer snaps a dragged control to an empty cell. The map viewer uses fractional scroll deltas to zoom around the pointer. [Canvas designer](examples/ui-canvas-designer.bas) · [Map viewer](examples/map-viewer.bas)
+Version 0.45 adds `DragStart`, `DragMove`, `Drop`, `DragCancel` and `Scroll` on graphical canvases with input tracking enabled. The designer snaps a dragged control to an empty cell. The map viewer uses fractional scroll deltas to zoom around the pointer. [Canvas designer](examples/ui-canvas-designer.bas) · [Map viewer](examples/map-viewer.bas)
 
 When the pointer rests on a tracked raster, the window receives a `Hover` event. Use its logical coordinates to identify the item under the pointer and call `window.ShowTooltip(event, text)` to display a tooltip.
 
@@ -1086,7 +1086,7 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.36.0.vsix
+code --install-extension vscode-extension/geobasic-0.37.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
@@ -1104,7 +1104,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 ## Current language
 
 - Typed declarations, optional inference and numeric, Boolean and String expressions.
-- Assignment, Print, If, While, For, Sub and Function.
+- Assignment, Print, If, Select Case, While, For, Sub and Function.
 - Classes, constructors, typed fields, methods, properties, read-only properties and custom accessors.
 - Single inheritance, protected members, virtual method and property overrides, base constructors and multiple interface contracts.
 - Abstract classes and members, multiple interface inheritance, Cast and TryCast.
@@ -1125,7 +1125,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.44](docs/GeoBook-0.44.pdf) is the fifth edition of the language handbook, covering milestones 1–44. [Appendix A](docs/GeoBook-0.44-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+[The GeoBook 0.45](docs/GeoBook-0.45.pdf) is the sixth edition of the language handbook, covering the language through version 0.45. [Appendix A](docs/GeoBook-0.45-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 
