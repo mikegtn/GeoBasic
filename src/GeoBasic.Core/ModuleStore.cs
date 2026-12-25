@@ -1,15 +1,27 @@
 using System.IO.Enumeration;
+using System.Security.Cryptography;
+using System.Text.Json;
 
 namespace GeoBasic.Core;
 
-/// <summary>A module's identity, location and validation status.</summary>
+/// <summary>A module's identity, location and validation status. Version is known for modules from the repository.</summary>
 public sealed record InstalledModule(string Name, string? Path, long? Size, DateTime? ModifiedUtc,
-    string Kind, string? Error = null);
+    string Kind, string? Error = null, string? Version = null);
+
+/// <summary>Records which repository version an installed module was compiled from.</summary>
+internal sealed record ModuleOrigin(string Name, string Version, string Repository, string SourceSha256, string CompiledSha256);
+
+/// <summary>Reports an installed module that a change to the store would break.</summary>
+internal sealed class DependentModuleException(string dependent, SourceSpan span, string message) : BasicException(span, message)
+{
+    internal string Dependent { get; } = dependent;
+}
 
 /// <summary>Manages the shared, per-user store of compiled GeoBasic modules.</summary>
 public static class ModuleStore
 {
     private const string OverrideVariable = "GEOBASIC_MODULE_STORE";
+    private const string OriginFileName = "installed.json";
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly EnumerationOptions ModuleFileOptions = new()
     {
@@ -79,6 +91,7 @@ public static class ModuleStore
         var change = new ModuleStoreChange(destination, null);
         ValidateDependents(change);
         File.Delete(destination);
+        DeleteDirectory(SourceDirectory(name));
         return destination;
     }
 
@@ -141,14 +154,107 @@ public static class ModuleStore
         return matches.Take(2).ToArray();
     }
 
+    /// <summary>Lists the names in the writable store without validating the modules.</summary>
+    internal static IReadOnlyList<string> InstalledNames() => EnumerateCompiled(DirectoryPath)
+        .Select(path => Path.GetFileNameWithoutExtension(path)).Order(Names).ToArray();
+
+    internal static bool IsInstalled(string name) => FindInstalled(DirectoryPath, name) is not null;
+
+    /// <summary>Identifies the repository version of an installed module, or returns null for a module from a file.</summary>
+    internal static ModuleOrigin? Origin(string name)
+    {
+        try
+        {
+            string record = Path.Combine(SourceDirectory(name), OriginFileName);
+            if (FindInstalled(DirectoryPath, name) is not { } installed || !File.Exists(record))
+                return null;
+            var origin = JsonSerializer.Deserialize<ModuleOrigin>(File.ReadAllBytes(record));
+            // An earlier GeoBasic version can replace the compiled module without changing this record.
+            return origin?.CompiledSha256 == Digest(installed) ? origin : null;
+        }
+        catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Compiles repository source in the store and installs the result. The source stays beside its record,
+    /// so that error locations and the debugger can refer to it.
+    /// </summary>
+    internal static string WriteSource(RepositoryModule module, byte[] source, string repository, bool update,
+        Action<string, string> compile)
+    {
+        ValidateCustomName(module.Name);
+        using var storeLock = AcquireLock(DirectoryPath);
+        string directory = SourceDirectory(module.Name);
+        string versionDirectory = Path.Combine(directory, module.Version);
+        string sourcePath = Path.Combine(versionDirectory, module.Name + ".bas");
+        string compiled = Path.ChangeExtension(sourcePath, ".blc");
+        bool installed = false;
+        try
+        {
+            Directory.CreateDirectory(versionDirectory);
+            File.WriteAllBytes(sourcePath, source);
+            compile(sourcePath, compiled);
+            string destination = WriteLocked(compiled, update, module.Name);
+            installed = true;
+            var origin = new ModuleOrigin(module.Name, module.Version, repository, module.Sha256, Digest(destination));
+            File.WriteAllBytes(Path.Combine(directory, OriginFileName), JsonSerializer.SerializeToUtf8Bytes(origin));
+            return destination;
+        }
+        finally
+        {
+            if (installed)
+            {
+                Discard(() => File.Delete(compiled));
+                foreach (var previous in Directory.GetDirectories(directory).Where(path => !Paths.Equals(path, versionDirectory)))
+                    DeleteDirectory(previous);
+            }
+            else
+                DeleteDirectory(update ? versionDirectory : directory);
+        }
+    }
+
+    private static string SourceDirectory(string name) =>
+        Path.Combine(DirectoryPath, "sources", name.ToLowerInvariant());
+
+    private static void DeleteDirectory(string path) => Discard(() =>
+    {
+        if (Directory.Exists(path))
+            Directory.Delete(path, recursive: true);
+    });
+
+    // Retained source is not needed to import a module. An open editor must not fail an update or removal.
+    private static void Discard(Action delete)
+    {
+        try
+        {
+            delete();
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+        }
+    }
+
+    private static string Digest(string path) => Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(path)));
+
     private static string WriteModule(string source, bool update)
     {
         string sourcePath = Path.GetFullPath(source);
         if (!Names.Equals(Path.GetExtension(sourcePath), ".blc"))
             throw new ArgumentException("A compiled .blc module file is required.", nameof(source));
 
+        using var storeLock = AcquireLock(DirectoryPath);
+        string destination = WriteLocked(sourcePath, update);
+        DeleteDirectory(SourceDirectory(Path.GetFileNameWithoutExtension(destination)));
+        return destination;
+    }
+
+    // The caller holds the store lock.
+    private static string WriteLocked(string sourcePath, bool update, string? expectedName = null)
+    {
         string directory = DirectoryPath;
-        using var storeLock = AcquireLock(directory);
         string staging = Path.Combine(directory, $".geobasic-{Guid.NewGuid():N}.tmp");
         try
         {
@@ -168,8 +274,10 @@ public static class ModuleStore
                 throw new BasicException(new SourceSpan(1, 1) { SourceName = sourcePath },
                     "Module installation requires a compiled named module, not a program.");
             string name = artifact.Syntax.ModuleName;
-            ValidateName(name);
-            EnsureCustomName(name);
+            ValidateCustomName(name);
+            if (expectedName is not null && !Names.Equals(name, expectedName))
+                throw new BasicException(new SourceSpan(1, 1) { SourceName = sourcePath },
+                    $"Expected a module named '{expectedName}', but the source declares '{name}'.");
 
             string? existing = FindInstalled(directory, name);
             if (update && existing is null)
@@ -244,8 +352,9 @@ public static class ModuleStore
             }
             catch (Exception error) when (IsValidationError(error))
             {
-                throw new BasicException(new SourceSpan(1, 1) { SourceName = change.DestinationPath },
-                    $"The change would make module '{Path.GetFileNameWithoutExtension(path)}' invalid: {error.Message}");
+                string dependent = Path.GetFileNameWithoutExtension(path);
+                throw new DependentModuleException(dependent, new SourceSpan(1, 1) { SourceName = change.DestinationPath },
+                    $"The change would make module '{dependent}' invalid: {error.Message}");
             }
         }
     }
@@ -265,7 +374,8 @@ public static class ModuleStore
             var artifact = ReadManagedModule(path);
             name = artifact.Syntax.ModuleName!;
             BasicEngine.ValidateModule(artifact, path, new ModuleLoader());
-            return new InstalledModule(name, path, size, modified, kind);
+            return new InstalledModule(name, path, size, modified, kind,
+                Version: kind == "installed" ? Origin(name)?.Version : null);
         }
         catch (Exception error) when (IsValidationError(error))
         {
@@ -324,6 +434,13 @@ public static class ModuleStore
             upper.Length == 4 && upper[3] is >= '1' and <= '9' &&
             (upper.StartsWith("COM", StringComparison.Ordinal) || upper.StartsWith("LPT", StringComparison.Ordinal)))
             throw new BasicException(default, $"Module name '{name}' cannot be used as a portable file name.");
+    }
+
+    /// <summary>Checks that a module can be stored and imported under this name.</summary>
+    internal static void ValidateCustomName(string name)
+    {
+        ValidateName(name);
+        EnsureCustomName(name);
     }
 
     private static void EnsureCustomName(string name)

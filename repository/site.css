@@ -1,0 +1,107 @@
+/* A program listing on continuous stationery: green bars mark alternate lines, with sprocket holes at the edges. */
+:root {
+  --paper: #ffffff;
+  --bar: #e0f1e4;
+  --edge: #b9d6c1;
+  --ink: #17302a;
+  --link: #0a5c49;
+  --strip: 2.25rem;
+  --code: ui-monospace, "Cascadia Code", Consolas, Menlo, monospace;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  background: #cfdcd3;
+  color: var(--ink);
+  font: 1.125rem/1.55 "Gill Sans Nova", "Gill Sans", "Gill Sans MT", Candara, Calibri, "Segoe UI", sans-serif;
+}
+
+.listing {
+  position: relative;
+  max-width: 62rem;
+  min-height: 100vh;
+  margin: 0 auto;
+  padding: 3rem calc(var(--strip) + 1.75rem) 2rem;
+  background: var(--paper);
+}
+
+.listing::before,
+.listing::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  width: var(--strip);
+  background: radial-gradient(circle at center, #cfdcd3 0 .34rem, transparent .37rem) center top / 100% 2rem;
+}
+.listing::before { left: 0; border-right: 1px dashed var(--edge); }
+.listing::after { right: 0; border-left: 1px dashed var(--edge); }
+
+h1 { margin: 0; font-size: 2.5rem; font-weight: 600; line-height: 1.15; }
+h2 { margin: 2.25rem 0 .5rem; font-size: 1.375rem; font-weight: 600; }
+p { max-width: 38rem; margin: .75rem 0; }
+a { color: var(--link); text-underline-offset: .18em; }
+a:focus-visible, input:focus-visible { outline: 3px solid #d08a00; outline-offset: 2px; }
+code, pre, .name, .digest, #search { font-family: var(--code); }
+.name { font-size: 2.1rem; overflow-wrap: anywhere; }
+
+#search {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .75rem;
+  margin: 2rem 0 1.75rem;
+  font-size: 1.25rem;
+}
+#search input {
+  flex: 1 1 12rem;
+  min-width: 0;
+  padding: .3rem .25rem;
+  border: 0;
+  border-bottom: 3px solid var(--link);
+  border-radius: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+}
+#search input::placeholder { color: #5c736b; opacity: 1; }
+
+/* The bars run to the sprocket strips. They are counted over visible rows, so a search keeps them regular. */
+.bars { margin: 0 -1.75rem; padding: 0; list-style: none; border-block: 1px solid var(--edge); }
+.bars li { padding: .55rem 1.75rem; }
+.bars li:nth-child(odd of :not([hidden])) { background: var(--bar); }
+
+.modules li { display: grid; grid-template-columns: minmax(9rem, 15rem) 5rem 1fr; gap: 0 1rem; align-items: baseline; }
+.modules a { font-family: var(--code); font-size: 1.05rem; overflow-wrap: anywhere; }
+
+.declarations { font: .95rem/1.5 var(--code); }
+.declarations li { padding-block: .3rem; overflow-wrap: anywhere; }
+.declarations .depth-1 { padding-left: 3.75rem; }
+
+pre { margin: .75rem 0; padding: .8rem 1rem; overflow-x: auto; border-left: 4px solid var(--link); background: var(--bar); font-size: 1rem; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: .35rem 1.5rem; margin: .75rem 0; }
+dd { margin: 0; min-width: 0; }
+.digest { font-size: .9rem; overflow-wrap: anywhere; }
+.empty { margin-block: 2rem; }
+
+footer { margin-top: 3.5rem; font-size: 1rem; }
+footer p { max-width: none; }
+footer a { margin-right: 1.5rem; }
+
+@media (max-width: 40rem) {
+  :root { --strip: .9rem; }
+  .listing { padding: 1.75rem calc(var(--strip) + 1rem) 1.5rem; }
+  .listing::before, .listing::after { background-image: radial-gradient(circle at center, #cfdcd3 0 .2rem, transparent .23rem); }
+  .bars { margin-inline: -1rem; }
+  .bars li { padding-inline: 1rem; }
+  .modules li { grid-template-columns: 1fr max-content; }
+  .modules .description { grid-column: 1 / -1; }
+  .declarations .depth-1 { padding-left: 2.25rem; }
+  pre { padding-inline: .75rem; font-size: .85rem; }
+  h1 { font-size: 2rem; }
+  .name { font-size: 1.6rem; }
+  footer a { display: block; margin: 0 0 .5rem; }
+}

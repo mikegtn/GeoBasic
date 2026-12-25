@@ -205,6 +205,25 @@ The repository's `scripts/Publish-Standalone.ps1` also collects the dependency l
 
 Self-contained programs retain their console input and output and may be copied into other installer packages. Application data files, external services and optional native UI toolkits remain the application's responsibility. Link the program before applying an Authenticode signature.
 
+## Install modules from the online repository
+
+From 0.46, GeoBasic can find and install modules from [modules.geoshade.uk](https://modules.geoshade.uk):
+
+```powershell
+geobasic search-module Railway
+geobasic search-module "Rail*"
+geobasic install-module Railway
+geobasic search-updates
+geobasic update-module Railway
+geobasic remove-module Railway
+```
+
+A search matches any part of a name in either case. With the wildcards `*` and `?`, it matches the whole name. Put quotation marks around a wildcard on Linux, so that the shell does not replace it with file names. Add `--json` to `search-module` or `search-updates` for output that a program can read.
+
+`install-module` downloads the module's source, checks it against the SHA-256 checksum in the repository's catalogue, compiles it with your version of GeoBasic and installs it in the central store. If the module needs others that are not installed, or does not compile with your version, nothing is installed and the message lists the commands that fix it. `update-module` does the same when the repository has a newer version, and keeps the installed version if any step fails. `search-updates` lists every installed module with a newer version.
+
+The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different repository. The [repository folder](repository/README.md) holds the published modules and explains how to publish one.
+
 ## Install and manage compiled modules
 
 ```powershell

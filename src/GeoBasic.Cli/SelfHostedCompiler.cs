@@ -18,6 +18,15 @@ internal static partial class SelfHostedCompiler
 
     internal static string Identity => IsEnabled ? "GeoBasic (self-hosted)" : "C# (reference)";
 
+    /// <summary>Compiles with the compiler that this command uses for source files.</summary>
+    internal static void Compile(string source, string output)
+    {
+        if (IsEnabled)
+            CompileFile(source, output);
+        else
+            BasicEngine.CompileFile(source, output);
+    }
+
     internal static void CompileFile(string source, string output)
     {
         var sourcePath = Path.GetFullPath(source);

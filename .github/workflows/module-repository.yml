@@ -1,0 +1,74 @@
+name: Module repository
+
+# Checks the modules on every change and publishes https://modules.geoshade.uk from main.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/module-repository.yml'
+      - 'repository/**'
+  pull_request:
+    paths:
+      - '.github/workflows/module-repository.yml'
+      - 'repository/**'
+      - 'src/GeoBasic.Core/Module*.cs'
+      - 'src/GeoBasic.Cli/ModuleCommands.cs'
+      - 'tests/module_repository_test.py'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - name: Build both GeoBasic commands
+        run: |
+          dotnet publish src/GeoBasic.Cli -c Release --self-contained false -p:GeoBasicCommandName=geobasic-cs \
+            --artifacts-path "$RUNNER_TEMP/reference-build" -o "$RUNNER_TEMP/reference"
+          dotnet "$RUNNER_TEMP/reference/geobasic-cs.dll" compile compiler/command.bas "$RUNNER_TEMP/command.blc"
+          dotnet publish src/GeoBasic.Cli -c Release --self-contained false \
+            -p:GeoBasicSelfHostedArtifact="$RUNNER_TEMP/command.blc" \
+            --artifacts-path "$RUNNER_TEMP/self-hosted-build" -o "$RUNNER_TEMP/self-hosted"
+      - name: Test the website builder
+        run: |
+          python3 tests/module_repository_test.py --runtime "$RUNNER_TEMP/self-hosted/geobasic.dll" \
+            --runtime "$RUNNER_TEMP/reference/geobasic-cs.dll"
+      - name: Build the website and install every module from it
+        env:
+          PUBLISHED: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          python3 repository/build.py --geobasic "$RUNNER_TEMP/self-hosted/geobasic.dll" \
+            --geobasic "$RUNNER_TEMP/reference/geobasic-cs.dll" \
+            ${PUBLISHED:+--against "$PUBLISHED"} --output "$RUNNER_TEMP/site"
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: ${{ runner.temp }}/site
+
+  publish:
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    concurrency:
+      group: module-repository
+      cancel-in-progress: false
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
