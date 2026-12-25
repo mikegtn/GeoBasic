@@ -97,7 +97,7 @@ During debugging, Async senders appear as separate threads in Call Stack. Set a 
 
 ## HTTP requests
 
-Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only status, body and header properties. Completion and contextual help expose these members in ordinary code and Async completion handlers.
+Native `HttpGet`, `HttpPut`, `HttpPost`, `HttpDelete` and `HttpRequest` routines have highlighting, completion, signature help and hover documentation, including optional content types and request header dictionaries. `HttpBasicAuth` and `HttpBearerAuth` generate Authorization header values. Use `HttpRequest` for a typed `HttpResponse` with read-only address, status, body and header properties, and the query values of its address. Completion and contextual help expose these members in ordinary code and Async completion handlers.
 
 `JsonSerialize(value)` serialises a typed value to JSON text. `JsonDeserialize(Of T)(source)` accepts text or a JsonValue and returns the specified type. The editor provides type completion, contextual signatures and member completion on the deserialised value, including for user types imported from compiled modules.
 

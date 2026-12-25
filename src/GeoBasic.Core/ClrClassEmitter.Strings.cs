@@ -89,6 +89,12 @@ internal sealed partial class ClrClassEmitter
                     ? nameof(ClrStringRuntime.InStrAny) : nameof(ClrStringRuntime.InStrNotAny)));
                 result = typeof(long);
                 break;
+            case "URLENCODE": case "URLDECODE":
+                EmitArgumentsOfTypes(typeof(string));
+                Span();
+                il.Emit(OpCodes.Call, StringRuntimeMethod(name.Equals("URLEncode", StringComparison.OrdinalIgnoreCase)
+                    ? nameof(ClrStringRuntime.UrlEncode) : nameof(ClrStringRuntime.UrlDecode)));
+                break;
             case "CHARCODE":
                 EmitArgumentsOfTypes(typeof(string));
                 Span();

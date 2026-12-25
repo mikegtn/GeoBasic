@@ -64,12 +64,12 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 142);
+    assert.equal(builtinList.length, 144);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
-        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'ModuleFile']) {
+        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
@@ -157,7 +157,7 @@ test('HTTP response properties, header arrays and Async handlers resolve their t
     const all = [source];
     const complete = (before, line = 10) => names(ls.completionSymbols(source, all, line, before));
     const hover = (expression, line = 10) => ls.hoverSymbol(source, all, line, expression);
-    for (const member of ['StatusCode', 'ReasonPhrase', 'Body', 'Data', 'IsSuccess', 'Headers', 'HeaderValues']) {
+    for (const member of ['Url', 'StatusCode', 'ReasonPhrase', 'Body', 'Data', 'IsSuccess', 'Headers', 'HeaderValues', 'QueryValues']) {
         assert.ok(complete('Print response.').includes(member), member);
         assert.ok(complete('Print result.', 6).includes(member), member);
     }
@@ -168,6 +168,11 @@ test('HTTP response properties, header arrays and Async handlers resolve their t
     assert.equal(hover('response.Headers').type, 'Dictionary(Of String,String[])');
     assert.equal(hover('values').type, 'String[]');
     assert.equal(hover('response.Headers["set-cookie"][0]').type, 'String');
+    assert.equal(hover('response.Url').type, 'String');
+    assert.ok(complete('Print body.').includes('URLEncode'));
+    assert.ok(complete('Print response.Url.').includes('URLDecode'));
+    assert.ok(complete('Print response.QueryValues().').includes('ContainsKey'));
+    assert.deepEqual(ls.signatureAt(source, all, 10, 'Print response.QueryValues(').symbol.parameters, []);
     assert.ok(complete('Print response.Headers.').includes('ContainsKey'));
     assert.ok(complete('Print response.HeaderValues("set-cookie").').includes('Length'));
     assert.deepEqual(ls.signatureAt(source, all, 10, 'Print response.HeaderValues(').symbol.parameters, ['name As String']);

@@ -622,6 +622,25 @@ Print s
 Print CAFÉ
 Print ſub()
 ''', ["1", "2", "3", "7"])
+        compare(runtime, compilers, directory, "url-text", '''Dim name = "Bath & Wells"
+Print name.URLEncode()
+Print URLDecode(name.URLEncode()) = name
+Function FirstValue(response As HttpResponse, query As String) As String
+    Dim values As Dictionary(Of String,String[]) = response.QueryValues()
+    Return response.Url & values[query][0]
+End Function
+Dim response As HttpResponse
+Try
+    Print FirstValue(response, "name")
+Catch error
+    Print error.Message
+End Try
+''', ["Bath%20%26%20Wells", "True", "Cannot access a member of Nothing."])
+        rejects(runtime, compilers, directory, "url-encode-number", "Print URLEncode(42)\n", "URLEncode")
+        rejects(runtime, compilers, directory, "query-values-argument",
+                'Dim response As HttpResponse\nPrint response.QueryValues("name").Count\n', "QueryValues")
+        rejects(runtime, compilers, directory, "response-url-assignment",
+                'Dim response As HttpResponse\nresponse.Url = ""\n', "read-only")
         compare(runtime, compilers, directory, "batched-output", "Print 1\n" * 1000, ["1"] * 1000)
         # The first 512 tokens end with an escaped string and newline. The next
         # batch must preserve Unicode spelling, mixed newlines and source spans.

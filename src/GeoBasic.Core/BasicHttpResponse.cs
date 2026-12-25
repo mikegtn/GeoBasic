@@ -3,15 +3,17 @@ namespace GeoBasic.Core;
 /// <summary>An immutable HTTP response with reference identity.</summary>
 internal sealed class BasicHttpResponse
 {
-    internal const string HeadersTypeName = "Dictionary(Of String,String[])";
+    // Header names and query names may both occur more than once.
+    internal const string ValuesTypeName = "Dictionary(Of String,String[])";
     private readonly Dictionary<string, string[]> headers;
     private readonly byte[] content;
     private readonly string? contentType;
     private BasicBinaryData? data;
 
-    public BasicHttpResponse(long statusCode, string reasonPhrase, string body, byte[] content, string? contentType,
+    public BasicHttpResponse(string url, long statusCode, string reasonPhrase, string body, byte[] content, string? contentType,
         IEnumerable<KeyValuePair<string, IEnumerable<string>>> headers)
     {
+        Url = url;
         StatusCode = statusCode;
         ReasonPhrase = reasonPhrase;
         Body = body;
@@ -23,6 +25,8 @@ internal sealed class BasicHttpResponse
                 StringComparer.OrdinalIgnoreCase);
     }
 
+    /// <summary>The requested address in its encoded form, without credentials or a fragment.</summary>
+    public string Url { get; }
     public long StatusCode { get; }
     public string ReasonPhrase { get; }
     public string Body { get; }
@@ -45,8 +49,11 @@ internal sealed class BasicHttpResponse
         return snapshot;
     }
 
+    public BasicDictionary QueryValues(SourceSpan span) => UrlText.QueryValues(Url, span);
+
     public object ReadMember(string name, SourceSpan span) => name.ToUpperInvariant() switch
     {
+        "URL" => Url,
         "STATUSCODE" => StatusCode,
         "REASONPHRASE" => ReasonPhrase,
         "BODY" => Body,

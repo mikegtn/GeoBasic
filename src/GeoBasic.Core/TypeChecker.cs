@@ -1311,15 +1311,17 @@ public static class TypeChecker
         private static string? HttpResponsePropertyType(string name) => name.ToUpperInvariant() switch
         {
             "STATUSCODE" => IntegerType,
-            "REASONPHRASE" or "BODY" => StringType,
+            "URL" or "REASONPHRASE" or "BODY" => StringType,
             "DATA" => McpBindings.BinaryType,
             "ISSUCCESS" => BooleanType,
-            "HEADERS" => BasicHttpResponse.HeadersTypeName,
+            "HEADERS" => BasicHttpResponse.ValuesTypeName,
             _ => null
         };
 
+        private static bool IsHttpResponseMethod(string name) => NameIs(name, "HeaderValues") || NameIs(name, "QueryValues");
+
         private static string HttpResponseMemberType(MemberExpr member) =>
-            HttpResponsePropertyType(member.Name) ?? (NameIs(member.Name, "HeaderValues")
+            HttpResponsePropertyType(member.Name) ?? (IsHttpResponseMethod(member.Name)
                 ? throw new BasicException(member.Span, $"Method '{member.Name}' must be called.")
                 : throw new BasicException(member.Span, $"HttpResponse has no property named '{member.Name}'."));
 
@@ -1548,8 +1550,11 @@ public static class TypeChecker
                     {
                         if (HttpResponsePropertyType(member.Name) is not null)
                             throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
-                        if (!NameIs(member.Name, "HeaderValues"))
+                        if (!IsHttpResponseMethod(member.Name))
                             throw new BasicException(member.Span, $"HttpResponse has no method '{member.Name}'.");
+                        if (NameIs(member.Name, "QueryValues"))
+                            return call.Arguments.Count == 0 ? BasicHttpResponse.ValuesTypeName : throw new BasicException(call.Span,
+                                $"'{member.Name}' expects 0 arguments, but received {call.Arguments.Count}.");
                         if (call.Arguments.Count != 1)
                             throw new BasicException(call.Span, $"'{member.Name}' expects 1 argument, but received {call.Arguments.Count}.");
                         var argument = call.Arguments[0];
@@ -1716,7 +1721,7 @@ public static class TypeChecker
             if (receiverType == ExceptionType)
                 return ExceptionPropertyType(name) is not null;
             if (receiverType == HttpResponseType)
-                return HttpResponsePropertyType(name) is not null || NameIs(name, "HeaderValues");
+                return HttpResponsePropertyType(name) is not null || IsHttpResponseMethod(name);
             if (receiverType == McpBindings.BinaryType)
                 return McpBindings.PropertyType(receiverType, name) is not null || NameIs(name, "Save") || NameIs(name, "ToCanvas");
             if (McpBindings.IsType(receiverType))

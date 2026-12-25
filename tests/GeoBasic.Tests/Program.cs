@@ -59,6 +59,15 @@ if (args is ["--select-case-conformance"])
     return 0;
 }
 
+if (args is ["--url-conformance"])
+{
+    UrlTests.EncodingAndDecoding();
+    UrlTests.LanguageCalls();
+    UrlTests.ResponseAddress();
+    Console.WriteLine("PASS URL encoding, response addresses and query values (source and bytecode)");
+    return 0;
+}
+
 if (args is ["--map-conformance"])
 {
     MapLanguageTests.Run();
@@ -1813,6 +1822,9 @@ var integrationTests = new (string Name, Action Run)[]
     ("hardware-aware local inference and model lifecycle", LocalInferenceTests.Run),
     ("HTTP request signature and header validation", HttpTests.ExtendedValidation),
     ("typed HTTP response semantics", HttpResponseTests.TypeSemantics),
+    ("URL encoding and decoding", UrlTests.EncodingAndDecoding),
+    ("URL encoding calls in source, bytecode and native execution", UrlTests.LanguageCalls),
+    ("HTTP response address and query values", UrlTests.ResponseAddress),
     ("binary HTTP request and response bodies", HttpTests.BinaryRequests),
     ("asynchronous HTTP request handling", HttpTests.AsyncRequests),
     ("typed JSON deserialisation and serialisation of HTTP data", HttpTests.TypedJsonRequests),

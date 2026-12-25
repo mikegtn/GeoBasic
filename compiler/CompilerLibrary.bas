@@ -12,7 +12,7 @@ Module CompilerLibrary
             Me.Register("LEN", "Integer|StringOrArray")
             Me.Register("LEFT RIGHT", "String|String|Integer")
             Me.Register("MID", "String|String|Integer|Integer")
-            Me.Register("TRIM UCASE LCASE READTEXT MODULEFILE HTTPBEARERAUTH", "String|String")
+            Me.Register("TRIM UCASE LCASE URLENCODE URLDECODE READTEXT MODULEFILE HTTPBEARERAUTH", "String|String")
             Me.Register("INSTR", "Integer|String|String")
             Me.Register("INSTRANY", "Integer|String|String|Integer")
             Me.Register("INSTRNOTANY", "Integer|String|String|Integer")

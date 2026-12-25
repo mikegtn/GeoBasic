@@ -634,6 +634,18 @@ headers.Add("Accept", "application/json")
 Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpResponse, ShowResponse)
 ```
 
+From 0.47, `response.Url` is the address that was requested, and `response.QueryValues()` returns the decoded names and values in its query string. Use `URLEncode` on each name or value before you add it to an address:
+
+```basic
+Dim place = "Bath & Wells"
+Dim response = HttpRequest("GET", "https://example.com/search?near=Bristol&near=Bath&place=" & place.URLEncode())
+Print response.Url
+Print response.QueryValues()["place"][0]
+Print response.QueryValues()["near"].Join(", ")
+```
+
+`URLDecode` reverses the encoding. See [url-query.bas](examples/url-query.bas) for a complete program.
+
 Use the URL of your own service. Supply an `Authorization` header with `HttpBasicAuth(username, password)` or `HttpBearerAuth(token)` for Basic or Bearer authentication. Use the dictionary to supply other authentication schemes or API-key headers. `HttpPost` and `HttpPut` can send JSON by supplying `"application/json"` as the content type.
 
 The `examples/http.bas` program prompts for a URL. The `examples/http-local-status.bas` and `examples/http-local-status-inferred.bas` programs demonstrate explicit and inferred header dictionary types against a service at `http://localhost:8080/status`.

@@ -29,6 +29,8 @@ internal static class StandardLibrary
         ["InStrAny"] = new("Integer", "String", "String", "Integer"),
         ["InStrNotAny"] = new("Integer", "String", "String", "Integer"),
         ["Replace"] = new("String", "String", "String", "String"),
+        ["URLEncode"] = new("String", "String"),
+        ["URLDecode"] = new("String", "String"),
         ["CharCode"] = new("Integer", "String"),
         ["CharFromCode"] = new("String", "Integer"),
         ["CharIsLetter"] = new("Boolean", "String"),
@@ -167,6 +169,8 @@ internal static class StandardLibrary
                 "INSTRANY" => InStrAny(Text(arguments[0]), Text(arguments[1]), (long)arguments[2]!, span),
                 "INSTRNOTANY" => InStrNotAny(Text(arguments[0]), Text(arguments[1]), (long)arguments[2]!, span),
                 "REPLACE" => Replace(name, Text(arguments[0]), Text(arguments[1]), Text(arguments[2]), span),
+                "URLENCODE" => UrlText.Encode(Text(arguments[0]), span),
+                "URLDECODE" => UrlText.Decode(Text(arguments[0]), span),
                 "CHARCODE" => CharCode(Text(arguments[0]), span),
                 "CHARFROMCODE" => CharFromCode((long)arguments[0]!, span),
                 "CHARISLETTER" => CharIsLetter(Text(arguments[0]), span),
@@ -360,6 +364,10 @@ internal static class StandardLibrary
                 result = VmValue.FromInteger(InStrAny(text, Text(arguments[1].ToObject()), arguments[2].IntegerValue, span)); return true;
             case "INSTRNOTANY" when arguments.Length == 3:
                 result = VmValue.FromInteger(InStrNotAny(text, Text(arguments[1].ToObject()), arguments[2].IntegerValue, span)); return true;
+            case "URLENCODE" when arguments.Length == 1:
+                result = VmValue.FromObject(UrlText.Encode(text, span)); return true;
+            case "URLDECODE" when arguments.Length == 1:
+                result = VmValue.FromObject(UrlText.Decode(text, span)); return true;
             case "CHARCODE" when arguments.Length == 1:
                 result = VmValue.FromInteger(CharCode(text, span)); return true;
             case "CHARISLETTER" when arguments.Length == 1:
