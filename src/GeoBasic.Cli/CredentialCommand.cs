@@ -45,7 +45,9 @@ internal static class CredentialCommand
             }
             if (key.Key == ConsoleKey.Backspace)
             {
-                if (typed.Length != 0) typed.Length--;
+                // An emoji and some other characters take two chars. Leaving half of one would spoil the secret.
+                bool pair = typed.Length > 1 && char.IsSurrogatePair(typed[^2], typed[^1]);
+                typed.Length = Math.Max(0, typed.Length - (pair ? 2 : 1));
             }
             else if (!char.IsControl(key.KeyChar))
                 typed.Append(key.KeyChar);

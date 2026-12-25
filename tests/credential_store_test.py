@@ -73,7 +73,8 @@ def windows(runtime, programs):
         saved = run([*runtime, "save-credential", name], SECRET + "\n")
         assert saved.stdout.strip() == f"Saved {name} in Windows Credential Manager.", saved.stdout
         assert run(read, name.upper() + "\n").stdout.strip() == f"read {SECRET}"
-        listed = run(["cmdkey", f"/list:GeoBasic:{name}"]).stdout
+        # cmdkey accepts quotation marks only after the colon, so give it the whole command line.
+        listed = run(f'cmdkey /list:"GeoBasic:{name}"').stdout
         assert name in listed and SECRET not in listed, listed
         run([*runtime, "save-credential", name], "replaced\n")
         assert run(read, name + "\n").stdout.strip() == "read replaced"
