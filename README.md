@@ -854,6 +854,31 @@ The abstraction includes panels, labels, text boxes, buttons, check boxes, menus
 
 Grid layouts position children using Row and Column, with RowSpan and ColumnSpan for larger controls. MenuBar contains menus and their commands, and `window.ShowDialog("Confirm", "Exit", "Close the form?")` returns Yes, No or Cancel. Message, OpenFile and SaveFile dialogs are also available.
 
+### Responsive windows
+
+From 0.46, add `Responsive="True"` to a window, Panel, StackPanel or Grid to resize its contents with the window. Text boxes, lists, tables and canvases take the spare space, while buttons and labels beside them keep their size.
+
+```xml
+<Window Title="Stations" Width="720" Height="440" Responsive="True">
+  <StackPanel>
+    <StackPanel Orientation="Horizontal">
+      <Label Text="Find a station" />
+      <TextBox Name="query" />
+      <Button Name="find" Text="Find" />
+    </StackPanel>
+    <DataGrid Name="stations" Columns="Station|Code|Route" />
+  </StackPanel>
+</Window>
+```
+
+Containers inside a responsive window follow its setting. Use `Responsive="False"` on a container, such as a row of buttons, to keep its ordinary layout. The specification lists [which controls grow](docs/language-specification.md#responsive-containers).
+
+Run the [station finder](examples/ui-responsive.bas) from the repository root and resize its window.
+
+```powershell
+dotnet run --project src/GeoBasic.Cli -- run examples/ui-responsive.bas
+```
+
 ### Terminal windows
 
 Select `New UIWindow("Station enquiry", "Terminal")` to draw a window in the current terminal. Use the same XML layout and `NextEvent()` loop as a graphical application. The Terminal backend requires interactive input and output.
