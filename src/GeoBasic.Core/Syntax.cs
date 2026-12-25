@@ -6,7 +6,7 @@ public readonly record struct SourceSpan(int Line, int Column)
     public override string ToString() => $"{Line}:{Column}";
 }
 
-public sealed class BasicException : Exception
+public class BasicException : Exception
 {
     public SourceSpan Span { get; }
     public bool IsIncomplete { get; }

@@ -9,6 +9,7 @@ internal static class HttpResponseTests
             Dim code As Integer = response.StatusCode
             Dim reason As String = response.ReasonPhrase
             Dim body As String = response.Body
+            Dim data As BinaryData = response.Data
             Dim successful As Boolean = response.IsSuccess
             Dim headers As Dictionary(Of String,String[]) = response.Headers
             Dim values As String[] = response.HeaderValues("X-Test")
@@ -17,6 +18,7 @@ internal static class HttpResponseTests
         ExpectError("Dim response = New HttpResponse()", "cannot be constructed directly");
         ExpectError("Dim response As HttpResponse\nresponse.StatusCode = 500", "read-only");
         ExpectError("Dim response As HttpResponse\nresponse.Body = \"changed\"", "read-only");
+        ExpectError("Dim response As HttpResponse\nresponse.Data = BinaryByte(1)", "read-only");
         ExpectError("Dim response As HttpResponse\nPrint response.HeaderValues(42)", "expects String");
         ExpectError("Dim response As HttpResponse\nPrint response.HeaderValues()", "expects 1");
         ExpectError("Dim response As HttpResponse\nPrint response.HeaderValues", "must be called");
@@ -119,7 +121,7 @@ internal static class HttpResponseTests
                 return;
             var response = getFrames()[0].Variables.Single(variable => variable.Name == "response");
             var properties = response.ReadChildren!(0, 0).ToDictionary(property => property.Name);
-            if (response.Type != "HttpResponse" || response.ChildCount != 5 ||
+            if (response.Type != "HttpResponse" || response.ChildCount != 6 ||
                 properties["StatusCode"].Value != "401" || properties["ReasonPhrase"].Value != "Unauthorized" ||
                 properties["Body"].Value != "denied" || properties["IsSuccess"].Value != "False")
                 throw new InvalidOperationException("Incorrect HTTP response debugger variables.");

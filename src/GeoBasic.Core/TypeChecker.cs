@@ -1312,6 +1312,7 @@ public static class TypeChecker
         {
             "STATUSCODE" => IntegerType,
             "REASONPHRASE" or "BODY" => StringType,
+            "DATA" => McpBindings.BinaryType,
             "ISSUCCESS" => BooleanType,
             "HEADERS" => BasicHttpResponse.HeadersTypeName,
             _ => null

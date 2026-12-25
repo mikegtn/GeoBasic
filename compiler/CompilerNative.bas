@@ -133,6 +133,7 @@ Module CompilerNative
             Dim contracts = New List(Of String)()
             contracts.Add("STATUSCODE=Integer")
             contracts.Add("REASONPHRASE/BODY=String")
+            contracts.Add("DATA=BinaryData")
             contracts.Add("ISSUCCESS=Boolean")
             contracts.Add("HEADERS=Dictionary(Of String,String[])")
             Return LookupContract(name, contracts)

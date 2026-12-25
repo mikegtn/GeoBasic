@@ -374,10 +374,12 @@
     "overloads": [
       ["url As String", "body As String", "contentType As String"],
       ["url As String", "body As String", "headers As Dictionary(Of String,String)"],
-      ["url As String", "body As String", "contentType As String", "headers As Dictionary(Of String,String)"]
+      ["url As String", "body As String", "contentType As String", "headers As Dictionary(Of String,String)"],
+      ["url As String", "body As BinaryData", "contentType As String"],
+      ["url As String", "body As BinaryData", "contentType As String", "headers As Dictionary(Of String,String)"]
     ],
     "type": "String",
-    "description": "Sends a UTF-8 HTTP or HTTPS PUT request and returns its successful response body. Content type defaults to text/plain. Supply application/json for JSON text. Optionally supply request headers. Non-success status codes and transport failures raise a language exception.",
+    "description": "Sends a UTF-8 HTTP or HTTPS PUT request and returns its successful response body. Content type defaults to text/plain. Supply application/json for JSON text. BinaryData bodies need a content type and are sent unchanged. Optionally supply request headers. Non-success status codes and transport failures raise a language exception.",
     "category": "HTTP"
   },
   {
@@ -390,10 +392,12 @@
     "overloads": [
       ["url As String", "body As String", "contentType As String"],
       ["url As String", "body As String", "headers As Dictionary(Of String,String)"],
-      ["url As String", "body As String", "contentType As String", "headers As Dictionary(Of String,String)"]
+      ["url As String", "body As String", "contentType As String", "headers As Dictionary(Of String,String)"],
+      ["url As String", "body As BinaryData", "contentType As String"],
+      ["url As String", "body As BinaryData", "contentType As String", "headers As Dictionary(Of String,String)"]
     ],
     "type": "String",
-    "description": "Sends a UTF-8 HTTP or HTTPS POST request and returns its successful response body. Content type defaults to text/plain. Supply application/json for JSON text. Optionally supply request headers. Non-success status codes and transport failures raise a language exception.",
+    "description": "Sends a UTF-8 HTTP or HTTPS POST request and returns its successful response body. Content type defaults to text/plain. Supply application/json for JSON text. BinaryData bodies need a content type and are sent unchanged. Optionally supply request headers. Non-success status codes and transport failures raise a language exception.",
     "category": "HTTP"
   },
   {
@@ -421,10 +425,12 @@
       ["method As String", "url As String", "body As String"],
       ["method As String", "url As String", "body As String", "contentType As String"],
       ["method As String", "url As String", "body As String", "headers As Dictionary(Of String,String)"],
-      ["method As String", "url As String", "body As String", "contentType As String", "headers As Dictionary(Of String,String)"]
+      ["method As String", "url As String", "body As String", "contentType As String", "headers As Dictionary(Of String,String)"],
+      ["method As String", "url As String", "body As BinaryData", "contentType As String"],
+      ["method As String", "url As String", "body As BinaryData", "contentType As String", "headers As Dictionary(Of String,String)"]
     ],
     "type": "HttpResponse",
-    "description": "Sends an HTTP or HTTPS request with an optional UTF-8 body, content type and request headers. Returns an HttpResponse for every HTTP status, including unsuccessful responses. Inspect its StatusCode, ReasonPhrase, IsSuccess, Body and Headers. Transport failures raise a language exception.",
+    "description": "Sends an HTTP or HTTPS request with an optional UTF-8 or BinaryData body, content type and request headers. A BinaryData body needs a content type. Returns an HttpResponse for every HTTP status, including unsuccessful responses. Inspect its StatusCode, ReasonPhrase, IsSuccess, Body, Data and Headers. Transport failures raise a language exception.",
     "category": "HTTP"
   },
   {
