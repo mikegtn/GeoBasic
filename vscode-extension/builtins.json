@@ -352,6 +352,16 @@
     "category": "Input, files and dates"
   },
   {
+    "name": "Environment",
+    "kind": "routine",
+    "parameters": ["name As String"],
+    "overloads": [["name As String", "defaultValue As String"]],
+    "overloadTypes": ["String"],
+    "type": "String?",
+    "description": "Reads an environment variable when the program runs. Returns Nothing if it is not set, or a String when a default is supplied.",
+    "category": "Input, files and dates"
+  },
+  {
     "name": "HttpGet",
     "kind": "routine",
     "parameters": [

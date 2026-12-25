@@ -44,6 +44,8 @@ Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll an
 
 Version 0.46 adds the Responsive property, which lets a window or container share its space among the controls it holds as the window is resized. The command line can also search an online module repository and install or update modules from it. HTTP requests and responses can carry binary data.
 
+Version 0.47 adds the Environment routine, which reads environment variables so that API keys, passwords and settings can stay out of source files.
+
 ## 1. Source text
 
 A program is a UTF-8 text file, conventionally using the extension `.bas`. The first line is line 1 and the first character of a line is column 1. CRLF and LF line endings are equivalent. A final newline is optional.
@@ -1117,6 +1119,28 @@ Combinatorial arguments must satisfy 0 ≤ k ≤ n, with n nonnegative. A count 
 ReadLine excludes the line terminator and reports an error at end of input. When the CLI reads program source from standard input using run -, the program input is at end of input after loading the source. ReadText reads UTF-8 by default, with recognition of a Unicode byte-order mark. WriteText encodes the complete string as UTF-8 without a byte-order mark before opening the output file; invalid Unicode sequences produce an error. Relative paths are resolved against the process working directory. FullPath performs the operating system's path resolution without checking whether a file exists and may be called within Transaction. Its optional second argument is a fully qualified base directory. Today and Now return formatted Strings.
 
 CheckFile(path) checks a source or compiled file and resolves its imports using the normal compiler rules. CompileFile(sourcePath, outputPath) compiles a .bas program or named module to the specified .blc file using the same compiler as the CLI. Both routines have no return value. Neither runs the target program, and compilation replaces an existing output only after successful encoding. Compiler diagnostics raised by either routine retain the original source file, line and column in the caught Exception. I/O errors are reported as language exceptions at the call site. Both routines perform file operations and are excluded from Transaction blocks.
+
+### Environment variables
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| Environment | (String) → String? | Value of the named environment variable, or Nothing if it is not set (0.47) |
+| Environment | (String, String) → String | Value of the named environment variable, or the second argument if it is not set (0.47) |
+
+Environment reads the variables of the process running the program, at the time of the call. The compilers record only the call, so a compiled program or linked executable never contains a value that was set while it was compiled. Use it to supply API keys and passwords without writing them in source files.
+
+```basic
+Dim key = Environment("TIMETABLE_KEY")
+If key = Nothing Then
+    Throw New Exception("Set the TIMETABLE_KEY environment variable.")
+End If
+Dim authorization = HttpBearerAuth(ToStr(key))
+Dim port = ToInt(Environment("TIMETABLE_PORT", "8080"))
+```
+
+The form with one argument returns String?, which must be converted before use as a String. Compare the result with Nothing first, because ToStr converts Nothing to the text `Nothing`. A variable that is set to an empty value returns an empty String in both forms, and the default does not replace it.
+
+Names ignore case on Windows and are case-sensitive on other systems. A name that is empty, or that contains an equals sign or null character, is an error. Error messages never include a variable's value. GeoBasic has no routine for setting a variable. Environment changes nothing and may be called within Transaction. Any module that a program imports can also call it.
 
 ### HTTP requests
 
@@ -2535,3 +2559,5 @@ Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas c
 Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.
 
 Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.
+
+Version 0.47 adds the Environment routine. It reserves no new keywords or type names, and a user-declared routine named Environment retains priority in complete program files. It uses the existing native routine-call bytecode. Earlier compiled programs remain supported.

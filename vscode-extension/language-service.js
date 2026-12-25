@@ -1468,7 +1468,10 @@ function specializePart(symbol, part, current, visited) {
         return applyTypeArguments(symbol, bindings, current);
     }
     if (generic?.startsWith('(')) {
-        return inferRoutine(symbol, parseParameters(generic.slice(1, -1)), current, visited);
+        const args = parseParameters(generic.slice(1, -1));
+        // An overload may return a different type, which its argument count identifies.
+        const type = symbol.overloadTypes?.[symbol.overloads.findIndex(parameters => parameters.length === args.length)];
+        return inferRoutine(type ? { ...symbol, type } : symbol, args, current, visited);
     }
     return symbol;
 }
@@ -1643,8 +1646,8 @@ function callAt(source) {
 
 function routineSignatures(symbol) {
     if (!symbol.overloads?.length) return [symbol];
-    return [symbol.parameters, ...symbol.overloads].map(parameters =>
-        ({ ...symbol, overloads: undefined, parameters }));
+    return [symbol.parameters, ...symbol.overloads].map((parameters, index) =>
+        ({ ...symbol, overloads: undefined, parameters, type: symbol.overloadTypes?.[index - 1] ?? symbol.type }));
 }
 
 function selectSignature(symbols, call, current) {

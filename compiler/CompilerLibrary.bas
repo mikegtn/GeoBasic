@@ -30,6 +30,7 @@ Module CompilerLibrary
             Me.Register("READLINE TODAY NOW", "String")
             Me.Register("WRITETEXT COMPILEFILE APPENDTEXT", "Void|String|String")
             Me.Register("FULLPATH", "String|String;String|String|String")
+            Me.Register("ENVIRONMENT", "String?|String;String|String|String")
             Me.Register("CHECKFILE CREATEDIRECTORY", "Void|String")
             Me.Register("READLINES LISTFILES", "String[]|String")
             Me.Register("WRITELINES", "Void|String|NullableStringArray")

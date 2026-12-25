@@ -64,12 +64,12 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 142);
+    assert.equal(builtinList.length, 143);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
-        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'ModuleFile']) {
+        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'ModuleFile', 'Environment']) {
         assert.ok(builtinList.some(item => item.name === name && item.description && Array.isArray(item.parameters)));
     }
     assert.ok(complete('Print ').includes('TryCast'));
@@ -1006,6 +1006,28 @@ test('compiled metadata is preferred for named imports, and quoted paths stay ex
     assert.equal(ls.hoverSymbol(explicitCompiled, [explicitCompiled, moduleDoc], 0, 'vehicles.CreateTrain'), undefined);
     assert.equal(ls.namedImportFile('Vehicles', ['Vehicles.bas', 'VEHICLES.BLC']), 'VEHICLES.BLC');
     assert.equal(ls.namedImportFile('Vehicles', ['Vehicles.blc', 'VEHICLES.BLC', 'Vehicles.bas']), undefined);
+});
+
+test('Environment is nullable unless the call supplies a default', () => {
+    const source = ls.parseDocument([
+        'Dim key = Environment("TIMETABLE_KEY")',
+        'Dim port = Environment("TIMETABLE_PORT", "8080")',
+        'Dim name = "TIMETABLE_PORT"',
+        'Dim received = name.Environment("8080")',
+        'Print key'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const type = name => ls.hoverSymbol(source, all, 4, name).type;
+    assert.equal(type('key'), 'String?');
+    assert.equal(type('port'), 'String');
+    assert.equal(type('received'), 'String');
+    assert.ok(names(ls.completionSymbols(source, all, 4, 'port.')).includes('Trim'));
+    const help = ls.signatureAt(source, all, 4, 'Environment("TIMETABLE_PORT", ');
+    assert.deepEqual(help.signatures.map(ls.labelFor), [
+        'Environment(name As String) As String?',
+        'Environment(name As String, defaultValue As String) As String'
+    ]);
+    assert.equal(help.activeSignature, 1);
 });
 
 test('receiver-style builtins use the first argument, expose array aliases and infer result types', () => {

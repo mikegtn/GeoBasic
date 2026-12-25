@@ -53,6 +53,7 @@ internal static class StandardLibrary
         ["ModuleFile"] = new("String", "String"),
         ["CheckFile"] = new("Void", "String"),
         ["CompileFile"] = new("Void", "String", "String"),
+        ["Environment"] = new("String?", "String"),
         ["Today"] = new("String"),
         ["Now"] = new("String")
     };
@@ -101,9 +102,13 @@ internal static class StandardLibrary
         if (OptionalLibraryModules.IsMapRoutine(name))
             return MapLibrary.CheckCall(name, argumentTypes, span);
 
-        var signature = name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) && argumentTypes.Count == 2
-            ? new Signature("String", "String", "String")
-            : Signatures[name];
+        var signature = Signatures[name];
+        bool optionalSecond = name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("Environment", StringComparison.OrdinalIgnoreCase);
+        if (optionalSecond && argumentTypes.Count == 2)
+            signature = new Signature("String", "String", "String");
+        else if (optionalSecond && argumentTypes.Count != 1)
+            throw new BasicException(span, $"'{name}' expects 1 or 2 arguments, but received {argumentTypes.Count}.");
 
         if (argumentTypes.Count != signature.Parameters.Length)
             throw new BasicException(span, $"'{name}' expects {signature.Parameters.Length} arguments, but received {argumentTypes.Count}.");
@@ -193,6 +198,8 @@ internal static class StandardLibrary
                 "MODULEFILE" => ModuleStore.Resolve(Text(arguments[0]), span, null) ?? "",
                 "CHECKFILE" => CheckFile(Text(arguments[0])),
                 "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
+                "ENVIRONMENT" => EnvironmentValue(Text(arguments[0]), span) ??
+                    (arguments.Count == 2 ? Text(arguments[1]) : null),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
                 "NOW" => DateTime.UtcNow.ToString("O", Culture),
                 _ => throw new InvalidOperationException($"Unknown built-in routine '{name}'.")
@@ -449,6 +456,14 @@ internal static class StandardLibrary
         byte[] encoded = Utf8.GetBytes(text);
         File.WriteAllBytes(path, encoded);
         return null;
+    }
+
+    // A program reads the environment of the process running it. The compilers record only the call.
+    private static string? EnvironmentValue(string variable, SourceSpan span)
+    {
+        if (variable.Length == 0 || variable.AsSpan().IndexOfAny('=', '\0') >= 0)
+            throw new BasicException(span, "Environment requires a variable name that is not empty and contains no equals sign or null character.");
+        return Environment.GetEnvironmentVariable(variable);
     }
 
     private static object? CheckFile(string path)

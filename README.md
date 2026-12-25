@@ -262,6 +262,30 @@ Enter multiline control-flow blocks, routines and classes as ordinary BASIC. Use
 
 The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `ToStr`. The extended-library example reads a CSV timetable, calculates elapsed times using DateTime and Duration, uses typed array utilities, and constructs a JSON report.
 
+### Settings and secrets
+
+From 0.47, `Environment` reads an environment variable, so API keys and passwords can stay out of source files:
+
+```basic
+Dim key = Environment("TIMETABLE_KEY")
+If key = Nothing Then
+    Throw New Exception("Set the TIMETABLE_KEY environment variable.")
+End If
+Dim authorization = HttpBearerAuth(ToStr(key))
+Dim port = ToInt(Environment("TIMETABLE_PORT", "8080"))
+```
+
+It returns Nothing if the variable is not set, or the second argument if you supply one. Check for Nothing before using `ToStr`, which would otherwise return the text `Nothing`. Values are read when the program runs and are never stored in a compiled program. Names ignore case on Windows but not on Linux.
+
+To set a secret for the current terminal without leaving it in the command history, use PowerShell 7.1 or later:
+
+```powershell
+$env:TIMETABLE_KEY = Read-Host "Timetable key" -MaskInput
+geobasic run environment.bas
+```
+
+On Linux with Bash, use `read -rs TIMETABLE_KEY && export TIMETABLE_KEY`. A terminal or editor that is already open does not see variables you add in Windows Settings, so restart it, including VS Code. Programs started from the same terminal and modules your program imports can read these variables too. See the [environment example](examples/environment.bas).
+
 ## Receiver-style routine calls
 
 The first argument of a routine can be written as a receiver, using the same syntax as a method call.
