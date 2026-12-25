@@ -569,10 +569,11 @@ public static partial class Interpreter
                 case PrintStmt print:
                     PrintValue(Evaluate(print.Value, scope));
                     break;
-                case ExprStmt expression:
+                case ExprStmt { BoundWatch: null } expression:
                     Evaluate(expression.Expression, scope);
                     break;
-                case AsyncStmt asynchronous:
+                case AsyncStmt or ExprStmt { BoundWatch: not null }:
+                    var asynchronous = statement as AsyncStmt ?? ((ExprStmt)statement).BoundWatch!;
                     var sender = PrepareCall(asynchronous.BoundSender!, scope);
                     var handler = asynchronous.Handler switch
                     {
@@ -1034,6 +1035,11 @@ public static partial class Interpreter
             else if (GenericTypeNames.TryParse(name, out var definition, out var types) &&
                 definition.Equals("JsonDeserialize", StringComparison.OrdinalIgnoreCase))
                 result = DeserializeTypedJson(types[0], arguments[0], span);
+            else if (name.Equals("StopWatching", StringComparison.OrdinalIgnoreCase))
+            {
+                StopWatching((string)arguments[0]!, span);
+                result = null;
+            }
             else
                 result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation);
             if (result is BasicInferenceStream stream)

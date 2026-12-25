@@ -12,7 +12,7 @@ Module CompilerLibrary
             Me.Register("LEN", "Integer|StringOrArray")
             Me.Register("LEFT RIGHT", "String|String|Integer")
             Me.Register("MID", "String|String|Integer|Integer")
-            Me.Register("TRIM UCASE LCASE READTEXT MODULEFILE HTTPBEARERAUTH", "String|String")
+            Me.Register("TRIM UCASE LCASE READTEXT MODULEFILE HTTPBEARERAUTH FILENAME FILEEXTENSION PARENTDIRECTORY", "String|String")
             Me.Register("INSTR", "Integer|String|String")
             Me.Register("INSTRANY", "Integer|String|String|Integer")
             Me.Register("INSTRNOTANY", "Integer|String|String|Integer")
@@ -27,11 +27,18 @@ Module CompilerLibrary
             Me.Register("ABS", "Number|Number")
             Me.Register("MIN MAX", "Number|Number|Number")
             Me.Register("SQRT ROUND FLOOR CEILING MATH.SQRT MATH.ABS MATH.FLOOR MATH.CEILING MATH.ROUND MATH.TRUNCATE MATH.SIN MATH.COS MATH.TAN MATH.ASIN MATH.ACOS MATH.ATAN MATH.SINH MATH.COSH MATH.TANH MATH.EXP MATH.EXPM1 MATH.LOG MATH.LOG1P MATH.LOG10 MATH.LOG2 MATH.ERF MATH.ERFC MATH.GAMMA MATH.LOGGAMMA MATH.DEGREES MATH.RADIANS", "Double|Number")
-            Me.Register("READLINE TODAY NOW", "String")
-            Me.Register("WRITETEXT COMPILEFILE APPENDTEXT", "Void|String|String")
+            Me.Register("READLINE TODAY NOW CURRENTDIRECTORY HOMEDIRECTORY DOCUMENTSDIRECTORY APPDATADIRECTORY TEMPDIRECTORY", "String")
+            Me.Register("WRITETEXT COMPILEFILE APPENDTEXT COPYDIRECTORY MOVEDIRECTORY REPLACEFILE", "Void|String|String")
             Me.Register("FULLPATH", "String|String;String|String|String")
-            Me.Register("CHECKFILE CREATEDIRECTORY", "Void|String")
-            Me.Register("READLINES LISTFILES", "String[]|String")
+            Me.Register("CHECKFILE CREATEDIRECTORY DELETEFILE STOPWATCHING", "Void|String")
+            Me.Register("READLINES", "String[]|String")
+            Me.Register("LISTFILES LISTDIRECTORIES", "String[]|String;String[]|String|String;String[]|String|String|Boolean")
+            Me.Register("COPYFILE MOVEFILE", "Void|String|String;Void|String|String|Boolean")
+            Me.Register("DELETEDIRECTORY", "Void|String;Void|String|Boolean")
+            Me.Register("CREATETEMPFILE CREATETEMPDIRECTORY", "String;String|String")
+            Me.Register("DATECREATED DATEMODIFIED", "DateTime|String")
+            Me.Register("READABLE WRITABLE", "Boolean|String;Void|String|Boolean")
+            Me.Register("RENAMEFILE RENAMEDIRECTORY JOINPATH", "String|String|String")
             Me.Register("WRITELINES", "Void|String|NullableStringArray")
             Me.Register("PARSECSV READCSV", "CsvTable|String")
             Me.Register("WRITECSV", "Void|String|NullableCsv")
@@ -148,7 +155,7 @@ Module CompilerLibrary
 
         Public Function HasRoutine(name As String) As Boolean
             Dim key = CompilerSyntax.NameKey(name)
-            Return Me.Signatures.ContainsKey(key) Or key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE"
+            Return Me.Signatures.ContainsKey(key) Or key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE" Or key = "WATCH"
         End Function
 
         Private Function Matches(expected As String, actual As String, firstType As String, enumArgument As Boolean, arrayElementAssignable As Boolean) As Boolean
@@ -229,6 +236,9 @@ Module CompilerLibrary
 
         Public Function CheckRoutine(name As String, argumentTypes As String[], enumArgument As Boolean, arrayElementAssignable As Boolean, span As CompilerSyntax.SourceLocation) As String
             Dim key = CompilerSyntax.NameKey(name)
+            If key = "WATCH" Then
+                CompilerSyntax.Fail(span, "Watch is a statement which takes a path, a handler and an optional timeout.")
+            End If
             If Not Me.Signatures.ContainsKey(key) Then
                 CompilerSyntax.Fail(span, "Unknown or unsupported routine '" & name & "'.")
             End If

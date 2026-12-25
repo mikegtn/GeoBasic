@@ -6,7 +6,10 @@ public static partial class Interpreter
 
     internal sealed partial class Execution
     {
-        private sealed record AsyncWork(Task<object?> Sender, string ResultType, object Handler, SourceSpan Span);
+        private sealed record AsyncWork(Task<object?> Sender, string ResultType, object Handler, SourceSpan Span, FileWatch? Watch = null)
+        {
+            public bool IsReady => Sender.IsCompleted || Watch?.HasChanges == true;
+        }
 
         private readonly List<AsyncWork> pendingAsync = [];
         private CancellationToken workerCancellation;
@@ -31,11 +34,51 @@ public static partial class Interpreter
         private void ScheduleAsync(PreparedCall sender, string resultType, object handler, SourceSpan span)
         {
             CheckAsyncCancellation();
-            RejectTransactionEffect("Async", span);
+            bool watching = sender.ForceBuiltin && FileSystemLibrary.IsWatch(sender.Name);
+            RejectTransactionEffect(watching ? sender.Name : "Async", span);
             pendingCancellation ??= CancellationTokenSource.CreateLinkedTokenSource(workerCancellation);
+            if (watching)
+            {
+                var watch = StartWatching(sender.Arguments, pendingCancellation.Token, span);
+                pendingAsync.Add(new AsyncWork(watch.Completion, resultType, handler, span, watch));
+                return;
+            }
 
             var task = StartAsyncWorker(sender, pendingCancellation.Token, span);
             pendingAsync.Add(new AsyncWork(task, resultType, handler, span));
+        }
+
+        // A watch only looks at the file system. It shares no program state, so unlike a sender it
+        // does not prevent a Transaction. Its handler still waits until the Transaction has finished.
+        private static FileWatch StartWatching(object?[] arguments, CancellationToken cancellation, SourceSpan span)
+        {
+            TimeSpan? timeout = arguments.Length > 1 ? TimeoutDuration(arguments[1]!, "Watch", span) : null;
+            try
+            {
+                return new FileWatch((string)arguments[0]!, timeout, cancellation);
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                throw new BasicException(span, $"'Watch' failed: {error.Message}");
+            }
+        }
+
+        private void StopWatching(string path, SourceSpan span)
+        {
+            string watched;
+            try
+            {
+                watched = FileWatch.FullPath(path);
+            }
+            catch (ArgumentException error)
+            {
+                throw new BasicException(span, $"'StopWatching' failed: {error.Message}");
+            }
+            foreach (var work in pendingAsync.Where(work => work.Watch?.Path == watched).ToArray())
+            {
+                pendingAsync.Remove(work);
+                work.Watch!.Stop();
+            }
         }
 
         private Task<object?> StartAsyncWorker(PreparedCall sender, CancellationToken cancellation, SourceSpan span)
@@ -82,7 +125,7 @@ public static partial class Interpreter
         {
             CheckAsyncCancellation();
             RejectTransactionEffect("Wait", span);
-            var duration = WaitDuration(timeout, span);
+            var duration = TimeoutDuration(timeout, "Wait", span);
             CancellationToken parentCancellation = ActiveCancellation;
             CancellationToken? previousCancellation = waitCancellation;
             bool previouslyDispatching = dispatchingAsync;
@@ -136,7 +179,7 @@ public static partial class Interpreter
             }
         }
 
-        private static TimeSpan WaitDuration(object value, SourceSpan span)
+        private static TimeSpan TimeoutDuration(object value, string operation, SourceSpan span)
         {
             double seconds = value switch
             {
@@ -150,7 +193,7 @@ public static partial class Interpreter
             const double maxSeconds = (uint.MaxValue - 1) / 1000d;
             if (!double.IsFinite(seconds) || seconds <= 0 || seconds > maxSeconds)
                 throw new BasicException(span,
-                    "Wait timeout must be a positive finite Duration or number of seconds within the supported range.");
+                    $"{operation} timeout must be a positive finite Duration or number of seconds within the supported range.");
             return TimeSpan.FromSeconds(seconds);
         }
 
@@ -198,11 +241,22 @@ public static partial class Interpreter
                 while (true)
                 {
                     CheckAsyncCancellation();
-                    int index = pendingAsync.FindIndex(work => work.Sender.IsCompleted);
+                    int index = pendingAsync.FindIndex(work => work.IsReady);
                     if (index < 0)
                         break;
                     var work = pendingAsync[index];
+                    // A watch stays in the queue, delivering one path at a time, until it has ended.
+                    if (work.Watch?.TryTakeChange(out var changed) == true)
+                    {
+                        InvokeCompletionHandler(work.Handler, changed, work.Span);
+                        continue;
+                    }
                     pendingAsync.RemoveAt(index);
+                    if (work.Watch is not null)
+                    {
+                        work.Sender.GetAwaiter().GetResult();
+                        continue;
+                    }
                     var result = RuntimeValues.ConvertValue(work.ResultType, work.Sender.GetAwaiter().GetResult());
                     InvokeCompletionHandler(work.Handler, result, work.Span);
                 }
