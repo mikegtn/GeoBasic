@@ -10,8 +10,8 @@ chooses the backend by name. It needs GeoBasic 0.47 or later.
 | `iCloud` | The iCloud Drive folder on this computer | The folder's path |
 | `Folder` | Any other folder, such as one that Google Drive keeps up to date | The folder's path |
 
-Version 1.0.0 has been tested against imitations of OneDrive and Dropbox, and not yet with real accounts. Try it on files
-that you can afford to lose before you rely on it.
+Version 1.0.0 has been tested with iCloud for Windows, and against imitations of OneDrive and Dropbox. It has not yet been
+used with a real OneDrive or Dropbox account. Try it on files that you can afford to lose before you rely on it.
 
 ```powershell
 geobasic install-module CloudDrive
@@ -150,7 +150,9 @@ On Windows, install iCloud for Windows and turn on iCloud Drive. The folder is `
 `C:\Users\Sam\iCloudDrive`. On a Mac, it is `Library/Mobile Documents/com~apple~CloudDocs` in your home folder.
 
 A file that you write is on this computer at once. Apple's software uploads it afterwards, while you are signed in to
-iCloud. To make sure that files can be read without a connection, right-click the folder in File Explorer and choose
+iCloud, and can take a while to do so. Files that are stored only online can be listed and deleted without a download,
+and reading one downloads it first. To make sure that files can be read without a connection, right-click the folder in
+File Explorer and choose
 [Always keep on this device](https://support.apple.com/guide/icloud-windows/icw8531ad6b7/icloud).
 
 ## Errors
