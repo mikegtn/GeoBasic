@@ -226,7 +226,10 @@ A search matches any part of a name in either case. With the wildcards `*` and `
 
 The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different repository. The [repository folder](repository/README.md) holds the published modules and explains how to publish one.
 
-The [SharePoint module](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
+The repository has these modules:
+
+- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. It needs GeoBasic 0.47.
+- [SharePoint](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules
 
