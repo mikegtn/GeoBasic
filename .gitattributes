@@ -1,0 +1,2 @@
+# Signatures cover the exact bytes of a module, so Git must not change its line endings.
+repository/modules/** -text

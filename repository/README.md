@@ -2,11 +2,12 @@
 
 This folder holds the modules that `geobasic search-module` and `geobasic install-module` find at
 [modules.geoshade.uk](https://modules.geoshade.uk). A module is published when its source reaches the `main` branch,
-so only people who can merge to `main` can publish.
+and GeoBasic installs it only if it is signed with the publisher's private key. Publishing therefore needs both access to
+`main` and the key.
 
 ## Publish a module
 
-1. Create a folder in `modules` with the module's exact name, holding two files:
+1. Create a folder in `modules` with the module's exact name, and add two files:
 
    ```
    modules/Railway/Railway.bas
@@ -23,35 +24,67 @@ so only people who can merge to `main` can publish.
    }
    ```
 
-3. Check the result on your computer:
+3. Sign the module. This adds a `module.sig` file, which you commit with the other two:
+
+   ```powershell
+   dotnet run repository/sign.cs -- sign
+   ```
+
+4. Check the result on your computer. This needs a GeoBasic version that has your public key:
 
    ```powershell
    python repository/build.py --geobasic geobasic --output site
    ```
 
-4. Open a pull request and merge it to `main`. The website updates a few minutes later. Browsers and GeoBasic can see
+5. Open a pull request and merge it to `main`. The website updates a few minutes later. Browsers and GeoBasic can see
    the previous catalogue for up to ten minutes after that.
 
-To publish a change, edit the source and raise the version. The build stops if the source changes and the version does
+To publish a change, edit the source, raise the version and sign it again. The build stops if the source changes and the version does
 not, because `geobasic search-updates` compares versions. To withdraw a module, delete its folder. Copies that are
 already installed keep working.
+
+Pull requests to branches other than `main` can hold unsigned modules. The build signs those with a temporary key, so
+that it can check everything else.
+
+## The signing key
+
+The private key stays on the publisher's computer, encrypted with a passphrase. It is never committed, and GitHub does
+not have it. Create it once, with the .NET 10 SDK:
+
+```powershell
+dotnet run repository/sign.cs -- new-key
+```
+
+The key is saved in `.geobasic/module-signing-key.pem` in your user folder. Keep a copy of the file and its passphrase
+somewhere safe. The command also prints the public key. Add it as a line in
+[ModuleSigningKeys.txt](../src/GeoBasic.Core/ModuleSigningKeys.txt), which is built into GeoBasic.
+
+GeoBasic accepts a signature from any key in that file. To change the key, add the new line, release GeoBasic, and sign
+every module again when enough people have that release. Remove the old line in a later release. If someone else gets the
+private key, remove its line straight away and release GeoBasic. Earlier releases will still trust that key.
 
 ## What the build checks
 
 - The source compiles, declares the module that its folder names and imports other modules by name only.
 - Every imported module is in this folder or is part of GeoBasic.
 - Changed modules have a higher version than the published one. This check needs `--against <published commit>`.
+- Every module is signed. On `main`, the signature must be the publisher's.
 - Every module installs from the finished website into an empty store, with both `geobasic` and `geobasic-cs`.
 
 ## What installation checks
 
-`geobasic install-module` reads `modules.json`, then downloads the module's source. It compares the source with the
-SHA-256 checksum in the catalogue, compiles it with the installed GeoBasic version and adds the result to the central
-module store. The checksum detects a damaged or incomplete download. It does not protect against someone who can change
-the website itself, because the catalogue and the source come from the same place.
+`geobasic install-module` reads `modules.json` and checks the module's signature with the public keys built into
+GeoBasic. The signature covers the module's name, version and SHA-256 checksum. GeoBasic then downloads the source,
+compares it with the checksum, compiles it with the installed GeoBasic version and adds the result to the central module
+store.
+
+Someone who can change the website cannot make GeoBasic install a different source, because they do not have the private
+key. They could still remove a module or offer an earlier signed version of it to a new user. `update-module` never
+replaces a module with an earlier version.
 
 A different repository can be selected with the `GEOBASIC_MODULE_REPOSITORY` environment variable. It must be an HTTPS
-address, or an HTTP address on the same computer. To try the commands with a site you have built:
+address, or an HTTP address on the same computer. If that repository has its own publisher, put its public key in
+`GEOBASIC_MODULE_REPOSITORY_KEY`. GeoBasic ignores this variable for the official repository. To try the commands with a site you have built:
 
 ```powershell
 python -m http.server 8000 --bind 127.0.0.1 --directory site
@@ -75,4 +108,14 @@ Set the custom domain before adding the DNS record, so that nobody else can clai
 
 `modules.json` has a `format` number, currently 1, and a `modules` array. Each entry has the module's `name`, `version`,
 `description`, `geoBasic` (the language version it was checked with), `source` (its path on the site), `size` in bytes,
-`sha256` and `dependencies`, which lists the name and version of each imported module.
+`sha256`, `signature` and `dependencies`, which lists the name and version of each imported module.
+
+The signature is ECDSA with the P-256 curve and SHA-256, as 64 bytes in Base64. It signs this UTF-8 text, in which every
+line ends with a line feed and the last line is the source's SHA-256 checksum in lower-case hexadecimal:
+
+```
+GeoBasic module 1
+Railway
+1.0.0
+9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08
+```

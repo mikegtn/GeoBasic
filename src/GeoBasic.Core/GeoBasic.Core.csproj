@@ -19,6 +19,7 @@
     <PackageReference Include="SkiaSharp" Version="3.119.4" />
     <PackageReference Include="SkiaSharp.NativeAssets.Linux" Version="3.119.4" />
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.4402.50" IncludeAssets="native" />
+    <EmbeddedResource Include="ModuleSigningKeys.txt" LogicalName="GeoBasic.Core.ModuleSigningKeys.txt" />
     <EmbeddedResource Include="GtkUiBridge.py" LogicalName="GeoBasic.Core.GtkUiBridge.py" />
     <EmbeddedResource Include="QtUiBridge.py" LogicalName="GeoBasic.Core.QtUiBridge.py" />
     <EmbeddedResource Include="UiBridgeCommon.py" LogicalName="GeoBasic.Core.UiBridgeCommon.py" />

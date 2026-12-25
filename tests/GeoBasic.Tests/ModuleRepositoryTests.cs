@@ -11,6 +11,7 @@ internal static class ModuleRepositoryTests
 {
     private const string StoreVariable = "GEOBASIC_MODULE_STORE";
     private const string RepositoryVariable = "GEOBASIC_MODULE_REPOSITORY";
+    private const string KeyVariable = "GEOBASIC_MODULE_REPOSITORY_KEY";
     private static readonly string Language = typeof(ModuleRepository).Assembly.GetName().Version!.ToString(3);
 
     public static void Run()
@@ -21,6 +22,7 @@ internal static class ModuleRepositoryTests
         WithRepository(Installation);
         WithRepository(Dependencies);
         WithRepository(FailedChecks);
+        WithRepository(Signatures);
         WithRepository(CompileFailures);
         WithRepository(Updates);
         WithRepository(Dependents);
@@ -124,6 +126,51 @@ internal static class ModuleRepositoryTests
         Reject(() => Install("Railway"), "HTTP 404", "try again");
         CheckAbsent(repository, "Railway");
     }
+
+    private static void Signatures(Repository repository)
+    {
+        const string Failure = "does not have a valid signature from its publisher";
+        repository.Publish("Railway", "1.0.0", Value("Railway", "1"));
+        repository.Publish("Canals", "1.0.0", Value("Canals", "1"));
+        string genuine = repository.Signature("Railway"), other = repository.Signature("Canals");
+
+        using var stranger = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        string[] invalid = ["", "not a signature", Convert.ToBase64String(new byte[64]), other, genuine[..^4], genuine + "AAAA",
+            Sign(stranger, "Railway", "1.0.0", Value("Railway", "1"))];
+        foreach (string signature in invalid)
+        {
+            repository.Publish("Railway", "1.0.0", Value("Railway", "1"), signature: signature);
+            Reject(() => Install("Railway"), Failure, "Do not install");
+        }
+        // Someone who can change the whole website still cannot offer a different source or version.
+        repository.Publish("Railway", "1.0.0", Value("Railway", "2"), signature: genuine);
+        Reject(() => Install("Railway"), Failure);
+        repository.Publish("Railway", "1.0.1", Value("Railway", "1"), signature: genuine);
+        Reject(() => Install("Railway"), Failure);
+        Check(!repository.Requests.Any(path => path.EndsWith("Railway.bas")), "The signature is checked before the download.");
+        CheckAbsent(repository, "Railway");
+
+        repository.Publish("Railway", "1.0.0", Value("Railway", "1"));
+        Install("Railway");
+        repository.Publish("Railway", "1.1.0", Value("Railway", "2"), signature: genuine);
+        Reject(() => Update("Railway"), Failure);
+        ExpectValue(repository, "Railway", "1");
+
+        // Without another key, a mirror needs signatures from the official publisher.
+        Environment.SetEnvironmentVariable(KeyVariable, null);
+        Reject(() => Install("Canals"), ModuleSignature.OfficialKeys.Count == 0 ? "has no publisher's key" : Failure);
+        foreach (string key in new[] { "text", Convert.ToBase64String(new byte[91]) })
+        {
+            Environment.SetEnvironmentVariable(KeyVariable, key);
+            Reject(() => Install("Canals"), "must be a public key");
+        }
+        Check(ModuleSignature.OfficialKeys.All(ModuleSignature.IsKey), "Every built-in key can be read.");
+    }
+
+    private static string Sign(ECDsa key, string name, string version, string source) =>
+        Convert.ToBase64String(key.SignData(
+            Encoding.UTF8.GetBytes($"GeoBasic module 1\n{name}\n{version}\n{Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(source)))}\n"),
+            HashAlgorithmName.SHA256));
 
     private static void CompileFailures(Repository repository)
     {
@@ -230,7 +277,7 @@ internal static class ModuleRepositoryTests
     {
         repository.Catalogue = "{\"format\":2,\"modules\":\"different\"}";
         Reject(() => ModuleRepository.Search("*"), "needs a newer version of GeoBasic", "releases");
-        const string Entry = """{"name":"Railway","version":"1.0.0","description":"","geoBasic":"0.46.0","source":"Railway.bas","size":1,"sha256":"DIGEST","dependencies":[]}""";
+        const string Entry = """{"name":"Railway","version":"1.0.0","description":"","geoBasic":"0.46.0","source":"Railway.bas","size":1,"sha256":"DIGEST","signature":"","dependencies":[]}""";
         string valid = Entry.Replace("DIGEST", new string('0', 64));
         repository.Catalogue = Wrap(valid);
         Check(ModuleRepository.Search("*").Count == 1, "The unmodified entry is valid.");
@@ -241,6 +288,7 @@ internal static class ModuleRepositoryTests
             Wrap(valid.Replace("1.0.0", "1.0")), Wrap(valid.Replace("1.0.0", "../..")), Wrap(valid.Replace("0.46.0", "new")),
             Wrap(valid.Replace("Railway.bas", "https://example.org/Railway.bas")), Wrap(valid.Replace("Railway.bas", "//example.org/a")),
             Wrap(valid.Replace("\"size\":1", "\"size\":99999999")), Wrap(valid.Replace("\"description\":\"\",", "")),
+            Wrap(valid.Replace("\"signature\":\"\",", "")),
             Wrap(valid.Replace("[]", "[null]")), Wrap(valid.Replace("[]", "[{\"name\":\"a b\",\"version\":\"1.0.0\"}]"))
         })
         {
@@ -318,17 +366,20 @@ internal static class ModuleRepositoryTests
     {
         string? store = Environment.GetEnvironmentVariable(StoreVariable);
         string? address = Environment.GetEnvironmentVariable(RepositoryVariable);
+        string? key = Environment.GetEnvironmentVariable(KeyVariable);
         using var repository = new Repository();
         try
         {
             Environment.SetEnvironmentVariable(StoreVariable, repository.Store);
             Environment.SetEnvironmentVariable(RepositoryVariable, repository.Address);
+            Environment.SetEnvironmentVariable(KeyVariable, repository.PublicKey);
             test(repository);
         }
         finally
         {
             Environment.SetEnvironmentVariable(StoreVariable, store);
             Environment.SetEnvironmentVariable(RepositoryVariable, address);
+            Environment.SetEnvironmentVariable(KeyVariable, key);
             Directory.Delete(repository.Root, recursive: true);
         }
     }
@@ -338,6 +389,8 @@ internal static class ModuleRepositoryTests
         private readonly HttpListener listener = new();
         private readonly ConcurrentDictionary<string, byte[]> files = new();
         private readonly SortedDictionary<string, object> entries = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, string> signatures = [];
+        private readonly ECDsa key = ECDsa.Create(ECCurve.NamedCurves.nistP256);
 
         public Repository()
         {
@@ -359,23 +412,27 @@ internal static class ModuleRepositoryTests
         public string Store { get; }
         public string Workspace { get; }
         public string Address { get; }
+        public string PublicKey => Convert.ToBase64String(key.ExportSubjectPublicKeyInfo());
         public ConcurrentQueue<string> Requests { get; } = new();
         public string Catalogue { set => files["/modules.json"] = Encoding.UTF8.GetBytes(value); }
 
         public void Publish(string name, string version, string source, string description = "A test module.",
-            string? language = null, params (string Name, string Version)[] dependencies)
+            string? language = null, string? signature = null, params (string Name, string Version)[] dependencies)
         {
             byte[] content = Encoding.UTF8.GetBytes(source);
             string path = $"{name}/{version}/{name}.bas";
             files["/" + path] = content;
+            signatures[name] = signature ?? Sign(key, name, version, source);
             entries[name] = new
             {
                 name, version, description, geoBasic = language ?? Language, source = path, size = content.Length,
-                sha256 = Convert.ToHexStringLower(SHA256.HashData(content)),
+                sha256 = Convert.ToHexStringLower(SHA256.HashData(content)), signature = signatures[name],
                 dependencies = dependencies.Select(item => new { name = item.Name, version = item.Version })
             };
             WriteCatalogue();
         }
+
+        public string Signature(string name) => signatures[name];
 
         public void Replace(string name, string version, string source) =>
             files[$"/{name}/{version}/{name}.bas"] = Encoding.UTF8.GetBytes(source);
@@ -398,7 +455,11 @@ internal static class ModuleRepositoryTests
             return compiled;
         }
 
-        public void Dispose() => listener.Close();
+        public void Dispose()
+        {
+            listener.Close();
+            key.Dispose();
+        }
 
         private void WriteCatalogue() => Catalogue = JsonSerializer.Serialize(new { format = 1, modules = entries.Values });
 

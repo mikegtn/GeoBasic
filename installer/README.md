@@ -98,6 +98,8 @@ geobasic install-module Survey
 geobasic search-updates
 ```
 
+GeoBasic installs a module only if it is signed by the repository's publisher.
+
 The per-user module store is created on use under
 `%LOCALAPPDATA%\GeoBasic\modules`. The installed and unpackaged GeoBasic
 runtime share this location. Use `Import Survey` in a program to resolve an

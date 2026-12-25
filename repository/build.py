@@ -5,10 +5,13 @@ Each module is a folder named after the module:
 
     modules/Railway/Railway.bas    the module's source
     modules/Railway/module.json    {"version": "1.0.0", "description": "One sentence."}
+    modules/Railway/module.sig     the publisher's signature, written by sign.cs
 
 The build stops with an explanation if a module could not be installed from the finished site. See README.md.
 """
 import argparse
+import base64
+import binascii
 import contextlib
 import hashlib
 import html
@@ -48,7 +51,7 @@ class Runtime:
         result = subprocess.run([*self.command, *map(str, arguments)], capture_output=True, encoding='utf-8',
                                 env={**self.environment, **environment})
         if result.returncode != 0:
-            raise BuildError((result.stderr or result.stdout).strip())
+            raise BuildError((result.stderr or result.stdout).strip().removeprefix('error: '))
         return result.stdout
 
 
@@ -73,6 +76,16 @@ def read_details(name, text):
     return version, description
 
 
+def read_signature(name, text):
+    """Returns the signature. GeoBasic checks that it is genuine when the finished site is tested."""
+    try:
+        if len(base64.b64decode(text.strip(), validate=True)) == 64:
+            return text.strip()
+    except binascii.Error:
+        pass
+    raise BuildError(f'{name}: module.sig is damaged. Run: dotnet run repository/sign.cs -- sign')
+
+
 def read_modules(folder):
     modules = {}
     names = {}
@@ -85,14 +98,18 @@ def read_modules(folder):
         if name.casefold() in names:
             raise BuildError(f"'{name}' and '{names[name.casefold()]}' differ only in case.")
         names[name.casefold()] = name
-        expected = {f'{name}.bas', 'module.json'}
-        if {entry.name for entry in path.iterdir()} != expected:
-            raise BuildError(f'{name}: the folder must contain only {name}.bas and module.json.')
+        files = {entry.name for entry in path.iterdir()}
+        if files - {'module.sig'} != {f'{name}.bas', 'module.json'}:
+            raise BuildError(f'{name}: the folder must contain only {name}.bas, module.json and module.sig.')
+        if 'module.sig' not in files:
+            raise BuildError(f'{name}: the module is not signed. Run: dotnet run repository/sign.cs -- sign')
+        signature = read_signature(name, (path / 'module.sig').read_text(encoding='ascii', errors='replace'))
         source = (path / f'{name}.bas').read_bytes()
         if not 0 < len(source) <= SOURCE_LIMIT:
             raise BuildError(f'{name}: the source must be between 1 byte and 4 MB.')
         version, description = read_details(name, (path / 'module.json').read_text(encoding='utf-8'))
-        modules[name] = {'name': name, 'version': version, 'description': description, 'content': source}
+        modules[name] = {'name': name, 'version': version, 'description': description, 'content': source,
+                         'signature': signature}
     return modules
 
 
@@ -172,6 +189,7 @@ def catalogue(modules, language_version):
             'source': f"{name}/{module['version']}/{name}.bas",
             'size': len(module['content']),
             'sha256': hashlib.sha256(module['content']).hexdigest(),
+            'signature': module['signature'],
             'dependencies': [{'name': dependency, 'version': modules[dependency]['version']}
                              for dependency in module['imports']],
         } for name, module in modules.items()],
@@ -214,8 +232,8 @@ def home_page(modules):
         else '<p class="empty">No modules have been published yet.</p>'
     return page('GeoBasic modules', f'''<header>
 <h1>GeoBasic modules</h1>
-<p>Search here or from the command line. When you install a module, GeoBasic checks its SHA-256 checksum and compiles
-it with your version of the language.</p>
+<p>Search here or from the command line. When you install a module, GeoBasic checks its publisher's signature and
+compiles it with your version of the language.</p>
 <form id="search" role="search">
 <label for="name">geobasic search-module</label>
 <input id="name" name="name" type="search" placeholder="*" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="128">
@@ -329,7 +347,10 @@ def check_installation(modules, site, command, store):
     runtime = Runtime(command, store)
     with serve(site) as address:
         for name in install_order(modules, modules):
-            runtime.run('install-module', name, GEOBASIC_MODULE_REPOSITORY=address)
+            try:
+                runtime.run('install-module', name, GEOBASIC_MODULE_REPOSITORY=address)
+            except BuildError as error:
+                raise BuildError(f'{name} cannot be installed from the finished website: {error}') from error
 
 
 def build(folder, output, runtimes, reference=None):
@@ -366,7 +387,8 @@ def main():
     except BuildError as error:
         print(f'error: {error}', file=sys.stderr)
         return 1
-    print(f"Built {len(index['modules'])} modules in {arguments.output}")
+    count = len(index['modules'])
+    print(f"Built {count} {'module' if count == 1 else 'modules'} in {arguments.output}")
     return 0
 
 

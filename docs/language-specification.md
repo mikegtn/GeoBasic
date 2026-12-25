@@ -836,7 +836,7 @@ An enumeration defined in a module can be accessed as ModuleName.EnumName.Member
 
 ### Module repository
 
-From 0.46, the CLI can install modules by name from the online repository at https://modules.geoshade.uk. The GEOBASIC_MODULE_REPOSITORY environment variable selects another repository. It must be an HTTPS address, or an HTTP address on the same computer.
+From 0.46, the CLI can install modules by name from the online repository at https://modules.geoshade.uk. The GEOBASIC_MODULE_REPOSITORY environment variable selects another repository. It must be an HTTPS address, or an HTTP address on the same computer. GEOBASIC_MODULE_REPOSITORY_KEY gives the public key of that repository's publisher, and has no effect on the default repository.
 
 | Command | Behaviour |
 |---|---|
@@ -851,9 +851,10 @@ An argument to install-module or update-module that contains a dot, slash, backs
 The repository supplies source code. Installation proceeds in this order, and stops at the first step that fails without changing the store:
 
 1. Every module that the source imports must be installed or part of GeoBasic. Otherwise the error lists the missing modules in the order to install them.
-2. The size and SHA-256 checksum of the downloaded source must match the repository's catalogue.
-3. The running version of GeoBasic compiles the source. If this fails, the error gives the compiler's message and the likely cause: an earlier GeoBasic version, or an earlier version of an imported module, than the one the module was checked with.
-4. The compiled module passes the same checks as one installed from a file, including that no installed module would stop working.
+2. The repository's catalogue must hold a valid signature of the module's name, version and SHA-256 checksum. GeoBasic contains the public keys that it accepts.
+3. The size and SHA-256 checksum of the downloaded source must match the catalogue.
+4. The running version of GeoBasic compiles the source. If this fails, the error gives the compiler's message and the likely cause: an earlier GeoBasic version, or an earlier version of an imported module, than the one the module was checked with.
+5. The compiled module passes the same checks as one installed from a file, including that no installed module would stop working.
 
 Versions have three numbers, which are compared in order as integers. The source of each installed repository module is kept in the sources directory of the store, so error locations and the debugger can refer to it. Import resolution does not search that directory. Installing or updating a module from a compiled file discards its repository version, and search-updates then lists it as installed from a file.
 

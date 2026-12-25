@@ -12,7 +12,7 @@ public sealed record RepositoryDependency(string Name, string Version);
 
 /// <summary>A module in the online repository. GeoBasic is the language version it was checked with.</summary>
 public sealed record RepositoryModule(string Name, string Version, string Description, string GeoBasic,
-    string Source, long Size, string Sha256, IReadOnlyList<RepositoryDependency> Dependencies);
+    string Source, long Size, string Sha256, string Signature, IReadOnlyList<RepositoryDependency> Dependencies);
 
 /// <summary>An installed module with a newer version in the repository.</summary>
 public sealed record ModuleUpdate(string Name, string Installed, string Available);
@@ -29,12 +29,13 @@ public sealed class ModuleRepositoryException(string message, Exception? innerEx
     : Exception(message, innerException);
 
 /// <summary>
-/// Finds modules in the online repository and installs them from source. Each module is checked against its
-/// SHA-256 checksum and compiled by the running GeoBasic version before it enters the module store.
+/// Finds modules in the online repository and installs them from source. Each module must have its publisher's
+/// signature and match its SHA-256 checksum. The running GeoBasic version compiles it before it enters the module store.
 /// </summary>
 public static partial class ModuleRepository
 {
     private const string OverrideVariable = "GEOBASIC_MODULE_REPOSITORY";
+    private const string KeyVariable = "GEOBASIC_MODULE_REPOSITORY_KEY";
     private const string DefaultAddress = "https://modules.geoshade.uk/";
     private const string Releases = "https://github.com/mikegtn/GeoBasic/releases";
     private const string Issues = "https://github.com/mikegtn/GeoBasic/issues";
@@ -156,6 +157,11 @@ public static partial class ModuleRepository
                 string.Join(", ", missing) + "." +
                 Fix("To fix this, run:", [.. missing.Select(name => $"install-module {name}"), command]));
 
+        // The signature covers the checksum, so check it before using the checksum to judge the download.
+        if (!ModuleSignature.IsValid(module, TrustedKeys()))
+            throw new ModuleRepositoryException(
+                $"{module.Name} {module.Version} was not installed, because it does not have a valid signature from its publisher.\n" +
+                $"Someone else may have changed the repository. Do not install this module from another source. Report it at {Issues}");
         byte[] source = Download(new Uri(catalogue.Address, module.Source), SourceLimit);
         if (source.Length != module.Size || Convert.ToHexStringLower(SHA256.HashData(source)) != module.Sha256)
             throw new ModuleRepositoryException(
@@ -175,6 +181,17 @@ public static partial class ModuleRepository
         {
             throw new ModuleRepositoryException(CompileFailure(module, command, error), error);
         }
+    }
+
+    // Another repository can have its own publisher. The official one accepts only the keys built into GeoBasic.
+    private static IReadOnlyList<string> TrustedKeys()
+    {
+        if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(OverrideVariable)) &&
+            Environment.GetEnvironmentVariable(KeyVariable)?.Trim() is { Length: > 0 } key)
+            return ModuleSignature.IsKey(key) ? [key]
+                : throw new ModuleRepositoryException($"{KeyVariable} must be a public key printed by repository/sign.cs.");
+        return ModuleSignature.OfficialKeys.Count != 0 ? ModuleSignature.OfficialKeys
+            : throw new ModuleRepositoryException("This development build of GeoBasic has no publisher's key, so it cannot install modules by name.");
     }
 
     // Lists modules in the order that they need to be installed.
