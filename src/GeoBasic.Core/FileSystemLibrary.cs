@@ -217,7 +217,7 @@ internal static class FileSystemLibrary
             throw new IOException($"'{directory}' is or contains the current directory, so it cannot be deleted.");
         if (IsLink(directory, File.GetAttributes(directory)))
         {
-            Directory.Delete(directory);
+            RemoveDirectory(new DirectoryInfo(directory));
             return;
         }
 
@@ -235,7 +235,30 @@ internal static class FileSystemLibrary
                 throw new IOException($"'{directory}' is not empty. Pass True as the second argument to delete its contents too.");
             RequireWritable(entry);
         }
-        Directory.Delete(directory, withContents);
+        RemoveTree(new DirectoryInfo(directory));
+    }
+
+    // The library's own recursive deletion fails on Windows when a directory inside is a junction or is marked read-only.
+    private static void RemoveTree(DirectoryInfo directory)
+    {
+        foreach (var entry in directory.EnumerateFileSystemInfos("*", AllEntries).ToArray())
+        {
+            if (entry is not DirectoryInfo child)
+                entry.Delete();
+            else if (IsLink(child.FullName, child.Attributes))
+                RemoveDirectory(child);
+            else
+                RemoveTree(child);
+        }
+        RemoveDirectory(directory);
+    }
+
+    private static void RemoveDirectory(DirectoryInfo directory)
+    {
+        // Windows Explorer marks directories with their own icon as read-only. It does not protect them, but prevents removal.
+        if (OperatingSystem.IsWindows() && directory.Attributes.HasFlag(FileAttributes.ReadOnly))
+            directory.Attributes &= ~FileAttributes.ReadOnly;
+        directory.Delete();
     }
 
     private static string CreateTemporary(string parentPath, bool directory)

@@ -260,9 +260,11 @@ internal static class FileOperationTests
 
     public static void UnixModesAndLinks()
     {
-        // Windows has no file modes, and needs a privilege to create links.
         if (OperatingSystem.IsWindows())
+        {
+            WindowsJunctionsAndDirectoryAttributes();
             return;
+        }
 
         // Taking a right away takes it from everyone. Giving it back does not open a private file to others.
         foreach (var (before, change, after) in new[]
@@ -320,6 +322,31 @@ internal static class FileOperationTests
             Require(Directory.GetFileSystemEntries(root).Length == 1, "The links were not all deleted.");
         });
     }
+
+    // Windows needs a privilege to create symbolic links, but not junctions.
+    private static void WindowsJunctionsAndDirectoryAttributes() => InDirectory(root =>
+    {
+        var target = Path.Combine(root, "outside", "target.txt");
+        Directory.CreateDirectory(Path.Combine(root, "outside"));
+        Directory.CreateDirectory(Path.Combine(root, "folder", "marked"));
+        File.WriteAllText(target, "text");
+        File.SetAttributes(Path.Combine(root, "folder", "marked"), FileAttributes.Directory | FileAttributes.ReadOnly);
+        foreach (var link in new[] { "junction", @"folder\junction" })
+        {
+            using var process = System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("cmd.exe",
+                ["/c", "mklink", "/J", Path.Combine(root, link), Path.Combine(root, "outside")]) { RedirectStandardOutput = true })!;
+            process.WaitForExit();
+            Require(process.ExitCode == 0, "Windows did not create a junction for the test.");
+        }
+        Require(Run(root, """
+            Print ListDirectories(root & "/folder", "*", True).Length
+            Print ListFiles(root & "/folder", "*", True).Length
+            Print Writable(root & "/folder/marked")
+            DeleteDirectory(root & "/junction")
+            DeleteDirectory(root & "/folder", True)
+            """) == "2\n0\nTrue", "A junction was followed.");
+        Require(File.ReadAllText(target) == "text" && Directory.GetFileSystemEntries(root).Length == 1, "Deleting junctions changed their target.");
+    });
 
     public static void Failures()
     {
