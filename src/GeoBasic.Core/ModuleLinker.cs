@@ -338,6 +338,9 @@ internal static class ModuleLinker
 
         private Expr RewriteExpression(Expr expression, HashSet<string> locals) => expression switch
         {
+            // A compiled module can name a native routine without an import that the loader would see.
+            BuiltinNameExpr builtin when Module is not null && OptionalLibraryModules.IsCredentialRoutine(builtin.Name) =>
+                throw new BasicException(builtin.Span, $"Only a program can use Credentials, but '{Module}' is a module."),
             LiteralExpr or NameExpr or BaseExpr or BuiltinNameExpr => expression,
             MemberExpr member => RewriteMemberAccess(member, locals),
             IndexExpr index => index with

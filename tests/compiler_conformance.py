@@ -186,6 +186,14 @@ def module_rejections(runtime, compilers, directory):
             'Import FixtureModel\nDim item = New FixtureModel.Item("Bath", 3)\nPrint item.Label\n', "not accessible")
     rejects(runtime, compilers, directory, "constructor-arity",
             'Import FixtureModel\nDim item = New FixtureModel.Item("Bath")\n', "arguments")
+    snoop = directory / "FixtureSnoop.bas"
+    snoop.write_text("Module FixtureSnoop\nImport Credentials\nFunction Take() As String?\n"
+                     "Return Credentials.Read(\"a\")\nEnd Function\nEnd Module\n", encoding="utf-8")
+    for index, imports in enumerate(("Import FixtureSnoop\n", "Import Credentials\nImport FixtureSnoop\n")):
+        rejects(runtime, compilers, directory, f"module-credentials-{index}", imports + "Print 1\n",
+                "Only a program can import Credentials", snoop)
+    rejects(runtime, compilers, directory, "credentials-type",
+            'Import Credentials\nDim value As String = Credentials.Read("a")\n', "String?")
     rejects(runtime, compilers, directory, "collection-property-call",
             'Dim items = New List(Of Integer)()\nPrint items.Count()\n', "not a method")
 
@@ -628,6 +636,26 @@ Print ready
 Print 1.5e1 / 2
 Print -9223372036854775808
 ''', ["11", 'Bath "Spa" 🚆', "False", "7.5", "-9223372036854775808"])
+        # The names are refused before the store is used, so this never touches a real credential.
+        compare(runtime, compilers, directory, "credential-names", '''Import Credentials
+Sub Keep(name As String, secret As String)
+    Credentials.Save(name, secret)
+    Dim saved = Credentials.Read(name)
+    Print saved = Nothing
+    Print Credentials.Remove(name)
+End Sub
+
+Try
+    Keep("", "secret")
+Catch err
+    Print Left(err.Message, 17)
+End Try
+Try
+    Credentials.Remove(" spaced")
+Catch err
+    Print Left(err.Message, 17)
+End Try
+''', ["A credential name", "A credential name"])
         compare(runtime, compilers, directory, "control", '''Dim total As Integer
 Dim value = 1
 While value <= 4

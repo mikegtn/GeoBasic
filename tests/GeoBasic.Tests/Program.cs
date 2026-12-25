@@ -66,6 +66,21 @@ if (args is ["--select-case-conformance"])
     return 0;
 }
 
+if (args is ["--credentials-conformance"])
+{
+    CredentialTests.Run();
+    Console.WriteLine("PASS Credentials module (source, bytecode and imported modules)");
+    return 0;
+}
+
+// Writes to the credential store of the signed-in user, so it runs only when asked for.
+if (args is ["--credential-store"])
+{
+    CredentialTests.RealStore();
+    Console.WriteLine("PASS operating system credential store");
+    return 0;
+}
+
 if (args is ["--url-conformance"])
 {
     UrlTests.EncodingAndDecoding();
@@ -1844,6 +1859,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("HTTP POST, DELETE, custom headers and authentication", HttpTests.ExtendedRequests),
     ("HTTP response metadata and asynchronous responses", HttpTests.ResponseMetadata),
     ("optional Math library numerical accuracy, imports and bytecode", MathLibraryTests.Run),
+    ("Credentials module, its limits and its refusal to imported modules", CredentialTests.Run),
     ("native API transport and authentication", ApiTransportTests.Run),
     ("native API inheritance, override and bytecode", ApiLanguageTests.Run),
     ("optional Inference library providers in source and bytecode", InferenceTests.Run),

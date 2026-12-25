@@ -539,9 +539,9 @@ test('spreadsheet creation, formatting and array formulas expose member help', (
 test('optional native modules require an import and expose typed signatures', () => {
     const bare = ls.parseDocument('Print Math.Mean(', entryPath);
     assert.ok(!ls.completionSymbols(bare, [bare], 0, '').some(item => item.name === 'Math'));
-    assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ')), ['Math', 'Inference', 'Map']);
+    assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ')), ['Math', 'Inference', 'Map', 'Credentials']);
     assert.deepEqual(names(ls.completionSymbols(bare, [bare], 0, 'Import ', ['CentralTools', 'math'])),
-        ['Math', 'Inference', 'Map', 'CentralTools']);
+        ['Math', 'Inference', 'Map', 'Credentials', 'CentralTools']);
     const doc = ls.parseDocument('Import Math\nImport Inference\nDim result = Math.LinearRegression(x, y)\nDim text = Inference.Query("OpenAI", "model", "token", "hi")', entryPath);
     const symbols = ls.completionSymbols(doc, [doc], 3, 'Math.');
     assert.ok(symbols.some(item => item.name === 'NormalQuantile'));
@@ -554,6 +554,14 @@ test('optional native modules require an import and expose typed signatures', ()
     assert.deepEqual(names(ls.completionSymbols(doc, [doc, local], 3, 'Math.')), ['Local']);
     const own = ls.parseDocument('Import Math\nPrint Math.Pow(3, 2)', path.resolve('Math.bas'));
     assert.ok(names(ls.completionSymbols(own, [own], 1, 'Math.')).includes('Pow'));
+});
+
+test('the Credentials module exposes nullable reads and typed signatures', () => {
+    const doc = ls.parseDocument('Import Credentials\nDim key = Credentials.Read("Dropbox")\nDim gone = Credentials.Remove("Dropbox")', entryPath);
+    assert.deepEqual(names(ls.completionSymbols(doc, [doc], 2, 'Credentials.')), ['Read', 'Save', 'Remove']);
+    assert.equal(ls.hoverSymbol(doc, [doc], 2, 'key').type, 'String?');
+    assert.equal(ls.hoverSymbol(doc, [doc], 2, 'gone').type, 'Boolean');
+    assert.deepEqual(ls.signatureAt(doc, [doc], 2, 'Credentials.Save(').symbol.parameters, ['name As String', 'secret As String']);
 });
 
 test('Inference M37 streams, conversations, models and JSON schemas expose typed editor help', () => {

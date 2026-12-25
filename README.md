@@ -286,7 +286,7 @@ $env:TIMETABLE_KEY = Read-Host "Timetable key" -MaskInput
 geobasic run environment.bas
 ```
 
-On Linux with Bash, use `read -rs TIMETABLE_KEY && export TIMETABLE_KEY`. A terminal or editor that is already open does not see variables you add in Windows Settings, so restart it, including VS Code. Programs started from the same terminal and modules your program imports can read these variables too. See the [environment example](examples/environment.bas).
+On Linux with Bash, use `read -rs TIMETABLE_KEY && export TIMETABLE_KEY`. A terminal or editor that is already open does not see variables you add in Windows Settings, so restart it, including VS Code. Programs started from the same terminal and modules your program imports can read these variables too. See the [environment example](examples/environment.bas). To keep a secret between runs on your own computer, see [Keep secrets out of programs](#keep-secrets-out-of-programs).
 
 ## Receiver-style routine calls
 
@@ -1213,6 +1213,26 @@ view.SaveLeaflet("stations.html")
 - Export interactive Leaflet HTML with embedded JavaScript and CSS. Serve the file over HTTP(S) to enable public OSM basemaps. An embedded, two-way browser view is a subsequent development step.
 
 Run `examples/map-viewer.bas` from the repository root and enter Windows, Tk, GTK or Qt when prompted. This example uses a schematic route and station points, and includes layer visibility, zoom, pan, selection and browser export.
+
+## Keep secrets out of programs
+
+Import the bundled `Credentials` module to keep passwords, keys and saved sign-ins in Windows Credential Manager or the Linux Secret Service. First save the secret. The command asks for it without showing it:
+
+```powershell
+geobasic save-credential "Timetable service"
+```
+
+A program can then read it:
+
+```basic
+Import Credentials
+
+Dim key = Credentials.Read("Timetable service")    ' Nothing if it isn't saved
+```
+
+`Credentials.Save` and `Credentials.Remove` let a program keep a value that changes, such as a sign-in that is renewed on each run. Other programs that you run can read the same secrets. Imported modules cannot use `Credentials`, so your program decides which secrets to pass to them. A Linux server without a desktop session usually has no credential store, and the routines then raise an error. Use [`Environment`](#settings-and-secrets) there.
+
+See the [credentials example](examples/credentials.bas) and the [Credentials module specification](docs/language-specification.md#optional-credentials-module).
 
 ## Visual Studio Code
 
