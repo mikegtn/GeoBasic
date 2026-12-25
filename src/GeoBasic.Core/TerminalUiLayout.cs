@@ -6,21 +6,27 @@ namespace GeoBasic.Core;
 
 internal static class TerminalUiLayout
 {
+    // Rows of a list or table shown at once, unless a responsive container has space for more.
+    private const int PreviewRows = 4;
+
     internal sealed record Stop(UiControlSnapshot Control, int Line, int Width, int Height);
     internal sealed record View(List<string> Lines, List<Stop> Stops);
     private sealed record Tile(View Content, int X, int Y, int Width);
     private readonly record struct Cursor(long? Focused, int Text, int X, int Y);
 
-    internal static View Build(UiControlSnapshot root, int width, long? focused, int text, int x, int y) =>
-        Build(root, width, enabled: true, new Cursor(focused, text, x, y));
+    /// <param name="height">Lines available on screen, which responsive containers fill.</param>
+    internal static View Build(UiControlSnapshot root, int width, long? focused, int text, int x, int y, int height = 0) =>
+        Build(root, width, enabled: true, new Cursor(focused, text, x, y), height);
 
-    private static View Build(UiControlSnapshot node, int width, bool enabled, Cursor cursor)
+    private static View Build(UiControlSnapshot node, int width, bool enabled, Cursor cursor, int height = 0)
     {
         if (!node.Visible) return new([], []);
         enabled &= node.Enabled;
         var children = node.Children.Where(child => child.Visible).ToArray();
         switch (node.Kind)
         {
+            case "Grid" or "Panel" or "StackPanel" when node.ResponsiveLayout:
+                return Responsive(node, children, width, height, enabled, cursor);
             case "Grid":
                 return Grid(children, width, enabled, cursor);
             case "Panel" or "StackPanel" or "MenuBar":
@@ -31,8 +37,57 @@ internal static class TerminalUiLayout
             case "Separator":
                 return new([new string('-', width)], []);
             default:
-                return Control(node, width, enabled, cursor);
+                return Control(node, width, enabled, cursor, height);
         }
+    }
+
+    private static View Responsive(UiControlSnapshot node, UiControlSnapshot[] children, int width, int height,
+        bool enabled, Cursor cursor)
+    {
+        bool grid = node.Kind == "Grid", horizontal = !grid && node.Orientation == "Horizontal";
+        if (children.Length == 0) return new([], []);
+        // Lay a stack out as a Grid with a single row or column.
+        var cells = children.Select((child, index) => grid ? child : child with
+        {
+            Row = horizontal ? 0 : index, Column = horizontal ? index : 0, RowSpan = 1, ColumnSpan = 1
+        }).OrderBy(child => child.Row).ThenBy(child => child.Column).ToArray();
+        int columnCount = cells.Max(child => child.Column + child.ColumnSpan);
+        if (columnCount > 1 && columnCount > width / 4)
+            return Stack(cells, width, enabled, cursor, horizontal: false);
+
+        int[] stackWeights = children.Select(child => child.Grow).ToArray();
+        var layout = node with
+        {
+            Children = cells, Spacing = 1,
+            ColumnWeights = grid ? node.ColumnWeights : horizontal ? stackWeights : [1],
+            RowWeights = grid ? node.RowWeights : horizontal ? [1] : stackWeights
+        };
+        var natural = UiResponsiveLayout.Tracks(layout, horizontal: true, CellWidth);
+        int[] columns = UiResponsiveLayout.Distribute(natural, natural.Select(size => Math.Min(size, 3)).ToArray(),
+            layout.ColumnWeights!, width - columnCount + 1);
+        int Left(int column) => columns.Take(column).Sum() + column;
+        int Span(UiControlSnapshot child) => Math.Max(1, columns.Skip(child.Column).Take(child.ColumnSpan).Sum() + child.ColumnSpan - 1);
+
+        var views = cells.Select(child => Build(child, Span(child), enabled, cursor)).ToArray();
+        int[] rows = UiResponsiveLayout.Tracks(layout with { Spacing = 0 }, horizontal: false,
+            child => Math.Max(1, views[Array.FindIndex(cells, cell => ReferenceEquals(cell, child))].Lines.Count));
+        if (height > rows.Sum() && layout.RowWeights!.Any(weight => weight > 0))
+        {
+            rows = UiResponsiveLayout.Distribute(rows, rows, layout.RowWeights!, height);
+            for (int i = 0; i < cells.Length; i++)
+                views[i] = Build(cells[i], Span(cells[i]), enabled, cursor, rows.Skip(cells[i].Row).Take(cells[i].RowSpan).Sum());
+        }
+        return Compose(cells.Select((child, i) =>
+            new Tile(views[i], Left(child.Column), rows.Take(child.Row).Sum(), Span(child))).ToArray());
+    }
+
+    // Text beside a growing control keeps its own width, so that width must fit its text and markers.
+    private static int CellWidth(UiControlSnapshot child)
+    {
+        int text = child.Text.EnumerateRunes().Sum(CellWidth) + (child.Kind == "CheckBox" ? 6 : child.Kind == "Label" ? 0 : 4);
+        return child.Width > 0 && child.Kind is not ("Label" or "Button" or "CheckBox") ? Math.Max(4, child.Width / 8) :
+            child.Kind is "Label" or "Button" or "CheckBox" ? Math.Max(text, child.Width / 8) :
+            Math.Max(4, UiResponsiveLayout.PreferredSize(child, horizontal: true) / 8);
     }
 
     private static View Stack(UiControlSnapshot[] children, int width, bool enabled, Cursor cursor, bool horizontal)
@@ -128,7 +183,7 @@ internal static class TerminalUiLayout
         return new(lines.Select(line => line?.ToString() ?? "").ToList(), stops.OrderBy(stop => stop.Line).ToList());
     }
 
-    private static View Control(UiControlSnapshot node, int width, bool enabled, Cursor cursor)
+    private static View Control(UiControlSnapshot node, int width, bool enabled, Cursor cursor, int height)
     {
         bool focused = node.Id == cursor.Focused;
         bool interactive = node.Kind is "TextBox" or "CheckBox" or "Button" or "MenuItem" or "ListBox" or "ComboBox" or "DataGrid";
@@ -144,8 +199,8 @@ internal static class TerminalUiLayout
             "CheckBox" => [prefix + (node.Checked ? "[x] " : "[ ] ") + text],
             "TextBox" => [prefix + "[" + (focused ? EditPreview(text, cursor.Text, Math.Max(1, contentWidth - 2)) : Clip(text, Math.Max(1, contentWidth - 2))) + "]"],
             "ComboBox" => [prefix + "< " + SelectionText(node) + " >"],
-            "ListBox" => ListPreview(node.Items ?? [], node.SelectedIndex, prefix),
-            "DataGrid" => TablePreview(node, prefix),
+            "ListBox" => ListPreview(node.Items ?? [], node.SelectedIndex, prefix, Math.Max(PreviewRows, height)),
+            "DataGrid" => TablePreview(node, prefix, Math.Max(PreviewRows, height - (node.Columns?.Count > 0 ? 1 : 0))),
             "Canvas" => node.CanvasWebUrl is not null || node.CanvasWebHtml is not null ? ["[Web canvas]"] : ["[Canvas]"],
             _ => [text]
         };
@@ -155,25 +210,25 @@ internal static class TerminalUiLayout
     private static string SelectionText(UiControlSnapshot node) =>
         node.Items is { } items && node.SelectedIndex >= 0 && node.SelectedIndex < items.Count ? items[node.SelectedIndex] : "Choose";
 
-    private static List<string> ListPreview(IReadOnlyList<string> items, int selected, string prefix)
+    private static List<string> ListPreview(IReadOnlyList<string> items, int selected, string prefix, int limit)
     {
         if (items.Count == 0) return [prefix + "(empty)"];
-        int start = Math.Clamp(selected - 1, 0, Math.Max(0, items.Count - 4));
+        int start = Math.Clamp(selected - 1, 0, Math.Max(0, items.Count - limit));
         var lines = new List<string>();
-        for (int i = start; i < Math.Min(start + 4, items.Count); i++)
+        for (int i = start; i < Math.Min(start + limit, items.Count); i++)
             lines.Add((i == selected || (selected < 0 && i == start) ? prefix : "  ") + (i == selected ? "* " : "  ") + items[i]);
         return lines;
     }
 
-    private static List<string> TablePreview(UiControlSnapshot node, string prefix)
+    private static List<string> TablePreview(UiControlSnapshot node, string prefix, int limit)
     {
         var headings = node.Columns ?? [];
         var rows = node.Rows ?? [];
         var labels = new List<string>();
         if (headings.Count > 0) labels.Add("    " + string.Join(" | ", headings));
-        int first = Math.Clamp(node.SelectedIndex - 1, 0, Math.Max(0, rows.Count - 4));
+        int first = Math.Clamp(node.SelectedIndex - 1, 0, Math.Max(0, rows.Count - limit));
         if (rows.Count == 0) labels.Add(prefix + "(empty)");
-        for (int i = first; i < Math.Min(first + 4, rows.Count); i++)
+        for (int i = first; i < Math.Min(first + limit, rows.Count); i++)
             labels.Add((i == node.SelectedIndex || (node.SelectedIndex < 0 && i == first) ? prefix : "  ") +
                 (i == node.SelectedIndex ? "* " : "  ") + string.Join(" | ", rows[i]));
         return labels;

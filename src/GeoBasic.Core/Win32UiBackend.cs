@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Runtime.Versioning;
 using System.Text;
 using SkiaSharp;
+using static GeoBasic.Core.UiResponsiveLayout;
 
 namespace GeoBasic.Core;
 
@@ -60,7 +61,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
     {
         public UiBackendEvent Value { get; set; } = value;
     }
-    private sealed record Placement(UiControlSnapshot Element, int X, int Y, int Width, int Height, bool Enabled, bool Visible);
+    internal sealed record Placement(UiControlSnapshot Element, int X, int Y, int Width, int Height, bool Enabled, bool Visible);
     private sealed record CellEditor(nint Window, nint ColumnChoice, nint Entry, long Id, long Revision,
         int Row, int[] Columns, string[] Values);
     private sealed record CanvasBitmap(int Width, int Height, byte[] Pixels);
@@ -1086,7 +1087,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
     {
         var element = placement.Element;
         bool rebuilt = element.Kind == "DataGrid"
-            ? PopulateGrid(control, element, placement.Width)
+            ? PopulateGrid(control, element, placement.Width, placement.Height)
             : PopulateList(control, element);
         if (rebuilt)
         {
@@ -1135,7 +1136,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
         return true;
     }
 
-    private static bool PopulateGrid(NativeControl control, UiControlSnapshot element, int width)
+    private static bool PopulateGrid(NativeControl control, UiControlSnapshot element, int width, int height)
     {
         var columns = element.Columns ?? [];
         var rows = element.Rows ?? [];
@@ -1181,6 +1182,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
             control.LastColumns = columns.ToArray();
             control.LastRows = rows.Select(row => row.ToArray()).ToArray();
         }
+        if (GridNeedsScrollBar(control.Handle, rows.Count, height - 4)) width -= GetSystemMetrics(2); // SM_CXVSCROLL
         int columnWidth = Math.Max(80, (width - 4) / Math.Max(1, columns.Count));
         if (changed || control.ColumnWidth != columnWidth)
         {
@@ -1189,6 +1191,22 @@ internal sealed partial class Win32UiBackend : IUiBackend
             control.ColumnWidth = columnWidth;
         }
         return changed;
+    }
+
+    private static bool GridNeedsScrollBar(nint grid, int rows, int height)
+    {
+        if (rows == 0) return false;
+        nint memory = Marshal.AllocHGlobal(Marshal.SizeOf<Rect>());
+        try
+        {
+            Marshal.StructureToPtr(default(Rect), memory, false); // LVIR_BOUNDS
+            if (SendMessageW(grid, ListViewFirst + 14, 0, memory) == 0) return false; // LVM_GETITEMRECT
+            var row = Marshal.PtrToStructure<Rect>(memory);
+            nint header = SendMessageW(grid, ListViewFirst + 31, 0, 0); // LVM_GETHEADER
+            int headerHeight = GetWindowRect(header, out var bounds) ? bounds.Bottom - bounds.Top : 0;
+            return headerHeight + (long)rows * (row.Bottom - row.Top) > height;
+        }
+        finally { Marshal.FreeHGlobal(memory); }
     }
 
     private static nint SendStructure<T>(nint window, uint message, nint parameter, T value) where T : struct
@@ -1361,8 +1379,6 @@ internal sealed partial class Win32UiBackend : IUiBackend
             return 0;
         }
     }
-
-    private static bool IsContainer(UiControlSnapshot element) => element.Kind is "Panel" or "StackPanel" or "Grid";
 
     private string? ShowNativeSecretDialog(UiSecretDialogRequest request)
     {
@@ -1624,12 +1640,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
         }
     }
 
-    private static bool IsMenu(UiControlSnapshot element) => element.Kind is "MenuBar" or "Menu" or "MenuItem" or "Separator";
-
-    private static IEnumerable<UiControlSnapshot> LayoutChildren(UiControlSnapshot element) =>
-        element.Children.Where(child => !IsMenu(child));
-
-    private static void Arrange(UiControlSnapshot element, int x, int y, int width, int height,
+    internal static void Arrange(UiControlSnapshot element, int x, int y, int width, int height,
         bool enabled, bool visible, List<Placement> output)
     {
         enabled &= element.Enabled;
@@ -1638,6 +1649,11 @@ internal sealed partial class Win32UiBackend : IUiBackend
         if (!IsContainer(element))
         {
             output.Add(new Placement(element, x, y, width, height, enabled, visible));
+            return;
+        }
+        if (element.ResponsiveLayout)
+        {
+            ArrangeResponsive(element, x, y, width, height, enabled, visible, output);
             return;
         }
 
@@ -1693,22 +1709,6 @@ internal sealed partial class Win32UiBackend : IUiBackend
         }
     }
 
-    private static int[] PreferredTracks(UiControlSnapshot grid, bool horizontal)
-    {
-        var children = LayoutChildren(grid).ToArray();
-        if (children.Length == 0) return [];
-        var tracks = new int[children.Max(child => horizontal ? child.Column + child.ColumnSpan : child.Row + child.RowSpan)];
-        foreach (var child in children.Where(child => child.Visible))
-        {
-            int first = horizontal ? child.Column : child.Row;
-            int span = horizontal ? child.ColumnSpan : child.RowSpan;
-            int desired = horizontal ? PreferredWidth(child) : PreferredHeight(child);
-            int perTrack = (Math.Max(0, desired - grid.Spacing * (span - 1)) + span - 1) / span;
-            for (int i = first; i < first + span; i++) tracks[i] = Math.Max(tracks[i], perTrack);
-        }
-        return tracks;
-    }
-
     // Return the actual gap, keeping all tracks inside the available client area
     // even when the user shrinks the window below the preferred dimensions.
     private static int FitTracks(int[] tracks, int available, int spacing)
@@ -1730,46 +1730,9 @@ internal sealed partial class Win32UiBackend : IUiBackend
         return gap;
     }
 
-    private static int PreferredWidth(UiControlSnapshot element)
-    {
-        if (element.Width > 0) return element.Width;
-        if (!IsContainer(element)) return element.Kind switch
-        {
-            "TextBox" or "ComboBox" or "ListBox" => 160,
-            "DataGrid" => 320,
-            "Canvas" => element.CanvasWidth > 0 ? element.CanvasWidth : 320,
-            _ => 100
-        };
-        if (element.Kind == "Grid")
-        {
-            var tracks = PreferredTracks(element, true);
-            return tracks.Sum() + Math.Max(0, tracks.Length - 1) * element.Spacing;
-        }
-        var visible = LayoutChildren(element).Where(child => child.Visible).ToArray();
-        if (visible.Length == 0) return 0;
-        return element.Orientation == "Horizontal" ? visible.Sum(PreferredWidth) + element.Spacing * (visible.Length - 1) : visible.Max(PreferredWidth);
-    }
+    private static int PreferredWidth(UiControlSnapshot element) => PreferredSize(element, horizontal: true);
 
-    private static int PreferredHeight(UiControlSnapshot element)
-    {
-        if (element.Height > 0) return element.Height;
-        if (!IsContainer(element)) return element.Kind switch
-        {
-            "Label" => 24,
-            "ListBox" => 120,
-            "DataGrid" => 180,
-            "Canvas" => element.CanvasHeight > 0 ? element.CanvasHeight : 180,
-            _ => 30
-        };
-        if (element.Kind == "Grid")
-        {
-            var tracks = PreferredTracks(element, false);
-            return tracks.Sum() + Math.Max(0, tracks.Length - 1) * element.Spacing;
-        }
-        var visible = LayoutChildren(element).Where(child => child.Visible).ToArray();
-        if (visible.Length == 0) return 0;
-        return element.Orientation == "Horizontal" ? visible.Max(PreferredHeight) : visible.Sum(PreferredHeight) + element.Spacing * (visible.Length - 1);
-    }
+    private static int PreferredHeight(UiControlSnapshot element) => PreferredSize(element, horizontal: false);
 
     private static string GetText(nint window)
     {

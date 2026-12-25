@@ -358,6 +358,8 @@ test('canvas types, drawing overloads, tooltips and masked secret dialogs expose
     assert.equal(ls.hoverSymbol(source, all, line, 'click.X').type, 'Integer?');
     assert.ok(names(ls.completionSymbols(source, all, line, 'view.')).includes('TrackInput'));
     assert.equal(ls.hoverSymbol(source, all, line, 'view.TrackInput').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'view.Responsive').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'window.Responsive').type, 'Boolean');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Button').type, 'String');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Key').type, 'String');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Shift').type, 'Boolean');

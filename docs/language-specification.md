@@ -42,6 +42,8 @@ Version 0.44 adds the Terminal backend and opt-in raster canvas input with point
 
 Version 0.45 adds multi-way branching with Select Case and drag, drop, scroll and hover events on tracked raster canvases. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP.
 
+Version 0.46 adds the Responsive property, which lets a window or container share its space among the controls it holds as the window is resized.
+
 ## 1. Source text
 
 A program is a UTF-8 text file, conventionally using the extension `.bas`. The first line is line 1 and the first character of a line is column 1. CRLF and LF line endings are equivalent. A final newline is optional.
@@ -1536,6 +1538,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 |---|---|
 | Title | String (read/write) |
 | Width, Height | Integer (read/write) |
+| Responsive | Boolean (read/write, defaults to False) |
 | Backend | String (read-only) |
 | IsOpen | Boolean (read-only) |
 | Root | UIElement (read-only) |
@@ -1556,6 +1559,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Enabled, Visible, Checked | Boolean (read/write) |
 | Width, Height | Integer (read/write) |
 | Row, Column, RowSpan, ColumnSpan, Spacing | Integer (read/write) |
+| Responsive | Boolean (read/write, Panel, StackPanel and Grid) |
 | Items, Columns | String[] (read/write snapshot) |
 | Data | CsvTable (read/write) |
 | Canvas | UICanvas (read/write, Canvas controls) |
@@ -1625,6 +1629,47 @@ Bind associates a control property with a public readable field or property on a
 #### Layouts and menus
 
 Panel and StackPanel arrange their children according to Orientation. Grid arranges its children at zero-based Row and Column positions. RowSpan and ColumnSpan default to one and allow a control to span multiple tracks. Spacing sets the gap between children or tracks. Row, Column and the spans accept values up to 1000. A window may have one MenuBar directly under its root. MenuBar contains Menu elements, and a Menu may contain MenuItem, Separator and further Menu elements. Selecting an enabled menu item generates a Click event with the item's name and target. Menu visibility and enabled state are updated from the shared model.
+
+#### Responsive containers
+
+Set `Responsive` to True on a window, Panel, StackPanel or Grid to resize its contents with the space available to it. In XML, use `Responsive="True"`. Setting it on the window applies it to the whole layout.
+
+```xml
+<Window Title="Stations" Width="720" Height="440" Responsive="True">
+  <StackPanel Spacing="10">
+    <StackPanel Orientation="Horizontal">
+      <Label Text="Find a station" />
+      <TextBox Name="query" />
+      <Button Name="find" Text="Find" Width="90" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal">
+      <ListBox Name="routes" Width="180" />
+      <DataGrid Name="stations" Width="480" Columns="Station|Code" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal" Responsive="False">
+      <Button Name="clear" Text="Show all" />
+      <Button Name="close" Text="Close" />
+    </StackPanel>
+  </StackPanel>
+</Window>
+```
+
+In this window the text box widens beside its label and button. The list and table take the remaining height and divide the width in proportion to 180 and 480. The last row keeps its ordinary layout.
+
+A container without its own setting uses that of its parent, and the outermost container uses that of the window. `Responsive="False"` keeps the ordinary layout for a container and everything inside it, except containers which set the property to True. Reading the property returns the setting in effect. LoadXml and LoadFile keep the window's current setting when the markup omits the attribute. The property can be changed while the window is open and can be the target of a one-way binding. Using it on any other element raises an error.
+
+In a responsive container, Width and Height are starting sizes. Spare space is shared as follows.
+
+| Direction | Controls that grow |
+|---|---|
+| Width | TextBox, ComboBox, ListBox, DataGrid and Canvas controls, and containers holding them. If there are none, Label, Button and CheckBox controls share the width. |
+| Height | ListBox, DataGrid and Canvas controls, and containers holding them. If there are none, each Grid spreads its rows. |
+
+Controls that grow in the same direction share the space in proportion to their starting sizes. In a Grid, the columns and rows that hold these controls grow and the others keep their size. Single-line controls keep their height. A Button fills its Grid cell unless the row holds a list, table or canvas.
+
+When the window becomes smaller, the controls that grow give up space first, down to a small usable size. GTK and Qt stop the window from becoming smaller than its contents need. Windows and Tk clip controls which no longer fit. The Terminal backend uses the full terminal width and gives spare rows to lists and tables.
+
+A responsive container inside an ordinary container takes the space its siblings leave. An ordinary container with an explicit Width or Height keeps that size. Resizing the window does not change the Width and Height values that the program reads, move controls between rows or generate an event.
 
 #### Canvas drawing surfaces
 
@@ -2459,3 +2504,5 @@ Version 0.43 adds the InStrAny, InStrNotAny, CharCode, CharFromCode, CharIsLette
 Version 0.44 adds the Terminal backend name, the TrackInput property on Canvas controls and the Button, Key, Shift, Control and Alt properties on UIEvent. It reserves no new keywords or type names. The PointerMove, RightClick, MiddleClick, DoubleClick and KeyDown event kinds are delivered only when TrackInput is True. It defaults to False, so canvases in existing programs continue to report only primary clicks. The new properties use existing native member-call bytecode. Earlier compiled programs remain supported.
 
 Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow and the DeltaX and DeltaY properties on UIEvent. Select and Case are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. Canvas controls with TrackInput set to True also deliver DragStart, DragMove, Drop, DragCancel, Scroll and Hover events, and a primary press which becomes a drag no longer produces a Click. Existing programs which enable TrackInput should ignore event kinds they do not handle. Canvases which never enable TrackInput are unaffected. Select Case is compiled to existing branch instructions, and the UI additions use existing native member-call bytecode. Spreadsheet formulas gain SUMIF, SUMIFS, COUNTIF, COUNTIFS, AVERAGEIF, AVERAGEIFS, VLOOKUP and XLOOKUP, which earlier versions evaluate as `#NAME?`. XLOOKUP, SEQUENCE and CONCAT are saved with the reserved names described in section 10, and formula text read after reopening a workbook includes those names. SEQUENCE and CONCAT formulas saved by earlier versions keep their stored text until they are set again. Earlier compiled programs remain supported.
+
+Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. It reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported.

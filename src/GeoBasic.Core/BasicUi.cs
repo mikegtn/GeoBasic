@@ -28,6 +28,8 @@ internal sealed partial class BasicUiElement
     private readonly Dictionary<string, UiBinding> bindings = new(StringComparer.OrdinalIgnoreCase);
     private string text = string.Empty;
     private bool enabled = true, visible = true, isChecked, trackInput;
+    // Unset follows the enclosing container, so one setting covers everything inside it.
+    private bool? responsive;
     private string orientation = "Vertical";
     private int width, height, row, column, rowSpan = 1, columnSpan = 1, spacing = 6, selectedIndex = -1;
     private long selectionRevision;
@@ -70,8 +72,9 @@ internal sealed partial class BasicUiElement
         Name = name;
     }
 
-    private bool IsLayoutContainer => Kind is "Panel" or "StackPanel" or "Grid";
+    internal bool IsLayoutContainer => Kind is "Panel" or "StackPanel" or "Grid";
     private bool IsContainer => IsLayoutContainer || Kind is "MenuBar" or "Menu";
+    private bool IsResponsive => IsLayoutContainer && (responsive ?? Parent?.IsResponsive ?? false);
     internal bool IsSelectionControl => Kind is "ListBox" or "ComboBox" or "DataGrid";
     private int SelectionCount => Kind == "DataGrid" ? data?.Rows ?? 0 : items.Length;
     private string SelectedText => selectedIndex < 0 || selectedIndex >= SelectionCount ? string.Empty :
@@ -103,6 +106,7 @@ internal sealed partial class BasicUiElement
                 "DATA" => data,
                 "CANVAS" => Kind == "Canvas" ? canvas : throw new BasicException(span, "Canvas is only valid on a Canvas element."),
                 "TRACKINPUT" => Kind == "Canvas" ? trackInput : throw new BasicException(span, "TrackInput is only valid on a Canvas element."),
+                "RESPONSIVE" => IsLayoutContainer ? IsResponsive : throw new BasicException(span, ResponsiveOwners),
                 "EDITABLE" => IsEditableGrid,
                 "EDITABLECOLUMNS" => BasicArray.FromValues("String", EditableGridHeadings, span),
                 "FORMDIRTY" => IsFormDirty,
@@ -115,7 +119,7 @@ internal sealed partial class BasicUiElement
     internal static string? PropertyType(string name) => name.ToUpperInvariant() switch
     {
         "TEXT" or "ORIENTATION" => "String",
-        "CHECKED" or "ENABLED" or "VISIBLE" or "TRACKINPUT" => "Boolean",
+        "CHECKED" or "ENABLED" or "VISIBLE" or "TRACKINPUT" or "RESPONSIVE" => "Boolean",
         "WIDTH" or "HEIGHT" or "ROW" or "COLUMN" or "ROWSPAN" or "COLUMNSPAN" or "SPACING" or "SELECTEDINDEX" => "Integer",
         "ITEMS" or "COLUMNS" => "String[]",
         "DATA" => "CsvTable",
@@ -213,6 +217,11 @@ internal sealed partial class BasicUiElement
                     if (trackInput == newTrackInput) return;
                     trackInput = newTrackInput;
                     break;
+                case "RESPONSIVE" when value is bool newResponsive:
+                    if (!IsLayoutContainer) throw new BasicException(span, ResponsiveOwners);
+                    if (responsive == newResponsive) return;
+                    responsive = newResponsive;
+                    break;
                 case "SELECTEDINDEX" when value is long newIndex && IsSelectionControl:
                     if (newIndex < -1) throw new BasicException(span, "SelectedIndex must be -1 or non-negative.");
                     int selection = newIndex >= SelectionCount ? -1 : (int)newIndex;
@@ -228,6 +237,11 @@ internal sealed partial class BasicUiElement
         }
         if (refresh) owner?.PushSnapshot(span);
     }
+
+    private const string ResponsiveOwners = "Responsive is only valid on a window, Panel, StackPanel or Grid.";
+
+    // A window keeps its setting when markup which does not mention it replaces the root.
+    internal void InheritResponsive(BasicUiElement previous) => responsive ??= previous.responsive;
 
     internal static int Dimension(long value, SourceSpan span, int min = 0)
     {
@@ -502,7 +516,7 @@ internal sealed partial class BasicUiElement
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
                 headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
                 EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0,
-                image?.WebUrl, image?.WebHtml, trackInput);
+                image?.WebUrl, image?.WebHtml, trackInput) { Responsive = IsResponsive };
         }
     }
 }
@@ -584,6 +598,7 @@ internal sealed partial class BasicUiWindow : IDisposable
                 "TITLE" => title,
                 "WIDTH" => (long)width,
                 "HEIGHT" => (long)height,
+                "RESPONSIVE" => root.ReadMember("Responsive", span)!,
                 "BACKEND" => requestedBackend,
                 _ => throw new BasicException(span, $"UIWindow has no property '{name}'.")
             };
@@ -600,6 +615,7 @@ internal sealed partial class BasicUiWindow : IDisposable
                     break;
                 case "WIDTH" when value is long newWidth: width = BasicUiElement.Dimension(newWidth, span, 1); break;
                 case "HEIGHT" when value is long newHeight: height = BasicUiElement.Dimension(newHeight, span, 1); break;
+                case "RESPONSIVE" when value is bool: root.SetMember("Responsive", value, span, refresh: false); break;
                 default: throw new BasicException(span, $"Cannot assign UIWindow property '{name}' to that value.");
             }
         }
@@ -612,6 +628,7 @@ internal sealed partial class BasicUiWindow : IDisposable
         lock (BasicUiElement.TreeGate)
         {
             root.Attach(null);
+            description.Root.InheritResponsive(root);
             root = description.Root;
             root.Attach(this);
             title = description.Title ?? title;
@@ -930,7 +947,7 @@ internal sealed partial class BasicUiWindow : IDisposable
 
     private UiWindowSnapshot Snapshot()
     {
-        lock (BasicUiElement.TreeGate) return new UiWindowSnapshot(title, width, height, root.Snapshot());
+        lock (BasicUiElement.TreeGate) return new UiWindowSnapshot(title, width, height, UiResponsiveLayout.Resolve(root.Snapshot()));
     }
 
     internal void PushSnapshot(SourceSpan span)
@@ -992,6 +1009,7 @@ internal static class UiMarkup
                 case "TITLE": title = value; break;
                 case "WIDTH": width = BasicUiElement.Dimension(ParseInteger(value, span), span, 1); break;
                 case "HEIGHT": height = BasicUiElement.Dimension(ParseInteger(value, span), span, 1); break;
+                case "RESPONSIVE": root.SetMember("Responsive", ParseBoolean(name, value, span), span, refresh: false); break;
                 default: throw new BasicException(span, $"Invalid Window attribute '{name}'.");
             }
         }
@@ -1015,8 +1033,7 @@ internal static class UiMarkup
             object parsed = type switch
             {
                 "String" => value,
-                "Boolean" when bool.TryParse(value, out bool boolean) => boolean,
-                "Boolean" => throw new BasicException(span, $"UI markup attribute '{property}' requires True or False."),
+                "Boolean" => ParseBoolean(property, value, span),
                 "Integer" => ParseInteger(value, span),
                 "String[]" => BasicArray.FromValues("String", value.Length == 0 ? [] : value.Split('|'), span),
                 _ => throw new BasicException(span, $"Invalid UI attribute '{property}'.")
@@ -1056,6 +1073,10 @@ internal static class UiMarkup
         if (node.Nodes().OfType<XText>().Any(text => !string.IsNullOrWhiteSpace(text.Value)))
             throw new BasicException(span, "Window elements cannot contain direct text.");
     }
+
+    private static bool ParseBoolean(string name, string value, SourceSpan span) =>
+        bool.TryParse(value, out bool boolean)
+            ? boolean : throw new BasicException(span, $"UI markup attribute '{name}' requires True or False.");
 
     private static long ParseInteger(string value, SourceSpan span) =>
         long.TryParse(value, NumberStyles.Integer, CultureInfo.InvariantCulture, out long number)

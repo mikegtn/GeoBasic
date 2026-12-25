@@ -11,6 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
+import ui_responsive_fixture as responsive
+
 
 def load_bridge():
     directory = Path(__file__).resolve().parents[1] / 'src' / 'GeoBasic.Core'
@@ -530,6 +532,47 @@ class TkUiBridgeTest(unittest.TestCase):
             dict(type='event', kind='RowInsert', elementId=13, gridRevision=19),
             dict(type='event', kind='RowDelete', elementId=13, rowIndex=0, gridRevision=19)])
         self.assertEqual(tree.item('0', 'values'), ('2', 'Bristol', '10'))
+
+    def responsive_bounds(self, idents, width, height):
+        # Resize as a user does, without a new snapshot from the program.
+        self.root.geometry(f'{width}x{height}')
+        self.root.update()
+        self.assertEqual((self.root.winfo_width(), self.root.winfo_height()), (width, height))
+        return {ident: (frame.winfo_rootx() - self.root.winfo_rootx(), frame.winfo_rooty() - self.root.winfo_rooty(),
+                        frame.winfo_width(), frame.winfo_height())
+                for ident in idents for frame in [self.bridge.nodes[ident]['frame']]}
+
+    def test_responsive_containers_resize_with_the_window(self):
+        self.root.deiconify()
+        library = (responsive.CAPTION, responsive.QUERY, responsive.GO, responsive.SHELVES,
+                   responsive.BOOKS, responsive.REFRESH, responsive.STATUS)
+        # Tk includes the spacing around each control in the proportions it keeps, then rounds to whole pixels.
+        spacing = 24
+        self.snapshot = responsive.library()
+        self.apply()
+        small = self.responsive_bounds(library, 700, 460)
+        responsive.verify_library(small, self.responsive_bounds(library, 1000, 700), (300, 240), spacing)
+        responsive.verify_fits(self.responsive_bounds(library, 460, 240), 460, 240)
+        responsive.verify_library(small, self.responsive_bounds(library, 1000, 700), (300, 240), spacing)
+
+        # Turning the property off and on again keeps the same native widgets.
+        entry = self.widget(responsive.QUERY)
+        for container in (self.snapshot['root'], *self.snapshot['root']['children'][0]['children'][:2],
+                          self.snapshot['root']['children'][0]):
+            container['responsiveLayout'] = False
+        self.apply()
+        self.assertEqual(self.bridge.nodes[1]['content'].grid_slaves(), [])
+        self.snapshot = responsive.library(1000, 700)
+        self.apply()
+        self.assertIs(self.widget(responsive.QUERY), entry)
+        responsive.verify_library(small, self.responsive_bounds(library, 1000, 700), (300, 240), spacing)
+
+        form = (responsive.FORM_LABEL, responsive.FORM_ENTRY, responsive.FORM_BUTTON, responsive.FORM_TABLE)
+        self.snapshot = responsive.form()
+        self.apply()
+        small = self.responsive_bounds(form, 700, 460)
+        responsive.verify_form(small, self.responsive_bounds(form, 1000, 700), (300, 240))
+        responsive.verify_fits(self.responsive_bounds(form, 420, 220), 420, 220)
 
 
 if __name__ == '__main__':

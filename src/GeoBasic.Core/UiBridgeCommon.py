@@ -213,3 +213,136 @@ def canvas_key_name(name):
     if len(name) == 1 and 'a' <= name <= 'z':
         return name.upper()
     return aliases.get(name.lower(), name)
+
+
+SMALLEST_GROWING_SIZE = 48
+
+
+def share_space(natural, minimum, weights, available):
+    """Divide space as UiResponsiveLayout.Distribute does: weighted elements share what the others leave."""
+    sizes = list(natural)
+    growing = [index for index, weight in enumerate(weights) if weight > 0]
+    space = available - sum(size for size, weight in zip(sizes, weights) if weight <= 0)
+    while growing:
+        total = sum(weights[index] for index in growing)
+        held = [index for index in growing if space * weights[index] < minimum[index] * total]
+        if not held:
+            passed = 0
+            for index in growing:
+                start = space * passed // total
+                passed += weights[index]
+                sizes[index] = space * passed // total - start
+            break
+        for index in held:
+            sizes[index] = minimum[index]
+            space -= minimum[index]
+            growing.remove(index)
+    excess = sum(sizes) - available
+    for index, size in enumerate(sizes):
+        if excess <= 0:
+            break
+        remaining = sum(max(0, sizes[item] - minimum[item]) for item in range(index, len(sizes)))
+        room = max(0, size - minimum[index])
+        if room:
+            reduction = min(room, -(-excess * room // remaining))
+            sizes[index] -= reduction
+            excess -= reduction
+    return sizes
+
+
+class ResponsivePlan:
+    """Measure and place the visible children of one container for toolkits with custom layouts.
+
+    A measure callback receives a child's position in ``children`` and an axis (0 across,
+    1 down), and returns the toolkit's minimum and natural size for that widget.
+    """
+
+    def __init__(self, control):
+        self.children = [child for child in control['children'] if child['kind'] != 'MenuBar' and child['visible']]
+        self.spacing = control.get('spacing', 6)
+        self.grid = control['kind'] == 'Grid'
+        self.main = 0 if control['orientation'] == 'Horizontal' else 1
+        self.weights = (control.get('columnWeights') or (), control.get('rowWeights') or ())
+
+    def child_extent(self, index, axis, measure):
+        child = self.children[index]
+        minimum, natural = measure(index, axis)
+        explicit = child['height' if axis else 'width']
+        if explicit and not child.get('flexible'):
+            # An ordinary element is never smaller than its explicit size.
+            minimum = max(minimum, explicit)
+        elif explicit:
+            natural = explicit
+        if child.get('flexible'):
+            # An image has no minimum of its own, but should not vanish in a small window.
+            minimum = max(minimum, min(natural, SMALLEST_GROWING_SIZE))
+        return minimum, max(minimum, natural)
+
+    def spans(self, axis):
+        first, span = ('row', 'rowSpan') if axis else ('column', 'columnSpan')
+        return [(child.get(first, 0), child.get(span, 1)) for child in self.children]
+
+    def tracks(self, axis, sizes):
+        spans = self.spans(axis)
+        tracks = [0] * max((first + span for first, span in spans), default=0)
+        for (first, span), size in sorted(zip(spans, sizes), key=lambda item: item[0][1]):
+            covered = range(first, first + span)
+            missing = size - self.spacing * (span - 1) - sum(tracks[track] for track in covered)
+            if missing <= 0:
+                continue
+            weights = [self.track_weight(axis, track) for track in covered]
+            share = share_space([0] * span, [0] * span, weights if any(weights) else [1] * span, missing)
+            for track, extra in zip(covered, share):
+                tracks[track] += extra
+        return tracks
+
+    def track_weight(self, axis, track):
+        return self.weights[axis][track] if track < len(self.weights[axis]) else 0
+
+    def extent(self, axis, measure):
+        """Return the container's own minimum and natural size."""
+        if not self.children:
+            return 0, 0
+        extents = [self.child_extent(index, axis, measure) for index in range(len(self.children))]
+        minimum, natural = ([item[part] for item in extents] for part in (0, 1))
+        if self.grid:
+            minimum, natural = self.tracks(axis, minimum), self.tracks(axis, natural)
+        elif axis != self.main:
+            return max(minimum), max(natural)
+        gaps = self.spacing * (len(natural) - 1)
+        return sum(minimum) + gaps, max(sum(minimum), sum(natural)) + gaps
+
+    def lengths(self, axis, available, measure):
+        extents = [self.child_extent(index, axis, measure) for index in range(len(self.children))]
+        minimum, natural = ([item[part] for item in extents] for part in (0, 1))
+        if self.grid:
+            minimum, natural = self.tracks(axis, minimum), self.tracks(axis, natural)
+            natural = [max(sizes) for sizes in zip(minimum, natural)]
+            weights = [self.track_weight(axis, track) for track in range(len(natural))]
+        else:
+            weights = [child.get('grow', 0) for child in self.children]
+        return share_space(natural, minimum, weights, available - self.spacing * max(0, len(natural) - 1))
+
+    def positions(self, axis, available, measure):
+        """Return each child's offset and length along one axis."""
+        if not self.children:
+            return []
+        if not self.grid and axis != self.main:
+            return [(0, available)] * len(self.children)
+        lengths = self.lengths(axis, available, measure)
+        starts = [sum(lengths[:index]) + self.spacing * index for index in range(len(lengths))]
+        if not self.grid:
+            return list(zip(starts, lengths))
+        return [(starts[first], sum(lengths[first:first + span]) + self.spacing * (span - 1))
+                for first, span in self.spans(axis)]
+
+    def place(self, width, height, measure):
+        """Yield (position in children, x, y, width, height) within the container."""
+        across, down = self.positions(0, width, measure), self.positions(1, height, measure)
+        for index, ((x, cell_width), (y, cell_height)) in enumerate(zip(across, down)):
+            fit = self.children[index].get('verticalFit')
+            if fit in ('Center', 'Top'):
+                own = min(cell_height, self.child_extent(index, 1, measure)[1])
+                y += (cell_height - own) // 2 if fit == 'Center' else 0
+                cell_height = own
+            yield index, x, y, cell_width, cell_height

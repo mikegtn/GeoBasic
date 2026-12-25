@@ -26,8 +26,8 @@ internal sealed class TkUiBackend : PythonUiBackend
 
         import tkinter as tk
         from tkinter import filedialog, font, messagebox, ttk
-        from UiBridgeCommon import (CanvasGesture, CanvasHover, assemble_secret, canvas_key_name,
-                                    logical_point, secret_paste, token_matches, valid_secret)
+        from UiBridgeCommon import (CanvasGesture, CanvasHover, SMALLEST_GROWING_SIZE, assemble_secret,
+                                    canvas_key_name, logical_point, secret_paste, token_matches, valid_secret)
 
         def emit(message):
             print(json.dumps(message, ensure_ascii=True), flush=True)
@@ -116,7 +116,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                 node = dict(frame=frame, widget=None, variable=None, content=None, parent=parent, kind=kind,
                             layout=None, pending=[], model=None, data=None, native_selection=-1,
                             acknowledged_revision=0, enabled=True, tracks=(0, 0),
-                            editable_columns=(), grid_revision=0)
+                            editable_columns=(), grid_revision=0, request=(0, 0), struts=[])
                 self.nodes[ident] = node
                 if kind in ('StackPanel', 'Panel', 'Grid'):
                     node['content'] = ttk.Frame(frame)
@@ -642,6 +642,19 @@ internal sealed class TkUiBackend : PythonUiBackend
                     self.cell_editor = None
                     dialog.destroy()
 
+            def request_size(self, node, width, height):
+                # Empty frames beside the widget ask for its starting size. Unlike
+                # a minimum size, a request lets the widget become smaller.
+                if node['request'] == (width, height):
+                    return
+                node['request'] = (width, height)
+                if not node['struts']:
+                    node['struts'] = [ttk.Frame(node['frame']) for _ in range(2)]
+                    node['struts'][0].grid(row=2, column=0, columnspan=2, sticky='w')
+                    node['struts'][1].grid(row=0, column=2, rowspan=2, sticky='n')
+                node['struts'][0].configure(width=width)
+                node['struts'][1].configure(height=height)
+
             def arrange(self, node, control, children):
                 content = node['content']
                 spacing = control.get('spacing', 6)
@@ -649,7 +662,10 @@ internal sealed class TkUiBackend : PythonUiBackend
                 visible = [child for child in children if child['visible']]
                 positions = tuple((child['id'], child.get('row', 0), child.get('column', 0),
                                    child.get('rowSpan', 1), child.get('columnSpan', 1)) for child in visible)
-                layout = (orientation, spacing, positions)
+                responsive = bool(control.get('responsiveLayout'))
+                sizing = responsive and (tuple((child.get('grow', 0), child.get('verticalFit')) for child in visible),
+                                         tuple(control.get('columnWeights') or ()), tuple(control.get('rowWeights') or ()))
+                layout = (orientation, spacing, positions, sizing)
                 if node['layout'] == layout:
                     return
                 for packed in content.pack_slaves():
@@ -657,14 +673,21 @@ internal sealed class TkUiBackend : PythonUiBackend
                 for gridded in content.grid_slaves():
                     gridded.grid_forget()
                 padding = (spacing // 2, spacing - spacing // 2)
-                if node['kind'] == 'Grid':
+                old_rows, old_columns = node['tracks']
+                for row in range(old_rows):
+                    content.rowconfigure(row, weight=0, uniform='', minsize=0)
+                for column in range(old_columns):
+                    content.columnconfigure(column, weight=0, uniform='', minsize=0)
+                node['tracks'] = (0, 0)
+                if responsive:
+                    self.arrange_responsive(node, positions, *sizing, padding, orientation)
+                elif node['kind'] == 'Grid':
                     rows = max((row + row_span for _, row, _, row_span, _ in positions), default=0)
                     columns = max((column + column_span for _, _, column, _, column_span in positions), default=0)
-                    old_rows, old_columns = node['tracks']
-                    for row in range(max(rows, old_rows)):
-                        content.rowconfigure(row, weight=1 if row < rows else 0)
-                    for column in range(max(columns, old_columns)):
-                        content.columnconfigure(column, weight=1 if column < columns else 0)
+                    for row in range(rows):
+                        content.rowconfigure(row, weight=1)
+                    for column in range(columns):
+                        content.columnconfigure(column, weight=1)
                     node['tracks'] = (rows, columns)
                     for ident, row, column, row_span, column_span in positions:
                         self.nodes[ident]['frame'].grid(row=row, column=column, rowspan=row_span,
@@ -676,6 +699,27 @@ internal sealed class TkUiBackend : PythonUiBackend
                         self.nodes[child['id']]['frame'].pack(side=side, anchor='nw', fill=fill,
                                                                padx=padding, pady=padding)
                 node['layout'] = layout
+
+            def arrange_responsive(self, node, positions, sizing, columns, rows, padding, orientation):
+                # Tk's grid geometry manager also arranges stacks here, as a
+                # single row or column. Members of one uniform group keep sizes
+                # proportional to their weights as the window grows or shrinks.
+                content = node['content']
+                if node['kind'] != 'Grid':
+                    lengths = tuple(grow for grow, _ in sizing)
+                    vertical = orientation == 'Vertical'
+                    rows, columns = (lengths, (1,)) if vertical else ((1,), lengths)
+                    positions = tuple((position[0], index if vertical else 0, 0 if vertical else index, 1, 1)
+                                      for index, position in enumerate(positions))
+                for configure, weights in ((content.rowconfigure, rows), (content.columnconfigure, columns)):
+                    for track, weight in enumerate(weights):
+                        configure(track, weight=weight, uniform='grow' if weight else '',
+                                  minsize=min(weight, SMALLEST_GROWING_SIZE))
+                node['tracks'] = (len(rows), len(columns))
+                sticky = {'Center': 'ew', 'Top': 'new'}
+                for (ident, row, column, row_span, column_span), (_, fit) in zip(positions, sizing):
+                    self.nodes[ident]['frame'].grid(row=row, column=column, rowspan=row_span, columnspan=column_span,
+                                                    sticky=sticky.get(fit, 'nsew'), padx=padding, pady=padding)
 
             def reconcile(self, control, parent, enabled, seen):
                 ident, kind = control['id'], control['kind']
@@ -692,8 +736,10 @@ internal sealed class TkUiBackend : PythonUiBackend
                 node['enabled'] = enabled
                 width, height = control['width'], control['height']
                 # Do not clip a toolkit widget below its natural dimensions.
-                frame.columnconfigure(0, minsize=width)
-                frame.rowconfigure(0, minsize=height)
+                flexible = bool(control.get('flexible'))
+                frame.columnconfigure(0, minsize=0 if flexible else width)
+                frame.rowconfigure(0, minsize=0 if flexible else height)
+                self.request_size(node, width if flexible else 0, height if flexible else 0)
                 if widget is not None:
                     if kind in ('TextBox', 'CheckBox') and node['grid_revision'] != control.get('gridRevision', 0):
                         node['grid_revision'] = control.get('gridRevision', 0)

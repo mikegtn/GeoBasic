@@ -12,6 +12,16 @@ if (args is ["--native-win32"])
     return 0;
 }
 
+if (args is ["--ui-responsive"])
+{
+    UiResponsiveTests.PropertyAndMarkup();
+    UiResponsiveTests.WindowsLayout();
+    UiResponsiveTests.GridsAndNesting();
+    UiResponsiveTests.TerminalLayout();
+    Console.WriteLine("PASS responsive UI containers");
+    return 0;
+}
+
 if (args is ["--database-conformance"])
 {
     DatabaseConformanceTests.RunConfigured();
@@ -1826,6 +1836,10 @@ var integrationTests = new (string Name, Action Run)[]
     ("Map tiled basemaps and caching", MapTilesTests.Run),
     ("Map portable Leaflet export", MapLeafletTests.Run),
     ("central compiled module installation, updates and named imports", ModuleStoreTests.Run),
+    ("Responsive container property, markup and inheritance", UiResponsiveTests.PropertyAndMarkup),
+    ("Responsive Windows layout growth, shrinkage and compatibility", UiResponsiveTests.WindowsLayout),
+    ("Responsive grids, nesting and fixed sections", UiResponsiveTests.GridsAndNesting),
+    ("Responsive Terminal layout", UiResponsiveTests.TerminalLayout),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>
