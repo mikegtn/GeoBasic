@@ -41,6 +41,8 @@ dotnet run --project src/GeoBasic.Cli -- run examples/generic-collections.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/generic-methods-and-iteration.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/generic-interfaces.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/async.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/file-operations.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/file-watch.bas
 dotnet run --project src/GeoBasic.Cli -- check examples/counter.bas
 dotnet run --project tests/GeoBasic.Tests
 dotnet run --project src/GeoBasic.Cli -- repl
@@ -262,6 +264,30 @@ Enter multiline control-flow blocks, routines and classes as ordinary BASIC. Use
 
 The standard library conversion functions are `ToInt`, `ToDbl`, `ToBool` and `ToStr`. The extended-library example reads a CSV timetable, calculates elapsed times using DateTime and Duration, uses typed array utilities, and constructs a JSON report.
 
+### Settings and secrets
+
+From 0.47, `Environment` reads an environment variable, so API keys and passwords can stay out of source files:
+
+```basic
+Dim key = Environment("TIMETABLE_KEY")
+If key = Nothing Then
+    Throw New Exception("Set the TIMETABLE_KEY environment variable.")
+End If
+Dim authorization = HttpBearerAuth(ToStr(key))
+Dim port = ToInt(Environment("TIMETABLE_PORT", "8080"))
+```
+
+It returns Nothing if the variable is not set, or the second argument if you supply one. Check for Nothing before using `ToStr`, which would otherwise return the text `Nothing`. Values are read when the program runs and are never stored in a compiled program. Names ignore case on Windows but not on Linux.
+
+To set a secret for the current terminal without leaving it in the command history, use PowerShell 7.1 or later:
+
+```powershell
+$env:TIMETABLE_KEY = Read-Host "Timetable key" -MaskInput
+geobasic run environment.bas
+```
+
+On Linux with Bash, use `read -rs TIMETABLE_KEY && export TIMETABLE_KEY`. A terminal or editor that is already open does not see variables you add in Windows Settings, so restart it, including VS Code. Programs started from the same terminal and modules your program imports can read these variables too. See the [environment example](examples/environment.bas).
+
 ## Receiver-style routine calls
 
 The first argument of a routine can be written as a receiver, using the same syntax as a method call.
@@ -276,6 +302,41 @@ Print extended.Join(" ")
 ```
 
 Both forms use the same typed routine. Array routines can also be called without the `Array` prefix following an array receiver. `Append` adds a single element and `Concat` combines two arrays. Existing calls such as `ArrayAppend(names, "Station")` remain valid.
+
+## Files and folders
+
+From 0.47, a program can list, search, copy, move, rename and delete files and folders with the same calls on Windows and Linux:
+
+```basic
+Dim reports = DocumentsDirectory().JoinPath("reports")
+For Each file In reports.ListFiles("*.csv", True)
+    Print file.FileName() & " was changed on " & ToStr(file.DateModified())
+Next file
+
+Dim report = reports.JoinPath("summary.txt")
+Dim draft = CreateTempFile(reports)
+WriteText(draft, "Platform count confirmed")
+draft.ReplaceFile(report)
+report.Writable(False)
+```
+
+| Task | Routines |
+|---|---|
+| List and search | `ListFiles`, `ListDirectories`, with an optional name pattern and `True` to include subfolders |
+| Copy, move and rename | `CopyFile`, `CopyDirectory`, `MoveFile`, `MoveDirectory`, `RenameFile`, `RenameDirectory` |
+| Replace a file in one step | `ReplaceFile` |
+| Delete | `DeleteFile`, `DeleteDirectory` |
+| Create temporary files | `CreateTempFile`, `CreateTempDirectory` |
+| Read dates | `DateCreated`, `DateModified` |
+| Read or change access rights | `Readable`, `Writable` |
+| Work with paths | `JoinPath`, `FileName`, `FileExtension`, `ParentDirectory`, `FullPath` |
+| Find standard folders | `CurrentDirectory`, `HomeDirectory`, `DocumentsDirectory`, `AppDataDirectory`, `TempDirectory` |
+
+Nothing is replaced unless you ask for it: `CopyFile` and `MoveFile` raise an error if the destination exists, unless you pass `True` as the third argument. `DeleteDirectory` deletes only an empty folder unless you pass `True` as the second. Deletions are permanent and do not use the Recycle Bin.
+
+`path.Writable(False)` sets the read-only flag on Windows and removes write permission on Linux. The deleting and replacing routines refuse a protected file until you call `path.Writable(True)`. `path.Readable(False)` works only on Linux, because Windows has no equivalent flag.
+
+See the [file operations example](examples/file-operations.bas) and the [language specification](docs/language-specification.md#managing-files-and-directories).
 
 ## Optional mathematics and statistics library
 
@@ -339,7 +400,7 @@ Print bookings.Count
 
 The output is the error message, then 1 and 0. An inner transaction creates a savepoint, so its rollback can be handled inside the enclosing transaction. Its successful output remains buffered until the outer transaction succeeds.
 
-Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, Async, Wait and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
+Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, Async, Wait, Watch and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
 
 ## Databases
 
@@ -607,6 +668,27 @@ End Try
 
 A timed-out sender is cancelled and its handler is suppressed. The deadline also covers handler execution at cooperative cancellation boundaries. Sender and handler failures propagate through ordinary exception handling.
 
+### Watching files and folders
+
+From 0.47, `Watch(path, Handler[, timeout])` or `path.Watch(Handler[, timeout])` calls a handler each time a file changes, or each time something directly inside a folder is created, changed or deleted. It uses the same queue as Async, so the program continues while it watches.
+
+```basic
+Dim inbox = HomeDirectory().JoinPath("inbox")
+
+Sub Arrived(path As String)
+    If path.FileExists() Then
+        Print path.FileName() & " has " & ToStr(path.FileSize()) & " bytes"
+    Else
+        Print path.FileName() & " has gone"
+    End If
+End Sub
+
+inbox.Watch(Arrived, Minutes(5))
+Print "Main program continues"
+```
+
+The timeout is the total time to watch, as a number of seconds or a Duration. The watch then ends without an error. If you leave the timeout out, the program keeps running and watching until it calls `StopWatching(path)` or you stop it. The handler is also told about changes the program makes itself. Subfolders are not watched. See the [file watch example](examples/file-watch.bas).
+
 ## HTTP requests
 
 The text-returning HTTP functions support GET, POST, PUT and DELETE over HTTP or HTTPS. Each accepts an optional `Dictionary(Of String,String)` containing request headers. POST and PUT send UTF-8 text, with `text/plain` as the default content type.
@@ -633,6 +715,18 @@ Dim headers = New Dictionary(Of String,String)()
 headers.Add("Accept", "application/json")
 Async(HttpRequest("GET", "http://localhost:8080/status", headers) As HttpResponse, ShowResponse)
 ```
+
+From 0.47, `response.Url` is the address that was requested, and `response.QueryValues()` returns the decoded names and values in its query string. Use `URLEncode` on each name or value before you add it to an address:
+
+```basic
+Dim place = "Bath & Wells"
+Dim response = HttpRequest("GET", "https://example.com/search?near=Bristol&near=Bath&place=" & place.URLEncode())
+Print response.Url
+Print response.QueryValues()["place"][0]
+Print response.QueryValues()["near"].Join(", ")
+```
+
+`URLDecode` reverses the encoding. See [url-query.bas](examples/url-query.bas) for a complete program.
 
 Use the URL of your own service. Supply an `Authorization` header with `HttpBasicAuth(username, password)` or `HttpBearerAuth(token)` for Basic or Bearer authentication. Use the dictionary to supply other authentication schemes or API-key headers. `HttpPost` and `HttpPut` can send JSON by supplying `"application/json"` as the content type.
 
@@ -1157,12 +1251,12 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Named modules, qualified references and file-relative imports with dependency checking.
 - Stack bytecode compilation, virtual machine execution and compiled modules.
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
-- Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, directory operations and structured CSV/JSON.
+- Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, file and directory management, access rights and structured CSV/JSON.
 - Receiver-style calls to standard library and visible standalone routines, including short names for array methods.
 - Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type, plus nested Transaction blocks with state rollback and buffered output.
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.
 - Typed List and Dictionary collections, nullable Integer array lengths and For Each iteration.
-- Background Sub, Function and instance-method execution with typed Async completion handlers, and native HTTP requests with text or binary bodies, headers, authentication and response inspection.
+- Background Sub, Function and instance-method execution with typed Async completion handlers, handlers for file and directory changes, and native HTTP requests with text or binary bodies, headers, authentication and response inspection.
 - Typed JSON serialisation and deserialisation of classes, records, arrays, lists and dictionaries with String keys.
 - MCP tool, prompt and resource discovery, direct named tool calls, and typed JSON and binary media results.
 - Backend-neutral UI windows, menus, dialogs, grid and responsive layouts, object and database query bindings for ListBox, ComboBox and DataGrid, validated transactional DataGrid editing, XML descriptions and events with Win32, Tk, GTK 4 and Qt 6 adapters.

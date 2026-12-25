@@ -93,7 +93,7 @@ const types = {
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
-    HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup.',
+    HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the requested address, status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup. QueryValues() returns the decoded query string of the address.',
     API: 'Native, inheritable authenticated API client. Configure Endpoint and optional authentication and headers, discover OpenAPI or MCP, and call HTTP methods. Derived classes may override the protected Call method and add domain-specific methods.',
     MCPServer: 'Connection to a remote Model Context Protocol server. Discover tools, prompts (Skills) and resources, then invoke tools and retrieve text, structured results or binary media. Calls can be scheduled with Async or Wait.',
     BinaryData: 'Immutable binary media with a MIME type. Read or save bytes, use their Base64 representation in JSON arguments, or decode an image into a UICanvas.',
@@ -921,6 +921,8 @@ function collectionMembers(type) {
 
 function httpResponseMembers() {
     return [
+        { name: 'Url', kind: 'property', type: 'String',
+            description: 'Read-only address that was requested, in its encoded form and without credentials or a fragment.' },
         { name: 'StatusCode', kind: 'property', type: 'Integer', description: 'Read-only HTTP status code.' },
         { name: 'ReasonPhrase', kind: 'property', type: 'String', description: 'Read-only HTTP reason phrase.' },
         { name: 'Body', kind: 'property', type: 'String', description: 'Read-only response body as text.' },
@@ -929,7 +931,9 @@ function httpResponseMembers() {
         { name: 'Headers', kind: 'property', type: 'Dictionary(Of String,String[])',
             description: 'A fresh snapshot of response headers with lower-case names and arrays of individual values.' },
         { name: 'HeaderValues', kind: 'routine', type: 'String[]', parameters: ['name As String'],
-            description: 'Returns all values for the named response header using case-insensitive lookup, or an empty array when absent.' }
+            description: 'Returns all values for the named response header using case-insensitive lookup, or an empty array when absent.' },
+        { name: 'QueryValues', kind: 'routine', type: 'Dictionary(Of String,String[])', parameters: [],
+            description: 'Returns the decoded names and values in the query string of Url. Names are case-sensitive and keep every repeated value. The dictionary is empty when there is no query string.' }
     ];
 }
 
@@ -1468,7 +1472,10 @@ function specializePart(symbol, part, current, visited) {
         return applyTypeArguments(symbol, bindings, current);
     }
     if (generic?.startsWith('(')) {
-        return inferRoutine(symbol, parseParameters(generic.slice(1, -1)), current, visited);
+        const args = parseParameters(generic.slice(1, -1));
+        // An overload may return a different type, which its argument count identifies.
+        const type = symbol.overloadTypes?.[symbol.overloads.findIndex(parameters => parameters.length === args.length)];
+        return inferRoutine(type ? { ...symbol, type } : symbol, args, current, visited);
     }
     return symbol;
 }
@@ -1538,7 +1545,13 @@ function expressionAt(line, column) {
     }
 }
 
-function asyncCallContext(call) {
+function asyncCallContext(call, current) {
+    if (call && /(?:^|\.)\s*Watch$/i.test(call.name)) {
+        // A program can declare its own Watch, which does not take a handler.
+        const symbol = resolveChain(chainParts(call.name), current)?.symbol;
+        return symbol?.category && symbol.parameters.indexOf('Handler') === call.activeParameter
+            ? { stage: 'handler', resultType: 'String' } : undefined;
+    }
     if (!call || !['async', 'wait'].includes(key(call.name)) || call.activeParameter > 1) return undefined;
     const sender = call.arguments[0] || '';
     let depth = 0;
@@ -1577,7 +1590,7 @@ function completionSymbols(doc, all, line, before, installedModules = []) {
                 .map(name => ({ name, kind: 'module', description: `Installed GeoBasic module ${name}.` }))];
     const current = context(doc, all, line);
     const call = callAt(before);
-    const async = asyncCallContext(call);
+    const async = asyncCallContext(call, current);
     const typeArguments = /^Of(?:\s|$)/i.test(call?.arguments[0] || '');
     const typeSymbol = symbol => ['class', 'interface', 'type', 'enum'].includes(symbol.kind);
     const match = re(String.raw`(${memberChain})\s*\.\s*(${identifier})?$`).exec(expressionCode(before));
@@ -1643,8 +1656,8 @@ function callAt(source) {
 
 function routineSignatures(symbol) {
     if (!symbol.overloads?.length) return [symbol];
-    return [symbol.parameters, ...symbol.overloads].map(parameters =>
-        ({ ...symbol, overloads: undefined, parameters }));
+    return [symbol.parameters, ...symbol.overloads].map((parameters, index) =>
+        ({ ...symbol, overloads: undefined, parameters, type: symbol.overloadTypes?.[index - 1] ?? symbol.type }));
 }
 
 function selectSignature(symbols, call, current) {

@@ -190,5 +190,12 @@
       "Wait(${1:Sender}(${2}) As ${3:Integer?}, ${4:Handler}, ${5:Seconds(60)})$0"
     ],
     "description": "Wait for a typed sender and completion handler with a timeout"
+  },
+  "Watch a file or directory": {
+    "prefix": "watch",
+    "body": [
+      "Watch(${1:path}, ${2:Handler}, ${3:Seconds(60)})$0"
+    ],
+    "description": "Call a handler when a file or directory changes, until a timeout"
   }
 }

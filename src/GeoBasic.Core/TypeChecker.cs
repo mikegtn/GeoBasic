@@ -804,8 +804,10 @@ public static class TypeChecker
                 case PrintStmt print:
                     CheckValue(print.Value, context);
                     return false;
-                case ExprStmt { Expression: CallExpr call }:
-                    CheckCall(call, context);
+                case ExprStmt { Expression: CallExpr call } expression:
+                    expression.BoundWatch = BindWatch(call, context);
+                    if (expression.BoundWatch is null)
+                        CheckCall(call, context);
                     return false;
                 case ExprStmt expression:
                     throw new BasicException(expression.Span, "Only a routine or method call can be used as a statement.");
@@ -854,11 +856,67 @@ public static class TypeChecker
             async.BoundSender = sender;
             RequireAssignable(resultType, senderType == VoidType ? NothingType : senderType, async.Sender.Span,
                 $"{operation} sender result");
+            CheckAsyncHandler(async.Handler, resultType, operation, context);
+            if (async.Timeout is not null)
+            {
+                if (!async.IsWait)
+                    throw new BasicException(async.Timeout.Span, "Only Wait may have a timeout.");
+                CheckTimeout(async.Timeout, operation, context);
+            }
+        }
 
+        // Watch(path, handler[, timeout]) and path.Watch(handler[, timeout]) schedule their handler
+        // as Async does, but deliver a path to it for every change. A user's own Watch takes precedence.
+        private AsyncStmt? BindWatch(CallExpr call, Context context)
+        {
+            Expr path;
+            Expr[] options;
+            string? callee = (call.Callee as MemberExpr)?.Name ?? (call.Callee as NameExpr)?.Name ?? (call.Callee as BuiltinNameExpr)?.Name;
+            if (callee is null || !FileSystemLibrary.IsWatch(callee))
+                return null;
+            if (call.Callee is MemberExpr member)
+            {
+                string localName = context.ModulePrefix + member.Name;
+                if (member.Receiver is BaseExpr || routines.ContainsKey(localName) || specializer?.HasRoutine(localName) == true ||
+                    CheckReceiverType(member.Receiver, context) != StringType)
+                    return null;
+                call.ReceiverRoutine = new ReceiverRoutineBinding(member.Name, true);
+                (path, options) = (member.Receiver, call.Arguments.ToArray());
+            }
+            else
+            {
+                if (call.Callee is NameExpr && (routines.ContainsKey(callee) || specializer?.HasRoutine(callee) == true) ||
+                    call.Arguments.Count == 0)
+                    return null;
+                (path, options) = (call.Arguments[0], call.Arguments.Skip(1).ToArray());
+            }
+            RejectGenericArguments(call);
+            if (context.ModulePrefix.Length == 0)
+                UsedBuiltins.Add(callee);
+            if (options.Length is not (1 or 2))
+                throw new BasicException(call.Span, "Watch expects a path, a handler and an optional timeout.");
+
+            RequireAssignable(StringType, CheckValue(path, context), path.Span, "Watch path");
+            CheckAsyncHandler(options[0], StringType, "Watch", context);
+            if (options.Length == 2)
+                CheckTimeout(options[1], "Watch", context);
+            var sender = new CallExpr(new BuiltinNameExpr("Watch", call.Callee.Span), [path, .. options.Skip(1)], call.Span);
+            return new AsyncStmt(sender, StringType, options[0], call.Span) { BoundSender = sender };
+        }
+
+        private void CheckTimeout(Expr timeout, string operation, Context context)
+        {
+            string type = CheckValue(timeout, context);
+            if (!IsNumeric(type) && type != DurationType)
+                throw new BasicException(timeout.Span, $"{operation} timeout must be a Duration or number of seconds.");
+        }
+
+        private void CheckAsyncHandler(Expr reference, string resultType, string operation, Context context)
+        {
             RoutineDecl handlerRoutine;
-            if (async.Handler is NameExpr handler)
+            if (reference is NameExpr handler)
                 handlerRoutine = ResolveAsyncRoutine(handler, operation, "handler");
-            else if (async.Handler is MemberExpr member)
+            else if (reference is MemberExpr member)
             {
                 if (NameIs(member.Name, "New"))
                     throw new BasicException(member.Span, $"The {operation} handler cannot be a constructor.");
@@ -883,22 +941,13 @@ public static class TypeChecker
                 handlerRoutine = method;
             }
             else
-                throw new BasicException(async.Handler.Span, $"{operation} handler must name a user routine or method.");
+                throw new BasicException(reference.Span, $"{operation} handler must name a user routine or method.");
 
             if (handlerRoutine.Parameters.Count != 1)
-                throw new BasicException(async.Handler.Span, $"{operation} handler must have exactly one parameter.");
+                throw new BasicException(reference.Span, $"{operation} handler must have exactly one parameter.");
             var parameter = handlerRoutine.Parameters[0];
-            RequireAssignable(ResolveType(parameter.TypeName, parameter.Span), resultType, async.Handler.Span,
+            RequireAssignable(ResolveType(parameter.TypeName, parameter.Span), resultType, reference.Span,
                 $"{operation} handler parameter");
-
-            if (async.Timeout is not null)
-            {
-                if (!async.IsWait)
-                    throw new BasicException(async.Timeout.Span, "Only Wait may have a timeout.");
-                string timeoutType = CheckValue(async.Timeout, context);
-                if (!IsNumeric(timeoutType) && timeoutType != DurationType)
-                    throw new BasicException(async.Timeout.Span, "Wait timeout must be a Duration or number of seconds.");
-            }
         }
 
         private RoutineDecl ResolveAsyncRoutine(NameExpr reference, string operation, string role)
@@ -1311,15 +1360,17 @@ public static class TypeChecker
         private static string? HttpResponsePropertyType(string name) => name.ToUpperInvariant() switch
         {
             "STATUSCODE" => IntegerType,
-            "REASONPHRASE" or "BODY" => StringType,
+            "URL" or "REASONPHRASE" or "BODY" => StringType,
             "DATA" => McpBindings.BinaryType,
             "ISSUCCESS" => BooleanType,
-            "HEADERS" => BasicHttpResponse.HeadersTypeName,
+            "HEADERS" => BasicHttpResponse.ValuesTypeName,
             _ => null
         };
 
+        private static bool IsHttpResponseMethod(string name) => NameIs(name, "HeaderValues") || NameIs(name, "QueryValues");
+
         private static string HttpResponseMemberType(MemberExpr member) =>
-            HttpResponsePropertyType(member.Name) ?? (NameIs(member.Name, "HeaderValues")
+            HttpResponsePropertyType(member.Name) ?? (IsHttpResponseMethod(member.Name)
                 ? throw new BasicException(member.Span, $"Method '{member.Name}' must be called.")
                 : throw new BasicException(member.Span, $"HttpResponse has no property named '{member.Name}'."));
 
@@ -1548,8 +1599,11 @@ public static class TypeChecker
                     {
                         if (HttpResponsePropertyType(member.Name) is not null)
                             throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
-                        if (!NameIs(member.Name, "HeaderValues"))
+                        if (!IsHttpResponseMethod(member.Name))
                             throw new BasicException(member.Span, $"HttpResponse has no method '{member.Name}'.");
+                        if (NameIs(member.Name, "QueryValues"))
+                            return call.Arguments.Count == 0 ? BasicHttpResponse.ValuesTypeName : throw new BasicException(call.Span,
+                                $"'{member.Name}' expects 0 arguments, but received {call.Arguments.Count}.");
                         if (call.Arguments.Count != 1)
                             throw new BasicException(call.Span, $"'{member.Name}' expects 1 argument, but received {call.Arguments.Count}.");
                         var argument = call.Arguments[0];
@@ -1716,7 +1770,7 @@ public static class TypeChecker
             if (receiverType == ExceptionType)
                 return ExceptionPropertyType(name) is not null;
             if (receiverType == HttpResponseType)
-                return HttpResponsePropertyType(name) is not null || NameIs(name, "HeaderValues");
+                return HttpResponsePropertyType(name) is not null || IsHttpResponseMethod(name);
             if (receiverType == McpBindings.BinaryType)
                 return McpBindings.PropertyType(receiverType, name) is not null || NameIs(name, "Save") || NameIs(name, "ToCanvas");
             if (McpBindings.IsType(receiverType))

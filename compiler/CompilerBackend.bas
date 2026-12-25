@@ -548,6 +548,10 @@ Module CompilerBackend
                 Return
             End If
             If node.Kind = "ExprStmt" Then
+                If node.BoundWatch <> Nothing Then
+                    Me.EmitSchedule(node.BoundWatch)
+                    Return
+                End If
                 Me.EmitExpression(node.Value)
                 Me.Emit(InstructionCode.Pop, node.Span)
                 Return

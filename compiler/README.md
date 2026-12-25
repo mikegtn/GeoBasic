@@ -258,7 +258,7 @@ The compiler supports the following language features.
 - Named and quoted-path imports of source and compiled modules, central module store discovery, bundled module imports and separate named `.blc` module artifacts.
 - Classes with fields, constructors, methods, properties, abstract and virtual members, inheritance and interface implementation.
 - Records, enums, arrays, generic collections and user-defined generic classes, interfaces, routines and methods, with explicit and inferred type arguments.
-- Try/Catch/Finally, Throw including rethrow, Cast and TryCast, Async, Wait and Transaction.
+- Try/Catch/Finally, Throw including rethrow, Cast and TryCast, Async, Wait, Watch and Transaction.
 - Native routine and member type contracts covering the standard library, HTTP, binary data, API classes, MCP, mathematics, inference, maps, GUI and database types.
 
 The compiler checks types and scopes independently. Source and compiled modules are linked into a standalone program. A named module builds an artifact with its original declaration metadata and ordinary compiled routine bodies, preserving generic templates for specialization by importing programs. Compiled imports are validated against their checksums and re-emitted instruction bodies.
