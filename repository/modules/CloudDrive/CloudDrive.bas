@@ -1019,19 +1019,18 @@ End Function
 
 ' Proof of the sign-in ----------------------------------------------------------------------------------------------
 
-' Returns 64 random hexadecimal digits. GeoBasic has no routine for this, so they come from SQLite.
+' Returns 43 random characters, from 32 bytes that the operating system's secure generator supplies.
 Function RandomText() As String
-    Dim source = New Database("SQLite", "Data Source=:memory:")
-    source.Open()
-    Try
-        Return source.QuerySql("SELECT hex(randomblob(32)) AS digits")[0]["digits"].ToStr()
-    Finally
-        source.Close()
-    End Try
+    Return ForAddress(RandomBytes(32))
 End Function
 
-' The verifier's SHA-256 checksum, in the form of Base64 that web addresses use.
+' The verifier's SHA-256 checksum.
 Function Challenge(verifier As String) As String
-    Return Replace(Replace(Replace(BinarySha256(BinaryUtf8(verifier)).Base64, "+", "-"), "/", "_"), "=", "")
+    Return ForAddress(BinarySha256(BinaryUtf8(verifier)))
+End Function
+
+' The form of Base64 that web addresses use.
+Function ForAddress(data As BinaryData) As String
+    Return Replace(Replace(Replace(data.Base64, "+", "-"), "/", "_"), "=", "")
 End Function
 End Module
