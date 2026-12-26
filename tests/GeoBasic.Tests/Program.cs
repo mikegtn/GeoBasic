@@ -107,6 +107,13 @@ if (args is ["--everyday-library", .. var libraryGroups])
     return RunGroups(library, libraryGroups);
 }
 
+if (args is ["--patterns"])
+{
+    PatternTests.Run();
+    Console.WriteLine("PASS regular expressions and glob matching");
+    return 0;
+}
+
 if (args is ["--credentials-conformance"])
 {
     CredentialTests.Run();
@@ -1936,6 +1943,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
     ("command line, random values, number formats, time zones and optional values", EverydayLibraryTests.Run),
+    ("regular expressions and glob matching", PatternTests.Run),
     ("running other programs", RunProgramTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),

@@ -449,6 +449,33 @@
     "category": "Input, files and dates"
   },
   {
+    "name": "RegexMatch",
+    "kind": "routine",
+    "parameters": ["text As String", "pattern As String"],
+    "overloads": [["text As String", "pattern As String", "ignoreCase As Boolean"]],
+    "type": "RegexMatchResult",
+    "description": "Finds the first .NET regular expression match. Returns Nothing if no match is found.",
+    "category": "Strings"
+  },
+  {
+    "name": "RegexReplace",
+    "kind": "routine",
+    "parameters": ["text As String", "pattern As String", "replacement As String"],
+    "overloads": [["text As String", "pattern As String", "replacement As String", "ignoreCase As Boolean"]],
+    "type": "String",
+    "description": "Replaces every .NET regular expression match. Use $1 or ${name} to reuse a captured group, and $$ for a literal dollar sign.",
+    "category": "Strings"
+  },
+  {
+    "name": "GlobMatch",
+    "kind": "routine",
+    "parameters": ["text As String", "pattern As String"],
+    "overloads": [["text As String", "pattern As String", "ignoreCase As Boolean"]],
+    "type": "Boolean",
+    "description": "Matches the entire input against a wildcard pattern. Asterisk matches zero or more code units, and question mark matches one.",
+    "category": "Strings"
+  },
+  {
     "name": "RunProgram",
     "kind": "routine",
     "parameters": ["program As String"],

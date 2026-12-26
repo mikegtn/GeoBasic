@@ -11,7 +11,7 @@ Module CompilerNative
         If key = "" Or InStr(key, "|") > 0 Then
             Return ""
         End If
-        Dim types = "|UIWindow|UIElement|UIEvent|UICanvas|MapView|MapLayer|InferenceConversation|InferenceStream|MCPServer|MCPTool|MCPPrompt|MCPResource|BinaryData|HttpResponse|ProgramResult|Database|DBValue|DBExpr|DBWindow|DBQuery|DBColumn|DBTable|DBMigration|"
+        Dim types = "|UIWindow|UIElement|UIEvent|UICanvas|MapView|MapLayer|InferenceConversation|InferenceStream|MCPServer|MCPTool|MCPPrompt|MCPResource|BinaryData|HttpResponse|ProgramResult|RegexMatchResult|Database|DBValue|DBExpr|DBWindow|DBQuery|DBColumn|DBTable|DBMigration|"
         Dim match = InStr(UCase(types), "|" & key & "|")
         If match > 0 Then
             Return Mid(types, match + 1, Len(key))
@@ -28,6 +28,12 @@ Module CompilerNative
             Return ""
         End If
         Dim typeKey = CompilerSyntax.NameKey(typeName)
+        If typeKey = "REGEXMATCHRESULT" Then
+            Dim contracts = New List(Of String)()
+            contracts.Add("VALUE=String")
+            contracts.Add("INDEX/LENGTH/GROUPCOUNT=Integer")
+            Return LookupContract(name, contracts)
+        End If
         If typeKey = "UIWINDOW" Then
             Dim contracts = New List(Of String)()
             contracts.Add("TITLE/BACKEND=String")
@@ -198,6 +204,9 @@ Module CompilerNative
 
     Function MethodSignature(typeName As String, name As String) As String
         Dim typeKey = CompilerSyntax.NameKey(typeName)
+        If typeKey = "REGEXMATCHRESULT" And CompilerSyntax.NameKey(name) = "GROUP" Then
+            Return "String?|Integer;String?|String"
+        End If
         If typeKey = "UIWINDOW" Then
             Dim contracts = New List(Of String)()
             contracts.Add("ADD=Void|@Element")

@@ -97,6 +97,7 @@ const types = {
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
+    RegexMatchResult: 'Immutable regular expression match with its text, UTF-16 position and captured groups.',
     ProgramResult: 'Read-only result of a program that RunProgram has run: its exit code, and the text it wrote to its output and error output.',
     HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the requested address, status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup. QueryValues() returns the decoded query string of the address.',
     API: 'Native, inheritable authenticated API client. Configure Endpoint and optional authentication and headers, discover OpenAPI or MCP, and call HTTP methods. Derived classes may override the protected Call method and add domain-specific methods.',
@@ -830,7 +831,7 @@ function knownArgumentKind(actual, current) {
     if (declared) return declared.symbol.kind;
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
-    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse', 'programresult',
+    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse', 'regexmatchresult', 'programresult',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'binarydata', 'uiwindow', 'uielement', 'uievent',
         'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
@@ -1011,6 +1012,17 @@ function collectionMembers(type) {
             routine('Keys', [], `${keyType}[]`, 'Returns an array of keys.'),
             routine('Values', [], `${valueType}[]`, 'Returns an array of values.')];
     }
+}
+
+function regexMatchMembers() {
+    return [
+        { name: 'Value', kind: 'property', type: 'String', description: 'The entire text matched by the pattern.' },
+        { name: 'Index', kind: 'property', type: 'Integer', description: 'The zero-based UTF-16 offset of this match in the input.' },
+        { name: 'Length', kind: 'property', type: 'Integer', description: 'The length of this match in UTF-16 code units.' },
+        { name: 'GroupCount', kind: 'property', type: 'Integer', description: 'The count of capture groups, including group 0 for the entire match.' },
+        { name: 'Group', kind: 'routine', type: 'String?', parameters: ['number As Integer'], overloads: [['name As String']],
+            description: 'Returns the selected capture group, or Nothing when it is absent or did not participate.' }
+    ];
 }
 
 function programResultMembers() {
@@ -1523,6 +1535,7 @@ function memberList(receiver, current) {
             { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
             { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
         ] : sameName(receiver.valueType?.name || '', 'ProgramResult') ? programResultMembers() :
+            sameName(receiver.valueType?.name || '', 'RegexMatchResult') ? regexMatchMembers() :
             sameName(receiver.valueType?.name || '', 'HttpResponse') ? httpResponseMembers() :
             receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
     for (const constraint of receiver.constraints || []) {

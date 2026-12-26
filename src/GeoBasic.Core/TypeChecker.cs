@@ -31,7 +31,7 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. MapBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, PatternLibrary.MatchResultType, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. MapBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
@@ -655,7 +655,7 @@ public static class TypeChecker
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
-                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or NullableIntegerType or NullableStringType ||
+                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or PatternLibrary.MatchResultType or NullableIntegerType or NullableStringType ||
                     McpBindings.IsType(expected) || InferenceBindings.IsType(expected) || MapBindings.IsType(expected) || UiBindings.IsType(expected) || DatabaseBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
@@ -1157,6 +1157,11 @@ public static class TypeChecker
                 HttpResponseMemberType(member);
                 throw new BasicException(member.Span, $"HttpResponse property '{member.Name}' is read-only.");
             }
+            if (receiverType == PatternLibrary.MatchResultType)
+            {
+                PatternMemberType(member);
+                throw new BasicException(member.Span, $"RegexMatchResult property '{member.Name}' is read-only.");
+            }
             if (McpBindings.IsType(receiverType))
             {
                 McpMemberType(member, receiverType);
@@ -1329,6 +1334,8 @@ public static class TypeChecker
                 return ExceptionMemberType(member);
             if (receiverType == HttpResponseType)
                 return HttpResponseMemberType(member);
+            if (receiverType == PatternLibrary.MatchResultType)
+                return PatternMemberType(member);
             if (McpBindings.IsType(receiverType))
                 return McpMemberType(member, receiverType);
             if (InferenceBindings.IsType(receiverType))
@@ -1643,6 +1650,17 @@ public static class TypeChecker
                         RequireAssignable(StringType, CheckValue(argument, context), argument.Span, $"Argument 1 of '{member.Name}'");
                         return "String[]";
                     }
+                    if (receiverType == PatternLibrary.MatchResultType)
+                    {
+                        if (!PatternLibrary.IsGroupMethod(member.Name))
+                            throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
+                        if (call.Arguments.Count != 1)
+                            throw new BasicException(call.Span, $"'{member.Name}' expects 1 argument, but received {call.Arguments.Count}.");
+                        string keyType = CheckValue(call.Arguments[0], context);
+                        if (keyType is not (IntegerType or StringType))
+                            throw new BasicException(call.Span, $"'{member.Name}' expects an Integer or String group, but received {keyType}.");
+                        return NullableStringType;
+                    }
                     if (ResolveReferenceMember(member, context, receiverType) is not RoutineDecl method)
                         throw new BasicException(member.Span, $"Member '{member.Name}' is not a method.");
                     if (IsApiMember(method))
@@ -1666,6 +1684,10 @@ public static class TypeChecker
             if (call.TypeArguments is not null)
                 throw new BasicException(call.Span, "Explicit generic arguments require a generic routine or method.");
         }
+
+        private static string PatternMemberType(MemberExpr member) =>
+            PatternLibrary.PropertyType(member.Name) ??
+            throw new BasicException(member.Span, $"RegexMatchResult has no property named '{member.Name}'.");
 
         private static string McpMemberType(MemberExpr member, string receiverType) =>
             McpBindings.PropertyType(receiverType, member.Name) ??
@@ -1804,6 +1826,8 @@ public static class TypeChecker
                 return ExceptionPropertyType(name) is not null;
             if (receiverType == HttpResponseType)
                 return HttpResponsePropertyType(name) is not null || IsHttpResponseMethod(name);
+            if (receiverType == PatternLibrary.MatchResultType)
+                return PatternLibrary.PropertyType(name) is not null || PatternLibrary.IsGroupMethod(name);
             if (receiverType == McpBindings.BinaryType)
                 return McpBindings.PropertyType(receiverType, name) is not null || NameIs(name, "Save") || NameIs(name, "ToCanvas");
             if (McpBindings.IsType(receiverType))
@@ -1883,6 +1907,8 @@ public static class TypeChecker
             }
             if (NameIs(creation.TypeName, McpBindings.ProgramResultType))
                 throw new BasicException(creation.Span, "ProgramResult cannot be constructed directly; it is returned by RunProgram.");
+            if (NameIs(creation.TypeName, PatternLibrary.MatchResultType))
+                throw new BasicException(creation.Span, "RegexMatchResult cannot be constructed directly; it is returned by RegexMatch.");
             if (McpBindings.IsType(creation.TypeName))
                 throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; it is produced by MCP server discovery.");
             if (InferenceBindings.IsType(creation.TypeName))

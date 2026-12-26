@@ -29,6 +29,9 @@ internal static class StandardLibrary
         ["InStrAny"] = new("Integer", "String", "String", "Integer"),
         ["InStrNotAny"] = new("Integer", "String", "String", "Integer"),
         ["Replace"] = new("String", "String", "String", "String"),
+        ["RegexMatch"] = new(PatternLibrary.MatchResultType, "String", "String"),
+        ["RegexReplace"] = new("String", "String", "String", "String"),
+        ["GlobMatch"] = new("Boolean", "String", "String"),
         ["URLEncode"] = new("String", "String"),
         ["URLDecode"] = new("String", "String"),
         ["CharCode"] = new("Integer", "String"),
@@ -132,6 +135,13 @@ internal static class StandardLibrary
         else if (optionalSecond && argumentTypes.Count != 1)
             throw new BasicException(span, $"'{name}' expects 1 or 2 arguments, but received {argumentTypes.Count}.");
 
+        bool pattern = name.Equals("RegexMatch", StringComparison.OrdinalIgnoreCase) ||
+            name.Equals("RegexReplace", StringComparison.OrdinalIgnoreCase) || name.Equals("GlobMatch", StringComparison.OrdinalIgnoreCase);
+        if (pattern && argumentTypes.Count == signature.Parameters.Length + 1)
+            signature = new Signature(signature.Result, [.. signature.Parameters, "Boolean"]);
+        else if (pattern && argumentTypes.Count != signature.Parameters.Length)
+            throw new BasicException(span, $"'{name}' expects {signature.Parameters.Length} or {signature.Parameters.Length + 1} arguments, but received {argumentTypes.Count}.");
+
         if (argumentTypes.Count != signature.Parameters.Length)
             throw new BasicException(span, $"'{name}' expects {signature.Parameters.Length} arguments, but received {argumentTypes.Count}.");
 
@@ -224,6 +234,10 @@ internal static class StandardLibrary
                 "RANDOMINTEGER" => RandomValues.Integer((long)arguments[0]!, (long)arguments[1]!, span),
                 "RANDOMDOUBLE" => RandomValues.Double(),
                 "RANDOMBYTES" => RandomValues.Bytes((long)arguments[0]!, span),
+                "REGEXMATCH" => PatternLibrary.Find((string)arguments[0]!, (string)arguments[1]!, arguments.Count == 3 && (bool)arguments[2]!, span),
+                "REGEXREPLACE" => PatternLibrary.Replace((string)arguments[0]!, (string)arguments[1]!, (string)arguments[2]!,
+                    arguments.Count == 4 && (bool)arguments[3]!, span, cancellationToken),
+                "GLOBMATCH" => PatternLibrary.Glob((string)arguments[0]!, (string)arguments[1]!, arguments.Count == 3 && (bool)arguments[2]!, span),
                 "VALUEOR" => arguments[0] ?? arguments[1],
                 "FLOOR" => Math.Floor(Number(arguments[0])),
                 "CEILING" => Math.Ceiling(Number(arguments[0])),

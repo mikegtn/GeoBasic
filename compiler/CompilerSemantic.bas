@@ -239,7 +239,7 @@ Module CompilerSemantic
             Me.ClassMembers = New Dictionary(Of String, Dictionary(Of String, ResolvedMember))()
             Me.ParsedTypeArguments = New Dictionary(Of String, String[])()
             Me.ParsedCollectionSignatures = New Dictionary(Of String, String[])()
-            For Each primitive In Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
+            For Each primitive In Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|RegexMatchResult|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
                 Me.PrimitiveTypes.Add(CompilerSyntax.NameKey(primitive), primitive)
                 Me.ResolvedTypes.Add(primitive, primitive)
             Next primitive
@@ -328,7 +328,7 @@ Module CompilerSemantic
             End If
             If actual = "Nothing" Then
                 Dim definition = TypeDefinition(expected)
-                Dim nativeReferences = "|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|BinaryData|Integer?|String?|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|"
+                Dim nativeReferences = "|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|RegexMatchResult|BinaryData|Integer?|String?|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|"
                 Return Me.Classes.ContainsKey(CompilerSyntax.NameKey(expected)) Or Me.Interfaces.ContainsKey(CompilerSyntax.NameKey(expected)) Or IsArrayType(expected) Or InStr(nativeReferences, "|" & expected & "|") > 0 Or definition = "List" Or definition = "Dictionary" Or definition = "KeyValuePair"
             End If
             Dim actualKey = CompilerSyntax.NameKey(actual)

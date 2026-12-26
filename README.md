@@ -1360,6 +1360,10 @@ After building the CLI, run the independent Debug Adapter Protocol integration t
 python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
+## Pattern matching
+
+Use `RegexMatch` to find the first regular expression match and read its numbered or named captures. `RegexReplace` rewrites all matches and can reuse their captured text. `GlobMatch` checks a whole string with `*` and `?`. [Runnable example](examples/patterns.bas) · [Pattern matching specification](docs/language-specification.md#pattern-matching)
+
 ## Current language
 
 - Typed declarations, optional inference and numeric, Boolean and String expressions.

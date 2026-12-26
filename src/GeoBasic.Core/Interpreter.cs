@@ -965,6 +965,8 @@ public static partial class Interpreter
                 return error.ReadMember(name);
             if (receiver is BasicHttpResponse response)
                 return response.ReadMember(name, span);
+            if (receiver is BasicRegexMatchResult pattern)
+                return pattern.ReadMember(name);
             if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource or BasicBinaryData or BasicProgramResult)
                 return ReadMcpMember(receiver, name, span);
             if (receiver is BasicInferenceConversation or BasicInferenceStream)
@@ -1080,7 +1082,7 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
-            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicMcpServer or BasicBinaryData or BasicInferenceConversation or BasicInferenceStream or BasicMapView or BasicMapLayer or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
+            if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicRegexMatchResult or BasicMcpServer or BasicBinaryData or BasicInferenceConversation or BasicInferenceStream or BasicMapView or BasicMapLayer or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -1094,6 +1096,7 @@ public static partial class Interpreter
                 response.HeaderValues((string)arguments[0]!, span),
             BasicHttpResponse response when prepared.Name.Equals("QueryValues", StringComparison.OrdinalIgnoreCase) =>
                 response.QueryValues(span),
+            BasicRegexMatchResult pattern => pattern.GroupValue(arguments[0]),
             BasicMcpServer server => CallMcpMethod(server, prepared.Name, arguments, span),
             BasicBinaryData binary => CallBinaryMethod(binary, prepared.Name, arguments, span),
             BasicInferenceConversation or BasicInferenceStream => CallInferenceMethod(prepared.Receiver, prepared.Name, arguments, span),
@@ -1385,6 +1388,7 @@ public static partial class Interpreter
                 "JSONVALUE" => "JsonValue",
                 "EXCEPTION" => "Exception",
                 "HTTPRESPONSE" => "HttpResponse",
+                "REGEXMATCHRESULT" => PatternLibrary.MatchResultType,
                 _ => McpBindings.CanonicalType(typeName) ?? InferenceBindings.CanonicalType(typeName) ?? MapBindings.CanonicalType(typeName) ?? UiBindings.CanonicalType(typeName) ?? DatabaseBindings.CanonicalType(typeName) ?? typeName
             };
         }
@@ -1654,6 +1658,7 @@ public static partial class Interpreter
         JsonValue => "JsonValue",
         BasicErrorValue => "Exception",
         BasicHttpResponse => "HttpResponse",
+        BasicRegexMatchResult => PatternLibrary.MatchResultType,
         BasicMcpServer => McpBindings.ServerType,
         BasicInferenceConversation => InferenceBindings.ConversationType,
         BasicInferenceStream => InferenceBindings.StreamType,
@@ -1702,6 +1707,7 @@ public static partial class Interpreter
         JsonValue => "JsonValue",
         BasicErrorValue error => error.Message,
         BasicHttpResponse => "HttpResponse",
+        BasicRegexMatchResult => PatternLibrary.MatchResultType,
         BasicMcpServer => McpBindings.ServerType,
         BasicInferenceConversation => InferenceBindings.ConversationType,
         BasicInferenceStream => InferenceBindings.StreamType,

@@ -949,6 +949,30 @@ WriteText(folder.JoinPath("inside").JoinPath("a.txt"), "1")
         same_rejection(runtime, compilers, directory, name, changed + call + "\n", diagnostic)
 
 
+def patterns(runtime, compilers, directory):
+    compare(runtime, compilers, directory, "regular-expressions", r'''Function Platform(found As RegexMatchResult) As String
+    Return ValueOr(found.Group("platform"), "missing")
+End Function
+
+Dim results = New List(Of RegexMatchResult)()
+results.Add("Up PAD:42".RegexMatch("[A-Z]+:(?<platform>[0-9]+)"))
+Dim found = results[0]
+Print Platform(found)
+Print found.Value
+Print found.Index
+Print found.Length
+Print found.GroupCount
+Print ValueOr(found.Group(0), "missing")
+Print RegexMatch("PAD", "[0-9]+") = Nothing
+Print RegexReplace("PAD:42 BRI:5", "([A-Z]+):([0-9]+)", "$2-$1")
+Print GlobMatch("report.TXT", "*.txt", True)
+''', ["42", "PAD:42", "3", "6", "2", "PAD:42", "True", "42-PAD 5-BRI", "True"])
+    rejects(runtime, compilers, directory, "regex-match-constructor",
+            "Dim result = New RegexMatchResult()\n", "cannot be constructed directly")
+    rejects(runtime, compilers, directory, "regex-read-only",
+            'Dim result = RegexMatch("f", "f")\nresult.Index = 1\n', "read-only")
+
+
 def everyday_library(runtime, compilers, directory):
     """Arguments, exit codes, random values, number formats, time zones and ValueOr, added in 0.48."""
     compare(runtime, compilers, directory, "command-line", """Function Count(values As String[]) As Integer
@@ -1210,6 +1234,7 @@ def main():
                         help="run just ElseIf, loop exits, constants and shorthand assignment")
     parser.add_argument("--everyday-library", action="store_true",
                         help="run just arguments, random values, number formats, time zones and ValueOr")
+    parser.add_argument("--patterns", action="store_true", help="run just regular expressions and glob matching")
     args = parser.parse_args()
     executable = args.runtime.resolve()
     runtime = ["dotnet", str(executable)] if executable.suffix == ".dll" else [str(executable)]
@@ -1224,6 +1249,9 @@ def main():
 
         if args.bootstrap_only:
             bootstrap(runtime, compiled_compiler, directory)
+            return
+        if args.patterns:
+            patterns(runtime, compilers, directory)
             return
         if args.everyday_language or args.everyday_library:
             if args.everyday_language:
@@ -1392,6 +1420,7 @@ End Module
         everyday_language(runtime, compilers, directory)
         text_with_values(runtime, compilers, directory)
         everyday_library(runtime, compilers, directory)
+        patterns(runtime, compilers, directory)
         run_program(runtime, compilers, directory)
         watch_subdirectories(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)

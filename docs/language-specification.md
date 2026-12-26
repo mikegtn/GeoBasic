@@ -1154,6 +1154,26 @@ Print URLDecode("Bath%20%26%20Wells")  ' Bath & Wells
 
 URLEncode does not make a name safe to use as a path. It leaves `..` unchanged, and decoded text can contain slashes. Check names which come from outside the program.
 
+### Pattern matching
+
+GeoBasic 0.49 provides these routines without an import. They accept receiver-style calls on the input text.
+
+| Routine | Result |
+|---|---|
+| `RegexMatch(text As String, pattern As String [, ignoreCase As Boolean])` | `RegexMatchResult` for the first match anywhere in the text, or `Nothing` |
+| `RegexReplace(text As String, pattern As String, replacement As String [, ignoreCase As Boolean])` | The text with all non-overlapping matches replaced |
+| `GlobMatch(text As String, pattern As String [, ignoreCase As Boolean])` | `Boolean` indicating whether the pattern matches the entire text |
+
+RegexMatch and RegexReplace use .NET regular expressions. Use `.` for one character other than a newline, `*` or `+` to repeat the preceding expression, `[A-Z]` for a character class, and `(?<name>...)` for a named capture. `\A` and `\z` anchor the match to the start and end of the entire input. Matching is case-sensitive by default. Passing True uses culture-invariant case matching. An inline regular expression option can change the case setting for all or part of its pattern.
+
+RegexMatchResult is an immutable reference type. Its read-only Value is the whole match. Index is a zero-based UTF-16 offset, and Length counts UTF-16 code units. GroupCount includes group 0, which is the whole match. `Group(number As Integer)` and `Group(name As String)` return `String?`. An absent or unmatched group returns Nothing, while a participating empty group returns an empty String. Group names are case-sensitive. A repeated group returns its last capture. Explicit group numbers in .NET patterns can leave gaps, so GroupCount counts groups and does not give the highest number. A successful empty match has Length 0 and is distinct from a search that returns Nothing.
+
+`RegexReplace` expands `$0` and `$&` to the whole match, `$1` and other decimal group numbers to their captured text, and `${name}` to a named capture. Braces also delimit group numbers, as in `${1}20`. Use `$$` for a literal dollar sign. An unmatched group contributes an empty string. A reference to an unknown group or an unclosed brace raises a runtime exception. Other dollar sequences are literal. When there is no match, the original text is returned.
+
+`GlobMatch` is a simple wildcard test. `*` matches any number of code units, including zero, and `?` matches one UTF-16 code unit. A backslash escapes the next character. Other characters are literal. Matching does not treat path separators specially. Case-insensitive matching is ordinal. An empty pattern matches only empty text.
+
+The routines permit up to 1,048,576 UTF-16 code units of input and 4,096 for the pattern. RegexReplace permits up to 16,384 in its replacement template and 4,194,304 in its output. Each regex search has a 100 ms evaluation timeout and the replacement loop has a one-second budget. GlobMatch limits the product of the input length plus one and pattern length plus one to 32,000,000. A malformed regex or an exceeded limit raises a runtime exception. The routines operate on in-memory text and may be called within Transaction.
+
 ### Explicit conversion
 
 | Routine | Accepted arguments | Result |
@@ -2995,3 +3015,5 @@ Version 0.48 also adds the Arguments, SetExitCode, RunProgram, RandomInteger, Ra
 Version 0.48 also adds string literals that begin with `$`, which had no meaning in earlier versions. They compile to existing instructions, so compiled programs that use them do not need version 0.48 for that reason alone. ProgramResult becomes the name of a native type. A program that declares a type of its own with that name must rename it before it is compiled with version 0.48.
 
 Version 0.49 adds SetEnvironment with existing native call instructions. Existing user-defined routines with this name retain their priority. Compiled programs that use the new routine need version 0.49 or later.
+
+Version 0.49 adds RegexMatch, RegexReplace and GlobMatch, and reserves RegexMatchResult as a native type name. The calls use existing bytecode instructions. Programs that use the additions need GeoBasic 0.49 or later.
