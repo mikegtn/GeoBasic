@@ -404,7 +404,7 @@ Print bookings.Count
 
 The output is the error message, then 1 and 0. An inner transaction creates a savepoint, so its rollback can be handled inside the enclosing transaction. Its successful output remains buffered until the outer transaction succeeds.
 
-Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, Async, Wait, Watch and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
+Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, RunProgram, Async, Wait, Watch and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
 
 ## Databases
 
@@ -645,6 +645,19 @@ End While
 
 `For` in `Exit For` and `Continue For` includes `For Each`. A constant in a module is available to importing programs, for example as `Units.MetresPerMile`. See [everyday-language.bas](examples/everyday-language.bas) for a complete program, and the [language specification](docs/language-specification.md#constants) for the rules.
 
+## Text with values
+
+From 0.48, text that begins with `$` can show values in braces:
+
+```basic
+Dim number = 9
+Dim fare = 12.5
+Print $"Platform {number}"
+Print $"Two tickets cost {(fare * 2).FormatNumber("0.00")}"
+```
+
+Any value that `ToStr` accepts can go in the braces, without calling `ToStr`. Write `{{` and `}}` to show braces. See the [language specification](docs/language-specification.md#text-with-values) for the rules.
+
 ## Arguments, numbers and local time
 
 From 0.48, a program can read the words after its name on the command line, and tell a script or scheduled task how it ended:
@@ -655,7 +668,7 @@ If words.Length = 0 Then
     Print "Give the name of a station."
     SetExitCode(2)
 Else
-    Print "Trains to " & words[0]
+    Print $"Trains to {words[0]}"
 End If
 ```
 
@@ -677,6 +690,26 @@ More routines cover everyday jobs that needed extra code before:
 The random routines use the secure generator of the operating system, so they are suitable for passwords and keys. Number formats give the same text on every computer. Time zones include summer time. `ValueOr` accepts a `String?` or an `Integer?`, such as the result of `ArrayLen`. Use `geobasic --version` to see which version is installed.
 
 The [sample program](examples/everyday-language.bas) uses each of them. See the specification for [arguments and exit codes](docs/language-specification.md#program-arguments-and-exit-code), [numbers](docs/language-specification.md#mathematics), [local time](docs/language-specification.md#local-time) and [optional values](docs/language-specification.md#optional-values).
+
+## Running other programs
+
+From 0.48, `RunProgram` runs another program, waits for it, and returns its output and exit code:
+
+```basic
+Dim result = RunProgram("git", Split("status --short", " "), Seconds(10))
+If result.ExitCode = 0 Then
+    Print result.Output
+Else
+    Print $"git ended with {result.ExitCode}: {result.ErrorOutput}"
+End If
+```
+
+- Each element of the array reaches the program as one argument. No shell reads it, so spaces and characters such as `|` are safe.
+- A program that takes longer than the time limit is stopped, and your program gets an error that it can catch. The limit is 60 seconds if you leave it out.
+- A name on its own is looked for in `PATH` only. Use a path such as `./tool` for a program in the current folder.
+- Only your program can use `RunProgram`. A module that it imports cannot.
+
+See the [language specification](docs/language-specification.md#running-another-program) for the details, including Windows batch files.
 
 ## For Each loops
 
@@ -728,7 +761,7 @@ A timed-out sender is cancelled and its handler is suppressed. The deadline also
 
 ### Watching files and folders
 
-From 0.47, `Watch(path, Handler[, timeout])` or `path.Watch(Handler[, timeout])` calls a handler each time a file changes, or each time something directly inside a folder is created, changed or deleted. It uses the same queue as Async, so the program continues while it watches.
+From 0.47, `Watch(path, Handler[, timeout][, includeSubdirectories])` or `path.Watch(Handler[, timeout][, includeSubdirectories])` calls a handler each time a file changes, or each time something directly inside a folder is created, changed or deleted. It uses the same queue as Async, so the program continues while it watches.
 
 ```basic
 Dim inbox = HomeDirectory().JoinPath("inbox")
@@ -745,7 +778,7 @@ inbox.Watch(Arrived, Minutes(5))
 Print "Main program continues"
 ```
 
-The timeout is the total time to watch, as a number of seconds or a Duration. The watch then ends without an error. If you leave the timeout out, the program keeps running and watching until it calls `StopWatching(path)` or you stop it. The handler is also told about changes the program makes itself. Subfolders are not watched. See the [file watch example](examples/file-watch.bas).
+The timeout is the total time to watch, as a number of seconds or a Duration. The watch then ends without an error. If you leave the timeout out, the program keeps running and watching until it calls `StopWatching(path)` or you stop it. The handler is also told about changes the program makes itself. From 0.48, add `True` as the last argument to watch the subfolders too, as in `inbox.Watch(Arrived, True)`. See the [file watch example](examples/file-watch.bas).
 
 ## HTTP requests
 

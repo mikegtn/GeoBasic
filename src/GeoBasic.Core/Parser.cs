@@ -1134,6 +1134,32 @@ public sealed class Parser
         return arguments;
     }
 
+    // $"Platform {number}" means "Platform " & ToStr(number), with the ToStr of the library.
+    private Expr ParseText()
+    {
+        Token piece = Take();
+        SourceSpan opening = piece.Span;
+        Expr? text = piece.Text.Length > 0 ? new LiteralExpr(piece.Text, opening) : null;
+        do
+        {
+            SourceSpan start = Current.Span;
+            if (AtTextPiece())
+                throw Error("Expected an expression between { and }.");
+            Add(new CallExpr(new BuiltinNameExpr("ToStr", start), [ParseExpression()], start));
+            if (!AtTextPiece())
+                throw Error($"Expected }} after the expression, but received '{Current.Text}'.");
+            piece = Take();
+            if (piece.Text.Length > 0)
+                Add(new LiteralExpr(piece.Text, piece.Span));
+        }
+        while (piece.Kind == TokenKind.TextMiddle);
+        return text!;
+
+        void Add(Expr part) => text = text is null ? part : new BinaryExpr(text, "&", part, opening);
+    }
+
+    private bool AtTextPiece() => Current.Kind is TokenKind.TextMiddle or TokenKind.TextEnd;
+
     private Expr ParsePrimary()
     {
         Token token = Current;
@@ -1149,6 +1175,9 @@ public sealed class Parser
             Take();
             return new LiteralExpr(token.Text, token.Span);
         }
+
+        if (token.Kind == TokenKind.TextStart)
+            return ParseText();
 
         if (Match("True"))
             return new LiteralExpr(true, token.Span);

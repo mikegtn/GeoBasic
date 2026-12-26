@@ -129,6 +129,7 @@ Module CompilerLibrary
             Me.Register("HTTPPOST HTTPPUT", "String|String|String;String|String|String|String;String|String|String|Headers;String|String|String|String|Headers;String|String|BinaryData|String;String|String|BinaryData|String|Headers")
             Me.Register("HTTPREQUEST", "HttpResponse|String|String;HttpResponse|String|String|Headers;HttpResponse|String|String|String;HttpResponse|String|String|String|String;HttpResponse|String|String|String|Headers;HttpResponse|String|String|String|String|Headers;HttpResponse|String|String|BinaryData|String;HttpResponse|String|String|BinaryData|String|Headers")
             Me.Register("HTTPBASICAUTH", "String|String|String")
+            Me.Register("RUNPROGRAM", "ProgramResult|String;ProgramResult|String|String[];ProgramResult|String|String[]|Duration or Number")
             Me.Register("MATH.PI MATH.E MATH.TAU", "Double")
             Me.Register("MATH.MIN MATH.MAX MATH.ATAN2 MATH.HYPOT MATH.POW MATH.BETA MATH.STUDENTTPDF MATH.STUDENTTCDF MATH.CHISQUAREPDF MATH.CHISQUARECDF", "Double|Number|Number")
             Me.Register("MATH.ROOT", "Double|Number|Integer")
@@ -193,6 +194,9 @@ Module CompilerLibrary
             Dim isScalar = isNumber Or actual = "Integer?" Or actual = "String?" Or actual = "String" Or actual = "Boolean"
             If expected = "Number" Then
                 Return isNumber
+            End If
+            If expected = "Duration or Number" Then
+                Return isNumber Or actual = "Duration"
             End If
             If expected = "String?" Or expected = "Integer?" Then
                 Return actual = expected Or actual & "?" = expected
@@ -266,7 +270,7 @@ Module CompilerLibrary
         Public Function CheckRoutine(name As String, argumentTypes As String[], enumArgument As Boolean, arrayElementAssignable As Boolean, span As CompilerSyntax.SourceLocation) As String
             Dim key = CompilerSyntax.NameKey(name)
             If key = "WATCH" Then
-                CompilerSyntax.Fail(span, "Watch is a statement which takes a path, a handler and an optional timeout.")
+                CompilerSyntax.Fail(span, "Watch is a statement which takes a path and a handler, then optionally a timeout and True to include subdirectories.")
             End If
             If Not Me.Signatures.ContainsKey(key) Then
                 CompilerSyntax.Fail(span, "Unknown or unsupported routine '" & name & "'.")

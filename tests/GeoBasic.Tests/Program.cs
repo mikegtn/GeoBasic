@@ -6,6 +6,9 @@ if (args is ["--tk-bridge-fixture", var mode])
     return 0;
 }
 
+if (args is ["--child-program", .. var childArguments])
+    return RunProgramTests.Child(childArguments);
+
 if (args is ["--native-win32"])
 {
     Win32UiBackendTests.NativeFixture();
@@ -79,6 +82,7 @@ if (args is ["--everyday-language", .. var groups])
         [nameof(EverydayLanguageTests.ModuleConstants)] = EverydayLanguageTests.ModuleConstants,
         [nameof(EverydayLanguageTests.SessionConstants)] = EverydayLanguageTests.SessionConstants,
         [nameof(EverydayLanguageTests.ShorthandAssignment)] = EverydayLanguageTests.ShorthandAssignment,
+        [nameof(EverydayLanguageTests.TextWithValues)] = EverydayLanguageTests.TextWithValues,
         [nameof(EverydayLanguageTests.EarlierNames)] = EverydayLanguageTests.EarlierNames
     };
     return RunGroups(everyday, groups);
@@ -96,6 +100,8 @@ if (args is ["--everyday-library", .. var libraryGroups])
         [nameof(EverydayLibraryTests.TimeZones)] = EverydayLibraryTests.TimeZones,
         [nameof(EverydayLibraryTests.OptionalValues)] = EverydayLibraryTests.OptionalValues
     };
+    foreach (var (name, run) in RunProgramTests.Groups)
+        library[name] = run;
     return RunGroups(library, libraryGroups);
 }
 
@@ -1928,6 +1934,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
     ("command line, random values, number formats, time zones and optional values", EverydayLibraryTests.Run),
+    ("running other programs", RunProgramTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),
@@ -1958,7 +1965,7 @@ foreach (var test in integrationTests)
 {
     try
     {
-        test.Run();
+        WithRoomToNest(test.Run);
         Console.WriteLine($"PASS {test.Name}");
     }
     catch (Exception ex)
@@ -2002,6 +2009,31 @@ static void VmStringOperations()
         !VmValue.TryBinary(VmBinaryOperator.Concatenate, left, right, out var combined) ||
         !Equals(combined.ToObject(), "alpha\u00e9alpha\u0301"))
         throw new InvalidOperationException("String VM operations must preserve ordinal comparison and concatenation.");
+}
+
+// A Debug build uses several times as much stack for each nested routine as a Release build, so the deepest tests do not
+// fit on the main thread in Windows. A Release build has the limits of a real program, so it keeps that thread.
+static void WithRoomToNest(Action test)
+{
+#if DEBUG
+    System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+    var thread = new Thread(() =>
+    {
+        try
+        {
+            test();
+        }
+        catch (Exception error)
+        {
+            failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+        }
+    }, maxStackSize: 16 * 1024 * 1024);
+    thread.Start();
+    thread.Join();
+    failure?.Throw();
+#else
+    test();
+#endif
 }
 
 // Runs the named groups, or all of them. Each one is run even if another fails, so one report shows every failure.

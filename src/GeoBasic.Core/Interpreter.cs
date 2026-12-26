@@ -964,7 +964,7 @@ public static partial class Interpreter
                 return error.ReadMember(name);
             if (receiver is BasicHttpResponse response)
                 return response.ReadMember(name, span);
-            if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource or BasicBinaryData)
+            if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource or BasicBinaryData or BasicProgramResult)
                 return ReadMcpMember(receiver, name, span);
             if (receiver is BasicInferenceConversation or BasicInferenceStream)
                 return ReadInferenceMember(receiver, name, span);
@@ -1668,6 +1668,7 @@ public static partial class Interpreter
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
         BasicBinaryData => McpBindings.BinaryType,
+        BasicProgramResult => McpBindings.ProgramResultType,
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,
@@ -1715,6 +1716,7 @@ public static partial class Interpreter
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
         BasicBinaryData => McpBindings.BinaryType,
+        BasicProgramResult => McpBindings.ProgramResultType,
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,

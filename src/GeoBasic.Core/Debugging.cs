@@ -278,6 +278,10 @@ public static partial class Interpreter
                     return new DebugVariable(name, type, $"HttpResponse ({response.StatusCode} {response.ReasonPhrase})",
                         responseProperties.Length, ReadChildren: (start, count) => ReadPage(responseProperties.Length,
                             start, count, index => responseProperties[index]));
+                case BasicProgramResult result:
+                    return DescribeNativeMcpFields(name, type, $"ProgramResult (exit code {result.ExitCode})",
+                        DescribeValue("ExitCode", "Integer", result.ExitCode), DescribeValue("Output", "String", result.Output),
+                        DescribeValue("ErrorOutput", "String", result.ErrorOutput));
                 case BasicMcpServer server:
                     // Inspecting a remote reference must never perform MCP requests.
                     return DescribeNativeMcpFields(name, type, McpBindings.ServerType,

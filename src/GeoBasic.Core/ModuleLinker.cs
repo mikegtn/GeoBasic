@@ -10,7 +10,7 @@ internal static class ModuleLinker
     private static readonly HashSet<string> BuiltinTypes = new(Names)
     {
         "Integer", "Double", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?",
-        McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType, McpBindings.BinaryType,
+        McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType, McpBindings.BinaryType, McpBindings.ProgramResultType,
         InferenceBindings.ConversationType, InferenceBindings.StreamType, MapBindings.ViewType, MapBindings.LayerType,
         UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType, UiBindings.CanvasType,
         DatabaseBindings.DatabaseType, DatabaseBindings.QueryType, DatabaseBindings.ValueType, DatabaseBindings.ExpressionType,

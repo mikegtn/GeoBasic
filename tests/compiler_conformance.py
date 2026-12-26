@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 
 
@@ -213,6 +214,7 @@ def language_parity(runtime, compilers, directory):
             "Trains to Bath Spa", "07:30 nearly full, fast train", "08:00 full, fast train",
             "08:13 seats available, calls at all stations", "09:30 plenty of room, fast train",
             "Seats left: 642", "Booked on the 07:30 for 53.60", "Digits in the reference: 6", "Succeeded after 3 tries",
+            "Found the name of the account",
         ],
         "transactions": [
             "Insufficient availability", "3", "0", "Bath Spa reserved",
@@ -275,7 +277,7 @@ WriteText(folder.JoinPath("a.txt"), "1")
 ''', ["method own", "generic a.txt", "module a.txt", "module a.txt", "module a.txt"])
     for name, source, diagnostic in [
         ("watch-value", 'Print Watch(".", 1)', "Watch"),
-        ("watch-arguments", 'Sub Changed(path As String)\nEnd Sub\n".".Watch(Changed, 1, 2)', "Watch expects"),
+        ("watch-arguments", 'Sub Changed(path As String)\nEnd Sub\n".".Watch(Changed, 1, True, 2)', "Watch expects"),
         ("watch-handler", 'Sub Changed(count As Integer)\nEnd Sub\n".".Watch(Changed)', "Watch handler parameter"),
         ("watch-timeout", 'Sub Changed(path As String)\nEnd Sub\nWatch(".", Changed, "1")', "Watch timeout"),
         ("list-files-arguments", 'Print ListFiles().Length', "'ListFiles' expects 1 or 2 or 3 arguments, but received 0."),
@@ -752,6 +754,182 @@ Print people[1].Age
 
 
 
+def text_with_values(runtime, compilers, directory):
+    """Text such as $"Platform {number}", added in 0.48."""
+    compare(runtime, compilers, directory, "text-with-values", """Enum Status
+    Late
+End Enum
+Function Name(index As Integer) As String
+    Return $"train {index}"
+End Function
+Class Box(Of T)
+    Public Item As T
+    Public Function Shown(extra As Integer) As String
+        Return $"{Me.Item}+{extra}"
+    End Function
+End Class
+Dim number = 4
+Dim missing As String?
+Dim stations = New Dictionary(Of String, Integer)()
+stations["Bath Spa"] = 2
+Dim box = New Box(Of String)()
+box.Item = "a"
+Print $"Platform {number}"
+Print $"{number}"
+Print $"no values" & "!"
+Print $"Fare {12.5}, {number > 10}, {Status.Late}, {missing}"
+Print $"He said ""{ Name(number + 1) }"" {{{number}}} {{}}"
+Print $"Bath Spa has {stations["Bath Spa"]} platforms"
+Print $"outer {$"inner {ToStr(number) & "}"}"} end"
+Print $"{number.FormatNumber("000")}" & $"{MakeDate(2026, 7, 1).FormatDateTime("yyyy")}"
+Print box.Shown(3)
+Print $"🚂 {"café"}: {number * 2}".UCase()\t' an "ordinary" {comment}
+Print "a" & $"{number}" = "a4"
+""", ["Platform 4", "4", "no values!", "Fare 12.5, False, Status.Late, Nothing", 'He said "train 5" {4} {}',
+        "Bath Spa has 2 platforms", "outer inner 4} end", "0042026", "a+3", "🚂 CAFÉ: 8", "True"])
+    compare(runtime, compilers, directory, "text-own-names", """Function ToStr(value As Integer) As String
+    Return "mine"
+End Function
+Const Braces = $"{{}}"
+Print $"{4}" & ToStr(4) & Braces
+""", ["4mine{}"])
+    # The pieces of one text must survive the end of a batch of 512 tokens.
+    for shift in range(4):
+        lines = "Print 1\n" * 168 + "Print " + "1 + " * shift + "2\n"
+        compare(runtime, compilers, directory, f"text-lexer-batch-{shift}",
+                lines + 'Print $"a{1}b{"c" & $"d{2}e"}f"\n', ["1"] * 168 + [str(shift + 2), "a1bcd2ef"])
+    for name, source, diagnostic in [
+        ("text-unterminated", 'Dim number = 4\nPrint $"Platform {number"', "Unterminated string literal."),
+        ("text-unterminated-expression", 'Print 1 & $"Platform {4\nPrint 1\n', "Unterminated string literal."),
+        ("text-unterminated-comment", "Print $\"Platform {4 ' comment }\"\nPrint 1\n", "Unterminated string literal."),
+        ("text-unterminated-start", 'Print 1 & $"Platform\n', "Unterminated string literal."),
+        ("text-unterminated-end", 'Print 1 & $"Platform {4} and\n', "Unterminated string literal."),
+        ("text-unterminated-inner", 'Print $"Platform {4 & $"b {5"}\n', "Unterminated string literal."),
+        ("text-closing-brace", 'Print $"Platform {4} ""a}"\n', "Write }} to show a } in text that begins with $."),
+        ("text-first-closing-brace", 'Print $"Plat""form}"\n', "Write }} to show a } in text that begins with $."),
+        ("text-empty-expression", 'Print $"Platform {}"\n', "Expected an expression between { and }."),
+        ("text-two-expressions", 'Print $"Platform {4 5}"\n', "Expected } after the expression, but received '5'."),
+        ("text-format", 'Print $"{4.5:0.00}"\n', "Unexpected character ':'. Use a routine such as FormatNumber"),
+        ("text-unknown", 'Print $"Platform {unknown}"\n', "unknown"),
+        ("text-operator", 'Print $"ab {1 + "x"}"\n', "Operator '+' does not accept Integer and String."),
+        ("text-dollar", "Print $4\n", "Unexpected character '$'."),
+        ("text-constant", 'Const Name = $"Platform {4}"\n', "constant"),
+    ]:
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+    rejects(runtime, compilers, directory, "text-list", 'Print $"ab {New List(Of String)()}"\n', "'ToStr' expects",
+            diagnostic_position=(1, 13))
+
+
+def run_program(runtime, compilers, directory):
+    """RunProgram and ProgramResult, added in 0.48. Python is the program that the tests run."""
+    def quoted(text):
+        return '"' + str(text).replace('"', '""') + '"'
+
+    script = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write('low paper'); sys.exit(3)"
+    setup = (f"Dim python = {quoted(sys.executable)}\nDim script = New String[3]\nscript[0] = \"-c\"\n"
+             f"script[1] = {quoted(script)}\nscript[2] = \"Bath Spa\"\n")
+    compare(runtime, compilers, directory, "run-program", setup + """Function Describe(result As ProgramResult) As String
+    Return $"{result.ExitCode} {result.Output} {result.ErrorOutput}"
+End Function
+Class Report(Of T)
+    Public Function Text(python As String, script As String[]) As String
+        Return python.RunProgram(script).Describe()
+    End Function
+End Class
+Sub Finished(result As ProgramResult)
+    Print result.Output
+End Sub
+Print Describe(RunProgram(python, script))
+Print python.RunProgram(script, 30).ExitCode + 1
+Dim last As ProgramResult
+Print last = Nothing
+last = RunProgram(python, script, Minutes(1))
+Dim results = New List(Of ProgramResult)()
+results.Add(last)
+Print results[0].Output.UCase()
+Print New Report(Of Integer)().Text(python, script)
+Wait(RunProgram(python, script) As ProgramResult, Finished)
+""", ["3 Bath Spa low paper", "4", "True", "BATH SPA", "3 Bath Spa low paper", "Bath Spa"])
+    compare(runtime, compilers, directory, "run-program-own-name", """Function RunProgram(name As String) As String
+    Return "own " & name
+End Function
+Print RunProgram("a")
+""", ["own a"])
+    for name, source, diagnostic in [
+        ("run-program-arity", "Print RunProgram().Output\n", "'RunProgram' expects 1 or 2 or 3 arguments, but received 0."),
+        ("run-program-name", "Print RunProgram(4).Output\n", "'RunProgram' expects String for argument 1, but received Integer."),
+        ("run-program-arguments", 'Print RunProgram("git", "status").Output\n', "'RunProgram' expects String[] for argument 2, but received String."),
+        ("run-program-limit", 'Print "git".RunProgram(Split("a", " "), "60").Output\n',
+            "'RunProgram' expects Duration or Number for argument 3, but received String."),
+        ("run-program-optional", 'Print RunProgram(Environment("EDITOR")).Output\n', "Use ValueOr to supply a String when it is Nothing."),
+    ]:
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+    result = "Dim result As ProgramResult\n"
+    rejects(runtime, compilers, directory, "program-result-write", result + 'result.Output = "x"\n', "read-only")
+    rejects(runtime, compilers, directory, "program-result-member", result + "Print result.Text\n", "Text")
+    rejects(runtime, compilers, directory, "program-result-new", "Print New ProgramResult()\n", "cannot be constructed directly")
+    rejects(runtime, compilers, directory, "program-result-class", "Class ProgramResult\nEnd Class\n", "ProgramResult")
+
+    # Only a program can run another program. A module can read a result, and a class of the program can hold
+    # a type of a module.
+    tools = directory / "ProgramTools.bas"
+    refused = "Only a program can use RunProgram, but 'ProgramTools' is a module. Call it in the program and pass the result to the module."
+    for index, (body, use) in enumerate([
+        ('Function Version() As String\nReturn RunProgram("git").Output\nEnd Function', "Print 1"),
+        ('Function Version() As String\nReturn "git".RunProgram().Output\nEnd Function', "Print 1"),
+        ('Class Git\nPublic ReadOnly Property Version As String\nGet\nReturn RunProgram("git").Output\nEnd Get\nEnd Property\nEnd Class', "Print 1"),
+        ('Sub Finished(result As ProgramResult)\nEnd Sub\nSub Start()\nAsync(RunProgram("git") As ProgramResult, Finished)\nEnd Sub', "Print 1"),
+        ('Class Git(Of T)\nPublic Function Version() As String\nReturn "git".RunProgram().Output\nEnd Function\nEnd Class',
+            "Print New ProgramTools.Git(Of String)().Version()"),
+    ]):
+        tools.write_text(f"Module ProgramTools\n{body}\nEnd Module\n", encoding="utf-8")
+        rejects(runtime, compilers, directory, f"module-run-program-{index}", f"Import ProgramTools\n{use}\n", refused, tools)
+    tools.write_text("Module ProgramTools\nClass Item\nEnd Class\nFunction Report(result As ProgramResult) As String\n"
+                     "Return result.Output\nEnd Function\nEnd Module\n", encoding="utf-8")
+    compare(runtime, compilers, directory, "module-reads-program-result", "Import ProgramTools\n" + setup + """Function Shown(text As String) As String
+    Return text & "!"
+End Function
+Class Crate(Of T)
+    Public Function Text(python As String, script As String[]) As String
+        Return ProgramTools.Report(python.RunProgram(script)).Shown()
+    End Function
+End Class
+Print New Crate(Of ProgramTools.Item)().Text(python, script)
+""", ["Bath Spa!"])
+    tools.unlink()
+
+
+def watch_subdirectories(runtime, compilers, directory):
+    """The Watch option for subdirectories, added in 0.48."""
+    changed = "Sub Changed(path As String)\n    Print path.FileName()\nEnd Sub\n"
+    compare(runtime, compilers, directory, "watch-subdirectories", changed + """Dim folder = CreateTempDirectory()
+Dim inside = folder.JoinPath("inside")
+CreateDirectory(inside)
+folder.Watch(Changed, 0.5, True)
+Watch(folder, Changed, Seconds(0.5), Len(inside) = 0)
+WriteText(inside.JoinPath("a.txt"), "1")
+""", ["a.txt"])
+    compare(runtime, compilers, directory, "watch-subdirectories-only", """Sub Changed(path As String)
+    Print path.FileName()
+    StopWatching(path.ParentDirectory().ParentDirectory())
+End Sub
+Dim folder = CreateTempDirectory()
+CreateDirectory(folder.JoinPath("inside"))
+Watch(folder, Changed, True)
+WriteText(folder.JoinPath("inside").JoinPath("a.txt"), "1")
+""", ["a.txt"])
+    expects = "Watch expects a path and a handler, then optionally a timeout and True to include subdirectories."
+    for name, call, diagnostic in [
+        ("watch-no-handler", 'Watch(".")', expects),
+        ("watch-too-many", 'Watch(".", Changed, 1, True, 2)', expects),
+        ("watch-timeout-type", 'Watch(".", Changed, "1")', "Watch timeout must be a Duration or number of seconds."),
+        ("watch-timeout-last", 'Watch(".", Changed, True, 1)', "Watch timeout must be a Duration or number of seconds."),
+        ("watch-option-type", '".".Watch(Changed, 1, 2)', "Watch includeSubdirectories expects Boolean, but received Integer."),
+        ("watch-as-value", 'Print Watch(".", 1)', "Watch is a statement which takes a path and a handler, then optionally"),
+    ]:
+        same_rejection(runtime, compilers, directory, name, changed + call + "\n", diagnostic)
+
+
 def everyday_library(runtime, compilers, directory):
     """Arguments, exit codes, random values, number formats, time zones and ValueOr, added in 0.48."""
     compare(runtime, compilers, directory, "command-line", """Function Count(values As String[]) As Integer
@@ -1031,8 +1209,11 @@ def main():
         if args.everyday_language or args.everyday_library:
             if args.everyday_language:
                 everyday_language(runtime, compilers, directory)
+                text_with_values(runtime, compilers, directory)
             if args.everyday_library:
                 everyday_library(runtime, compilers, directory)
+                run_program(runtime, compilers, directory)
+                watch_subdirectories(runtime, compilers, directory)
             return
 
         compare(runtime, compilers, directory, "empty", "' no statements\n", [])
@@ -1190,7 +1371,10 @@ End Module
         module_rejections(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
         everyday_language(runtime, compilers, directory)
+        text_with_values(runtime, compilers, directory)
         everyday_library(runtime, compilers, directory)
+        run_program(runtime, compilers, directory)
+        watch_subdirectories(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)
         store_parity(runtime, compiled_compiler, directory)
         example_conformance(runtime, compiled_compiler, directory)

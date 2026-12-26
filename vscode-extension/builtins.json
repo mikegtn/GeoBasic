@@ -441,6 +441,15 @@
     "category": "Input, files and dates"
   },
   {
+    "name": "RunProgram",
+    "kind": "routine",
+    "parameters": ["program As String"],
+    "overloads": [["program As String", "arguments As String[]"], ["program As String", "arguments As String[]", "timeout As Duration or Number"]],
+    "type": "ProgramResult",
+    "description": "Runs another program and waits for it. A name on its own is looked for in the PATH variable. No shell reads the arguments. The program is stopped after 60 seconds unless the timeout, as a Duration or a positive number of seconds, says otherwise. Only a program can use it, not a module.",
+    "category": "Input, files and dates"
+  },
+  {
     "name": "HttpGet",
     "kind": "routine",
     "parameters": [
@@ -1276,9 +1285,9 @@
     "name": "Watch",
     "kind": "routine",
     "parameters": ["path As String", "Handler"],
-    "overloads": [["path As String", "Handler", "timeout As Duration or Number"]],
+    "overloads": [["path As String", "Handler", "timeout As Duration or Number"], ["path As String", "Handler", "includeSubdirectories As Boolean"], ["path As String", "Handler", "timeout As Duration or Number", "includeSubdirectories As Boolean"]],
     "type": "",
-    "description": "Calls a handler with the full path of each file that changes, or of each entry that changes directly inside a directory. The program continues while it watches. The optional timeout is the total time to watch, as a Duration or a positive number of seconds. Without one, watching continues until StopWatching.",
+    "description": "Calls a handler with the full path of each file that changes, or of each entry that changes directly inside a directory. True as the last argument includes its subdirectories. The program continues while it watches. The optional timeout is the total time to watch, as a Duration or a positive number of seconds. Without one, watching continues until StopWatching.",
     "category": "Additional file operations"
   },
   {

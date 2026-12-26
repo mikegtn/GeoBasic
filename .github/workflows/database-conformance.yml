@@ -13,8 +13,9 @@ on:
       - 'tests/dual_compiler_conformance.py'
       - 'scripts/**'
       - 'compiler/**'
-      - 'tests/gtk_ui_bridge.py'
-      - 'tests/ui_toolkit_conformance.py'
+      - 'tests/*_ui_bridge*.py'
+      - 'tests/ui_*.py'
+      - 'examples/ui-*.xml'
       - 'GeoBasic.sln'
   pull_request:
     paths:
@@ -27,8 +28,9 @@ on:
       - 'tests/dual_compiler_conformance.py'
       - 'scripts/**'
       - 'compiler/**'
-      - 'tests/gtk_ui_bridge.py'
-      - 'tests/ui_toolkit_conformance.py'
+      - 'tests/*_ui_bridge*.py'
+      - 'tests/ui_*.py'
+      - 'examples/ui-*.xml'
       - 'GeoBasic.sln'
 
 permissions:
@@ -125,9 +127,19 @@ jobs:
       - name: Verify the GeoBasic-written compiler against the reference compiler
         run: python3 tests/compiler_conformance.py --runtime "$RUNNER_TEMP/geobasic-native/geobasic-cs"
 
-  gtk-web:
+  ui-toolkits:
     runs-on: ubuntu-24.04
     timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        toolkit: [GTK, Qt, Tk]
+    env:
+      # The hosted runner denies the namespaces that both web engines use for their sandboxes.
+      # Only local, fixed test documents are loaded in this isolated job.
+      WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1'
+      QTWEBENGINE_DISABLE_SANDBOX: '1'
+      RUNTIME: src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
     steps:
       - uses: actions/checkout@v6
         with:
@@ -135,17 +147,41 @@ jobs:
       - uses: actions/setup-dotnet@v5
         with:
           dotnet-version: '10.0.x'
-      - name: Install GTK 4 and WebKitGTK
+      - run: dotnet build src/GeoBasic.Cli -c Release
+      - name: Install a virtual display
         run: |
           sudo apt-get update
-          sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0 xvfb xauth
-      - name: Verify native GTK widgets and live WebKit canvas
+          sudo apt-get install -y xvfb xauth
+      - name: Verify GTK 4 widgets, cell editors, forms and live WebKit canvas
+        if: matrix.toolkit == 'GTK'
         env:
-          # The hosted runner denies the namespace setup used by bubblewrap.
-          # Only local, fixed test documents are loaded in this isolated job.
-          WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS: '1'
+          GEOBASIC_GTK_PYTHON: /usr/bin/python3
         run: |
+          sudo apt-get install -y python3-gi gir1.2-gtk-4.0 gir1.2-webkit-6.0
           /usr/bin/python3 -c "import gi; gi.require_version('WebKit', '6.0'); from gi.repository import WebKit"
           xvfb-run -a /usr/bin/python3 tests/gtk_ui_bridge.py
-          dotnet build src/GeoBasic.Cli -c Release
-          GEOBASIC_GTK_PYTHON=/usr/bin/python3 xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll --backend GTK --form web
+          xvfb-run -a /usr/bin/python3 tests/ui_cell_editor_conformance.py --backend GTK
+          xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime "$RUNTIME" --backend GTK --form all
+          xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime "$RUNTIME" --backend GTK --form web
+      - name: Verify Qt widgets, cell editors, forms and live web canvas
+        if: matrix.toolkit == 'Qt'
+        run: |
+          sudo apt-get install -y python3-venv libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1
+          /usr/bin/python3 -m venv "$RUNNER_TEMP/qt"
+          "$RUNNER_TEMP/qt/bin/python" -m pip install PySide6==6.12.1
+          export GEOBASIC_QT_PYTHON="$RUNNER_TEMP/qt/bin/python"
+          # Qt does not say which library is missing when it cannot open a window.
+          if ldd "$RUNNER_TEMP"/qt/lib/python3*/site-packages/PySide6/Qt/plugins/platforms/libqxcb.so | grep 'not found'; then exit 1; fi
+          "$GEOBASIC_QT_PYTHON" tests/qt_ui_bridge_test.py
+          QT_QPA_PLATFORM=offscreen "$GEOBASIC_QT_PYTHON" tests/ui_cell_editor_conformance.py --backend Qt
+          xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime "$RUNTIME" --backend Qt --form all
+          xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime "$RUNTIME" --backend Qt --form web
+      - name: Verify Tk widgets and forms
+        if: matrix.toolkit == 'Tk'
+        env:
+          GEOBASIC_PYTHON: /usr/bin/python3
+        run: |
+          sudo apt-get install -y python3-tk
+          xvfb-run -a /usr/bin/python3 tests/tk_ui_bridge_test.py
+          xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime "$RUNTIME" --backend Tk --form all
