@@ -20,23 +20,23 @@ an appropriate publicly trusted code-signing identity instead. See the
 
 Keep the MSIX and accompanying public certificate together. From an elevated
 PowerShell prompt in the installer directory, trust the GeoBasic certificate.
-For version 0.47.0:
+For version 0.48.0:
 
 ```powershell
-Import-Certificate -FilePath .\GeoBasic-0.47.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath .\GeoBasic-0.48.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 ```
 
 Install the MSIX for the current Windows user from PowerShell, or open it in
 Windows App Installer:
 
 ```powershell
-Add-AppxPackage -Path .\GeoBasic-0.47.0-win-x64.msix
+Add-AppxPackage -Path .\GeoBasic-0.48.0-win-x64.msix
 geobasic --help
 geobasic-cs --help
 geobasic query-modules
 ```
 
-For Windows on Arm, use `GeoBasic-0.47.0-win-arm64.msix` instead. It contains native Arm64 launchers and requires an Arm64 device.
+For Windows on Arm, use `GeoBasic-0.48.0-win-arm64.msix` instead. It contains native Arm64 launchers and requires an Arm64 device.
 
 New terminal windows can resolve the installation through the Windows application
 execution aliases, which can be managed under Settings > Apps > Advanced app
