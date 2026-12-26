@@ -1965,7 +1965,7 @@ foreach (var test in integrationTests)
 {
     try
     {
-        test.Run();
+        WithRoomToNest(test.Run);
         Console.WriteLine($"PASS {test.Name}");
     }
     catch (Exception ex)
@@ -2009,6 +2009,31 @@ static void VmStringOperations()
         !VmValue.TryBinary(VmBinaryOperator.Concatenate, left, right, out var combined) ||
         !Equals(combined.ToObject(), "alpha\u00e9alpha\u0301"))
         throw new InvalidOperationException("String VM operations must preserve ordinal comparison and concatenation.");
+}
+
+// A Debug build uses several times as much stack for each nested routine as a Release build, so the deepest tests do not
+// fit on the main thread in Windows. A Release build has the limits of a real program, so it keeps that thread.
+static void WithRoomToNest(Action test)
+{
+#if DEBUG
+    System.Runtime.ExceptionServices.ExceptionDispatchInfo? failure = null;
+    var thread = new Thread(() =>
+    {
+        try
+        {
+            test();
+        }
+        catch (Exception error)
+        {
+            failure = System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(error);
+        }
+    }, maxStackSize: 16 * 1024 * 1024);
+    thread.Start();
+    thread.Join();
+    failure?.Throw();
+#else
+    test();
+#endif
 }
 
 // Runs the named groups, or all of them. Each one is run even if another fails, so one report shows every failure.
