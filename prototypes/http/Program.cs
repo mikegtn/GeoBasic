@@ -27,6 +27,8 @@ if (!File.Exists(runtime) || !File.Exists(program) ||
 
 int port = args.Length == 3 ? int.Parse(args[2]) : 0;
 var builder = WebApplication.CreateSlimBuilder();
+// This prototype owns its listeners. Ambient Kestrel configuration can add endpoints to Listen().
+builder.Configuration.Sources.Clear();
 builder.Logging.ClearProviders();
 builder.WebHost.ConfigureKestrel(options =>
 {
