@@ -98,6 +98,13 @@
                 "description": "Working directory for relative file operations",
                 "default": "${fileDirname}"
               },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Program arguments returned by Arguments()"
+              },
               "stopOnEntry": {
                 "type": "boolean",
                 "description": "Pause at the first executable statement",

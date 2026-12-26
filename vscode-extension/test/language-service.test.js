@@ -64,12 +64,13 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 172);
+    assert.equal(builtinList.length, 182);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
         'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment',
+        'Arguments', 'SetExitCode', 'RandomInteger', 'RandomDouble', 'RandomBytes', 'FormatNumber', 'ValueOr', 'ToTimeZone', 'FromTimeZone', 'LocalTimeZone',
         'ListDirectories', 'CopyFile', 'CopyDirectory', 'MoveFile', 'MoveDirectory', 'RenameFile', 'RenameDirectory', 'ReplaceFile', 'DeleteFile',
         'DeleteDirectory', 'CreateTempFile', 'CreateTempDirectory', 'DateCreated', 'DateModified', 'Readable', 'Writable', 'JoinPath', 'FileName',
         'FileExtension', 'ParentDirectory', 'CurrentDirectory', 'HomeDirectory', 'DocumentsDirectory', 'AppDataDirectory', 'TempDirectory', 'Watch', 'StopWatching']) {
@@ -1044,6 +1045,61 @@ test('Environment is nullable unless the call supplies a default', () => {
         'Environment(name As String, defaultValue As String) As String'
     ]);
     assert.equal(help.activeSignature, 1);
+});
+
+test('ValueOr takes its result type from the kind of value it replaces', () => {
+    const source = ls.parseDocument([
+        'Dim key = ValueOr(Environment("TIMETABLE_KEY"), "none")',
+        'Dim values As String[]',
+        'Dim count = ValueOr(ArrayLen(values), 0)',
+        'Dim home = Environment("HOME").ValueOr("/")',
+        'Dim size = ArrayLen(values).ValueOr(0)',
+        'Dim plain = 4',
+        'Dim same = plain.ValueOr(0)',
+        'Dim loop = ValueOr(loop, 1)',
+        'Print key'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const type = name => ls.hoverSymbol(source, all, 8, name).type;
+    assert.deepEqual(['key', 'count', 'home', 'size', 'same', 'loop'].map(type),
+        ['String', 'Integer', 'String', 'Integer', 'Integer', 'Integer']);
+    const labels = before => ls.signatureAt(source, all, 8, before).signatures.map(ls.labelFor);
+    assert.deepEqual(labels('ValueOr('), [
+        'ValueOr(value As String?, defaultValue As String) As String',
+        'ValueOr(value As Integer?, defaultValue As Integer) As Integer'
+    ]);
+    assert.equal(ls.signatureAt(source, all, 8, 'ValueOr(ArrayLen(values), ').activeSignature, 1);
+    assert.equal(ls.labelFor(ls.signatureAt(source, all, 8, 'plain.ValueOr(').symbol), 'ValueOr(defaultValue As Integer) As Integer');
+    assert.ok(!names(ls.completionSymbols(source, all, 8, 'values.')).includes('ValueOr'));
+});
+
+test('the 0.48 library routines have result types and signatures', () => {
+    const source = ls.parseDocument([
+        'Dim words = Arguments()',
+        'Dim roll = RandomInteger(1, 6)',
+        'Dim part = RandomDouble()',
+        'Dim key = RandomBytes(16)',
+        'Dim fare = part.FormatNumber("0.00")',
+        'Dim rounded = Round(part, 2)',
+        'Dim clock = UtcNow().ToTimeZone("Europe/London")',
+        'Dim zone = LocalTimeZone()',
+        'Print roll'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const type = name => ls.hoverSymbol(source, all, 8, name).type;
+    assert.deepEqual(['words', 'roll', 'part', 'key', 'fare', 'rounded', 'clock', 'zone'].map(type),
+        ['String[]', 'Integer', 'Double', 'BinaryData', 'String', 'Double', 'DateTime', 'String']);
+    const rounding = ls.signatureAt(source, all, 8, 'Round(part, ');
+    assert.deepEqual(rounding.signatures.map(ls.labelFor),
+        ['Round(value As Number) As Double', 'Round(value As Number, places As Integer) As Double']);
+    assert.equal(rounding.activeSignature, 1);
+    assert.ok(names(ls.completionSymbols(source, all, 8, 'clock.')).includes('FromTimeZone'));
+});
+
+test('a debugging session can pass program arguments', () => {
+    const settings = require('../package.json').contributes.debuggers[0].configurationAttributes.launch.properties;
+    assert.equal(settings.args.type, 'array');
+    assert.equal(settings.args.items.type, 'string');
 });
 
 test('receiver-style builtins use the first argument, expose array aliases and infer result types', () => {

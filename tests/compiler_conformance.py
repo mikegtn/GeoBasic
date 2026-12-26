@@ -210,8 +210,9 @@ def language_parity(runtime, compilers, directory):
             "Bath Spa", "Bristol Temple Meads", "Bath Spa: 2", "Bristol Temple Meads: 15", "3", "5",
         ],
         "everyday-language": [
-            "Trains to Bath Spa", "07:30 nearly full", "08:00 full", "08:13 seats available", "09:30 plenty of room",
-            "Seats left: 642", "Booked on the 07:30 for 53.6", "Succeeded after 3 tries",
+            "Trains to Bath Spa", "07:30 nearly full, fast train", "08:00 full, fast train",
+            "08:13 seats available, calls at all stations", "09:30 plenty of room, fast train",
+            "Seats left: 642", "Booked on the 07:30 for 53.60", "Digits in the reference: 6", "Succeeded after 3 tries",
         ],
         "transactions": [
             "Insufficient availability", "3", "0", "Bath Spa reserved",
