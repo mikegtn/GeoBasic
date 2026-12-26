@@ -2,9 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.48.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.48.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the ninth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.47.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.47.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the eighth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-Version 0.48 makes everyday programs shorter. An `If` block can test [several conditions](#conditions-loops-and-constants), a loop can stop early or skip an item, `Const` names a fixed value, and [`$"Platform {number}"`](#text-with-values) puts values inside text. A program can read [the words after its name](#arguments-numbers-and-local-time), set its exit code, format numbers, use secure random values and show local time. [`RunProgram`](#running-other-programs) runs another program and returns its output. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
+This branch holds version 0.48, which has not been released yet. To use it, [build it from the source](#run-locally). It makes everyday programs shorter. An `If` block can test [several conditions](#conditions-loops-and-constants), a loop can stop early or skip an item, `Const` names a fixed value, and [`$"Platform {number}"`](#text-with-values) puts values inside text. A program can read [the words after its name](#arguments-numbers-and-local-time), set its exit code, format numbers, use secure random values and show local time. [`RunProgram`](#running-other-programs) runs another program and returns its output. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -229,7 +229,7 @@ The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different reposi
 
 The repository has these modules:
 
-- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. Version 1.1.0 needs GeoBasic 0.48.
+- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. It needs GeoBasic 0.47.
 - [SharePoint](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules

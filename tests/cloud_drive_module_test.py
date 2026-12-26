@@ -347,7 +347,7 @@ Print drive.SavedSignIn()
             self.assertEqual((address.netloc, address.path), ('www.dropbox.com', '/oauth2/authorize'))
             query = {name: values[0] for name, values in parse_qs(address.query).items()}
             verifier = drive.forms[0]['code_verifier']
-            self.assertRegex(verifier, '^[A-Za-z0-9_-]{43}$')
+            self.assertRegex(verifier, '^[0-9A-F]{64}$')
             self.assertNotEqual(verifier, drive.forms[-1]['code_verifier'])
             challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).decode().rstrip('=')
             self.assertEqual(query, {'client_id': 'app id&1', 'response_type': 'code', 'token_access_type': 'offline', 'code_challenge_method': 'S256',

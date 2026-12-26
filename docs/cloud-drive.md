@@ -1,8 +1,7 @@
 # The CloudDrive module
 
 The CloudDrive module reads and writes files on cloud drives. A program uses the same methods for every drive, and
-chooses the backend by name. Version 1.1.0 needs GeoBasic 0.48 or later. If version 1.0.1 is installed with GeoBasic
-0.47, it keeps working, but the module cannot be installed or updated there until you upgrade GeoBasic.
+chooses the backend by name. It needs GeoBasic 0.47 or later.
 
 | Backend | Reaches the drive through | The source is |
 |---|---|---|
@@ -12,15 +11,13 @@ chooses the backend by name. Version 1.1.0 needs GeoBasic 0.48 or later. If vers
 | `Folder` | Any other folder, such as one that Google Drive keeps up to date | The folder's path |
 
 **Version 1.0.0 cannot read files from a personal OneDrive.** `Read`, `ReadText` and `Download` stop with "It is a folder,
-or a file that cannot be downloaded." Version 1.0.1 corrects this. Version 1.1.0 takes the random part
-of a Dropbox sign-in from the operating system's secure generator. To update, run `geobasic update-module CloudDrive`.
+or a file that cannot be downloaded." Version 1.0.1 corrects this. To get it, run `geobasic update-module CloudDrive`.
 
 The module has been tested with real accounts on all three services. On each one, it created, listed, read, replaced and
 deleted files and folders, and copied a 6 MiB file in both directions:
 
 - **OneDrive:** version 1.0.1 with a personal account, using a token from Graph Explorer.
-- **Dropbox:** version 1.0.0, which also resumed a saved sign-in. Version 1.0.1 does not change this backend. Version 1.1.0
-  changes how it signs in, and has only been tested against an imitation of Dropbox.
+- **Dropbox:** version 1.0.0, which also resumed a saved sign-in. Version 1.0.1 does not change this backend.
 - **iCloud Drive:** version 1.0.0 with iCloud for Windows. The files reached iCloud.com. iCloud can undo a deletion that is
   made too soon: see [Set up iCloud Drive](#set-up-icloud-drive).
 
