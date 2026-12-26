@@ -46,7 +46,7 @@ Version 0.46 adds the Responsive property, which lets a window or container shar
 
 Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. The Environment routine reads environment variables so that API keys, passwords and settings can stay out of source files. File routines list, search, copy, move, rename, replace and delete files and directories, create temporary ones, and read their dates and access rights in the same way on Windows and Linux. Watch calls a handler when a file or directory changes. The optional Credentials module and the save-credential command keep secrets in the credential store of the operating system.
 
-Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`. Programs can read the arguments given on the command line and set their exit code. The library gains random values, number formats, rounding to decimal places, conversion between UTC and named time zones, and ValueOr, which replaces an optional value that is Nothing. The command line gains `geobasic --version`.
+Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`. Text that begins with `$` can show values, as in `$"Platform {number}"`. Programs can read the arguments given on the command line, set their exit code, and run other programs with RunProgram. The library gains random values, number formats, rounding to decimal places, conversion between UTC and named time zones, and ValueOr, which replaces an optional value that is Nothing. Watch can include subdirectories. The command line gains `geobasic --version`.
 
 ## 1. Source text
 
@@ -65,9 +65,28 @@ An identifier consists of a letter or underscore followed by letters, digits or 
 | `True`, `False` | Boolean | Truth values |
 | `"hello"` | String | Text |
 | `"He said ""hello"""` | String | Text containing quotation marks |
+| `$"Platform {number}"` | String | [Text with values](#text-with-values) (0.48) |
 | `Nothing` | Special literal | Absence of an object or array reference |
 
 A leading sign is a unary operator. A Double literal contains a fractional part or an exponent. Digits must follow a decimal point, so .5 and 1.5 are valid while 1. is incomplete. Exponents use e or E followed by an optional sign and one or more digits. Numeric literal parsing is culture-independent. Integer literals must fit the signed 64-bit range, including -9223372036854775808. Double literals must be finite when parsed. String literals cannot span multiple lines.
+
+### Text with values
+
+A string literal that begins with `$` can contain expressions in braces (0.48). Each expression is evaluated from left to right, and its value becomes part of the text.
+
+```basic
+Dim number = 9
+Dim fare = 12.5
+Print $"Platform {number}"
+Print $"Two tickets cost {(fare * 2).FormatNumber("0.00")}"
+Print $"The next platform is {number + 1}"
+```
+
+This prints `Platform 9`, `Two tickets cost 25.00` and `The next platform is 10`.
+
+The braces accept any expression with a value that [ToStr](#explicit-conversion) can convert, including text that contains quotation marks or that begins with `$` itself. The result is the same as joining the parts with `&` and calling ToStr for each value, so an Integer? or String? without a value is shown as `Nothing`. A routine of the program that is also called ToStr is not used. To show an object, use one of its members.
+
+Write `{{` for an opening brace, `}}` for a closing brace and `""` for a quotation mark. An empty pair of braces is an error, as is a single closing brace. The text and its expressions must be on one line. An apostrophe in the text is an ordinary character. A format cannot follow the expression. Use a routine such as [FormatNumber](#mathematics) or FormatDateTime instead. The `$` must be directly before the opening quotation mark. A text without an expression is an ordinary String literal and can be used wherever one is allowed, for example in Const and Case.
 
 ## 2. Types and values
 
@@ -88,6 +107,7 @@ Every expression has a type determined before execution. The compiler resolves t
 | BinaryData | Reference to immutable bytes with a MIME type | Nothing |
 | Exception | Reference to an immutable runtime error value | Nothing |
 | HttpResponse | Reference to an immutable HTTP response | Nothing |
+| ProgramResult | Reference to the immutable result of [another program](#running-another-program) (0.48) | Nothing |
 | API | Inheritable native authenticated API client | Nothing |
 | MCPServer | Reference to a remote MCP client connection | Nothing |
 | MCPTool | Reference to an immutable advertised tool descriptor | Nothing |
@@ -117,7 +137,7 @@ Class, interface, record and enumeration types are nominal. Two declarations wit
 
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBExpr, DBWindow, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, ProgramResult, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBExpr, DBWindow, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -362,7 +382,7 @@ Arithmetic requires numeric operands. Addition, subtraction and multiplication y
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
-Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue, Exception, HttpResponse, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement and UIEvent values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
+Numeric values can be compared with other numeric values. String comparisons use ordinal character ordering. DateTime values compare chronologically and Duration values compare by elapsed interval. Boolean equality and inequality compare truth values. Class reference equality and inequality compare object identity, including Nothing. Class, interface and array reference comparisons require compatible reference types. References are compatible for comparison when one declared reference type is assignable to the other, or either reference is Nothing. Records and enumeration values support equality and inequality with their own declared type. CsvTable, JsonValue, Exception, HttpResponse, ProgramResult, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement and UIEvent values support reference identity equality and inequality with their own type or Nothing. All comparisons yield Boolean.
 
 DateTime and Duration values have additional arithmetic operators.
 
@@ -459,7 +479,7 @@ Next entry
 
 Arrays and lists are traversed in index order. Dictionaries produce `KeyValuePair(Of K,V)` values in insertion order. This immutable reference type exposes read-only Key and Value properties of its respective declared types and cannot be constructed directly. Its default value is Nothing. The runtime captures a snapshot of the sequence at loop entry, copying record values and retaining object references according to the normal value semantics. Collection mutations do not insert, remove or replace elements in the current iteration sequence. A Return, Exit, Continue or exception unwinds the scope of the loop body under normal structured control-flow rules.
 
-Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable, JsonValue and HttpResponse references print their type names; CsvText and JsonText produce their data representations. An Exception prints its message.
+Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable, JsonValue, HttpResponse and ProgramResult references print their type names; CsvText and JsonText produce their data representations. An Exception prints its message.
 
 ### Structured exception handling
 
@@ -510,7 +530,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads, queries, Watch and StopWatching), ReadLine and SetExitCode raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric, path and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads, queries, Watch and StopWatching), ReadLine, SetExitCode and RunProgram raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric, path and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. A running Watch only looks at the file system, so it does not prevent a transaction. Ready asynchronous completion handlers, including those of a Watch, remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -583,7 +603,7 @@ Print "The completion handler has returned"
 
 ### Watching files and directories
 
-`Watch(path, Handler[, timeout])` calls a handler each time a file changes, or each time an entry directly inside a directory changes (0.47). The receiver-style form `path.Watch(Handler[, timeout])` is equivalent. Watch is a statement with no value. It uses the same queue as Async: the program continues, and the handler runs on the calling runtime's execution thread at statement boundaries.
+`Watch(path, Handler[, timeout][, includeSubdirectories])` calls a handler each time a file changes, or each time an entry inside a directory changes (0.47). The receiver-style form `path.Watch(Handler[, timeout][, includeSubdirectories])` is equivalent. Watch is a statement with no value. It uses the same queue as Async: the program continues, and the handler runs on the calling runtime's execution thread at statement boundaries.
 
 ```basic
 Dim inbox = HomeDirectory().JoinPath("inbox")
@@ -604,7 +624,16 @@ The handler follows the same binding rules as an Async handler and accepts one p
 
 The timeout is the total time for which to watch. It may be a positive finite Integer or Double representing seconds, or a positive Duration. The watch ends without an error when that time has passed, after any changes already noticed have been handled. Without a timeout, the watch continues until `StopWatching(path)` is called or the program is stopped, because program completion waits for outstanding watches as it does for Async jobs. StopWatching ends every watch which this execution started on that path and discards changes which have not been handled. It has no effect if there are none.
 
-A watch looks at the size and modification date of each entry about five times a second, and less often if the directory is large or slow to read. It reports a change once the entry has stayed the same between two looks, so a file is normally reported once it has been written. A file which keeps changing is reported about every two seconds. Changes which cancel each other between two looks are not noticed. Entries inside subdirectories are not watched. A subdirectory is reported when it is created or deleted.
+A watch looks at the size and modification date of each entry about five times a second, and less often if the directory is large or slow to read. It reports a change once the entry has stayed the same between two looks, so a file is normally reported once it has been written. A file which keeps changing is reported about every two seconds. Changes which cancel each other between two looks are not noticed.
+
+Only the entries directly inside a directory are watched, and a subdirectory is reported when it is created or deleted. If the Boolean includeSubdirectories is True, the entries inside its subdirectories are watched as well, at every depth (0.48). It is the last argument, with or without a timeout.
+
+```basic
+inbox.Watch(Arrived, True)               ' Until StopWatching(inbox)
+inbox.Watch(Arrived, Minutes(5), True)   ' For five minutes
+```
+
+A subdirectory which is created or moved into the directory is reported together with everything in it. As with ListFiles, a link to a directory is reported as an entry, but its contents are not watched. A subdirectory which cannot be read for a time keeps its earlier contents until it can. Each look reads the whole tree, so choose a directory which is no larger than you need. For a file, the argument has no effect.
 
 A watched file does not need to exist, but its directory must. If a watched directory is deleted, its entries are reported as deleted and the watch continues in case it returns. An error raised by the handler propagates normally. Watch cannot start within a transaction.
 
@@ -1057,7 +1086,7 @@ primary       = literal | identifier | "Me" | "MyBase"
 cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
-literal       = integerLiteral | doubleLiteral | stringLiteral
+literal       = integerLiteral | doubleLiteral | stringLiteral | textWithValues
               | "True" | "False" | "Nothing" ;
 
 identifier    = identifierStart, { identifierPart } ;
@@ -1072,9 +1101,11 @@ digits        = digit, { digit } ;
 digit         = "0" | "1" | "2" | "3" | "4" | "5"
               | "6" | "7" | "8" | "9" ;
 stringLiteral = quote, { nonQuoteCharacter | quote, quote }, quote ;
+textWithValues = "$", quote, { textCharacter | "{", expression, "}" }, quote ;
+textCharacter = plainCharacter | quote, quote | "{", "{" | "}", "}" ;
 ```
 
-The lexical grammar uses Unicode letters for letter and Unicode decimal digits for identifierDigit. The quote terminal is U+0022. A nonQuoteCharacter is any character except a quotation mark or line terminator. Integer and Double literal range constraints apply after parsing.
+The lexical grammar uses Unicode letters for letter and Unicode decimal digits for identifierDigit. The quote terminal is U+0022. A nonQuoteCharacter is any character except a quotation mark or line terminator. A plainCharacter is any nonQuoteCharacter except a brace. In textWithValues, no space may separate the `$` from the quote, and the whole literal is on one line. Integer and Double literal range constraints apply after parsing.
 
 Here memberExpression, callExpression and indexExpression are postfix expressions terminating in a member selection, a call and an index respectively. End-of-file may substitute for the last EOL. Routine declarations are permitted at top level and as class members; constructors require class scope. MyBase and the reserved member name New are subject to the base access and constructor restrictions in Section 7. Dim requires a type or initializer. The type checker restricts assignment targets, constructor calls, use of Me, property modes and return statements.
 
@@ -1296,6 +1327,41 @@ End If
 For `geobasic run report.bas "march timetable.csv" --quiet`, Arguments returns `march timetable.csv` and `--quiet`. Everything after the program name belongs to the program, including words that begin with a hyphen. The terminal removes the quotation marks and may expand patterns such as `*.csv` before the program starts. A [standalone executable](#standalone-executables) receives all of its arguments. Without arguments, and in an interactive session, the array is empty. Each call returns a new array. Any module that a program imports can read the arguments. Other users of the computer may be able to see them while the program runs, so do not pass a secret in this way.
 
 SetExitCode does not stop the program. The last call decides the code, which another program or a scheduled task can test. By custom, 0 means success. A program that never calls SetExitCode ends with 0. An error that no Catch handles ends the program with 1, whatever code was set. A value outside the range is an error. SetExitCode cannot be used within Transaction, because the code cannot be rolled back. In an interactive session, the code applies when the session ends.
+
+### Running another program
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| RunProgram | (String [, String[] [, Duration or Number]]) → ProgramResult | Runs a program with the given arguments, waits for it to end and returns what it wrote (0.48) |
+
+ProgramResult is an immutable native reference type. Its default value is Nothing, and it cannot be constructed directly. It has the following read-only members.
+
+| Member | Type | Meaning |
+|---|---|---|
+| ExitCode | Integer | Exit code with which the program ended |
+| Output | String | Text which the program wrote to standard output |
+| ErrorOutput | String | Text which the program wrote to standard error |
+
+```basic
+Dim result = RunProgram("git", Split("status --short", " "), Seconds(10))
+If result.ExitCode = 0 Then
+    Print result.Output
+Else
+    Print $"git ended with {result.ExitCode}: {result.ErrorOutput}"
+End If
+```
+
+A name on its own is looked for in the directories of the PATH variable, and never in the current directory. To run a program that is not in PATH, give its path, such as `./tool` or `C:\Tools\tool.exe`. A relative path starts from the current directory. On Windows, the extension `.exe` or `.com` can be left out.
+
+RunProgram does not use a shell. Each element of the array reaches the program as one argument exactly as written, so a file name with spaces needs no quotation marks, and characters such as `|`, `>` and `*` have no special meaning. For the same reason, commands that belong to a shell, such as `dir` on Windows, are not programs. Windows batch files are refused, because Windows can read their arguments as commands. To run one, or a shell command, run `cmd` on Windows or `sh` on Linux, and never put text from an untrusted source in its arguments.
+
+The program starts in the current directory with the environment variables of the running program, including any secrets they hold. Its standard input is empty. Its output is not shown on the screen. It is decoded as UTF-8, or on Windows as the code page of the system if it is not valid UTF-8.
+
+The time limit is a positive Duration or a positive number of seconds, and is 60 seconds if it is left out. A program that is still running at the end of that time is stopped, together with the programs it started, and RunProgram raises an exception. The same happens if the program writes more than 64 MB to either output. RunProgram also raises an exception if the program cannot be found or started. An exit code other than 0 is not an exception, so test ExitCode.
+
+RunProgram blocks the calling execution. To continue in the meantime, schedule it with Async, as in `Async(RunProgram("git", words) As ProgramResult, Finished)`. Cancelling that worker stops the program. RunProgram cannot be used within Transaction.
+
+Only a program can use RunProgram. A module that calls it is refused when it is checked or compiled, so importing a module cannot start other programs without the importing program showing it. A module may accept or return a ProgramResult.
 
 ### Environment variables
 
@@ -2906,4 +2972,6 @@ Version 0.47 adds the URLEncode, URLDecode, Environment, ListDirectories, CopyFi
 
 Version 0.48 adds the ElseIf clause, the Exit For, Exit While, Continue For and Continue While statements, the Const declaration and the shorthand assignment operators `+=`, `-=`, `*=`, `/=` and `&=`. ElseIf, Exit, Continue and Const are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. ElseIf clauses, constants and shorthand assignments compile to existing instructions. Exit and Continue use one appended instruction, LeaveLoop. Compiled modules keep their constants in an additional metadata field, present only when the module declares some. The bytecode format is unchanged and earlier compiled programs remain supported. Compiled programs which use Exit or Continue, and compiled modules which use Exit, Continue or Const, need version 0.48 or later.
 
-Version 0.48 also adds the Arguments, SetExitCode, RandomInteger, RandomDouble, RandomBytes, FormatNumber, ValueOr, ToTimeZone, FromTimeZone and LocalTimeZone routines, and a second argument for Round. Existing user-defined routines with these names retain their priority. Compiled programs that call them need version 0.48 or later. `geobasic run` reported an error for words after the program name in earlier versions and now passes them to the program.
+Version 0.48 also adds the Arguments, SetExitCode, RunProgram, RandomInteger, RandomDouble, RandomBytes, FormatNumber, ValueOr, ToTimeZone, FromTimeZone and LocalTimeZone routines, a second argument for Round, and the includeSubdirectories argument for Watch. Existing user-defined routines with these names retain their priority. Compiled programs that call them need version 0.48 or later. `geobasic run` reported an error for words after the program name in earlier versions and now passes them to the program.
+
+Version 0.48 also adds string literals that begin with `$`, which had no meaning in earlier versions. They compile to existing instructions, so compiled programs that use them do not need version 0.48 for that reason alone. ProgramResult becomes the name of a native type. A program that declares a type of its own with that name must rename it before it is compiled with version 0.48.

@@ -214,6 +214,7 @@ def language_parity(runtime, compilers, directory):
             "Trains to Bath Spa", "07:30 nearly full, fast train", "08:00 full, fast train",
             "08:13 seats available, calls at all stations", "09:30 plenty of room, fast train",
             "Seats left: 642", "Booked on the 07:30 for 53.60", "Digits in the reference: 6", "Succeeded after 3 tries",
+            "Found the name of the account",
         ],
         "transactions": [
             "Insufficient availability", "3", "0", "Bath Spa reserved",

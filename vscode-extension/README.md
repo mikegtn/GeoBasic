@@ -20,6 +20,7 @@ Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 - Completion (Ctrl+Space) for keywords, types, all 183 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
+- Colours, completion and hover help for the expressions inside text such as `$"Platform {number}"` (GeoBasic 0.48).
 - Snippets for common declarations and control structures, including `Select Case` (type `selectcase`), `If` with `ElseIf` (type `ifelse`) and `Const` (type `const`).
 - **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
 - **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
@@ -93,7 +94,7 @@ Use the `async` snippet for `Async(Sender(arguments) As Integer?, Handler)`. Com
 
 The `wait` snippet provides the equivalent blocking form `Wait(Sender(arguments) As Integer?, Handler, Seconds(60))`. The optional timeout defaults to 60 seconds. Wait supplies sender and handler completion, result type hints and timeout signature help.
 
-The `watch` snippet provides `Watch(path, Handler, Seconds(60))`, which calls a handler when a file or directory changes. Completion suggests handlers that accept a String, in this form and in `path.Watch(Handler)`.
+The `watch` snippet provides `Watch(path, Handler, Seconds(60))`, which calls a handler when a file or directory changes. Completion suggests handlers that accept a String, in this form and in `path.Watch(Handler)`. From GeoBasic 0.48, a last argument of `True` includes subdirectories.
 
 During debugging, Async senders appear as separate threads in Call Stack. Set a breakpoint inside a sender or method, then select the suspended thread to inspect its parameters, object and local variables. Step Into at the scheduling statement can enter the sender's first source statement. Step Over, Step Into and Step Out apply to the selected thread. Sender failures propagate to the scheduling execution as runtime exceptions.
 

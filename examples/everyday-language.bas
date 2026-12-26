@@ -1,5 +1,6 @@
 ' Features added in version 0.48: ElseIf, Exit, Continue, Const, shorthand assignment,
-' program arguments, exit codes, random values, number formats, time zones and ValueOr.
+' text with values, program arguments, exit codes, random values, number formats, time zones,
+' ValueOr and RunProgram.
 '
 ' Give a station name to choose another destination:
 '     geobasic run everyday-language.bas "Cardiff Central"
@@ -62,16 +63,16 @@ If words.Length > 0 Then
     destination = words[0]
 End If
 
-Print "Trains to " & destination
+Print $"Trains to {destination}"
 Dim seatsLeft = 0
 For Each service In services
     If service.Destination <> destination Then
         Continue For
     End If
-    Print service.Clock() & " " & Advice(service) & ", " & service.Notice.ValueOr("fast train")
+    Print $"{service.Clock()} {Advice(service)}, {service.Notice.ValueOr("fast train")}"
     seatsLeft += service.Seats() - service.Booked
 Next service
-Print "Seats left: " & seatsLeft.FormatNumber("N0")
+Print $"Seats left: {seatsLeft.FormatNumber("N0")}"
 
 ' Book four seats together on the first train that has room for them.
 Dim reference = ""
@@ -84,7 +85,7 @@ For Each service In services
         End If
         fare *= 4
         reference = ToStr(RandomInteger(100000, 999999))
-        Print "Booked on the " & service.Clock() & " for " & fare.FormatNumber("0.00")
+        Print $"Booked on the {service.Clock()} for {fare.FormatNumber("0.00")}"
         Exit For
     End If
 Next service
@@ -94,7 +95,7 @@ If reference = "" Then
     Print "No seats found"
     SetExitCode(1)
 Else
-    Print "Digits in the reference: " & ToStr(Len(reference))
+    Print $"Digits in the reference: {Len(reference)}"
 End If
 
 ' Count the tries before a request succeeds, giving up after five.
@@ -102,7 +103,15 @@ Dim tries = 0
 While tries < 5
     tries += 1
     If tries Mod 3 = 0 Then
-        Print "Succeeded after " & ToStr(tries) & " tries"
+        Print $"Succeeded after {tries} tries"
         Exit While
     End If
 End While
+
+' Run another program and read what it prints. Windows and Linux both have whoami.
+Dim account = RunProgram("whoami")
+If account.ExitCode = 0 And Len(account.Output.Trim()) > 0 Then
+    Print "Found the name of the account"
+Else
+    Print $"whoami ended with {account.ExitCode}: {account.ErrorOutput}"
+End If
