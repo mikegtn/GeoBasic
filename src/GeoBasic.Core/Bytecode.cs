@@ -15,7 +15,8 @@ internal enum OpCode : byte
     ForEachStart, ForEachTest, ForEachNext, ForEachEnd,
     AsyncStart, AsyncStartRoutine, AsyncStartMethod,
     WaitStartRoutine, WaitStartMethod,
-    TransactionEnter, EndTransaction
+    TransactionEnter, EndTransaction,
+    LeaveLoop
 }
 
 internal sealed record Instruction(

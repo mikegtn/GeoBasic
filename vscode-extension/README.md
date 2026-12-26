@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.39.0.vsix
+code --install-extension .\geobasic-0.40.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted GeoBasic compiler for source checking and compilation. The extension also includes `runtime/geobasic-cs.dll`, which uses the reference C# compiler. To select the reference compiler, or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an ARM64 machine, use the native ARM64 .NET runtime for native execution. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
@@ -17,10 +17,11 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 172 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 183 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
-- Snippets for common declarations and control structures, including `Select Case` (type `selectcase`).
+- Colours, completion and hover help for the expressions inside text such as `$"Platform {number}"` (GeoBasic 0.48).
+- Snippets for common declarations and control structures, including `Select Case` (type `selectcase`), `If` with `ElseIf` (type `ifelse`) and `Const` (type `const`).
 - **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
 - **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
 
@@ -93,7 +94,7 @@ Use the `async` snippet for `Async(Sender(arguments) As Integer?, Handler)`. Com
 
 The `wait` snippet provides the equivalent blocking form `Wait(Sender(arguments) As Integer?, Handler, Seconds(60))`. The optional timeout defaults to 60 seconds. Wait supplies sender and handler completion, result type hints and timeout signature help.
 
-The `watch` snippet provides `Watch(path, Handler, Seconds(60))`, which calls a handler when a file or directory changes. Completion suggests handlers that accept a String, in this form and in `path.Watch(Handler)`.
+The `watch` snippet provides `Watch(path, Handler, Seconds(60))`, which calls a handler when a file or directory changes. Completion suggests handlers that accept a String, in this form and in `path.Watch(Handler)`. From GeoBasic 0.48, a last argument of `True` includes subdirectories.
 
 During debugging, Async senders appear as separate threads in Call Stack. Set a breakpoint inside a sender or method, then select the suspended thread to inspect its parameters, object and local variables. Step Into at the scheduling statement can enter the sender's first source statement. Step Over, Step Into and Step Out apply to the selected thread. Sender failures propagate to the scheduling execution as runtime exceptions.
 
@@ -214,7 +215,7 @@ Both source programs and compiled bytecode are supported, including imported mod
 
 Use the **All Exceptions** and **Uncaught Exceptions** checkboxes in the Breakpoints section to pause at runtime errors and explicit Throw statements. The debugger shows the exception details and the call stack at the throw point, before the handler or cleanup block runs. Breakpoints on Try, Catch and Finally headers and ordinary statements work in source and compiled code.
 
-Program output appears in the Debug Console. Programs using `ReadLine()` can receive predetermined input through the optional `input` array (one string per line) or `inputFile` path. Use the regular Run command for interactive terminal input.
+Program output appears in the Debug Console. Programs using `ReadLine()` can receive predetermined input through the optional `input` array (one string per line) or `inputFile` path. Use the regular Run command for interactive terminal input. Words listed in the optional `args` array, such as `"args": ["Bath Spa", "4"]`, are returned by `Arguments()` (GeoBasic 0.48 or later).
 
 Watch expressions are limited to visible stored variables, fields and constant array indices, such as `train.Destination` or `scores[0]`. Arbitrary expression execution and changes to program variables are outside the initial debugger's scope.
 

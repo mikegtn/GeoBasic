@@ -53,13 +53,13 @@ internal static class FileSystemLibrary
     internal static string CheckCall(string name, IReadOnlyList<string> argumentTypes, SourceSpan span)
     {
         if (IsWatch(name))
-            throw new BasicException(span, "Watch is a statement which takes a path, a handler and an optional timeout.");
+            throw new BasicException(span, "Watch is a statement which takes a path and a handler, then optionally a timeout and True to include subdirectories.");
         var signatures = Signatures[name];
         var signature = signatures.FirstOrDefault(candidate => candidate.Parameters.Length == argumentTypes.Count) ??
             throw new BasicException(span, $"'{name}' expects {string.Join(" or ", signatures.Select(candidate => candidate.Parameters.Length))} arguments, but received {argumentTypes.Count}.");
         for (int index = 0; index < argumentTypes.Count; index++)
             if (signature.Parameters[index] != argumentTypes[index])
-                throw new BasicException(span, $"'{name}' expects {signature.Parameters[index]} for argument {index + 1}, but received {argumentTypes[index]}.");
+                throw new BasicException(span, $"'{name}' expects {signature.Parameters[index]} for argument {index + 1}, but received {argumentTypes[index]}." + OptionalValues.Advice(signature.Parameters[index], argumentTypes[index]));
         return signature.Result;
     }
 
@@ -289,7 +289,7 @@ internal static class FileSystemLibrary
     private static readonly EnumerationOptions AllEntries = new() { AttributesToSkip = 0, IgnoreInaccessible = false };
 
     // Cloud storage on Windows marks ordinary files in the same way as links, but they have no target.
-    private static bool IsLink(string path, FileAttributes attributes) =>
+    internal static bool IsLink(string path, FileAttributes attributes) =>
         attributes.HasFlag(FileAttributes.ReparsePoint) && new FileInfo(path).LinkTarget is not null;
 
     private static string ExistingPath(string path)

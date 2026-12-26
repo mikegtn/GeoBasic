@@ -64,12 +64,13 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 172);
+    assert.equal(builtinList.length, 183);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
         'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment',
+        'Arguments', 'SetExitCode', 'RandomInteger', 'RandomDouble', 'RandomBytes', 'FormatNumber', 'ValueOr', 'ToTimeZone', 'FromTimeZone', 'LocalTimeZone',
         'ListDirectories', 'CopyFile', 'CopyDirectory', 'MoveFile', 'MoveDirectory', 'RenameFile', 'RenameDirectory', 'ReplaceFile', 'DeleteFile',
         'DeleteDirectory', 'CreateTempFile', 'CreateTempDirectory', 'DateCreated', 'DateModified', 'Readable', 'Writable', 'JoinPath', 'FileName',
         'FileExtension', 'ParentDirectory', 'CurrentDirectory', 'HomeDirectory', 'DocumentsDirectory', 'AppDataDirectory', 'TempDirectory', 'Watch', 'StopWatching']) {
@@ -1046,6 +1047,61 @@ test('Environment is nullable unless the call supplies a default', () => {
     assert.equal(help.activeSignature, 1);
 });
 
+test('ValueOr takes its result type from the kind of value it replaces', () => {
+    const source = ls.parseDocument([
+        'Dim key = ValueOr(Environment("TIMETABLE_KEY"), "none")',
+        'Dim values As String[]',
+        'Dim count = ValueOr(ArrayLen(values), 0)',
+        'Dim home = Environment("HOME").ValueOr("/")',
+        'Dim size = ArrayLen(values).ValueOr(0)',
+        'Dim plain = 4',
+        'Dim same = plain.ValueOr(0)',
+        'Dim loop = ValueOr(loop, 1)',
+        'Print key'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const type = name => ls.hoverSymbol(source, all, 8, name).type;
+    assert.deepEqual(['key', 'count', 'home', 'size', 'same', 'loop'].map(type),
+        ['String', 'Integer', 'String', 'Integer', 'Integer', 'Integer']);
+    const labels = before => ls.signatureAt(source, all, 8, before).signatures.map(ls.labelFor);
+    assert.deepEqual(labels('ValueOr('), [
+        'ValueOr(value As String?, defaultValue As String) As String',
+        'ValueOr(value As Integer?, defaultValue As Integer) As Integer'
+    ]);
+    assert.equal(ls.signatureAt(source, all, 8, 'ValueOr(ArrayLen(values), ').activeSignature, 1);
+    assert.equal(ls.labelFor(ls.signatureAt(source, all, 8, 'plain.ValueOr(').symbol), 'ValueOr(defaultValue As Integer) As Integer');
+    assert.ok(!names(ls.completionSymbols(source, all, 8, 'values.')).includes('ValueOr'));
+});
+
+test('the 0.48 library routines have result types and signatures', () => {
+    const source = ls.parseDocument([
+        'Dim words = Arguments()',
+        'Dim roll = RandomInteger(1, 6)',
+        'Dim part = RandomDouble()',
+        'Dim key = RandomBytes(16)',
+        'Dim fare = part.FormatNumber("0.00")',
+        'Dim rounded = Round(part, 2)',
+        'Dim clock = UtcNow().ToTimeZone("Europe/London")',
+        'Dim zone = LocalTimeZone()',
+        'Print roll'
+    ].join('\n'), entryPath);
+    const all = [source];
+    const type = name => ls.hoverSymbol(source, all, 8, name).type;
+    assert.deepEqual(['words', 'roll', 'part', 'key', 'fare', 'rounded', 'clock', 'zone'].map(type),
+        ['String[]', 'Integer', 'Double', 'BinaryData', 'String', 'Double', 'DateTime', 'String']);
+    const rounding = ls.signatureAt(source, all, 8, 'Round(part, ');
+    assert.deepEqual(rounding.signatures.map(ls.labelFor),
+        ['Round(value As Number) As Double', 'Round(value As Number, places As Integer) As Double']);
+    assert.equal(rounding.activeSignature, 1);
+    assert.ok(names(ls.completionSymbols(source, all, 8, 'clock.')).includes('FromTimeZone'));
+});
+
+test('a debugging session can pass program arguments', () => {
+    const settings = require('../package.json').contributes.debuggers[0].configurationAttributes.launch.properties;
+    assert.equal(settings.args.type, 'array');
+    assert.equal(settings.args.items.type, 'string');
+});
+
 test('receiver-style builtins use the first argument, expose array aliases and infer result types', () => {
     const source = ls.parseDocument([
         'Dim text As String = "hello"',
@@ -1315,6 +1371,87 @@ test('inferred generic class constructors provide completed types and constructo
     assert.deepEqual(hint.symbol.parameters, ['value As Integer']);
 });
 
+test('constants have inferred types within their scope and across modules', () => {
+    const units = ls.parseDocument([
+        'Module Units',
+        '    Const MetresPerMile = 1609.344',
+        '    Const Marathon = MetresPerMile * 26.2',
+        '    Const Feet As Integer = 5280',
+        'End Module'
+    ].join('\n'), path.resolve('Units.bas'));
+    const source = ls.parseDocument([
+        'Import Units',
+        'Const Day = 24 * 60 * 60',
+        "Const Greeting = \"Hello, \" & \"it's\" ' a comment",
+        'Const Quick = Not False',
+        'Const Tenth = .5 / 5',
+        'Const Long = Units.Marathon + Day',
+        'Function Age(seconds As Integer) As Double',
+        '    Const Week = Day * 7',
+        '    Return seconds / Week',
+        'End Function',
+        'Print Day'
+    ].join('\n'), entryPath);
+    const all = [source, units];
+    const hover = (line, expression) => ls.hoverSymbol(source, all, line, expression);
+    const type = (line, expression) => hover(line, expression)?.type;
+    assert.equal(type(10, 'Day'), 'Integer');
+    assert.equal(type(10, 'Greeting'), 'String');
+    assert.equal(type(10, 'Quick'), 'Boolean');
+    assert.equal(type(10, 'Tenth'), 'Double');
+    assert.equal(type(10, 'Long'), 'Double');
+    assert.equal(type(8, 'Week'), 'Integer');
+    assert.equal(type(10, 'Week'), undefined);
+    assert.equal(type(10, 'Units.Marathon'), 'Double');
+    assert.equal(type(10, 'Units.Feet'), 'Integer');
+    assert.match(hover(10, 'Greeting').description, /"Hello, " & "it's"\./);
+    assert.equal(ls.labelFor(hover(10, 'Day')), 'Const Day As Integer');
+    assert.equal(ls.labelFor(hover(10, 'Units.Feet')), 'Const Feet As Integer');
+    const completion = (line, before) => ls.completionSymbols(source, all, line, before);
+    assert.ok(completion(8, 'Print ').some(item => item.name === 'Day' && item.kind === 'constant'));
+    assert.ok(names(completion(8, 'Print ')).includes('Week'));
+    assert.ok(!names(completion(10, 'Print ')).includes('Week'));
+    assert.ok(names(completion(10, 'Print Units.')).includes('Marathon'));
+    assert.ok(names(completion(10, 'Print Greeting.')).includes('UCase'));
+});
+
+test('ElseIf, Exit, Continue, Const and shorthand assignment have help, highlighting and snippets', () => {
+    for (const word of ['ElseIf', 'Exit', 'Continue', 'Const'])
+        assert.ok(ls.library.some(item => item.name === word && item.kind === 'keyword' && item.description), word);
+
+    // None of these words is reserved, so an ordinary use is not highlighted as a statement.
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const scope = text => {
+        const rule = patterns.find(({ match }) => {
+            // The grammar's inline case option applies to the whole pattern in these rules.
+            const found = match?.startsWith('(?i)') && new RegExp(match.slice(4), 'iu').exec(text);
+            return found && found.index === 0 && found[0].trim();
+        });
+        return rule && (rule.name || rule.captures['1'].name);
+    };
+    for (const text of ['ElseIf total > 3 Then', '    elseif (a) = 2 Then', 'Exit For', '  Continue While'])
+        assert.equal(scope(text), 'keyword.control.contextual.geobasic', text);
+    assert.equal(scope('Const Day = 86400'), 'storage.type.geobasic');
+    for (const text of ['ElseIf(3)', 'exit = 2', 'Exit()', 'continue += 1', 'const = 4', 'const.Name = 1'])
+        assert.equal(scope(text), undefined, text);
+    const operator = new RegExp(patterns.find(pattern => pattern.name === 'keyword.operator.geobasic').match);
+    for (const text of ['+=', '-=', '*=', '/=', '&=']) assert.equal(operator.exec(text)[0], text);
+
+    const { increaseIndentPattern, decreaseIndentPattern } = require('../language-configuration.json').indentationRules;
+    for (const text of ['ElseIf total = 2 Then', '    elseif total = 2 then', 'Else If total = 2 Then', 'Else']) {
+        assert.ok(new RegExp(increaseIndentPattern).test(text), text);
+        assert.ok(new RegExp(decreaseIndentPattern).test(text), text);
+    }
+    for (const text of ['Exit For', 'Continue While', 'elseif = 2']) {
+        assert.ok(!new RegExp(increaseIndentPattern).test(text), text);
+        assert.ok(!new RegExp(decreaseIndentPattern).test(text), text);
+    }
+    const snippets = require('../snippets/geobasic.json');
+    assert.deepEqual(snippets['If / ElseIf / Else block'].body,
+        ['If ${1:condition} Then', '    ${2}', 'ElseIf ${3:condition} Then', '    ${4}', 'Else', '    $0', 'End If']);
+    assert.deepEqual(snippets['Constant'].body, ['Const ${1:Name} = ${2:value}', '$0']);
+});
+
 test('For Each grammar and snippet follow the existing For block indentation', () => {
     const grammar = require('../syntaxes/geobasic.tmLanguage.json');
     const control = grammar.patterns.find(pattern => pattern.name === 'keyword.control.geobasic');
@@ -1521,4 +1658,103 @@ test('access rights are read with one argument and changed with two', () => {
     assert.equal(ls.hoverSymbol(doc, [doc], 2, 'locked').type, 'Boolean');
     const help = ls.signatureAt(doc, [doc], 2, 'path.Writable(');
     assert.deepEqual(help.signatures.map(ls.labelFor), ['Writable() As Boolean', 'Writable(allowed As Boolean)']);
+});
+
+test('expressions inside text that begins with $ have help and completion', () => {
+    const line = 'Print $"Platform {number.ToStr()} ""to"" {{no}} {stations["Bath, (Spa"]} {$"a {Name(2)}"}." & number';
+    const at = word => line.indexOf(word);
+    // The expressions keep their columns, and everything around them is blank.
+    const code = ls.codeLine(line);
+    assert.equal(code.length, line.length);
+    assert.equal(code.trim().replace(/\s+/g, ' '), 'Print number.ToStr() stations[ ] Name(2) & number');
+    for (const word of ['number.', 'stations', 'Name']) assert.equal(code.indexOf(word), at(word), word);
+    assert.equal(ls.codeLine('Print $"a {1 } b" \' it\'s').trimEnd(), 'Print      1');
+    assert.equal(ls.codeLine('Print $"a \'b\' {4}"').trimEnd(), 'Print          4');
+    assert.equal(ls.codeLine('Print $"a {4 \' "}"').trimEnd(), 'Print      4');
+    for (const [start, inText] of [['Print $"Pl', true], ['Print $"Pl {', false], ['Print $"Pl {number', false], ['Print $"Pl {number}', true],
+        ['Print $"Pl {number}"', false], ['Print $"Pl {{number', true], ['Print $"Pl {stations["Ba', true], ['Print $"Pl {4 \' no', true],
+        ['Print "Pl {number', true], ['Print "Pl"', false], ['Print 4 \' "no"', true], ['', false]])
+        assert.equal(ls.endsInText(start), inText, start);
+
+    assert.equal(ls.expressionAt(line, at('number.') + 2), 'number');
+    assert.equal(ls.expressionAt(line, at('stations') + 1), 'stations');
+    assert.equal(ls.expressionAt(line, at('Name') + 1), 'Name(2)');
+    for (const word of ['Platform', 'to""', 'no}', 'Bath', 'a {'])
+        assert.equal(ls.expressionAt(line, at(word) + 1), undefined, word);
+
+    const doc = ls.parseDocument([
+        'Function Name(index As Integer) As String',
+        '    Return $"train {index}"',
+        'End Function',
+        'Dim number = 4',
+        'Dim label = $"Platform {number}, (track {number})"',
+        'Const Braces = $"{{}}"',
+        'Dim missing As String?',
+        'Print label'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = before => names(ls.completionSymbols(doc, all, 7, before));
+    assert.equal(ls.hoverSymbol(doc, all, 7, 'label').type, 'String');
+    assert.equal(ls.hoverSymbol(doc, all, 7, 'Braces').type, 'String');
+    assert.ok(complete('Print $"Platform {').includes('number'));
+    assert.ok(complete('Print $"Platform {number.').includes('ToStr'));
+    assert.ok(!complete('Print $"Platform {number.').includes('UCase'));
+    assert.ok(complete('Print $"Platform {number}".').includes('UCase'));
+    assert.ok(complete('Print $"Platform {number}, {$"{number}".').includes('UCase'));
+    const inside = ls.signatureAt(doc, all, 7, 'Print $"Platform {number}, {Name(');
+    assert.equal(ls.labelFor(inside.symbol), 'Name(index As Integer) As String');
+    const after = ls.signatureAt(doc, all, 7, 'Print Replace($"{number}, (a", ');
+    assert.equal(after.symbol.name, 'Replace');
+    assert.equal(after.activeParameter, 1);
+    assert.equal(ls.callAt('Print Replace($"{number}, (a", ').arguments.length, 2);
+});
+
+test('text that begins with $ highlights its expressions as code', () => {
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const text = patterns.find(pattern => pattern.name === 'string.quoted.double.interpolated.geobasic');
+    // The rule for a comment stays first and that for an ordinary text cannot take the opening mark.
+    assert.ok(patterns.indexOf(text) < patterns.findIndex(pattern => pattern.name === 'string.quoted.double.geobasic'));
+    assert.ok(new RegExp('^' + text.begin).test('$"Platform'));
+    assert.ok(!new RegExp('^' + text.begin).test('"Platform'));
+    const [escape, expression] = text.patterns;
+    for (const doubled of ['""', '{{', '}}']) assert.equal(new RegExp(escape.match).exec(doubled)[0], doubled);
+    assert.equal(escape.name, 'constant.character.escape.geobasic');
+    assert.equal(expression.begin, '\\{');
+    // VS Code treats meta.embedded as code, so brackets close themselves there.
+    assert.match(expression.name, /^meta\.embedded\./);
+    assert.deepEqual(expression.patterns, [{ include: '$self' }]);
+});
+
+test('RunProgram describes its result and Watch its option for subdirectories', () => {
+    const doc = ls.parseDocument([
+        'Sub Changed(path As String)',
+        'End Sub',
+        'Sub Finished(result As ProgramResult)',
+        'End Sub',
+        'Dim result = RunProgram("git", Split("status --short", " "))',
+        'Dim inbox = "inbox"',
+        'Print result.Output'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = before => names(ls.completionSymbols(doc, all, 6, before));
+    assert.equal(ls.hoverSymbol(doc, all, 6, 'result').type, 'ProgramResult');
+    assert.equal(ls.hoverSymbol(doc, all, 6, 'result.ExitCode').type, 'Integer');
+    assert.deepEqual(['ExitCode', 'Output', 'ErrorOutput'].filter(name => !complete('result.').includes(name)), []);
+    assert.ok(complete('result.Output.').includes('Trim'));
+    assert.ok(complete('Dim last As ').includes('ProgramResult'));
+    assert.ok(complete('Wait(RunProgram("git") As ProgramResult, ').includes('Finished'));
+    const run = ls.signatureAt(doc, all, 6, 'RunProgram("git", Split("status", " "), ');
+    assert.equal(ls.labelFor(run.signatures[run.activeSignature]),
+        'RunProgram(program As String, arguments As String[], timeout As Duration or Number) As ProgramResult');
+    assert.equal(run.activeParameter, 2);
+    // The option can follow the timeout or take its place.
+    const watch = ls.signatureAt(doc, all, 6, 'Watch(inbox, Changed, True');
+    assert.equal(ls.labelFor(watch.signatures[watch.activeSignature]), 'Watch(path As String, Handler, includeSubdirectories As Boolean)');
+    const both = ls.signatureAt(doc, all, 6, 'inbox.Watch(Changed, 5, ');
+    assert.equal(ls.labelFor(both.signatures[both.activeSignature]),
+        'Watch(Handler, timeout As Duration or Number, includeSubdirectories As Boolean)');
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const words = name => patterns.filter(pattern => pattern.name === name).map(pattern => pattern.match).join();
+    assert.match(words('storage.type.geobasic'), /\|ProgramResult\|/);
+    assert.match(words('support.function.builtin.geobasic'), /\|RunProgram\|/);
 });

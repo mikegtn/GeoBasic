@@ -8,6 +8,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 import tempfile
 
 
@@ -209,6 +210,12 @@ def language_parity(runtime, compilers, directory):
         "generic-methods-and-iteration": [
             "Bath Spa", "Bristol Temple Meads", "Bath Spa: 2", "Bristol Temple Meads: 15", "3", "5",
         ],
+        "everyday-language": [
+            "Trains to Bath Spa", "07:30 nearly full, fast train", "08:00 full, fast train",
+            "08:13 seats available, calls at all stations", "09:30 plenty of room, fast train",
+            "Seats left: 642", "Booked on the 07:30 for 53.60", "Digits in the reference: 6", "Succeeded after 3 tries",
+            "Found the name of the account",
+        ],
         "transactions": [
             "Insufficient availability", "3", "0", "Bath Spa reserved",
             "Bristol reservation rejected", "Weston-super-Mare reserved", "1", "2",
@@ -270,7 +277,7 @@ WriteText(folder.JoinPath("a.txt"), "1")
 ''', ["method own", "generic a.txt", "module a.txt", "module a.txt", "module a.txt"])
     for name, source, diagnostic in [
         ("watch-value", 'Print Watch(".", 1)', "Watch"),
-        ("watch-arguments", 'Sub Changed(path As String)\nEnd Sub\n".".Watch(Changed, 1, 2)', "Watch expects"),
+        ("watch-arguments", 'Sub Changed(path As String)\nEnd Sub\n".".Watch(Changed, 1, True, 2)', "Watch expects"),
         ("watch-handler", 'Sub Changed(count As Integer)\nEnd Sub\n".".Watch(Changed)', "Watch handler parameter"),
         ("watch-timeout", 'Sub Changed(path As String)\nEnd Sub\nWatch(".", Changed, "1")', "Watch timeout"),
         ("list-files-arguments", 'Print ListFiles().Length', "'ListFiles' expects 1 or 2 or 3 arguments, but received 0."),
@@ -445,6 +452,579 @@ End Class
 ''', "abstract base member")
 
 
+def same_rejection(runtime, compilers, directory, name, source, diagnostic):
+    """Both compilers must refuse a program at the same place and in the same words."""
+    path = directory / f"{name}.bas"
+    path.write_text(source, encoding="utf-8")
+    # Windows can give the temporary folder a short name, and the diagnostic its long one.
+    located = re.compile(re.escape(path.name) + r":(\d+:\d+): (?:error: )?(.+)$", re.MULTILINE)
+    reference = invoke(runtime, "check", path, success=False).stderr
+    expected = located.search(reference)
+    assert expected and diagnostic in expected[2], (name, reference)
+    for index, compiler in enumerate(compilers):
+        destination = directory / f"{name}-{index}.blc"
+        actual = compile_with(runtime, compiler, path, destination, success=False).stderr
+        found = located.search(actual)
+        assert found and found.groups() == expected.groups(), (name, actual, reference)
+        assert not destination.exists(), (name, "failed compile created bytecode")
+    print(f"PASS both compilers reject {name} alike")
+
+
+def everyday_language(runtime, compilers, directory):
+    """ElseIf, loop exits, constants and shorthand assignment, added in 0.48."""
+    compare(runtime, compilers, directory, "else-if", """Function Band(score As Integer) As String
+    If score >= 70 Then
+        Return "first"
+    ElseIf score >= 60 Then
+        Return "second"
+    elseif (score >= 50) Then
+        Return "third"
+    Else If score >= 40 Then
+        Return "pass"
+    Else
+        Return "fail"
+    End If
+End Function
+Sub ElseIf(value As Integer)
+    Print value
+End Sub
+For score As Integer = 75 To 35 Step -10
+    Print Band(score)
+Next score
+Dim elseif = 1
+If elseif = 2 Then
+    Print "wrong"
+ElseIf elseif = 1 Then
+    elseif = 3
+    ElseIf(4)
+    Print elseif
+End If
+""", ["first", "second", "third", "pass", "fail", "4", "3"])
+    clauses = "".join(f"    ElseIf value = {index} Then\n        Return {index} * 10\n" for index in range(1, 80))
+    compare(runtime, compilers, directory, "else-if-long", f"""Function Choose(value As Integer) As Integer
+    If value = 0 Then
+        Return 0
+{clauses}    Else
+        Return -1
+    End If
+End Function
+Print Choose(0)
+Print Choose(33)
+Print Choose(79)
+Print Choose(80)
+""", ["0", "330", "790", "-1"])
+    compare(runtime, compilers, directory, "loop-exits", """Sub Exit()
+    Print "exit"
+End Sub
+Dim continue = 0
+Exit()
+For i As Integer = 1 To 9
+    Dim held = i
+    If i = 2 Then
+        Continue For
+    End If
+    Dim n = 0
+    While True
+        n += 1
+        If n = 3 Then
+            Exit While
+        ElseIf i = 4 Then
+            Exit For
+        End If
+        For Each word In Split("a,b", ",")
+            If word = "b" Then
+                Continue While
+            End If
+            continue += 1
+        Next word
+    End While
+    Try
+        If i = 3 Then
+            Continue For
+        End If
+        Print held
+    Finally
+        Print "done " & ToStr(i)
+        For Each word In Split("a,b", ",")
+            Exit For
+        Next word
+    End Try
+Next i
+Transaction
+    For i As Integer = 1 To 3
+        Transaction
+            continue += 10
+            Exit For
+        End Transaction
+    Next i
+End Transaction
+Print continue
+""", ["exit", "1", "done 1", "done 3", "14"])
+    compare(runtime, compilers, directory, "constants", """Const Rate = 0.2
+Const Day = 24 * 60 * 60
+Const Place As String = "Bath"
+Const Greeting = "Hello, " & Place & "!"
+Const Whole As Double = 7
+Const Small = -Rate / 2
+Const Lowest = -9223372036854775808
+Const Flag = Not False And (True Or False)
+Const Part = 17 Mod 5 + 17 \\ 5 - 1
+Const Mixed = 1.5 + 2 - 0.5 * 2
+Function Vat(net As Double) As Double
+    Const Extra = 1
+    Return net * RATE + Extra
+End Function
+Function Shadow(rate As Integer) As Integer
+    If rate > 0 Then
+        Const rate = 5
+        Return rate
+    End If
+    Return rate
+End Function
+Class Till
+    Public Limit As Integer
+    Public Property Level As Integer
+        Get
+            Return Day
+        End Get
+        Set
+            Me.Limit = Value + Day
+        End Set
+    End Property
+End Class
+Type Pair
+    First As Integer
+End Type
+Print Vat(50)
+Print Day
+Print UCase(Greeting)
+Print Whole / 2
+Print Small
+Print Lowest
+Print Flag
+Print Part
+Print Mixed
+Print Shadow(1)
+Print Shadow(-1)
+Print New Till().Level
+Select Case 86400
+    Case Day
+        Print "a day"
+End Select
+Dim numbers = New Integer[Part]
+numbers[Part - 1] = Day
+For Each number In numbers
+    Dim Place = number
+    Print Place
+Next number
+""", [
+        "11", "86400", "HELLO, BATH!", "3.5", "-0.1", "-9223372036854775808", "True", "4", "2.5", "5", "-1",
+        "86400", "a day", "0", "0", "0", "86400"])
+    (directory / "FixtureUnits.bas").write_text("""Module FixtureUnits
+    Const MetresPerMile = 1609.344
+    Const Name = "miles"
+    Const Double2 As Double = 2
+    Class Box(Of T)
+        Public Function Size() As Double
+            Const Sides = 2
+            Return MetresPerMile * Sides
+        End Function
+    End Class
+    Function Metres(miles As Double) As Double
+        Dim done = False
+        While Not done
+            done = True
+            Exit While
+        End While
+        Return miles * MetresPerMile
+    End Function
+End Module
+""", encoding="utf-8")
+    module_program = """Import FixtureUnits
+Const Name = 1
+Const Marathon = FixtureUnits.MetresPerMile * 26.2
+Print FixtureUnits.Metres(FixtureUnits.Double2)
+Print FixtureUnits.Name
+Print Name
+Print Marathon > 42164.8 And Marathon < 42164.9
+Print New FixtureUnits.Box(Of String)().Size()
+"""
+    module_output = ["3218.688", "miles", "1", "True", "3218.688"]
+    compare(runtime, compilers, directory, "module-constants", module_program, module_output)
+    units = directory / "FixtureUnits.bas"
+    compiled_units = directory / "FixtureUnits-reference.blc"
+    invoke(runtime, "compile", units, compiled_units)
+    for index, compiler in enumerate(compilers):
+        candidate = directory / f"FixtureUnits-{index}.blc"
+        compile_with(runtime, compiler, units, candidate)
+        assert_artifact_equal(candidate, compiled_units)
+        candidate.unlink()
+    compiled_units.rename(directory / "FixtureUnits.blc")
+    units.unlink()
+    compare(runtime, compilers, directory, "compiled-module-constants", module_program, module_output)
+
+    compare(runtime, compilers, directory, "shorthand-assignment", """Type Person
+    Age As Integer
+End Type
+Class Shelf
+    Public Items As Integer[]
+    Public Calls As Integer
+    Public Property Level As Integer
+    Public Sub New()
+        Me.Items = New Integer[20]
+    End Sub
+    Public Function NextIndex() As Integer
+        Me.Calls += 1
+        Return Me.Calls
+    End Function
+    Public Function Self() As Shelf
+        Me.Calls += 10
+        Return Me
+    End Function
+End Class
+Class Crate Inherits Shelf
+    Public Sub New()
+        MyBase.New()
+        MyBase.Calls -= 1
+    End Sub
+End Class
+Dim n = 10
+n += 5
+n -= 3 - 1
+n *= 2 + 1
+Let n += 1
+Print n
+Dim ratio = 9.0
+ratio /= 2
+Print ratio
+Dim text = "a"
+text &= "b" & "c"
+Print text
+Dim shelf As Shelf = New Crate()
+shelf.Items[shelf.NextIndex()] += 7
+shelf.Items[shelf.NextIndex() + 0] += 1
+shelf.Self().Items[shelf.NextIndex()] -= 2
+shelf.Self().Level += 1
+Print shelf.Items[0]
+Print shelf.Items[1] + shelf.Items[12]
+Print shelf.Calls
+Dim people = New Person[2]
+people[2 - 1].Age += 31
+Print people[1].Age
+""", ["40", "4.5", "abc", "7", "-1", "22", "31"])
+
+    for name, source, diagnostic in (
+        ("late-else-if", "If True Then\nPrint 1\nElse\nPrint 2\nElseIf True Then\nPrint 3\nEnd If\n", "Else must be the final clause"),
+        ("stray-else-if", "While True\n  ElseIf True Then\nEnd While\n", "must follow the Then part"),
+        ("else-if-without-then", "If True Then\nPrint 1\nElseIf 1 = 2\nPrint 3\nEnd If\n", "Expected 'Then'"),
+        ("exit-outside", "Print 1\nExit For\n", "Exit For is only permitted inside a For loop"),
+        ("continue-other-loop", "For i As Integer = 1 To 2\n  Continue While\nNext i\n", "Continue While is only permitted"),
+        ("exit-routine", "Sub S()\n  Exit Sub\nEnd Sub\n", "Expected Exit For or Exit While"),
+        ("continue-alone", "While True\n  Continue\nEnd While\n", "Expected Continue For or Continue While"),
+        ("exit-finally", "While True\nTry\nPrint 1\nFinally\nExit While\nEnd Try\nEnd While\n", "leave a Finally block"),
+        ("constant-assigned", "Const Rate = 1\n Rate = 2\n", "Cannot assign to constant 'Rate'"),
+        ("constant-shorthand", "Const Rate = 1\nRate += 2\n", "Cannot assign to constant 'Rate'"),
+        ("constant-counter", "Const Rate = 1\nFor Rate = 1 To 2\nNext Rate\n", "Cannot assign to constant 'Rate'"),
+        ("module-constant-assigned", "Import FixtureUnits\nFixtureUnits.Name = \"x\"\n", "Cannot assign to constant 'FixtureUnits.Name'"),
+        ("module-constant-called", "Import FixtureUnits\nFixtureUnits.Name()\n", "Only a routine or method can be called"),
+        ("constant-twice", "Const Rate = 1\nConst rate = 2\n", "'rate' is already declared"),
+        ("constant-variable", "Dim rate = 2\nConst Rate = 1\n", "'rate' is already declared"),
+        ("constant-routine", "Const Total = 1\nSub Total()\nEnd Sub\n", "'Total' is already declared"),
+        ("constant-type", "Const Total = 1\nClass Total\nEnd Class\n", "'Total' is already declared"),
+        ("constant-import", "Import FixtureUnits\nConst FixtureUnits = 1\n", "'FixtureUnits' is already declared"),
+        ("local-constant-twice", "Sub S(a As Integer)\nConst a = 2\nEnd Sub\n", "'a' is already declared"),
+        ("local-constant-variable", "Sub S()\nConst a = 2\nDim a = 1\nEnd Sub\n", "'a' is already declared"),
+        ("constant-order", "Const Early = Late\nConst Late = 1\n", "declared before it"),
+        ("constant-call", "Const Started = Now()\n", "declared before it"),
+        ("constant-comparison", "Const Larger = 2 > 1\n", "declared before it"),
+        ("constant-nothing", "Const None = Nothing\n", "Integer, Double, String or Boolean"),
+        ("constant-other-type", "Const Price As Decimal = 1\n", "Integer, Double, String or Boolean"),
+        ("constant-mismatch", "Const Price As Integer = 1.5\n", "'Price' expects Integer, but received Double"),
+        ("constant-operator", "Const Mixed = 1 & \"a\"\n", "Operator '&' does not accept Integer and String"),
+        ("constant-not", "Const Mixed = not 1\n", "Operator 'NOT' does not accept Integer"),
+        ("constant-mod", "Const Mixed = 1.5 mod 1\n", "Operator 'MOD' does not accept Double and Integer"),
+        ("constant-overflow", "Const Huge = 2 * (9223372036854775807 + 1)\n", "cannot be calculated"),
+        ("constant-infinite", "Const Huge = 1e308 * 10\n", "cannot be calculated"),
+        ("constant-division", "Const Broken = 1 \\ 0\n", "cannot be calculated"),
+        ("constant-without-value", "Const Missing As Integer\n", "requires a value"),
+        ("shorthand-target", "Print 1\n1 += 1\n", "assignment target"),
+        ("shorthand-type", "Dim n = 1\nn += \"a\"\n", "'+'"),
+    ):
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+
+
+
+def text_with_values(runtime, compilers, directory):
+    """Text such as $"Platform {number}", added in 0.48."""
+    compare(runtime, compilers, directory, "text-with-values", """Enum Status
+    Late
+End Enum
+Function Name(index As Integer) As String
+    Return $"train {index}"
+End Function
+Class Box(Of T)
+    Public Item As T
+    Public Function Shown(extra As Integer) As String
+        Return $"{Me.Item}+{extra}"
+    End Function
+End Class
+Dim number = 4
+Dim missing As String?
+Dim stations = New Dictionary(Of String, Integer)()
+stations["Bath Spa"] = 2
+Dim box = New Box(Of String)()
+box.Item = "a"
+Print $"Platform {number}"
+Print $"{number}"
+Print $"no values" & "!"
+Print $"Fare {12.5}, {number > 10}, {Status.Late}, {missing}"
+Print $"He said ""{ Name(number + 1) }"" {{{number}}} {{}}"
+Print $"Bath Spa has {stations["Bath Spa"]} platforms"
+Print $"outer {$"inner {ToStr(number) & "}"}"} end"
+Print $"{number.FormatNumber("000")}" & $"{MakeDate(2026, 7, 1).FormatDateTime("yyyy")}"
+Print box.Shown(3)
+Print $"🚂 {"café"}: {number * 2}".UCase()\t' an "ordinary" {comment}
+Print "a" & $"{number}" = "a4"
+""", ["Platform 4", "4", "no values!", "Fare 12.5, False, Status.Late, Nothing", 'He said "train 5" {4} {}',
+        "Bath Spa has 2 platforms", "outer inner 4} end", "0042026", "a+3", "🚂 CAFÉ: 8", "True"])
+    compare(runtime, compilers, directory, "text-own-names", """Function ToStr(value As Integer) As String
+    Return "mine"
+End Function
+Const Braces = $"{{}}"
+Print $"{4}" & ToStr(4) & Braces
+""", ["4mine{}"])
+    # The pieces of one text must survive the end of a batch of 512 tokens.
+    for shift in range(4):
+        lines = "Print 1\n" * 168 + "Print " + "1 + " * shift + "2\n"
+        compare(runtime, compilers, directory, f"text-lexer-batch-{shift}",
+                lines + 'Print $"a{1}b{"c" & $"d{2}e"}f"\n', ["1"] * 168 + [str(shift + 2), "a1bcd2ef"])
+    for name, source, diagnostic in [
+        ("text-unterminated", 'Dim number = 4\nPrint $"Platform {number"', "Unterminated string literal."),
+        ("text-unterminated-expression", 'Print 1 & $"Platform {4\nPrint 1\n', "Unterminated string literal."),
+        ("text-unterminated-comment", "Print $\"Platform {4 ' comment }\"\nPrint 1\n", "Unterminated string literal."),
+        ("text-unterminated-start", 'Print 1 & $"Platform\n', "Unterminated string literal."),
+        ("text-unterminated-end", 'Print 1 & $"Platform {4} and\n', "Unterminated string literal."),
+        ("text-unterminated-inner", 'Print $"Platform {4 & $"b {5"}\n', "Unterminated string literal."),
+        ("text-closing-brace", 'Print $"Platform {4} ""a}"\n', "Write }} to show a } in text that begins with $."),
+        ("text-first-closing-brace", 'Print $"Plat""form}"\n', "Write }} to show a } in text that begins with $."),
+        ("text-empty-expression", 'Print $"Platform {}"\n', "Expected an expression between { and }."),
+        ("text-two-expressions", 'Print $"Platform {4 5}"\n', "Expected } after the expression, but received '5'."),
+        ("text-format", 'Print $"{4.5:0.00}"\n', "Unexpected character ':'. Use a routine such as FormatNumber"),
+        ("text-unknown", 'Print $"Platform {unknown}"\n', "unknown"),
+        ("text-operator", 'Print $"ab {1 + "x"}"\n', "Operator '+' does not accept Integer and String."),
+        ("text-dollar", "Print $4\n", "Unexpected character '$'."),
+        ("text-constant", 'Const Name = $"Platform {4}"\n', "constant"),
+    ]:
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+    rejects(runtime, compilers, directory, "text-list", 'Print $"ab {New List(Of String)()}"\n', "'ToStr' expects",
+            diagnostic_position=(1, 13))
+
+
+def run_program(runtime, compilers, directory):
+    """RunProgram and ProgramResult, added in 0.48. Python is the program that the tests run."""
+    def quoted(text):
+        return '"' + str(text).replace('"', '""') + '"'
+
+    script = "import sys; sys.stdout.write(sys.argv[1]); sys.stderr.write('low paper'); sys.exit(3)"
+    setup = (f"Dim python = {quoted(sys.executable)}\nDim script = New String[3]\nscript[0] = \"-c\"\n"
+             f"script[1] = {quoted(script)}\nscript[2] = \"Bath Spa\"\n")
+    compare(runtime, compilers, directory, "run-program", setup + """Function Describe(result As ProgramResult) As String
+    Return $"{result.ExitCode} {result.Output} {result.ErrorOutput}"
+End Function
+Class Report(Of T)
+    Public Function Text(python As String, script As String[]) As String
+        Return python.RunProgram(script).Describe()
+    End Function
+End Class
+Sub Finished(result As ProgramResult)
+    Print result.Output
+End Sub
+Print Describe(RunProgram(python, script))
+Print python.RunProgram(script, 30).ExitCode + 1
+Dim last As ProgramResult
+Print last = Nothing
+last = RunProgram(python, script, Minutes(1))
+Dim results = New List(Of ProgramResult)()
+results.Add(last)
+Print results[0].Output.UCase()
+Print New Report(Of Integer)().Text(python, script)
+Wait(RunProgram(python, script) As ProgramResult, Finished)
+""", ["3 Bath Spa low paper", "4", "True", "BATH SPA", "3 Bath Spa low paper", "Bath Spa"])
+    compare(runtime, compilers, directory, "run-program-own-name", """Function RunProgram(name As String) As String
+    Return "own " & name
+End Function
+Print RunProgram("a")
+""", ["own a"])
+    for name, source, diagnostic in [
+        ("run-program-arity", "Print RunProgram().Output\n", "'RunProgram' expects 1 or 2 or 3 arguments, but received 0."),
+        ("run-program-name", "Print RunProgram(4).Output\n", "'RunProgram' expects String for argument 1, but received Integer."),
+        ("run-program-arguments", 'Print RunProgram("git", "status").Output\n', "'RunProgram' expects String[] for argument 2, but received String."),
+        ("run-program-limit", 'Print "git".RunProgram(Split("a", " "), "60").Output\n',
+            "'RunProgram' expects Duration or Number for argument 3, but received String."),
+        ("run-program-optional", 'Print RunProgram(Environment("EDITOR")).Output\n', "Use ValueOr to supply a String when it is Nothing."),
+    ]:
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+    result = "Dim result As ProgramResult\n"
+    rejects(runtime, compilers, directory, "program-result-write", result + 'result.Output = "x"\n', "read-only")
+    rejects(runtime, compilers, directory, "program-result-member", result + "Print result.Text\n", "Text")
+    rejects(runtime, compilers, directory, "program-result-new", "Print New ProgramResult()\n", "cannot be constructed directly")
+    rejects(runtime, compilers, directory, "program-result-class", "Class ProgramResult\nEnd Class\n", "ProgramResult")
+
+    # Only a program can run another program. A module can read a result, and a class of the program can hold
+    # a type of a module.
+    tools = directory / "ProgramTools.bas"
+    refused = "Only a program can use RunProgram, but 'ProgramTools' is a module. Call it in the program and pass the result to the module."
+    for index, (body, use) in enumerate([
+        ('Function Version() As String\nReturn RunProgram("git").Output\nEnd Function', "Print 1"),
+        ('Function Version() As String\nReturn "git".RunProgram().Output\nEnd Function', "Print 1"),
+        ('Class Git\nPublic ReadOnly Property Version As String\nGet\nReturn RunProgram("git").Output\nEnd Get\nEnd Property\nEnd Class', "Print 1"),
+        ('Sub Finished(result As ProgramResult)\nEnd Sub\nSub Start()\nAsync(RunProgram("git") As ProgramResult, Finished)\nEnd Sub', "Print 1"),
+        ('Class Git(Of T)\nPublic Function Version() As String\nReturn "git".RunProgram().Output\nEnd Function\nEnd Class',
+            "Print New ProgramTools.Git(Of String)().Version()"),
+    ]):
+        tools.write_text(f"Module ProgramTools\n{body}\nEnd Module\n", encoding="utf-8")
+        rejects(runtime, compilers, directory, f"module-run-program-{index}", f"Import ProgramTools\n{use}\n", refused, tools)
+    tools.write_text("Module ProgramTools\nClass Item\nEnd Class\nFunction Report(result As ProgramResult) As String\n"
+                     "Return result.Output\nEnd Function\nEnd Module\n", encoding="utf-8")
+    compare(runtime, compilers, directory, "module-reads-program-result", "Import ProgramTools\n" + setup + """Function Shown(text As String) As String
+    Return text & "!"
+End Function
+Class Crate(Of T)
+    Public Function Text(python As String, script As String[]) As String
+        Return ProgramTools.Report(python.RunProgram(script)).Shown()
+    End Function
+End Class
+Print New Crate(Of ProgramTools.Item)().Text(python, script)
+""", ["Bath Spa!"])
+    tools.unlink()
+
+
+def watch_subdirectories(runtime, compilers, directory):
+    """The Watch option for subdirectories, added in 0.48."""
+    changed = "Sub Changed(path As String)\n    Print path.FileName()\nEnd Sub\n"
+    compare(runtime, compilers, directory, "watch-subdirectories", changed + """Dim folder = CreateTempDirectory()
+Dim inside = folder.JoinPath("inside")
+CreateDirectory(inside)
+folder.Watch(Changed, 0.5, True)
+Watch(folder, Changed, Seconds(0.5), Len(inside) = 0)
+WriteText(inside.JoinPath("a.txt"), "1")
+""", ["a.txt"])
+    compare(runtime, compilers, directory, "watch-subdirectories-only", """Sub Changed(path As String)
+    Print path.FileName()
+    StopWatching(path.ParentDirectory().ParentDirectory())
+End Sub
+Dim folder = CreateTempDirectory()
+CreateDirectory(folder.JoinPath("inside"))
+Watch(folder, Changed, True)
+WriteText(folder.JoinPath("inside").JoinPath("a.txt"), "1")
+""", ["a.txt"])
+    expects = "Watch expects a path and a handler, then optionally a timeout and True to include subdirectories."
+    for name, call, diagnostic in [
+        ("watch-no-handler", 'Watch(".")', expects),
+        ("watch-too-many", 'Watch(".", Changed, 1, True, 2)', expects),
+        ("watch-timeout-type", 'Watch(".", Changed, "1")', "Watch timeout must be a Duration or number of seconds."),
+        ("watch-timeout-last", 'Watch(".", Changed, True, 1)', "Watch timeout must be a Duration or number of seconds."),
+        ("watch-option-type", '".".Watch(Changed, 1, 2)', "Watch includeSubdirectories expects Boolean, but received Integer."),
+        ("watch-as-value", 'Print Watch(".", 1)', "Watch is a statement which takes a path and a handler, then optionally"),
+    ]:
+        same_rejection(runtime, compilers, directory, name, changed + call + "\n", diagnostic)
+
+
+def everyday_library(runtime, compilers, directory):
+    """Arguments, exit codes, random values, number formats, time zones and ValueOr, added in 0.48."""
+    compare(runtime, compilers, directory, "command-line", """Function Count(values As String[]) As Integer
+    Return values.Length
+End Function
+Print Count(Arguments())
+Print Arguments().Len
+Dim arguments = Arguments()
+Print arguments.Length
+SetExitCode(0)
+""", ["0", "0", "0"])
+    compare(runtime, compilers, directory, "random-values", """Dim roll = RandomInteger(2, 2)
+Print roll + 1
+Dim part As Double = RandomDouble()
+Print part >= 0 And part < 1
+Dim key = RandomBytes(16)
+Print key.Length
+Print 3.RandomInteger(3)
+""", ["3", "True", "16", "3"])
+    compare(runtime, compilers, directory, "number-formats", """Dim fare = 1234.5
+Print fare.FormatNumber("N2")
+Print FormatNumber(7, "000")
+Print Round(2.71828, 3)
+Print Round(2.5)
+Print fare.Round(0) + 1
+""", ["1,234.50", "007", "2.718", "2", "1235"])
+    compare(runtime, compilers, directory, "time-zones", """Const Zone = "Europe/London"
+Dim clock = MakeDateTime(2026, 7, 1, 8, 30, 0).ToTimeZone(Zone)
+Print FormatDateTime(clock, "HH:mm")
+Print Hour(clock.FromTimeZone(Zone))
+Print Len(LocalTimeZone()) > 0
+""", ["09:30", "8", "True"])
+    compare(runtime, compilers, directory, "value-or", """Sub Sign(key As String, retries As Integer)
+    Print key & ToStr(retries)
+End Sub
+Dim missing As String?
+Dim count As Integer? = 4
+Sign(ValueOr(missing, "none"), count.ValueOr(3))
+Sign(ValueOr("plain", "none"), ValueOr(7, 3))
+Dim values As String[]
+Print ValueOr(ArrayLen(values), 0) + 1
+""", ["none4", "plain7", "1"])
+    compare(runtime, compilers, directory, "own-library-names", """Function ValueOr(value As Integer, other As Integer) As Integer
+    Return value * other
+End Function
+Function Arguments() As String
+    Return "mine"
+End Function
+Dim randomBytes = 2
+Print ValueOr(3, randomBytes)
+Print Arguments()
+""", ["6", "mine"])
+
+    optional = "Dim text As String?\nDim count As Integer?\nDim values As Integer[]\n"
+    text = "Use ValueOr to supply a String when it is Nothing."
+    number = "Use ValueOr to supply an Integer when it is Nothing."
+    for name, source, diagnostic in [
+        ("arguments-arity", "Print Arguments(1).Length\n", "'Arguments' expects 0 arguments, but received 1."),
+        ("arguments-type", "Dim count As Integer = Arguments()\n", "expects Integer, but received String[]."),
+        ("exit-code-arity", "SetExitCode()\n", "'SetExitCode' expects 1 arguments, but received 0."),
+        ("exit-code-type", 'SetExitCode("1")\n', "'SetExitCode' expects Integer for argument 1, but received String."),
+        ("random-integer-type", "Print RandomInteger(1, 6.5)\n", "expects Integer for argument 2, but received Double."),
+        ("random-double-arity", "Print RandomDouble(6)\n", "expects 0 arguments, but received 1."),
+        ("random-bytes-type", 'Print RandomBytes("4").Length\n', "expects Integer for argument 1, but received String."),
+        ("round-arity", "Print Round()\n", "'Round' expects 1 or 2 arguments, but received 0."),
+        ("round-places", "Print Round(1.5, 1.5)\n", "'Round' expects Integer for argument 2, but received Double."),
+        ("round-text", 'Print Round("1.5")\n', "'Round' expects Number for argument 1, but received String."),
+        ("format-number-text", 'Print FormatNumber("1", "N2")\n', "expects Number for argument 1, but received String."),
+        ("format-number-arity", "Print FormatNumber(1)\n", "expects 2 arguments, but received 1."),
+        ("time-zone-text", 'Print ToStr(ToTimeZone("now", "UTC"))\n', "expects DateTime for argument 1, but received String."),
+        ("time-zone-arity", "Print ToStr(UtcNow().FromTimeZone())\n", "expects 2 arguments, but received 1."),
+        ("value-or-nothing", 'Print ValueOr(Nothing, "x")\n',
+         "'ValueOr' expects (String?, String) or (Integer?, Integer), but received (Nothing, String)."),
+        ("value-or-mixed", optional + "Print ValueOr(text, 3)\n", "but received (String?, Integer)."),
+        ("value-or-double", "Print ValueOr(1.5, 2.5)\n", "but received (Double, Double)."),
+        ("value-or-arity", 'Print ValueOr("x")\n', "'ValueOr' expects 2 arguments, but received 1."),
+        ("optional-variable", optional + "Dim key As String = text\n", "expects String, but received String?. " + text),
+        ("optional-assignment", optional + "Dim total = 1\ntotal = count\n", "expects Integer, but received Integer?. " + number),
+        ("optional-argument", optional + "Sub Sign(key As String)\nEnd Sub\nSign(text)\n", text),
+        ("optional-return", optional + "Function Size(sizes As Integer[]) As Integer\n    Return sizes.Len\nEnd Function\n", number),
+        ("optional-loop", optional + "For i As Integer = 1 To ArrayLen(values)\nNext i\n", number),
+        ("optional-double", optional + "Dim size As Double = count\n", number),
+        ("optional-routine", optional + "Print Trim(text)\n",
+         "'Trim' expects String for argument 1, but received String?. " + text),
+        ("optional-number", optional + "Print Sqrt(count)\n", number),
+        ("optional-date", optional + "Print ToStr(Days(count))\n", number),
+        ("optional-file", optional + "Print FileExists(text)\n", text),
+        ("optional-list-index", optional + "Dim names = New List(Of String)()\nPrint names[count]\n", number),
+        ("optional-other-type", optional + "Dim total As Integer = text\n", "expects Integer, but received String?."),
+    ]:
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+    rejects(runtime, compilers, directory, "optional-method-argument",
+            optional + "Dim names = New List(Of String)()\nnames.Add(text)\n", text)
+
+
 def compiled_module_parity(runtime, compilers, directory):
     source = directory / "ParityLibrary.bas"
     source.write_text('''Module ParityLibrary
@@ -607,6 +1187,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", required=True, type=Path)
     parser.add_argument("--bootstrap-only", action="store_true", help="run just the self-bootstrap and stage2 fixture")
+    parser.add_argument("--everyday-language", action="store_true",
+                        help="run just ElseIf, loop exits, constants and shorthand assignment")
+    parser.add_argument("--everyday-library", action="store_true",
+                        help="run just arguments, random values, number formats, time zones and ValueOr")
     args = parser.parse_args()
     executable = args.runtime.resolve()
     runtime = ["dotnet", str(executable)] if executable.suffix == ".dll" else [str(executable)]
@@ -621,6 +1205,15 @@ def main():
 
         if args.bootstrap_only:
             bootstrap(runtime, compiled_compiler, directory)
+            return
+        if args.everyday_language or args.everyday_library:
+            if args.everyday_language:
+                everyday_language(runtime, compilers, directory)
+                text_with_values(runtime, compilers, directory)
+            if args.everyday_library:
+                everyday_library(runtime, compilers, directory)
+                run_program(runtime, compilers, directory)
+                watch_subdirectories(runtime, compilers, directory)
             return
 
         compare(runtime, compilers, directory, "empty", "' no statements\n", [])
@@ -777,6 +1370,11 @@ End Module
         compare(runtime, compilers, directory, "relative-import", 'Import "nested/Relative.bas"\nPrint Relative.MakeName()\n', ["Bath:5"])
         module_rejections(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
+        everyday_language(runtime, compilers, directory)
+        text_with_values(runtime, compilers, directory)
+        everyday_library(runtime, compilers, directory)
+        run_program(runtime, compilers, directory)
+        watch_subdirectories(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)
         store_parity(runtime, compiled_compiler, directory)
         example_conformance(runtime, compiled_compiler, directory)

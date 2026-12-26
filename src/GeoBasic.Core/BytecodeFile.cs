@@ -202,7 +202,7 @@ internal static class BytecodeFile
 
         if (code is OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext or
             OpCode.ForEachTest or OpCode.ForEachNext or
-            OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart or OpCode.TransactionEnter)
+            OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart or OpCode.TransactionEnter or OpCode.LeaveLoop)
         {
             if (operand < 0 || operand >= count)
                 throw new InvalidDataException("Bytecode jump target is outside its body.");
@@ -347,7 +347,8 @@ internal static class BytecodeFile
             if (info.Type == typeof(Stmt))
                 SetDerivedTypes(info, typeof(DimStmt), typeof(AssignStmt), typeof(PrintStmt), typeof(ExprStmt),
                     typeof(ReturnStmt), typeof(IfStmt), typeof(WhileStmt), typeof(ForStmt), typeof(ForEachStmt),
-                    typeof(TryStmt), typeof(ThrowStmt), typeof(AsyncStmt), typeof(TransactionStmt));
+                    typeof(TryStmt), typeof(ThrowStmt), typeof(AsyncStmt), typeof(TransactionStmt),
+                    typeof(ConstStmt), typeof(ExitStmt), typeof(ContinueStmt));
             else if (info.Type == typeof(Expr))
                 SetDerivedTypes(info, typeof(LiteralExpr), typeof(NameExpr), typeof(MemberExpr), typeof(CallExpr),
                     typeof(NewExpr), typeof(UnaryExpr), typeof(BinaryExpr), typeof(NewArrayExpr), typeof(IndexExpr),
@@ -510,6 +511,9 @@ internal static class BytecodeFile
 [JsonSerializable(typeof(ThrowStmt))]
 [JsonSerializable(typeof(AsyncStmt))]
 [JsonSerializable(typeof(TransactionStmt))]
+[JsonSerializable(typeof(ConstStmt))]
+[JsonSerializable(typeof(ExitStmt))]
+[JsonSerializable(typeof(ContinueStmt))]
 [JsonSerializable(typeof(LiteralExpr))]
 [JsonSerializable(typeof(NameExpr))]
 [JsonSerializable(typeof(MemberExpr))]

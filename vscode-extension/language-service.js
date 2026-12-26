@@ -26,15 +26,19 @@ const re = pattern => new RegExp(pattern, 'iu');
 const cleanType = value => value.replace(/\s/g, '').replace(/\(of/gi, '(Of ');
 const keywords = {
     Dim: 'Declares a local variable with a type, an initial value or both.',
+    Const: 'Declares a name for a fixed Integer, Double, String or Boolean value. The value can use literals, constants declared earlier, and the arithmetic, text and Boolean operators.',
     As: 'Specifies the type of a variable, parameter, field, property or function result.',
     Of: 'Introduces type parameters in a generic declaration or type arguments in a constructed type or routine call. Use As to constrain a parameter.',
     Structure: 'Constrains a generic type parameter to a nonnullable value type.',
     Print: 'Writes values to the program output, followed by a newline.',
     If: 'Begins a conditional block, followed by a condition and Then.',
     Then: 'Introduces the statements executed when an If condition is True.',
+    ElseIf: 'Introduces another condition, tested only when the earlier conditions of the If block are False.',
     Else: 'Introduces the alternative branch of an If block.',
     End: 'Closes the current declaration or structured statement (for example, End If).',
     While: 'Repeats a block while its Boolean condition is True.',
+    Exit: 'Leaves the innermost loop of the named kind: Exit For, which includes For Each, or Exit While.',
+    Continue: 'Starts the next pass of the innermost loop of the named kind: Continue For, which includes For Each, or Continue While.',
     Try: 'Begins a protected block with a Catch clause, a Finally clause, or both.',
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
@@ -62,7 +66,7 @@ const keywords = {
     Me: 'Refers to the current class instance.',
     MyBase: 'Accesses an immediate base class member or constructor.',
     Return: 'Returns from a routine, with an expression in a Function or Get accessor.',
-    Let: 'Optional prefix for an assignment.',
+    Let: 'Optional prefix for an assignment, including the short forms +=, -=, *=, /= and &=.',
     True: 'Boolean truth value.',
     False: 'Boolean false value.',
     Nothing: 'Absent reference or nullable scalar value, including Integer? and String?.',
@@ -93,6 +97,7 @@ const types = {
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
+    ProgramResult: 'Read-only result of a program that RunProgram has run: its exit code, and the text it wrote to its output and error output.',
     HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the requested address, status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup. QueryValues() returns the decoded query string of the address.',
     API: 'Native, inheritable authenticated API client. Configure Endpoint and optional authentication and headers, discover OpenAPI or MCP, and call HTTP methods. Derived classes may override the protected Call method and add domain-specific methods.',
     MCPServer: 'Connection to a remote Model Context Protocol server. Discover tools, prompts (Skills) and resources, then invoke tools and retrieve text, structured results or binary media. Calls can be scheduled with Async or Wait.',
@@ -133,9 +138,68 @@ const nativeApiDocument = {
     declarations: [{ name: 'API', kind: 'class', members: apiMembers(), bases: [], typeParameters: [], description: types.API }]
 };
 
+// Find the text and the comment in a line. The text $"Platform {number}" holds an expression, which is
+// code and can hold more text. A text or an expression that is not closed goes on to the end of the line.
+function textRanges(line, index = 0, inExpression = false) {
+    const ranges = [];
+    while (index < line.length && !(inExpression && line[index] === '}')) {
+        const hasExpressions = line.startsWith('$"', index);
+        const range = { start: index, end: line.length, closed: false, expressions: [] };
+        if (line[index] === "'") {
+            ranges.push(range);
+            index = line.length;
+        } else if (hasExpressions || line[index] === '"') {
+            ranges.push(range);
+            index += hasExpressions ? 2 : 1;
+            while (index < line.length && !range.closed) {
+                const mark = line[index] === '"' || hasExpressions && '{}'.includes(line[index]);
+                if (mark && line[index + 1] === line[index]) index += 2;
+                else if (line[index] === '"') {
+                    range.end = ++index;
+                    range.closed = true;
+                } else if (mark && line[index] === '{') {
+                    const inner = textRanges(line, index + 1, true);
+                    range.expressions.push({ start: index + 1, end: inner.end, closed: inner.end < line.length, ranges: inner.ranges });
+                    index = inner.end + 1;
+                } else index++;
+            }
+        } else index++;
+    }
+    return { ranges, end: Math.min(index, line.length) };
+}
+
+function endsInText(line) {
+    const isOpen = ranges => {
+        const last = ranges.at(-1);
+        if (!last || last.closed) return false;
+        const expression = last.expressions.at(-1);
+        return !expression || expression.closed || isOpen(expression.ranges);
+    };
+    return isOpen(textRanges(line).ranges);
+}
+
+function blankText(line, keepMarks) {
+    const code = line.split('');
+    const blank = ranges => {
+        for (const { start, end, closed, expressions } of ranges) {
+            code.fill(' ', start, end);
+            if (keepMarks && closed) {
+                code[start] = code[end - 1] = '"';
+                continue;
+            }
+            for (const expression of expressions) {
+                for (let index = expression.start; index < expression.end; index++) code[index] = line[index];
+                blank(expression.ranges);
+            }
+        }
+    };
+    blank(textRanges(line).ranges);
+    return code.join('');
+}
+
 // Blank strings and comments while preserving column offsets.
 function codeLine(line) {
-    return line.replace(/"(?:[^"]|"")*(?:"|$)|'.*$/g, match => ' '.repeat(match.length));
+    return blankText(line, false);
 }
 
 function cleanCode(source) {
@@ -145,12 +209,7 @@ function cleanCode(source) {
 // Preserve the delimiters of string literals for receiver recognition while
 // masking quote escapes, commas and parentheses inside their text.
 function expressionCode(line) {
-    return line.replace(/"(?:[^"]|"")*(?:"|$)|'.*$/g, match => {
-        if (match.startsWith('"') && match.endsWith('"') && match.length > 1) {
-            return '"' + ' '.repeat(match.length - 2) + '"';
-        }
-        return ' '.repeat(match.length);
-    });
+    return blankText(line, true);
 }
 
 function newSymbol(name, kind, type, line, extra = {}) {
@@ -382,6 +441,17 @@ function parseDocument(source, fileName = '') {
             loopStack.pop().end = line;
             continue;
         }
+        const constant = re(String.raw`^Const\s+(${identifier})(?:\s+As\s+(${typeName}))?\s*=`).exec(code);
+        if (constant) {
+            // Keep the text of string literals, but not a comment after the value.
+            const end = expressionCode(lines[line]).trimEnd().length;
+            const initializer = lines[line].slice(0, end).trimStart().slice(constant[0].length).trim();
+            const symbol = newSymbol(constant[1], 'constant', constant[2] ? cleanType(constant[2]) : '', line,
+                { initializer, description: `Constant with the value ${initializer}.` });
+            const local = scope || exceptionStack.length || loopStack.length || transactionStack.length;
+            (local ? localVariables() : doc.declarations).push(symbol);
+            continue;
+        }
         const variable = re(String.raw`^Dim\s+(${identifier})(?:\s+As\s+(${typeName}))?`).exec(code);
         const iterator = re(String.raw`^For\s+(${identifier})(?:\s+(As\s+Integer))?\s*=`).exec(code);
         if (variable || iterator) {
@@ -598,6 +668,8 @@ function typeOf(symbol, doc, current, visited = new Set()) {
             const outer = context(current.doc, current.all, symbol.line);
             return iterationType(typeOfExpression(symbol.iteratorSource, outer, visited));
         }
+        if (symbol.kind === 'constant')
+            return { name: constantType(symbol.initializer, context(doc, current.all, symbol.line), visited), doc };
         return typeOfExpression(symbol.initializer || '', current, visited);
     } finally {
         visited.delete(symbol);
@@ -630,6 +702,18 @@ function typeOfExpression(expression, current, visited = new Set()) {
     if (!reference) return { name: '', doc };
     const resolved = resolveChain(chainParts(reference[1]), current, visited);
     return typeOf(resolved?.symbol, resolved?.doc || doc, current, visited);
+}
+
+// A constant's value is a calculation with literals and other constants, so its type follows from theirs.
+function constantType(value, current, visited) {
+    const code = expressionCode(value);
+    if (/\b(?:And|Or|Not|True|False)\b/i.test(code)) return 'Boolean';
+    if (/["&]/.test(code)) return 'String';
+    const operands = [...code.matchAll(new RegExp(memberChain, 'gu'))].map(match => match[0]).filter(name => !/^Mod$/i.test(name));
+    const types = operands.map(operand => typeOfExpression(operand, current, visited).name);
+    const other = types.find(type => !['Integer', 'Double'].includes(type));
+    if (other !== undefined) return other;
+    return types.includes('Double') || /\/|(?<![\p{L}\p{N}_])\.\d/u.test(code) ? 'Double' : 'Integer';
 }
 
 function globalSymbols(current) {
@@ -691,7 +775,7 @@ function typeMatches(actual, expected, current, builtin, expectedDoc = current.d
             if (sameName(option, 'Number')) return ['integer', 'double', 'number'].includes(key(actualName));
             if (sameName(option, 'Enum')) return declaredType(actualName, actual.doc, current.all)?.symbol.kind === 'enum';
             if (sameName(option, 'JSON-compatible value')) return jsonCompatibleType(actual, current);
-            return sameName(actualName, option);
+            return sameName(actualName, option) || sameName(`${actualName}?`, option);
         });
     }
     if (sameName(actualName, 'Integer') && (sameName(expected, 'Double') || sameName(expected, 'Integer?'))) return true;
@@ -746,7 +830,7 @@ function knownArgumentKind(actual, current) {
     if (declared) return declared.symbol.kind;
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
-    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
+    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse', 'programresult',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'binarydata', 'uiwindow', 'uielement', 'uievent',
         'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
@@ -839,6 +923,15 @@ function inferConstructor(symbol, expressions, current, declarationDocument, vis
     return applyTypeArguments(symbol, bindings, current);
 }
 
+/** The forms of a built-in routine that accept this receiver as their first argument. */
+function receiverForms(routine, receiver, current) {
+    const forms = routineSignatures(routine).filter(form =>
+        typeMatches(receiver.valueType, parameterType(form.parameters[0]), current, true));
+    if (!forms.length) return routine;
+    const [first, ...others] = forms;
+    return others.length ? { ...first, overloads: others.map(form => form.parameters), overloadTypes: others.map(form => form.type) } : first;
+}
+
 function receiverRoutines(receiver, current, blocked) {
     if (!receiver.valueType?.name) return [];
     const available = current.doc.declarations.filter(symbol => symbol.kind === 'routine');
@@ -853,8 +946,9 @@ function receiverRoutines(receiver, current, blocked) {
         }
     }
     const results = [];
-    for (const { name, routine, builtin } of candidates.values()) {
-        if (blocked.has(key(name)) || !routine.parameters.length) continue;
+    for (const { name, routine: candidate, builtin } of candidates.values()) {
+        if (blocked.has(key(name)) || !candidate.parameters.length) continue;
+        const routine = builtin && candidate.overloadTypes ? receiverForms(candidate, receiver, current) : candidate;
         const expected = parameterType(routine.parameters[0]);
         const genericParameters = new Set((routine.typeParameters || []).map(key));
         const genericReceiver = !builtin && hasTypeParameter(expected, genericParameters);
@@ -917,6 +1011,14 @@ function collectionMembers(type) {
             routine('Keys', [], `${keyType}[]`, 'Returns an array of keys.'),
             routine('Values', [], `${valueType}[]`, 'Returns an array of values.')];
     }
+}
+
+function programResultMembers() {
+    return [
+        { name: 'ExitCode', kind: 'property', type: 'Integer', description: 'Read-only number that the program left when it ended. Most programs use 0 for success.' },
+        { name: 'Output', kind: 'property', type: 'String', description: 'Read-only text that the program wrote to its output.' },
+        { name: 'ErrorOutput', kind: 'property', type: 'String', description: 'Read-only text that the program wrote to its error output. Some programs also report progress there.' }
+    ];
 }
 
 function httpResponseMembers() {
@@ -1416,7 +1518,8 @@ function memberList(receiver, current) {
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
             { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
             { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
-        ] : sameName(receiver.valueType?.name || '', 'HttpResponse') ? httpResponseMembers() :
+        ] : sameName(receiver.valueType?.name || '', 'ProgramResult') ? programResultMembers() :
+            sameName(receiver.valueType?.name || '', 'HttpResponse') ? httpResponseMembers() :
             receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
     for (const constraint of receiver.constraints || []) {
         for (const member of getMembers(constraint, current)) {
@@ -1473,9 +1576,10 @@ function specializePart(symbol, part, current, visited) {
     }
     if (generic?.startsWith('(')) {
         const args = parseParameters(generic.slice(1, -1));
-        // An overload may return a different type, which its argument count identifies.
-        const type = symbol.overloadTypes?.[symbol.overloads.findIndex(parameters => parameters.length === args.length)];
-        return inferRoutine(type ? { ...symbol, type } : symbol, args, current, visited);
+        // An overload may return a different type. Its arguments identify it.
+        const forms = symbol.overloadTypes ? routineSignatures(symbol).filter(form => form.parameters.length === args.length) : [];
+        const chosen = forms.length > 1 ? selectSignature(forms, { arguments: args, activeParameter: args.length - 1 }, current, visited) : 0;
+        return inferRoutine(forms.length ? { ...symbol, type: forms[chosen].type } : symbol, args, current, visited);
     }
     return symbol;
 }
@@ -1520,6 +1624,9 @@ function resolveChain(parts, current, visited = new Set(), constructFirst = fals
 }
 
 function expressionAt(line, column) {
+    for (const { start, end } of textRanges(line).ranges.flatMap(range => range.expressions)) {
+        if (column >= start && column <= end) return expressionAt(line.slice(start, end), column - start);
+    }
     const code = expressionCode(line);
     for (const match of codeLine(line).matchAll(/(?<![\p{L}\p{N}_])(?:Integer|String)\s*\?/giu)) {
         if (column >= match.index && column <= match.index + match[0].length) return cleanType(match[0]);
@@ -1633,7 +1740,7 @@ function hoverSymbol(doc, all, line, expression) {
     const current = context(doc, all, line);
     const result = resolveChain(chainParts(expression), current);
     if (!result) return;
-    if (result.symbol.kind === 'variable' && !result.symbol.type) {
+    if (['variable', 'constant'].includes(result.symbol.kind) && !result.symbol.type) {
         return { ...result.symbol, type: typeOf(result.symbol, result.doc, current).name };
     }
     return result.symbol;
@@ -1660,8 +1767,8 @@ function routineSignatures(symbol) {
         ({ ...symbol, overloads: undefined, parameters, type: symbol.overloadTypes?.[index - 1] ?? symbol.type }));
 }
 
-function selectSignature(symbols, call, current) {
-    const argumentTypes = call.arguments.map(argument => typeOfExpression(argument, current));
+function selectSignature(symbols, call, current, visited) {
+    const argumentTypes = call.arguments.map(argument => typeOfExpression(argument, current, visited));
     const needed = call.activeParameter + 1;
     const score = symbol => {
         const count = symbol.parameters.length;
@@ -1761,6 +1868,7 @@ function signatureAt(doc, all, line, source) {
 }
 
 function labelFor(symbol) {
+    if (symbol.kind === 'constant') return 'Const ' + symbol.name + (symbol.type ? ' As ' + symbol.type : '');
     if (symbol.kind === 'routine') {
         const modifier = symbol.virtualKind ? symbol.virtualKind[0].toUpperCase() + symbol.virtualKind.slice(1) + ' ' : '';
         return modifier + formatGeneric(symbol.name, genericParametersLabel(symbol)) + '(' + symbol.parameters.join(', ') + ')' + (symbol.type ? ' As ' + symbol.type : '');
@@ -1777,4 +1885,4 @@ function parseDiagnostics(text) {
     });
 }
 
-module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, routineSignatures, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, namedImportFile, bundledModule, expressionAt, library };
+module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, routineSignatures, callAt, labelFor, codeLine, cleanCode, endsInText, parseDiagnostics, namedImportFile, bundledModule, expressionAt, library };

@@ -79,6 +79,12 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'GeoBasic compiler verification failed.' }
       - name: Verify M42 local inference selections
         run: dotnet run --project tests/GeoBasic.Tests -c Release -- --m42-conformance
+      - name: Verify the everyday language and library
+        run: |
+          dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --everyday-language
+          if ($LASTEXITCODE -ne 0) { throw 'Everyday language verification failed.' }
+          dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --everyday-library
+          if ($LASTEXITCODE -ne 0) { throw 'Everyday library verification failed.' }
       - name: Build and verify the native ARM64 MSIX installer
         if: runner.os == 'Windows'
         run: |

@@ -11,10 +11,11 @@ public static partial class Interpreter
         new Execution(ApiType.Include(program), output, input ?? TextReader.Null).Run();
 
     internal static void Execute(ProgramSyntax program, TextWriter output, TextReader? input,
-        BytecodeProgram code)
+        BytecodeProgram? code, BasicCommand? command = null)
     {
-        var execution = new Execution(ApiType.Include(program), output, input ?? TextReader.Null);
-        execution.AddBytecode(code);
+        var execution = new Execution(ApiType.Include(program), output, input ?? TextReader.Null, command);
+        if (code is not null)
+            execution.AddBytecode(code);
         execution.Run();
     }
 
@@ -410,7 +411,8 @@ public static partial class Interpreter
         public object? Value { get; } = value;
     }
 
-    internal sealed partial class Execution(ProgramSyntax program, TextWriter output, TextReader input)
+    internal sealed partial class Execution(ProgramSyntax program, TextWriter output, TextReader input,
+        BasicCommand? command = null)
     {
         private const int MaxRoutineDepth = 256;
         private int routineDepth;
@@ -429,7 +431,10 @@ public static partial class Interpreter
         private readonly Dictionary<string, BytecodeBody> compiledBodies = new(StringComparer.OrdinalIgnoreCase);
         private readonly TextWriter sharedOutput = TextWriter.Synchronized(output);
         private readonly TextReader sharedInput = TextReader.Synchronized(input);
+        private readonly BasicCommand sharedCommand = command ?? new BasicCommand();
         private ExecutionLifetime nativeLifetime = new();
+
+        internal int ExitCode => sharedCommand.ExitCode;
 
         internal void CloseNativeResources() => nativeLifetime.Dispose();
 
@@ -518,23 +523,28 @@ public static partial class Interpreter
 
         internal void ExecuteTopLevel(Stmt statement) => ExecuteStatement(statement, topLevelScope);
 
-        private void ExecuteBlock(IReadOnlyList<Stmt> statements, Scope scope)
+        // The Exit or Continue statement that ended a block early, passed up to the loop it names.
+        private enum LoopSignal { None, ExitFor, ContinueFor, ExitWhile, ContinueWhile }
+
+        private LoopSignal ExecuteBlock(IReadOnlyList<Stmt> statements, Scope scope)
         {
             foreach (var statement in statements)
             {
-                if (debugger is null)
-                    ExecuteStatement(statement, scope);
-                else
-                    ExecuteDebugStatement(statement, scope);
+                var signal = debugger is null
+                    ? ExecuteStatement(statement, scope)
+                    : ExecuteDebugStatement(statement, scope);
+                if (signal != LoopSignal.None)
+                    return signal;
             }
+            return LoopSignal.None;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private void ExecuteDebugStatement(Stmt statement, Scope scope)
+        private LoopSignal ExecuteDebugStatement(Stmt statement, Scope scope)
         {
             try
             {
-                ExecuteStatement(statement, scope);
+                return ExecuteStatement(statement, scope);
             }
             catch (BasicException error) when (!State(error).Notified)
             {
@@ -544,7 +554,7 @@ public static partial class Interpreter
         }
 
         [MethodImpl(MethodImplOptions.AggressiveOptimization)]
-        private void ExecuteStatement(Stmt statement, Scope scope)
+        private LoopSignal ExecuteStatement(Stmt statement, Scope scope)
         {
             // Recording the selector and matched clause is part of the enclosing Select statement.
             bool generated = statement is DimStmt { Name: var variableName } && variableName.StartsWith('$') ||
@@ -593,40 +603,41 @@ public static partial class Interpreter
                     throw new ReturnSignal(result.Value is null ? null : Evaluate(result.Value, scope));
                 case IfStmt conditional:
                     var branch = (bool)Evaluate(conditional.Condition, scope)! ? conditional.Then : conditional.Else;
-                    ExecuteBlock(branch, new Scope(scope));
-                    break;
+                    return ExecuteBlock(branch, new Scope(scope));
                 case WhileStmt loop:
                     while ((bool)Evaluate(loop.Condition, scope)!)
                     {
-                        ExecuteBlock(loop.Body, new Scope(scope));
+                        var signal = ExecuteBlock(loop.Body, new Scope(scope));
+                        if (signal == LoopSignal.ExitWhile)
+                            break;
+                        if (signal is LoopSignal.ExitFor or LoopSignal.ContinueFor)
+                            return signal;
                         DebugPoint(loop.Span, scope);
                         AsyncStatementBoundary();
                     }
                     break;
                 case ForStmt loop:
-                    ExecuteFor(loop, scope);
-                    break;
+                    return ExecuteFor(loop, scope);
                 case ForEachStmt loop:
-                    ExecuteForEach(loop, scope);
-                    break;
+                    return ExecuteForEach(loop, scope);
+                case ExitStmt exit:
+                    return exit.Loop == "For" ? LoopSignal.ExitFor : LoopSignal.ExitWhile;
+                case ContinueStmt next:
+                    return next.Loop == "For" ? LoopSignal.ContinueFor : LoopSignal.ContinueWhile;
                 case TryStmt handling:
-                    ExecuteTry(handling, scope);
-                    break;
+                    return ExecuteTry(handling, scope);
                 case TransactionStmt transaction:
-                    RunTransaction(scope, transaction.Span, () =>
-                    {
-                        ExecuteBlock(transaction.Body, new Scope(scope));
-                        return true;
-                    });
-                    break;
+                    return RunTransaction(scope, transaction.Span,
+                        () => ExecuteBlock(transaction.Body, new Scope(scope)));
                 case ThrowStmt thrown:
                     if (thrown.Value is null)
                         throw CreateRethrow(caughtExceptions.Peek());
                     throw CreateThrownException(Evaluate(thrown.Value, scope), thrown.Span);
             }
+            return LoopSignal.None;
         }
 
-        private void ExecuteFor(ForStmt loop, Scope scope)
+        private LoopSignal ExecuteFor(ForStmt loop, Scope scope)
         {
             var start = (long)Evaluate(loop.Start, scope)!;
             var end = (long)Evaluate(loop.End, scope)!;
@@ -642,7 +653,11 @@ public static partial class Interpreter
 
             while (step > 0 ? (long)variable.Value! <= end : (long)variable.Value! >= end)
             {
-                ExecuteBlock(loop.Body, new Scope(loopScope));
+                var signal = ExecuteBlock(loop.Body, new Scope(loopScope));
+                if (signal == LoopSignal.ExitFor)
+                    break;
+                if (signal is LoopSignal.ExitWhile or LoopSignal.ContinueWhile)
+                    return signal;
                 try
                 {
                     variable.Assign(checked((long)variable.Value! + step));
@@ -656,6 +671,7 @@ public static partial class Interpreter
                 DebugPoint(loop.Span, loopScope);
                 AsyncStatementBoundary();
             }
+            return LoopSignal.None;
         }
 
         private sealed class ForEachFrame(Cell variable, object?[] values)
@@ -689,7 +705,7 @@ public static partial class Interpreter
             return new ForEachFrame(scope.Find(name), elements);
         }
 
-        private void ExecuteForEach(ForEachStmt loop, Scope scope)
+        private LoopSignal ExecuteForEach(ForEachStmt loop, Scope scope)
         {
             var collection = Evaluate(loop.Collection, scope);
             var loopScope = new Scope(scope);
@@ -697,11 +713,16 @@ public static partial class Interpreter
                 loop.InferredType ?? loop.TypeName!, loop.Span);
             while (frame.HasValue)
             {
-                ExecuteBlock(loop.Body, new Scope(loopScope));
+                var signal = ExecuteBlock(loop.Body, new Scope(loopScope));
+                if (signal == LoopSignal.ExitFor)
+                    break;
+                if (signal is LoopSignal.ExitWhile or LoopSignal.ContinueWhile)
+                    return signal;
                 frame.Advance();
                 DebugPoint(loop.Span, loopScope);
                 AsyncStatementBoundary();
             }
+            return LoopSignal.None;
         }
 
         private void Assign(Expr target, Expr value, Scope scope)
@@ -943,7 +964,7 @@ public static partial class Interpreter
                 return error.ReadMember(name);
             if (receiver is BasicHttpResponse response)
                 return response.ReadMember(name, span);
-            if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource or BasicBinaryData)
+            if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource or BasicBinaryData or BasicProgramResult)
                 return ReadMcpMember(receiver, name, span);
             if (receiver is BasicInferenceConversation or BasicInferenceStream)
                 return ReadInferenceMember(receiver, name, span);
@@ -1041,7 +1062,7 @@ public static partial class Interpreter
                 result = null;
             }
             else
-                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation);
+                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation, sharedCommand);
             if (result is BasicInferenceStream stream)
             {
                 TrackInferenceStream(stream);
@@ -1483,7 +1504,7 @@ public static partial class Interpreter
         private object EvaluateUnary(UnaryExpr unary, Scope scope) =>
             ApplyUnary(unary.Operator, Evaluate(unary.Operand, scope)!, unary.Span);
 
-        private static object ApplyUnary(string operation, object operand, SourceSpan span) => operation switch
+        internal static object ApplyUnary(string operation, object operand, SourceSpan span) => operation switch
             {
                 "+" => operand,
                 "-" when operand is long integer => (object)checked(-integer),
@@ -1504,7 +1525,7 @@ public static partial class Interpreter
             return ApplyBinary(binary.Operator, left, Evaluate(binary.Right, scope), binary.Span);
         }
 
-        private static object ApplyBinary(string operation, object? left, object? right, SourceSpan span) => operation switch
+        internal static object ApplyBinary(string operation, object? left, object? right, SourceSpan span) => operation switch
             {
                 "=" => RuntimeValues.AreEqual(left, right),
                 "<>" => !RuntimeValues.AreEqual(left, right),
@@ -1647,6 +1668,7 @@ public static partial class Interpreter
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
         BasicBinaryData => McpBindings.BinaryType,
+        BasicProgramResult => McpBindings.ProgramResultType,
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,
@@ -1694,6 +1716,7 @@ public static partial class Interpreter
         BasicMcpPrompt => McpBindings.PromptType,
         BasicMcpResource => McpBindings.ResourceType,
         BasicBinaryData => McpBindings.BinaryType,
+        BasicProgramResult => McpBindings.ProgramResultType,
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
         BasicUiEvent => UiBindings.EventType,

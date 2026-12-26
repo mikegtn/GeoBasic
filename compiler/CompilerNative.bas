@@ -11,7 +11,7 @@ Module CompilerNative
         If key = "" Or InStr(key, "|") > 0 Then
             Return ""
         End If
-        Dim types = "|UIWindow|UIElement|UIEvent|UICanvas|MapView|MapLayer|InferenceConversation|InferenceStream|MCPServer|MCPTool|MCPPrompt|MCPResource|BinaryData|HttpResponse|Database|DBValue|DBExpr|DBWindow|DBQuery|DBColumn|DBTable|DBMigration|"
+        Dim types = "|UIWindow|UIElement|UIEvent|UICanvas|MapView|MapLayer|InferenceConversation|InferenceStream|MCPServer|MCPTool|MCPPrompt|MCPResource|BinaryData|HttpResponse|ProgramResult|Database|DBValue|DBExpr|DBWindow|DBQuery|DBColumn|DBTable|DBMigration|"
         Dim match = InStr(UCase(types), "|" & key & "|")
         If match > 0 Then
             Return Mid(types, match + 1, Len(key))
@@ -121,6 +121,12 @@ Module CompilerNative
         If typeKey = "MCPRESOURCE" Then
             Dim contracts = New List(Of String)()
             contracts.Add("NAME/DESCRIPTION/URI/MIMETYPE=String")
+            Return LookupContract(name, contracts)
+        End If
+        If typeKey = "PROGRAMRESULT" Then
+            Dim contracts = New List(Of String)()
+            contracts.Add("OUTPUT/ERROROUTPUT=String")
+            contracts.Add("EXITCODE=Integer")
             Return LookupContract(name, contracts)
         End If
         If typeKey = "BINARYDATA" Then

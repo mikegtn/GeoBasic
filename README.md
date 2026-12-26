@@ -4,7 +4,7 @@ GeoBasic is a structured, statically typed BASIC dialect with a compiler written
 
 Download [GeoBasic 0.47.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.47.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the eighth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-Version 0.47 lets a program [search, copy, move, replace and delete files and folders](#files-and-folders) with the same calls on Windows and Linux, and [respond when a file changes](#watching-files-and-folders). `Environment` and the [Credentials module](#keep-secrets-out-of-programs) keep API keys and sign-ins out of source files. `URLEncode`, `URLDecode` and `response.QueryValues()` handle [addresses and query strings](#http-requests). The new [CloudDrive module](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
+This branch holds version 0.48, which has not been released yet. To use it, [build it from the source](#run-locally). It makes everyday programs shorter. An `If` block can test [several conditions](#conditions-loops-and-constants), a loop can stop early or skip an item, `Const` names a fixed value, and [`$"Platform {number}"`](#text-with-values) puts values inside text. A program can read [the words after its name](#arguments-numbers-and-local-time), set its exit code, format numbers, use secure random values and show local time. [`RunProgram`](#running-other-programs) runs another program and returns its output. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -30,6 +30,7 @@ Install the .NET 10 SDK and use the following commands from the project's root. 
 ```powershell
 dotnet build GeoBasic.sln
 dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/everyday-language.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/timetable.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/rolling-stock.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/abstract-fleet.bas
@@ -403,7 +404,7 @@ Print bookings.Count
 
 The output is the error message, then 1 and 0. An inner transaction creates a savepoint, so its rollback can be handled inside the enclosing transaction. Its successful output remains buffered until the outer transaction succeeds.
 
-Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, Async, Wait, Watch and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
+Transactions support local variables, classes, records, arrays, typed lists and dictionaries, and data models used by UI bindings. HTTP, MCP, file and directory operations, input, RunProgram, Async, Wait, Watch and live UI effects are excluded inside transactions. Update bound windows with Refresh after commit. A transaction requires exclusive GeoBasic execution with no active background senders. See the [nested transaction example](examples/transactions.bas).
 
 ## Databases
 
@@ -623,6 +624,93 @@ End Function
 
 Use `As Class`, `As Structure`, `As New`, or a named type bound when defining a generic parameter. Enclose multiple requirements in braces, for example `Of T As {Class, IProvider(Of String), New}`. Constraints are checked for explicit and inferred type arguments.
 
+## Conditions, loops and constants
+
+From 0.48, an `If` block can test several conditions in turn with `ElseIf`. `Exit For` and `Exit While` leave a loop, and `Continue For` and `Continue While` go to its next pass. `Const` names a fixed value, and `+=`, `-=`, `*=`, `/=` and `&=` update a variable, member or array element:
+
+```basic
+Const MaximumTries = 5
+Dim tries = 0
+While tries < MaximumTries
+    tries += 1
+    If tries = 2 Then
+        Continue While
+    ElseIf tries = 4 Then
+        Exit While
+    Else
+        Print "Try " & ToStr(tries)
+    End If
+End While
+```
+
+`For` in `Exit For` and `Continue For` includes `For Each`. A constant in a module is available to importing programs, for example as `Units.MetresPerMile`. See [everyday-language.bas](examples/everyday-language.bas) for a complete program, and the [language specification](docs/language-specification.md#constants) for the rules.
+
+## Text with values
+
+From 0.48, text that begins with `$` can show values in braces:
+
+```basic
+Dim number = 9
+Dim fare = 12.5
+Print $"Platform {number}"
+Print $"Two tickets cost {(fare * 2).FormatNumber("0.00")}"
+```
+
+Any value that `ToStr` accepts can go in the braces, without calling `ToStr`. Write `{{` and `}}` to show braces. See the [language specification](docs/language-specification.md#text-with-values) for the rules.
+
+## Arguments, numbers and local time
+
+From 0.48, a program can read the words after its name on the command line, and tell a script or scheduled task how it ended:
+
+```basic
+Dim words = Arguments()
+If words.Length = 0 Then
+    Print "Give the name of a station."
+    SetExitCode(2)
+Else
+    Print $"Trains to {words[0]}"
+End If
+```
+
+```powershell
+geobasic run timetable.bas "Bath Spa"
+```
+
+More routines cover everyday jobs that needed extra code before:
+
+| To do this | Use |
+| --- | --- |
+| Show a price or a large number | `fare.FormatNumber("0.00")`, `count.FormatNumber("N0")` |
+| Round to decimal places | `Round(fare, 2)` |
+| Pick a random number, or make a key | `RandomInteger(1, 6)`, `RandomDouble()`, `RandomBytes(32)` |
+| Show a UTC time on a local clock, and back | `departure.ToTimeZone("Europe/London")`, `clock.FromTimeZone("Europe/London")` |
+| Find the time zone of the computer | `LocalTimeZone()` |
+| Replace a missing value | `Environment("TIMETABLE_OPERATOR").ValueOr("Great Western")` |
+
+The random routines use the secure generator of the operating system, so they are suitable for passwords and keys. Number formats give the same text on every computer. Time zones include summer time. `ValueOr` accepts a `String?` or an `Integer?`, such as the result of `ArrayLen`. Use `geobasic --version` to see which version is installed.
+
+The [sample program](examples/everyday-language.bas) uses each of them. See the specification for [arguments and exit codes](docs/language-specification.md#program-arguments-and-exit-code), [numbers](docs/language-specification.md#mathematics), [local time](docs/language-specification.md#local-time) and [optional values](docs/language-specification.md#optional-values).
+
+## Running other programs
+
+From 0.48, `RunProgram` runs another program, waits for it, and returns its output and exit code:
+
+```basic
+Dim result = RunProgram("git", Split("status --short", " "), Seconds(10))
+If result.ExitCode = 0 Then
+    Print result.Output
+Else
+    Print $"git ended with {result.ExitCode}: {result.ErrorOutput}"
+End If
+```
+
+- Each element of the array reaches the program as one argument. No shell reads it, so spaces and characters such as `|` are safe.
+- A program that takes longer than the time limit is stopped, and your program gets an error that it can catch. The limit is 60 seconds if you leave it out.
+- A name on its own is looked for in `PATH` only. Use a path such as `./tool` for a program in the current folder.
+- Only your program can use `RunProgram`. A module that it imports cannot.
+
+See the [language specification](docs/language-specification.md#running-another-program) for the details, including Windows batch files.
+
 ## For Each loops
 
 Use For Each to iterate an array, List or Dictionary. The loop variable is declared for the duration of the loop, with its type inferred from the collection unless an explicit As clause supplies a compatible type.
@@ -673,7 +761,7 @@ A timed-out sender is cancelled and its handler is suppressed. The deadline also
 
 ### Watching files and folders
 
-From 0.47, `Watch(path, Handler[, timeout])` or `path.Watch(Handler[, timeout])` calls a handler each time a file changes, or each time something directly inside a folder is created, changed or deleted. It uses the same queue as Async, so the program continues while it watches.
+From 0.47, `Watch(path, Handler[, timeout][, includeSubdirectories])` or `path.Watch(Handler[, timeout][, includeSubdirectories])` calls a handler each time a file changes, or each time something directly inside a folder is created, changed or deleted. It uses the same queue as Async, so the program continues while it watches.
 
 ```basic
 Dim inbox = HomeDirectory().JoinPath("inbox")
@@ -690,7 +778,7 @@ inbox.Watch(Arrived, Minutes(5))
 Print "Main program continues"
 ```
 
-The timeout is the total time to watch, as a number of seconds or a Duration. The watch then ends without an error. If you leave the timeout out, the program keeps running and watching until it calls `StopWatching(path)` or you stop it. The handler is also told about changes the program makes itself. Subfolders are not watched. See the [file watch example](examples/file-watch.bas).
+The timeout is the total time to watch, as a number of seconds or a Duration. The watch then ends without an error. If you leave the timeout out, the program keeps running and watching until it calls `StopWatching(path)` or you stop it. The handler is also told about changes the program makes itself. From 0.48, add `True` as the last argument to watch the subfolders too, as in `inbox.Watch(Arrived, True)`. See the [file watch example](examples/file-watch.bas).
 
 ## HTTP requests
 
@@ -1249,12 +1337,12 @@ Push-Location vscode-extension
 npm test
 npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.39.0.vsix
+code --install-extension vscode-extension/geobasic-0.40.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
-A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path.
+A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path. Its `args` array supplies the words that `Arguments()` returns.
 
 Async and Wait senders appear as individual threads in the debugger. Select a suspended sender in Call Stack to inspect its arguments and local variables, and step through its statements.
 
@@ -1267,14 +1355,15 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 ## Current language
 
 - Typed declarations, optional inference and numeric, Boolean and String expressions.
-- Assignment, Print, If, Select Case, While, For, Sub and Function.
+- Assignment and shorthand assignment, constants, Print, If with ElseIf, Select Case, While, For, Exit, Continue, Sub and Function.
 - Classes, constructors, typed fields, methods, properties, read-only properties and custom accessors.
 - Single inheritance, protected members, virtual method and property overrides, base constructors and multiple interface contracts.
 - Abstract classes and members, multiple interface inheritance, Cast and TryCast.
 - Named modules, qualified references and file-relative imports with dependency checking.
 - Stack bytecode compilation, virtual machine execution and compiled modules.
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
-- Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, file and directory management, access rights and structured CSV/JSON.
+- Program arguments and exit codes.
+- Standard library routines for strings, explicit conversions, mathematics, random values, number formats, time zones, input and files, array utilities, native DateTime/Duration values, file and directory management, access rights and structured CSV/JSON.
 - Receiver-style calls to standard library and visible standalone routines, including short names for array methods.
 - Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type, plus nested Transaction blocks with state rollback and buffered output.
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.
@@ -1288,7 +1377,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.47](docs/GeoBook-0.47.pdf) is the eighth edition of the language handbook, covering the language through version 0.47. [Appendix A](docs/GeoBook-0.47-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+[The GeoBook 0.48](docs/GeoBook-0.48.pdf) is the ninth edition of the language handbook, covering the language through version 0.48. [Appendix A](docs/GeoBook-0.48-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 

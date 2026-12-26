@@ -293,6 +293,8 @@ internal sealed class ClrClassPlan
                 Visit(loop.Collection);
                 Statements(loop.Body);
                 break;
+            case ExitStmt or ContinueStmt:
+                break;
             default:
                 // Print, host effects, exception handlers and asynchronous boundaries
                 // need the canonical runtime. There is no partial native execution.

@@ -141,10 +141,17 @@ public static class TypeChecker
         public Dictionary<string, EnumMemberDecl> Members { get; } = new(Names);
     }
 
+    // Whether an Exit or Continue can reach an enclosing loop. Finally must complete, so it hides outer loops.
+    private enum LoopReach { None, Open, Closed }
+
     private sealed record Context(Scope Scope, ClassInfo? Class, string? ReturnType, string ModulePrefix = "",
-        bool InCatch = false, bool InFinally = false)
+        bool InCatch = false, bool InFinally = false, LoopReach ForLoop = LoopReach.None, LoopReach WhileLoop = LoopReach.None)
     {
         public Context Child() => this with { Scope = new Scope(Scope) };
+
+        public Context FinallyChild() => Child() with { InFinally = true, ForLoop = Close(ForLoop), WhileLoop = Close(WhileLoop) };
+
+        private static LoopReach Close(LoopReach loop) => loop == LoopReach.None ? LoopReach.None : LoopReach.Closed;
     }
 
     private sealed class Checker(ProgramSyntax program, GenericSpecializer? specializer = null)
@@ -664,7 +671,7 @@ public static class TypeChecker
         private void RequireAssignable(string expected, string actual, SourceSpan span, string subject)
         {
             if (!IsAssignable(expected, actual))
-                throw new BasicException(span, $"{subject} expects {expected}, but received {actual}.");
+                throw new BasicException(span, $"{subject} expects {expected}, but received {actual}." + OptionalValues.Advice(expected, actual));
         }
 
         private string ReturnType(RoutineDecl routine) =>
@@ -824,7 +831,7 @@ public static class TypeChecker
                     // Keep transient lexical type information for preparing verified
                     // native regions without executing their enclosing declarations.
                     NativeLoopCatalog.RememberTypes(loop, context.Scope.VisibleTypes());
-                    CheckStatements(loop.Body, context.Child());
+                    CheckStatements(loop.Body, context.Child() with { WhileLoop = LoopReach.Open });
                     return false;
                 case ForStmt loop:
                     CheckFor(loop, context);
@@ -842,9 +849,32 @@ public static class TypeChecker
                     return CheckTry(attempt, context);
                 case TransactionStmt transaction:
                     return CheckStatements(transaction.Body, context.Child());
+                // Neither can complete normally, and both occur only within a loop, whose own result is unaffected.
+                case ExitStmt exit:
+                    CheckLoopControl("Exit", exit.Loop, exit.Span, context);
+                    return true;
+                case ContinueStmt next:
+                    CheckLoopControl("Continue", next.Loop, next.Span, context);
+                    return true;
+                case ConstStmt constant:
+                    throw new BasicException(constant.Span, "Compiled program metadata contains an unresolved constant.");
                 default:
                     throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.");
             }
+        }
+
+        private static void CheckLoopControl(string word, string loop, SourceSpan span, Context context)
+        {
+            var reach = loop switch
+            {
+                "For" => context.ForLoop,
+                "While" => context.WhileLoop,
+                _ => throw new BasicException(span, $"Unknown loop '{loop}'.")
+            };
+            if (reach == LoopReach.Closed)
+                throw new BasicException(span, $"{word} {loop} is not permitted to leave a Finally block.");
+            if (reach == LoopReach.None)
+                throw new BasicException(span, $"{word} {loop} is only permitted inside a {loop} loop.");
         }
 
         private void CheckAsync(AsyncStmt async, Context context)
@@ -865,7 +895,7 @@ public static class TypeChecker
             }
         }
 
-        // Watch(path, handler[, timeout]) and path.Watch(handler[, timeout]) schedule their handler
+        // Watch(path, handler[, timeout][, includeSubdirectories]) and the same from a path schedule their handler
         // as Async does, but deliver a path to it for every change. A user's own Watch takes precedence.
         private AsyncStmt? BindWatch(CallExpr call, Context context)
         {
@@ -893,13 +923,15 @@ public static class TypeChecker
             RejectGenericArguments(call);
             if (context.ModulePrefix.Length == 0)
                 UsedBuiltins.Add(callee);
-            if (options.Length is not (1 or 2))
-                throw new BasicException(call.Span, "Watch expects a path, a handler and an optional timeout.");
+            if (options.Length is < 1 or > 3)
+                throw new BasicException(call.Span, "Watch expects a path and a handler, then optionally a timeout and True to include subdirectories.");
 
             RequireAssignable(StringType, CheckValue(path, context), path.Span, "Watch path");
             CheckAsyncHandler(options[0], StringType, "Watch", context);
-            if (options.Length == 2)
+            if (options.Length > 1 && (options.Length == 3 || CheckValue(options[1], context) != BooleanType))
                 CheckTimeout(options[1], "Watch", context);
+            if (options.Length == 3)
+                RequireAssignable(BooleanType, CheckValue(options[2], context), options[2].Span, "Watch includeSubdirectories");
             var sender = new CallExpr(new BuiltinNameExpr("Watch", call.Callee.Span), [path, .. options.Skip(1)], call.Span);
             return new AsyncStmt(sender, StringType, options[0], call.Span) { BoundSender = sender };
         }
@@ -986,7 +1018,7 @@ public static class TypeChecker
                 handlerExits = CheckStatements(handler.Body, catchContext);
             }
             bool cleanupExits = attempt.Finally is { } cleanup &&
-                CheckStatements(cleanup.Body, context.Child() with { InFinally = true });
+                CheckStatements(cleanup.Body, context.FinallyChild());
             return cleanupExits || bodyExits && handlerExits;
         }
 
@@ -1047,7 +1079,7 @@ public static class TypeChecker
             if (loop.Step is not null)
                 RequireAssignable(IntegerType, CheckValue(loop.Step, context), loop.Step.Span, "For step");
 
-            var body = context.Child();
+            var body = context.Child() with { ForLoop = LoopReach.Open };
             if (loop.TypeName is not null)
             {
                 RequireAssignable(IntegerType, ResolveType(loop.TypeName, loop.Span), loop.Span, "For variable");
@@ -1079,7 +1111,7 @@ public static class TypeChecker
             string type = loop.TypeName is null ? elementType : ResolveType(loop.TypeName, loop.Span);
             RequireAssignable(type, elementType, loop.Span, "For Each variable");
             loop.InferredType = type;
-            var body = context.Child();
+            var body = context.Child() with { ForLoop = LoopReach.Open };
             body.Scope.Declare(loop.Variable, type, loop.Span);
             CheckStatements(loop.Body, body);
         }
@@ -1471,6 +1503,7 @@ public static class TypeChecker
             switch (call.Callee)
             {
                 case BuiltinNameExpr builtin:
+                    ProgramLibrary.RequireProgram(builtin.Name, context.ModulePrefix, call.Span);
                     var builtinArguments = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
                     if (StandardLibrary.IsTypedJsonBuiltin(builtin.Name))
                         return CheckTypedJsonCall(call, builtin.Name, builtinArguments);
@@ -1811,6 +1844,7 @@ public static class TypeChecker
                     return null;
             }
 
+            ProgramLibrary.RequireProgram(builtinName, context.ModulePrefix, call.Span);
             if (context.ModulePrefix.Length == 0)
                 UsedBuiltins.Add(member.Name);
             var types = new[] { receiverType }.Concat(call.Arguments.Select(argument => CheckValue(argument, context))).ToArray();
@@ -1847,6 +1881,8 @@ public static class TypeChecker
                 RequireAssignable(StringType, CheckValue(creation.Arguments[1], context), creation.Arguments[1].Span, "BinaryData MIME type");
                 return McpBindings.BinaryType;
             }
+            if (NameIs(creation.TypeName, McpBindings.ProgramResultType))
+                throw new BasicException(creation.Span, "ProgramResult cannot be constructed directly; it is returned by RunProgram.");
             if (McpBindings.IsType(creation.TypeName))
                 throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; it is produced by MCP server discovery.");
             if (InferenceBindings.IsType(creation.TypeName))

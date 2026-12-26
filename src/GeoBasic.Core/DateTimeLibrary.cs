@@ -42,6 +42,9 @@ internal static class DateTimeLibrary
         ["TotalHours"] = new(DoubleType, DurationType),
         ["TotalMinutes"] = new(DoubleType, DurationType),
         ["TotalSeconds"] = new(DoubleType, DurationType),
+        ["ToTimeZone"] = new(DateTimeType, DateTimeType, StringType),
+        ["FromTimeZone"] = new(DateTimeType, DateTimeType, StringType),
+        ["LocalTimeZone"] = new(StringType),
         ["ParseDuration"] = new(DurationType, StringType),
         ["FormatDuration"] = new(StringType, DurationType, StringType)
     };
@@ -62,7 +65,7 @@ internal static class DateTimeLibrary
                 ? actual is IntegerType or DoubleType
                 : expected == actual;
             if (!matches)
-                throw new BasicException(span, $"'{name}' expects {expected} for argument {i + 1}, but received {actual}.");
+                throw new BasicException(span, $"'{name}' expects {expected} for argument {i + 1}, but received {actual}." + OptionalValues.Advice(expected, actual));
         }
 
         return signature.Result;
@@ -97,6 +100,9 @@ internal static class DateTimeLibrary
                 "TOTALHOURS" => Duration(args[0]).TotalHours,
                 "TOTALMINUTES" => Duration(args[0]).TotalMinutes,
                 "TOTALSECONDS" => Duration(args[0]).TotalSeconds,
+                "TOTIMEZONE" => ToTimeZone(Date(args[0]), FindTimeZone(name, (string)args[1]!, span)),
+                "FROMTIMEZONE" => FromTimeZone(Date(args[0]), FindTimeZone(name, (string)args[1]!, span), (string)args[1]!, span),
+                "LOCALTIMEZONE" => LocalTimeZone(),
                 "PARSEDURATION" => ParseDuration((string)args[0]!, span),
                 "FORMATDURATION" => Duration(args[0]).ToString((string)args[1]!, Culture),
                 _ => throw new InvalidOperationException($"Unknown date/time routine '{name}'.")
@@ -121,6 +127,41 @@ internal static class DateTimeLibrary
         int second = includeTime ? Int32(args[5]) : 0;
         return new DateTimeOffset(Int32(args[0]), Int32(args[1]), Int32(args[2]),
             hour, minute, second, TimeSpan.Zero);
+    }
+
+    // A DateTime has no time zone of its own. After ToTimeZone it holds the date and time a clock there shows.
+    private static DateTimeOffset ToTimeZone(DateTimeOffset moment, TimeZoneInfo zone) =>
+        moment + zone.GetUtcOffset(moment);
+
+    private static DateTimeOffset FromTimeZone(DateTimeOffset reading, TimeZoneInfo zone, string name, SourceSpan span)
+    {
+        var clock = DateTime.SpecifyKind(reading.DateTime, DateTimeKind.Unspecified);
+        if (zone.IsInvalidTime(clock))
+            throw new BasicException(span, $"FromTimeZone found that {clock.ToString("yyyy-MM-dd HH:mm:ss", Culture)} does not occur in {name}, because the clocks go forward.");
+        // When the clocks go back, a time happens twice. The larger offset belongs to the first.
+        return reading - (zone.IsAmbiguousTime(clock) ? zone.GetAmbiguousTimeOffsets(clock).Max() : zone.GetUtcOffset(clock));
+    }
+
+    private static TimeZoneInfo FindTimeZone(string routine, string name, SourceSpan span)
+    {
+        try
+        {
+            if (name == LocalTimeZone())
+                return TimeZoneInfo.Local;
+            if (name.Length > 0)
+                return TimeZoneInfo.FindSystemTimeZoneById(name);
+        }
+        catch (Exception error) when (error is TimeZoneNotFoundException or InvalidTimeZoneException or
+            System.Security.SecurityException or IOException or UnauthorizedAccessException) { }
+        string called = Signatures.Keys.First(key => key.Equals(routine, StringComparison.OrdinalIgnoreCase));
+        throw new BasicException(span, $"{called} does not know the time zone '{name}'. Use a name such as Europe/London.");
+    }
+
+    // Windows has its own names for time zones. Other systems use names such as Europe/London.
+    private static string LocalTimeZone()
+    {
+        string name = TimeZoneInfo.Local.Id;
+        return TimeZoneInfo.TryConvertWindowsIdToIanaId(name, out var shared) ? shared : name;
     }
 
     private static long IsoDayOfWeek(DateTimeOffset date) =>

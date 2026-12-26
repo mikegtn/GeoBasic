@@ -193,6 +193,7 @@ internal sealed partial class NativeBlock
             var variable = Declare(loop.Variable, ParseType(loop.InferredType ?? loop.TypeName));
             Require(variable.Type, ValueType.Object);
             var test = il.DefineLabel();
+            var next = il.DefineLabel();
             var done = il.DefineLabel();
             il.MarkLabel(test);
             il.Emit(OpCodes.Ldloc, index);
@@ -204,7 +205,8 @@ internal sealed partial class NativeBlock
             il.Emit(OpCodes.Ldloc, index);
             il.Emit(OpCodes.Ldelem_Ref);
             Store(variable);
-            ScopedStatements(loop.Body);
+            LoopBody("For", loop.Body, next, done);
+            il.MarkLabel(next);
             il.Emit(OpCodes.Ldloc, index);
             il.Emit(OpCodes.Ldc_I4_1);
             il.Emit(OpCodes.Add);

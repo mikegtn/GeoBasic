@@ -11,14 +11,16 @@ public static class BasicEngine
 
     public static void Run(string source, TextWriter output) => Run(source, output, null);
 
-    public static void Run(string source, TextWriter output, TextReader? input)
+    /// <param name="command">Supplies the program's arguments and receives its exit code.</param>
+    public static void Run(string source, TextWriter output, TextReader? input, BasicCommand? command = null)
     {
-        Execute(LoadProgram(Parser.Parse(source), null), output, input);
+        Execute(LoadProgram(Parser.Parse(source), null), output, input, command);
     }
 
-    public static void RunFile(string path, TextWriter output, TextReader? input = null)
+    /// <param name="command">Supplies the program's arguments and receives its exit code.</param>
+    public static void RunFile(string path, TextWriter output, TextReader? input = null, BasicCommand? command = null)
     {
-        Execute(LoadFile(path), output, input);
+        Execute(LoadFile(path), output, input, command);
     }
 
     /// <summary>Validates a fully linked compiled program held in memory.</summary>
@@ -26,8 +28,9 @@ public static class BasicEngine
         LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName);
 
     /// <summary>Executes a fully linked compiled program directly from memory.</summary>
-    public static void RunCompiledProgram(byte[] bytecode, string sourceName, TextWriter output, TextReader? input = null) =>
-        Execute(LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName), output, input);
+    public static void RunCompiledProgram(byte[] bytecode, string sourceName, TextWriter output, TextReader? input = null,
+        BasicCommand? command = null) =>
+        Execute(LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName), output, input, command);
 
     public static BasicDebugProgram PrepareDebugFile(string path)
     {
@@ -81,8 +84,9 @@ public static class BasicEngine
                 "Symbol extraction requires a compiled module, not a program.");
 
         // Resolve dependencies and verify instructions and types without executing the module.
-        LoadProgram(artifact.Syntax, fullPath, artifact.Code);
-        CompiledModuleSymbols.Write(artifact.Syntax, fullPath, output);
+        var constants = new Dictionary<string, LiteralExpr>(StringComparer.OrdinalIgnoreCase);
+        LoadProgram(artifact.Syntax, fullPath, artifact.Code, constants: constants);
+        CompiledModuleSymbols.Write(artifact.Syntax, constants, fullPath, output);
     }
 
     public static void DisassembleFile(string path, TextWriter output)
@@ -125,7 +129,7 @@ public static class BasicEngine
             case OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext:
             case OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments:
             case OpCode.AsyncStartRoutine or OpCode.AsyncStartMethod or OpCode.WaitStartRoutine or OpCode.WaitStartMethod:
-            case OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart or OpCode.TransactionEnter:
+            case OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart or OpCode.TransactionEnter or OpCode.LeaveLoop:
             case OpCode.ForEachTest or OpCode.ForEachNext:
             case OpCode.ReadMember:
                 values.Add(instruction.Operand.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -137,13 +141,8 @@ public static class BasicEngine
         return values.Count == 0 ? "" : " " + string.Join(" ", values);
     }
 
-    private static void Execute(LoadedProgram program, TextWriter output, TextReader? input)
-    {
-        if (program.Code is null)
-            Interpreter.Execute(program.Syntax, output, input);
-        else
-            Interpreter.Execute(program.Syntax, output, input, program.Code);
-    }
+    private static void Execute(LoadedProgram program, TextWriter output, TextReader? input, BasicCommand? command = null) =>
+        Interpreter.Execute(program.Syntax, output, input, program.Code, command);
 
     private static LoadedProgram LoadFile(string path)
     {
@@ -178,6 +177,8 @@ public static class BasicEngine
             artifact.Syntax.Interfaces.Any(item => item.TypeParameters is not null || item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
             artifact.Syntax.Routines.Any(item => item.TypeParameters is not null))
             throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved generic templates.");
+        if (artifact.Syntax.Constants is not null)
+            throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved constants.");
         var linked = ApiType.Include(artifact.Syntax);
         TypeChecker.Check(linked);
         return new LoadedProgram(linked, BytecodeCompiler.Verify(linked, artifact.Code));
@@ -192,11 +193,11 @@ public static class BasicEngine
     }
 
     private static LoadedProgram LoadProgram(ProgramSyntax program, string? filePath, BytecodeProgram? code = null,
-        ModuleLoader? loader = null)
+        ModuleLoader? loader = null, Dictionary<string, LiteralExpr>? constants = null)
     {
         loader ??= new ModuleLoader();
         var result = loader.Load(program, filePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase), code);
-        var linked = GenericSpecializer.Expand(ModuleLinker.Link(result, loader.ModuleNames, []));
+        var linked = GenericSpecializer.Expand(ModuleLinker.Link(result, loader.ModuleNames, [], constants: constants));
         TypeChecker.Check(linked);
         return new LoadedProgram(linked, VerifyCompiledModules(linked, result.NewModules));
     }

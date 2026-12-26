@@ -52,10 +52,11 @@ public static partial class Interpreter
         // does not prevent a Transaction. Its handler still waits until the Transaction has finished.
         private static FileWatch StartWatching(object?[] arguments, CancellationToken cancellation, SourceSpan span)
         {
-            TimeSpan? timeout = arguments.Length > 1 ? TimeoutDuration(arguments[1]!, "Watch", span) : null;
+            bool includeSubdirectories = arguments[^1] is true;
+            TimeSpan? timeout = arguments.Length > 1 && arguments[1] is not bool ? TimeoutDuration(arguments[1]!, "Watch", span) : null;
             try
             {
-                return new FileWatch((string)arguments[0]!, timeout, cancellation);
+                return new FileWatch((string)arguments[0]!, includeSubdirectories, timeout, cancellation);
             }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or ArgumentException)
             {
@@ -93,7 +94,7 @@ public static partial class Interpreter
                 // The receiver and arguments have already been evaluated in the caller's scope.
                 // Each sender has its own interpreter, routine stack and scheduling queue, with
                 // the same linked declarations, reference values and bytecode.
-                var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput)
+                var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput, sharedCommand)
                 {
                     workerCancellation = cancellation,
                     nativeLifetime = lifetime
@@ -179,7 +180,7 @@ public static partial class Interpreter
             }
         }
 
-        private static TimeSpan TimeoutDuration(object value, string operation, SourceSpan span)
+        internal static TimeSpan TimeoutDuration(object value, string operation, SourceSpan span)
         {
             double seconds = value switch
             {

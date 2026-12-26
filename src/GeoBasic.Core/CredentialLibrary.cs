@@ -62,7 +62,7 @@ internal static class CredentialLibrary
             throw new BasicException(span, $"'{name}' expects {parameters.Length} argument{(parameters.Length == 1 ? "" : "s")}, but received {arguments.Count}.");
         for (int index = 0; index < parameters.Length; index++)
             if (arguments[index] != parameters[index])
-                throw new BasicException(span, $"'{name}' expects {parameters[index]} for argument {index + 1}, but received {arguments[index]}.");
+                throw new BasicException(span, $"'{name}' expects {parameters[index]} for argument {index + 1}, but received {arguments[index]}." + OptionalValues.Advice(parameters[index], arguments[index]));
         return result;
     }
 

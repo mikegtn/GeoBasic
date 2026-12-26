@@ -458,8 +458,23 @@ Module CompilerArtifact
             result.Limit = ReadExpression(FindField(node, "Timeout"))
             Return result
         End If
+        If kind = "ExitStmt" Or kind = "ContinueStmt" Then
+            result.Name = ReadText(node, "Loop")
+            Return result
+        End If
+        If kind = "ConstStmt" Then
+            Return ReadConstant(node)
+        End If
         Throw "Unknown bytecode statement: " & kind
         Return Nothing
+    End Function
+
+    Function ReadConstant(node As JsonValue) As CompilerSyntax.Statement
+        Dim result = New CompilerSyntax.Statement("ConstStmt", ReadSpan(node))
+        result.Name = ReadText(node, "Name")
+        result.DeclaredType = ReadOptionalText(node, "TypeName")
+        result.Value = ReadExpression(JsonGet(node, "Value"))
+        Return result
     End Function
 
     Function ReadAccess(node As JsonValue) As Integer
@@ -618,6 +633,13 @@ Module CompilerArtifact
             result.Routines.Add(ReadRoutine(JsonAt(routines, index)))
         Next index
         result.Statements = ReadStatements(JsonGet(node, "Statements"))
+        Dim constants = FindField(node, "Constants")
+        If JsonKind(constants) <> "Null" Then
+            RequireArray(constants)
+            For index As Integer = 0 To JsonLength(constants) - 1
+                result.Constants.Add(ReadConstant(JsonAt(constants, index)))
+            Next index
+        End If
         Return result
     End Function
 End Module

@@ -32,6 +32,9 @@ public sealed record ProgramSyntax(
     public IReadOnlyList<InterfaceDecl> Interfaces { get; init; } = [];
     public string? ModuleName { get; init; }
     public IReadOnlyList<ImportDecl> Imports { get; init; } = [];
+    // File-level constants. Linking replaces every use with the value, so only a module keeps them.
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<ConstStmt>? Constants { get; init; }
 }
 
 public enum Access { Public, Private, Protected }
@@ -71,6 +74,8 @@ public sealed record DimStmt(string Name, string? TypeName, Expr? Initializer, S
 {
     internal string? InferredType { get; set; }
 }
+// Replaced by its value wherever it is used when a program is linked, and then removed.
+public sealed record ConstStmt(string Name, string? TypeName, Expr Value, SourceSpan Span) : Stmt(Span);
 public sealed record AssignStmt(Expr Target, Expr Value, SourceSpan Span) : Stmt(Span);
 public sealed record PrintStmt(Expr Value, SourceSpan Span) : Stmt(Span);
 public sealed record ExprStmt(Expr Expression, SourceSpan Span) : Stmt(Span)
@@ -88,7 +93,9 @@ public sealed record ForEachStmt(string Variable, string? TypeName, Expr Collect
 {
     internal string? InferredType { get; set; }
 }
-
+// Loop is "For", which also names For Each, or "While". The innermost loop of that kind is meant.
+public sealed record ExitStmt(string Loop, SourceSpan Span) : Stmt(Span);
+public sealed record ContinueStmt(string Loop, SourceSpan Span) : Stmt(Span);
 
 public sealed record CatchClause(string? Variable, IReadOnlyList<Stmt> Body, SourceSpan Span) : SyntaxNode(Span);
 public sealed record FinallyClause(IReadOnlyList<Stmt> Body, SourceSpan Span) : SyntaxNode(Span);

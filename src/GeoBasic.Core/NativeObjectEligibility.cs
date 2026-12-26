@@ -131,6 +131,7 @@ public static partial class Interpreter
                 TryStmt attempt => StatementsSafe(attempt.Body) && StatementsSafe(attempt.Catch?.Body ?? []) &&
                     StatementsSafe(attempt.Finally?.Body ?? []),
                 ThrowStmt thrown => ExpressionSafe(thrown.Value),
+                ExitStmt or ContinueStmt => true,
                 // Print can invoke an external TextWriter. Async/Wait and other
                 // unrecognised statements may enter asynchronous or host execution.
                 _ => false

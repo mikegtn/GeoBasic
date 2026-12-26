@@ -43,11 +43,11 @@ public sealed class BasicDebugProgram
 
     public IReadOnlyList<SourceSpan> Locations { get; }
 
-    public void Run(TextWriter output, TextReader? input, IBasicDebugger debugger)
+    public void Run(TextWriter output, TextReader? input, IBasicDebugger debugger, BasicCommand? command = null)
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(debugger);
-        var execution = new Interpreter.Execution(syntax, output, input ?? TextReader.Null);
+        var execution = new Interpreter.Execution(syntax, output, input ?? TextReader.Null, command);
         execution.ConfigureDebugging(debugger, Locations);
         if (code is not null)
             execution.AddBytecode(code);
@@ -278,6 +278,10 @@ public static partial class Interpreter
                     return new DebugVariable(name, type, $"HttpResponse ({response.StatusCode} {response.ReasonPhrase})",
                         responseProperties.Length, ReadChildren: (start, count) => ReadPage(responseProperties.Length,
                             start, count, index => responseProperties[index]));
+                case BasicProgramResult result:
+                    return DescribeNativeMcpFields(name, type, $"ProgramResult (exit code {result.ExitCode})",
+                        DescribeValue("ExitCode", "Integer", result.ExitCode), DescribeValue("Output", "String", result.Output),
+                        DescribeValue("ErrorOutput", "String", result.ErrorOutput));
                 case BasicMcpServer server:
                     // Inspecting a remote reference must never perform MCP requests.
                     return DescribeNativeMcpFields(name, type, McpBindings.ServerType,

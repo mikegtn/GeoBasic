@@ -165,6 +165,6 @@ internal static class UiBindings
             throw new BasicException(span, $"'{member}' expects {expected.Length} arguments, but received {arguments.Length}.");
         for (int i = 0; i < arguments.Length; i++)
             if (arguments[i] != expected[i] && !(expected[i] == ElementType && arguments[i] == "Nothing"))
-                throw new BasicException(span, $"Argument {i + 1} of '{member}' expects {expected[i]}, but received {arguments[i]}.");
+                throw new BasicException(span, $"Argument {i + 1} of '{member}' expects {expected[i]}, but received {arguments[i]}." + OptionalValues.Advice(expected[i], arguments[i]));
     }
 }

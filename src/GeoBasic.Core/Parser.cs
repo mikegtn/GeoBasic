@@ -201,6 +201,7 @@ public sealed class Parser
         var routines = new List<RoutineDecl>();
         var statements = new List<Stmt>();
         var imports = new List<ImportDecl>();
+        var constants = new List<ConstStmt>();
 
         SkipLines();
         string? moduleName = null;
@@ -233,6 +234,8 @@ public sealed class Parser
                 interfaces.Add(ParseInterface());
             else if (At("Sub") || At("Function"))
                 routines.Add(ParseRoutine(Access.Public, false));
+            else if (AtConstant())
+                constants.Add(ParseConstant());
             else if (At("Import"))
                 throw Error("Import declarations must precede all other declarations and statements.");
             else if (At("Module"))
@@ -258,7 +261,8 @@ public sealed class Parser
             Enums = enums,
             Interfaces = interfaces,
             ModuleName = moduleName,
-            Imports = imports
+            Imports = imports,
+            Constants = constants.Count == 0 ? null : constants
         };
     }
 
@@ -629,6 +633,14 @@ public sealed class Parser
             return ParseWhile(start);
         if (Match("For"))
             return ParseFor(start);
+        if (AtConstant())
+            return ParseConstant();
+        if (AtLoopControl("Exit"))
+            return new ExitStmt(ParseLoopControl("Exit"), start.Span);
+        if (AtLoopControl("Continue"))
+            return new ContinueStmt(ParseLoopControl("Continue"), start.Span);
+        if (AtElseIf())
+            throw Error("ElseIf must follow the Then part of an If block.");
 
         bool explicitLet = Match("Let");
         Expr target = ParsePostfix();
@@ -640,6 +652,9 @@ public sealed class Parser
             EndLine();
             return new AssignStmt(target, value, start.Span);
         }
+
+        if (Current is { Kind: TokenKind.Symbol, Text: "+=" or "-=" or "*=" or "/=" or "&=" })
+            return ParseShorthandAssignment(start, target);
 
         if (explicitLet || target is not CallExpr)
             throw new BasicException(start.Span, "Expected an assignment or a routine call.");
@@ -685,23 +700,121 @@ public sealed class Parser
         return new DimStmt(name.Text, type, initializer, start.Span);
     }
 
-    private IfStmt ParseIf(Token start)
+    private Stmt ParseShorthandAssignment(Token start, Expr target)
     {
-        Expr condition = ParseExpression();
-        Expect("Then");
+        if (target is not (NameExpr or MemberExpr or IndexExpr))
+            throw new BasicException(target.Span, "Expected a variable, member or array element as the assignment target.");
+        Token op = Take();
+        Expr value = ParseExpression();
         EndLine();
 
-        var thenBody = ParseBlock(() => At("Else") || AtPair("End", "If"), "End If");
-        IReadOnlyList<Stmt> elseBody = Array.Empty<Stmt>();
+        // Lower to an ordinary assignment. A call or calculation within the target
+        // is stored first, so that it happens once although the target is read and written.
+        var body = new List<Stmt>();
+        target = HoldTarget(target);
+        body.Add(new AssignStmt(target, new BinaryExpr(target, op.Text[..1], value, op.Span), start.Span));
+        return body.Count == 1 ? body[0] : new IfStmt(new LiteralExpr(true, start.Span), body, [], start.Span);
 
-        if (Match("Else"))
+        Expr HoldTarget(Expr part) => part switch
         {
-            EndLine();
-            elseBody = ParseBlock(() => AtPair("End", "If"), "End If");
-        }
+            MemberExpr member => member with { Receiver = HoldTarget(member.Receiver) },
+            IndexExpr index => index with
+            {
+                Receiver = HoldTarget(index.Receiver),
+                Index = index.Index is NameExpr or LiteralExpr ? index.Index : Hold(index.Index)
+            },
+            NameExpr or BaseExpr => part,
+            _ => Hold(part)
+        };
 
+        NameExpr Hold(Expr part)
+        {
+            string temporary = FormattableString.Invariant($"$update_{start.Span.Line}_{start.Span.Column}_{body.Count}");
+            body.Add(new DimStmt(temporary, null, part, part.Span));
+            return new NameExpr(temporary, part.Span);
+        }
+    }
+
+    // The statement words below are not reserved. They were ordinary names before 0.48,
+    // so each is recognised only where a name could not begin a statement.
+    private bool AtConstant() => At("Const") && tokens[position + 1].Kind == TokenKind.Word;
+
+    private ConstStmt ParseConstant()
+    {
+        Token start = Take();
+        Token name = Identifier();
+        string? type = Match("As") ? ParseTypeName() : null;
+        if (!Match("="))
+            throw new BasicException(start.Span, "A Const declaration requires a value.");
+        Expr value = ParseExpression();
+        EndLine();
+        return new ConstStmt(name.Text, type, value, start.Span);
+    }
+
+    private bool AtLoopControl(string word) =>
+        At(word) && tokens[position + 1].Kind is TokenKind.Word or TokenKind.NewLine or TokenKind.End;
+
+    private string ParseLoopControl(string word)
+    {
+        Token start = Take();
+        string? loop = Match("For") ? "For" : Match("While") ? "While" : null;
+        if (loop is null)
+            throw new BasicException(start.Span, $"Expected {word} For or {word} While. Use Return to leave a routine.");
+        EndLine();
+        return loop;
+    }
+
+    private bool AtElseIf()
+    {
+        if (!At("ElseIf"))
+            return false;
+        Token next = tokens[position + 1];
+        if (next.Kind != TokenKind.Symbol || next.Text is not ("(" or "=" or "." or "[" or "+=" or "-=" or "*=" or "/=" or "&="))
+            return next.Kind is not (TokenKind.NewLine or TokenKind.End);
+        // Only a condition can be followed by Then, which is a reserved word.
+        for (int index = position + 1; tokens[index].Kind is not (TokenKind.NewLine or TokenKind.End); index++)
+            if (IsToken(tokens[index], "Then"))
+                return true;
+        return false;
+    }
+
+    private Stmt ParseIf(Token start)
+    {
+        var clauses = new List<IfStmt>();
+        IReadOnlyList<Stmt> fallback = [];
+        Token clause = start;
+        while (true)
+        {
+            Expr condition = ParseExpression();
+            Expect("Then");
+            EndLine();
+            clauses.Add(new IfStmt(condition,
+                ParseBlock(() => At("Else") || AtElseIf() || AtPair("End", "If"), "End If"), [], clause.Span));
+
+            clause = Current;
+            if (AtElseIf() || AtPair("Else", "If"))
+            {
+                if (Take().Text.Equals("Else", StringComparison.OrdinalIgnoreCase))
+                    Take();
+                continue;
+            }
+            if (Match("Else"))
+            {
+                EndLine();
+                fallback = ParseBlock(() => AtElseIf() || AtPair("End", "If"), "End If");
+                if (AtElseIf())
+                    throw Error("Else must be the final clause in an If block, so ElseIf cannot follow it.");
+            }
+            break;
+        }
         CloseBlock("If");
-        return new IfStmt(condition, thenBody, elseBody, start.Span);
+
+        if (clauses.Count <= InlineClauseLimit)
+            return (IfStmt)NestClauses(clauses, fallback)[0];
+        var body = new List<Stmt>();
+        AddFlatClauses(body, clauses, fallback,
+            FormattableString.Invariant($"$if_{start.Span.Line}_{start.Span.Column}_case"), start.Span);
+        return ClauseScope(body, "Invalid If dispatch.", start.Span);
     }
 
     private Stmt ParseSelectCase(Token start)
@@ -755,46 +868,54 @@ public sealed class Parser
     {
         // Lower to existing scoped statements so both compilers use the same portable bytecode.
         var body = new List<Stmt> { new DimStmt(temporary, null, selector, span) };
-        const int inlineCaseLimit = 32;
-        if (cases.Count <= inlineCaseLimit)
-        {
-            for (int index = cases.Count - 1; index >= 0; index--)
-                fallback = [cases[index] with { Else = fallback }];
-            body.AddRange(fallback);
-        }
+        if (cases.Count <= InlineClauseLimit)
+            body.AddRange(NestClauses(cases, fallback));
         else
+            AddFlatClauses(body, cases, fallback, temporary + "_case", span);
+        return ClauseScope(body, "Invalid Select Case dispatch.", span);
+    }
+
+    private const int InlineClauseLimit = 32;
+
+    private static IReadOnlyList<Stmt> NestClauses(IReadOnlyList<IfStmt> clauses, IReadOnlyList<Stmt> fallback)
+    {
+        for (int index = clauses.Count - 1; index >= 0; index--)
+            fallback = [clauses[index] with { Else = fallback }];
+        return fallback;
+    }
+
+    // A long list of clauses must not create an arbitrarily deep metadata tree.
+    // Find the first matching clause lazily, then dispatch using a balanced tree.
+    private static void AddFlatClauses(List<Stmt> body, IReadOnlyList<IfStmt> clauses,
+        IReadOnlyList<Stmt> fallback, string selected, SourceSpan span)
+    {
+        Expr TestIndex(string op, int value, SourceSpan location) =>
+            new BinaryExpr(new NameExpr(selected, location), op, new LiteralExpr((long)value, location), location);
+
+        body.Add(new DimStmt(selected, null, new LiteralExpr(-1L, span), span));
+        for (int index = 0; index < clauses.Count; index++)
         {
-            // A flat selection must not create an arbitrarily deep metadata tree.
-            // Find the first matching case lazily, then dispatch using a balanced tree.
-            string selected = temporary + "_case";
-            Expr TestIndex(string op, int value, SourceSpan location) =>
-                new BinaryExpr(new NameExpr(selected, location), op, new LiteralExpr((long)value, location), location);
-
-            body.Add(new DimStmt(selected, null, new LiteralExpr(-1L, span), span));
-            for (int index = 0; index < cases.Count; index++)
-            {
-                var clause = cases[index];
-                var condition = new BinaryExpr(TestIndex("=", -1, clause.Span), "AND", clause.Condition, clause.Span);
-                var remember = new AssignStmt(new NameExpr(selected, clause.Span),
-                    new LiteralExpr((long)index, clause.Span), clause.Span);
-                body.Add(new IfStmt(condition, [remember], [], clause.Span));
-            }
-
-            IReadOnlyList<Stmt> Dispatch(int first, int end)
-            {
-                if (end - first == 1) return cases[first].Then;
-                int middle = first + (end - first) / 2;
-                return [new IfStmt(TestIndex("<", middle, span), Dispatch(first, middle), Dispatch(middle, end), span)];
-            }
-
-            body.Add(new IfStmt(TestIndex(">=", 0, span), Dispatch(0, cases.Count), fallback, span));
+            var clause = clauses[index];
+            var condition = new BinaryExpr(TestIndex("=", -1, clause.Span), "AND", clause.Condition, clause.Span);
+            var remember = new AssignStmt(new NameExpr(selected, clause.Span),
+                new LiteralExpr((long)index, clause.Span), clause.Span);
+            body.Add(new IfStmt(condition, [remember], [], clause.Span));
         }
 
-        // The scope always executes. The unreachable throw lets the existing return analysis
-        // determine whether every real path through the selection returns.
-        return new IfStmt(new LiteralExpr(true, span), body,
-            [new ThrowStmt(new LiteralExpr("Invalid Select Case dispatch.", span), span)], span);
+        IReadOnlyList<Stmt> Dispatch(int first, int end)
+        {
+            if (end - first == 1) return clauses[first].Then;
+            int middle = first + (end - first) / 2;
+            return [new IfStmt(TestIndex("<", middle, span), Dispatch(first, middle), Dispatch(middle, end), span)];
+        }
+
+        body.Add(new IfStmt(TestIndex(">=", 0, span), Dispatch(0, clauses.Count), fallback, span));
     }
+
+    // The scope always executes. The unreachable throw lets the existing return analysis
+    // determine whether every real path through the clauses returns.
+    private static IfStmt ClauseScope(IReadOnlyList<Stmt> body, string unreachable, SourceSpan span) =>
+        new(new LiteralExpr(true, span), body, [new ThrowStmt(new LiteralExpr(unreachable, span), span)], span);
 
     private bool AtTryBoundary() => At("Catch") || At("Finally") || AtPair("End", "Try");
 
@@ -1013,6 +1134,32 @@ public sealed class Parser
         return arguments;
     }
 
+    // $"Platform {number}" means "Platform " & ToStr(number), with the ToStr of the library.
+    private Expr ParseText()
+    {
+        Token piece = Take();
+        SourceSpan opening = piece.Span;
+        Expr? text = piece.Text.Length > 0 ? new LiteralExpr(piece.Text, opening) : null;
+        do
+        {
+            SourceSpan start = Current.Span;
+            if (AtTextPiece())
+                throw Error("Expected an expression between { and }.");
+            Add(new CallExpr(new BuiltinNameExpr("ToStr", start), [ParseExpression()], start));
+            if (!AtTextPiece())
+                throw Error($"Expected }} after the expression, but received '{Current.Text}'.");
+            piece = Take();
+            if (piece.Text.Length > 0)
+                Add(new LiteralExpr(piece.Text, piece.Span));
+        }
+        while (piece.Kind == TokenKind.TextMiddle);
+        return text!;
+
+        void Add(Expr part) => text = text is null ? part : new BinaryExpr(text, "&", part, opening);
+    }
+
+    private bool AtTextPiece() => Current.Kind is TokenKind.TextMiddle or TokenKind.TextEnd;
+
     private Expr ParsePrimary()
     {
         Token token = Current;
@@ -1028,6 +1175,9 @@ public sealed class Parser
             Take();
             return new LiteralExpr(token.Text, token.Span);
         }
+
+        if (token.Kind == TokenKind.TextStart)
+            return ParseText();
 
         if (Match("True"))
             return new LiteralExpr(true, token.Span);

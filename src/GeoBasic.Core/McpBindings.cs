@@ -1,6 +1,6 @@
 namespace GeoBasic.Core;
 
-/// <summary>Language-visible names and members of the native MCP values.</summary>
+/// <summary>Language-visible names and members of the native MCP values, BinaryData and ProgramResult.</summary>
 internal static class McpBindings
 {
     internal const string ServerType = "MCPServer";
@@ -8,8 +8,9 @@ internal static class McpBindings
     internal const string PromptType = "MCPPrompt";
     internal const string ResourceType = "MCPResource";
     internal const string BinaryType = "BinaryData";
+    internal const string ProgramResultType = "ProgramResult";
     internal const string HeadersType = "Dictionary(Of String,String)";
-    internal static readonly string[] TypeNames = [ServerType, ToolType, PromptType, ResourceType, BinaryType];
+    internal static readonly string[] TypeNames = [ServerType, ToolType, PromptType, ResourceType, BinaryType, ProgramResultType];
 
     internal static string? CanonicalType(string name) =>
         TypeNames.FirstOrDefault(type => type.Equals(name, StringComparison.OrdinalIgnoreCase));
@@ -29,6 +30,8 @@ internal static class McpBindings
         (ResourceType, "URI" or "MIMETYPE") => "String",
         (BinaryType, "MIMETYPE" or "BASE64") => "String",
         (BinaryType, "LENGTH") => "Integer",
+        (ProgramResultType, "EXITCODE") => "Integer",
+        (ProgramResultType, "OUTPUT" or "ERROROUTPUT") => "String",
         _ => null
     };
 }
@@ -73,6 +76,7 @@ public static partial class Interpreter
                 (BasicBinaryData binary, "MIMETYPE") => binary.MimeType,
                 (BasicBinaryData binary, "LENGTH") => binary.Length,
                 (BasicBinaryData binary, "BASE64") => binary.Base64,
+                (BasicProgramResult result, _) => result.ReadMember(name),
                 _ => throw new InvalidOperationException($"Unresolved MCP member '{name}'.")
             };
         }

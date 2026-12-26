@@ -2,7 +2,7 @@
   "name": "geobasic",
   "displayName": "GeoBasic",
   "description": "Language support and debugger for GeoBasic",
-  "version": "0.39.0",
+  "version": "0.40.0",
   "publisher": "mikegtn",
   "engines": {
     "vscode": "^1.85.0"
@@ -97,6 +97,13 @@
                 "type": "string",
                 "description": "Working directory for relative file operations",
                 "default": "${fileDirname}"
+              },
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "Program arguments returned by Arguments()"
               },
               "stopOnEntry": {
                 "type": "boolean",

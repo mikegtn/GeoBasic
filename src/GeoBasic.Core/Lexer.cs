@@ -2,7 +2,9 @@ namespace GeoBasic.Core;
 
 internal enum TokenKind
 {
-    Word, Number, String, Symbol, NewLine, End
+    Word, Number, String, Symbol, NewLine, End,
+    // The pieces of $"Platform {number} to {place}." around its expressions: "Platform ", " to " and ".".
+    TextStart, TextMiddle, TextEnd
 }
 
 internal sealed record Token(TokenKind Kind, string Text, SourceSpan Span);
@@ -15,6 +17,8 @@ internal static class Lexer
         int position = 0;
         int line = 1;
         int column = 1;
+        // The $ of each text whose expression is being read. An expression can hold another such text.
+        var openTexts = new Stack<SourceSpan>();
 
         while (position < source.Length)
         {
@@ -23,6 +27,8 @@ internal static class Lexer
 
             if (current is '\r' or '\n')
             {
+                if (openTexts.Count > 0)
+                    throw UnterminatedString(openTexts.Peek());
                 if (current == '\r' && Peek(source, position + 1) == '\n')
                     position++;
                 position++;
@@ -111,15 +117,35 @@ internal static class Lexer
                 }
 
                 if (!closed)
-                    throw new BasicException(span, "Unterminated string literal.");
+                    throw UnterminatedString(span);
 
                 tokens.Add(new Token(TokenKind.String, value.ToString(), span));
+            }
+            else if (current == '$' && Peek(source, position + 1) == '"')
+            {
+                position += 2;
+                string text = ScanText(source, ref position, span, span, out bool hasExpression);
+                if (hasExpression)
+                    openTexts.Push(span);
+                tokens.Add(new Token(hasExpression ? TokenKind.TextStart : TokenKind.String, text, span));
+            }
+            else if (current == '}' && openTexts.Count > 0)
+            {
+                position++;
+                string text = ScanText(source, ref position, span, openTexts.Peek(), out bool hasExpression);
+                if (!hasExpression)
+                    openTexts.Pop();
+                tokens.Add(new Token(hasExpression ? TokenKind.TextMiddle : TokenKind.TextEnd, text, span));
+            }
+            else if (current == ':' && openTexts.Count > 0)
+            {
+                throw new BasicException(span, "Unexpected character ':'. Use a routine such as FormatNumber to format a value.");
             }
             else if ("()[]{}+-*/\\&,=<>.?".Contains(current))
             {
                 position++;
                 char next = Peek(source, position);
-                if ((current == '<' && next is '=' or '>') || (current == '>' && next == '='))
+                if (current == '<' && next is '=' or '>' || current is '>' or '+' or '-' or '*' or '/' or '&' && next == '=')
                     position++;
                 tokens.Add(new Token(TokenKind.Symbol, source[start..position], span));
             }
@@ -131,9 +157,45 @@ internal static class Lexer
             column += position - start;
         }
 
+        if (openTexts.Count > 0)
+            throw UnterminatedString(openTexts.Peek());
         tokens.Add(new Token(TokenKind.End, "", new SourceSpan(line, column) { SourceName = sourceName }));
         return tokens;
     }
+
+    /// <summary>Reads text up to the { of an expression or the closing quotation mark, and passes it.</summary>
+    private static string ScanText(string source, ref int position, SourceSpan start, SourceSpan opening, out bool hasExpression)
+    {
+        int first = position;
+        int column = start.Column + (source[position - 1] == '"' ? 2 : 1);
+        var value = new System.Text.StringBuilder();
+        while (position < source.Length && source[position] is not ('\r' or '\n'))
+        {
+            char current = source[position++];
+            if (current is not ('"' or '{' or '}'))
+            {
+                value.Append(current);
+                continue;
+            }
+
+            // Each of these characters is written twice to show it once.
+            if (Peek(source, position) == current)
+            {
+                value.Append(current);
+                position++;
+                continue;
+            }
+
+            if (current == '}')
+                throw new BasicException(start with { Column = column + position - 1 - first },
+                    "Write }} to show a } in text that begins with $.");
+            hasExpression = current == '{';
+            return value.ToString();
+        }
+        throw UnterminatedString(opening);
+    }
+
+    private static BasicException UnterminatedString(SourceSpan opening) => new(opening, "Unterminated string literal.");
 
     private static char Peek(string source, int position) =>
         position < source.Length ? source[position] : '\0';
