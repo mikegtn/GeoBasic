@@ -61,30 +61,26 @@ class GtkBridge:
         self.nodes = {}
         self.size = None
         self.resize = WindowResize(output)
-        self.pending_resize = False
         self.updating = False
         self.closing = False
         self.commands = queue.Queue()
         self.menu_host = None
         window.connect('close-request', self.user_close)
-        window.connect('realize', self.observe_surface)
-        window.connect('map', self.queue_window_observation)
+        window.connect_after('realize', self.observe_surface)
+        window.connect_after('map', self.seed_resize)
 
     def observe_surface(self, window):
-        window.get_surface().connect('layout', self.queue_window_observation)
+        # GtkWindow allocates its contents in its own handler for this signal.
+        window.get_surface().connect_after('layout', self.observe_window_size)
 
-    def queue_window_observation(self, *_):
-        if not self.closing and not self.pending_resize:
-            self.pending_resize = True
-            self.glib.idle_add(self.observe_window_size)
+    def seed_resize(self, window):
+        if self.resize.size is None:
+            self.observe_window_size(window.get_surface())
 
-    def observe_window_size(self):
-        self.pending_resize = False
-        if not self.closing and self.window.get_mapped():
-            surface = self.window.get_surface()
-            if not surface.get_state() & self.gdk.ToplevelState.MINIMIZED:
-                self.resize.observe(self.window.get_width(), self.window.get_height())
-        return False
+    def observe_window_size(self, surface, *_):
+        if (not self.closing and self.window.get_mapped()
+                and not surface.get_state() & self.gdk.ToplevelState.MINIMIZED):
+            self.resize.observe(self.window.get_width(), self.window.get_height())
 
     def event(self, kind, ident, **values):
         if not self.updating and not self.closing:

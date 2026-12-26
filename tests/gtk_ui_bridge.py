@@ -111,7 +111,8 @@ def test_wrapping_preserves_widgets_and_reports_client_size():
     messages = []
     window = Gtk.Window()
     bridge = GtkBridge(Gtk, Gdk, window, GLib.MainLoop(), messages.append)
-    bridge.apply(responsive.wrapping(), show=True)
+    snapshot = responsive.wrapping()
+    bridge.apply(snapshot, show=True)
     ids = (responsive.WRAP_ENTRY, responsive.WRAP_BUTTON, responsive.WRAP_LAST, responsive.WRAP_FOOTER)
     wide = responsive_bounds(window, bridge, ids, 600, 350)
     assert not any(message['kind'] == 'Resize' for message in messages)
@@ -123,6 +124,11 @@ def test_wrapping_preserves_widgets_and_reports_client_size():
     assert bridge.nodes[responsive.WRAP_ENTRY]['widget'] is entry and entry.get_text() == 'unsent draft'
     sizes = [item for item in messages if item['kind'] == 'Resize']
     assert sizes and sizes[-1] == dict(type='event', kind='Resize', clientWidth=400, clientHeight=350), sizes
+    messages.clear()
+    bridge.apply(snapshot | {'width': 500, 'height': 360})
+    wait_for_size(window, 500, 360)
+    sizes = [item for item in messages if item['kind'] == 'Resize']
+    assert sizes and sizes[-1] == dict(type='event', kind='Resize', clientWidth=500, clientHeight=360), sizes
     window.close()
 
 
