@@ -97,6 +97,7 @@ const types = {
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
+    ProgramResult: 'Read-only result of a program that RunProgram has run: its exit code, and the text it wrote to its output and error output.',
     HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the requested address, status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup. QueryValues() returns the decoded query string of the address.',
     API: 'Native, inheritable authenticated API client. Configure Endpoint and optional authentication and headers, discover OpenAPI or MCP, and call HTTP methods. Derived classes may override the protected Call method and add domain-specific methods.',
     MCPServer: 'Connection to a remote Model Context Protocol server. Discover tools, prompts (Skills) and resources, then invoke tools and retrieve text, structured results or binary media. Calls can be scheduled with Async or Wait.',
@@ -829,7 +830,7 @@ function knownArgumentKind(actual, current) {
     if (declared) return declared.symbol.kind;
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
-    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse',
+    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse', 'programresult',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'binarydata', 'uiwindow', 'uielement', 'uievent',
         'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
@@ -1010,6 +1011,14 @@ function collectionMembers(type) {
             routine('Keys', [], `${keyType}[]`, 'Returns an array of keys.'),
             routine('Values', [], `${valueType}[]`, 'Returns an array of values.')];
     }
+}
+
+function programResultMembers() {
+    return [
+        { name: 'ExitCode', kind: 'property', type: 'Integer', description: 'Read-only number that the program left when it ended. Most programs use 0 for success.' },
+        { name: 'Output', kind: 'property', type: 'String', description: 'Read-only text that the program wrote to its output.' },
+        { name: 'ErrorOutput', kind: 'property', type: 'String', description: 'Read-only text that the program wrote to its error output. Some programs also report progress there.' }
+    ];
 }
 
 function httpResponseMembers() {
@@ -1509,7 +1518,8 @@ function memberList(receiver, current) {
             { name: 'Source', kind: 'property', type: 'String', description: 'Read-only source file of the original exception.' },
             { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
             { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
-        ] : sameName(receiver.valueType?.name || '', 'HttpResponse') ? httpResponseMembers() :
+        ] : sameName(receiver.valueType?.name || '', 'ProgramResult') ? programResultMembers() :
+            sameName(receiver.valueType?.name || '', 'HttpResponse') ? httpResponseMembers() :
             receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
     for (const constraint of receiver.constraints || []) {
         for (const member of getMembers(constraint, current)) {

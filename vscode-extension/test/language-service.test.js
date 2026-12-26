@@ -64,7 +64,7 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 182);
+    assert.equal(builtinList.length, 183);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
@@ -1723,4 +1723,38 @@ test('text that begins with $ highlights its expressions as code', () => {
     // VS Code treats meta.embedded as code, so brackets close themselves there.
     assert.match(expression.name, /^meta\.embedded\./);
     assert.deepEqual(expression.patterns, [{ include: '$self' }]);
+});
+
+test('RunProgram describes its result and Watch its option for subdirectories', () => {
+    const doc = ls.parseDocument([
+        'Sub Changed(path As String)',
+        'End Sub',
+        'Sub Finished(result As ProgramResult)',
+        'End Sub',
+        'Dim result = RunProgram("git", Split("status --short", " "))',
+        'Dim inbox = "inbox"',
+        'Print result.Output'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = before => names(ls.completionSymbols(doc, all, 6, before));
+    assert.equal(ls.hoverSymbol(doc, all, 6, 'result').type, 'ProgramResult');
+    assert.equal(ls.hoverSymbol(doc, all, 6, 'result.ExitCode').type, 'Integer');
+    assert.deepEqual(['ExitCode', 'Output', 'ErrorOutput'].filter(name => !complete('result.').includes(name)), []);
+    assert.ok(complete('result.Output.').includes('Trim'));
+    assert.ok(complete('Dim last As ').includes('ProgramResult'));
+    assert.ok(complete('Wait(RunProgram("git") As ProgramResult, ').includes('Finished'));
+    const run = ls.signatureAt(doc, all, 6, 'RunProgram("git", Split("status", " "), ');
+    assert.equal(ls.labelFor(run.signatures[run.activeSignature]),
+        'RunProgram(program As String, arguments As String[], timeout As Duration or Number) As ProgramResult');
+    assert.equal(run.activeParameter, 2);
+    // The option can follow the timeout or take its place.
+    const watch = ls.signatureAt(doc, all, 6, 'Watch(inbox, Changed, True');
+    assert.equal(ls.labelFor(watch.signatures[watch.activeSignature]), 'Watch(path As String, Handler, includeSubdirectories As Boolean)');
+    const both = ls.signatureAt(doc, all, 6, 'inbox.Watch(Changed, 5, ');
+    assert.equal(ls.labelFor(both.signatures[both.activeSignature]),
+        'Watch(Handler, timeout As Duration or Number, includeSubdirectories As Boolean)');
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const words = name => patterns.filter(pattern => pattern.name === name).map(pattern => pattern.match).join();
+    assert.match(words('storage.type.geobasic'), /\|ProgramResult\|/);
+    assert.match(words('support.function.builtin.geobasic'), /\|RunProgram\|/);
 });
