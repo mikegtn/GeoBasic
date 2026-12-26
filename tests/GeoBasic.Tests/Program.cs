@@ -81,21 +81,7 @@ if (args is ["--everyday-language", .. var groups])
         [nameof(EverydayLanguageTests.ShorthandAssignment)] = EverydayLanguageTests.ShorthandAssignment,
         [nameof(EverydayLanguageTests.EarlierNames)] = EverydayLanguageTests.EarlierNames
     };
-    int failed = 0;
-    foreach (var (name, run) in everyday.Where(group => groups.Length == 0 || groups.Contains(group.Key)))
-    {
-        try
-        {
-            run();
-            Console.WriteLine($"PASS {name}");
-        }
-        catch (Exception error)
-        {
-            failed++;
-            Console.Error.WriteLine($"FAIL {name}: {error.Message}");
-        }
-    }
-    return failed == 0 ? 0 : 1;
+    return RunGroups(everyday, groups);
 }
 
 if (args is ["--everyday-library", .. var libraryGroups])
@@ -110,12 +96,7 @@ if (args is ["--everyday-library", .. var libraryGroups])
         [nameof(EverydayLibraryTests.TimeZones)] = EverydayLibraryTests.TimeZones,
         [nameof(EverydayLibraryTests.OptionalValues)] = EverydayLibraryTests.OptionalValues
     };
-    foreach (var group in libraryGroups.Length == 0 ? library.Keys : libraryGroups.AsEnumerable())
-    {
-        library[group]();
-        Console.WriteLine($"PASS {group}");
-    }
-    return 0;
+    return RunGroups(library, libraryGroups);
 }
 
 if (args is ["--credentials-conformance"])
@@ -2021,4 +2002,24 @@ static void VmStringOperations()
         !VmValue.TryBinary(VmBinaryOperator.Concatenate, left, right, out var combined) ||
         !Equals(combined.ToObject(), "alpha\u00e9alpha\u0301"))
         throw new InvalidOperationException("String VM operations must preserve ordinal comparison and concatenation.");
+}
+
+// Runs the named groups, or all of them. Each one is run even if another fails, so one report shows every failure.
+static int RunGroups(Dictionary<string, Action> groups, string[] names)
+{
+    int failed = 0;
+    foreach (string name in names.Length == 0 ? groups.Keys.ToArray() : names)
+    {
+        try
+        {
+            groups[name]();
+            Console.WriteLine($"PASS {name}");
+        }
+        catch (Exception error)
+        {
+            failed++;
+            Console.Error.WriteLine($"FAIL {name}: {error.Message}");
+        }
+    }
+    return failed == 0 ? 0 : 1;
 }

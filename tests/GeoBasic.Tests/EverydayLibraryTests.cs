@@ -412,7 +412,8 @@ internal static class EverydayLibraryTests
     private static void CheckOutput(StringWriter output, string expected)
     {
         string actual = output.ToString().ReplaceLineEndings("\n");
-        if (actual != expected + "\n")
+        // This file has Windows line endings when Git checks it out there.
+        if (actual != expected.ReplaceLineEndings("\n") + "\n")
             throw new InvalidOperationException($"Expected:\n{expected}\nReceived:\n{actual}");
     }
 
