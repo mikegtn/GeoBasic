@@ -10,8 +10,16 @@ chooses the backend by name. It needs GeoBasic 0.47 or later.
 | `iCloud` | The iCloud Drive folder on this computer | The folder's path |
 | `Folder` | Any other folder, such as one that Google Drive keeps up to date | The folder's path |
 
-Version 1.0.0 has been tested with iCloud for Windows, and against imitations of OneDrive and Dropbox. It has not yet been
-used with a real OneDrive or Dropbox account. Try it on files that you can afford to lose before you rely on it.
+Version 1.0.0 has been tested with a real Dropbox account and with iCloud for Windows. In Dropbox, it created, listed,
+read, replaced and deleted files and folders, copied a 6 MiB file in both directions, and resumed a saved sign-in.
+
+These have not been tested:
+
+- A real OneDrive account. OneDrive has been tested only against an imitation of the service.
+- Renewing a Dropbox sign-in that expires while a program runs.
+- The upload from iCloud for Windows to iCloud, after the module has written a file to the folder.
+
+Try the module on files that you can afford to lose before you rely on it.
 
 ```powershell
 geobasic install-module CloudDrive
