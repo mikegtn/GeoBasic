@@ -13,17 +13,17 @@ chooses the backend by name. It needs GeoBasic 0.47 or later.
 **Version 1.0.0 cannot read files from a personal OneDrive.** `Read`, `ReadText` and `Download` stop with "It is a folder,
 or a file that cannot be downloaded." Version 1.0.1 corrects this. To get it, run `geobasic update-module CloudDrive`.
 
-The module has been tested with a real Dropbox account and with iCloud for Windows. In Dropbox, it created, listed,
-read, replaced and deleted files and folders, copied a 6 MiB file in both directions, and resumed a saved sign-in.
-With iCloud for Windows, it did the same work on files and folders in a real iCloud Drive, and the files reached
-iCloud.com. iCloud can undo a deletion that is made too soon: see [Set up iCloud Drive](#set-up-icloud-drive).
+The module has been tested with real accounts on all three services. On each one, it created, listed, read, replaced and
+deleted files and folders, and copied a 6 MiB file in both directions:
 
-On a real personal OneDrive, the module has listed the top folder and created folders, using a token from Graph Explorer.
+- **OneDrive:** version 1.0.1 with a personal account, using a token from Graph Explorer.
+- **Dropbox:** version 1.0.0, which also resumed a saved sign-in. Version 1.0.1 does not change this backend.
+- **iCloud Drive:** version 1.0.0 with iCloud for Windows. The files reached iCloud.com. iCloud can undo a deletion that is
+  made too soon: see [Set up iCloud Drive](#set-up-icloud-drive).
 
 These have not been tested:
 
-- The rest of the work on a real OneDrive, which has been tested only against an imitation of the service.
-- Signing in to OneDrive with `SignIn`, and any work or school account.
+- Signing in to OneDrive with `SignIn`, and a work or school account.
 - Renewing a Dropbox sign-in that expires while a program runs.
 - Recovering a file from Recently Deleted on iCloud.com after the module has deleted it.
 
