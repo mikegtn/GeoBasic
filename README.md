@@ -2,9 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.47.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.47.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the eighth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.49.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.49.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the ninth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-This branch contains GeoBasic 0.49 development. [Build it from source](#run-locally) or see the [0.49 development plan](docs/0.49-development-plan.md). Version 0.48 added syntax and library routines for everyday programs. An `If` block can test [several conditions](#conditions-loops-and-constants), a loop can stop early or skip an item, `Const` names a fixed value, and [`$"Platform {number}"`](#text-with-values) puts values inside text. A program can read [the words after its name](#arguments-numbers-and-local-time), set its exit code, format numbers, use secure random values and show local time. [`RunProgram`](#running-other-programs) runs another program and returns its output. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
+GeoBasic 0.49 adds [wrapping rows and resize events](docs/language-specification.md#wrapping-rows-and-resize-events), a redesigned [Canvas Designer](#canvas-designer), pattern matching, and environment overrides for [child programs](#running-other-programs). It also includes the syntax and library work from 0.48, including [`ElseIf`, loop control and constants](#conditions-loops-and-constants), [text interpolation](#text-with-values), [command-line arguments](#arguments-numbers-and-local-time) and `RunProgram`. Use the [language specification](docs/language-specification.md#15-version-compatibility) for compatibility details and the 0.49 additions. The [ninth-edition GeoBook](docs/GeoBook-0.48.pdf) covers the language through 0.48.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -229,7 +229,7 @@ The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different reposi
 
 The repository has these modules:
 
-- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. It needs GeoBasic 0.47.
+- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. CloudDrive 1.1.0 requires GeoBasic 0.48 or later and ships with 0.49. An installed copy of CloudDrive 1.0.1 can still run on GeoBasic 0.47.
 - [SharePoint](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules
