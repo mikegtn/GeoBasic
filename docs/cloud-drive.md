@@ -12,12 +12,14 @@ chooses the backend by name. It needs GeoBasic 0.47 or later.
 
 Version 1.0.0 has been tested with a real Dropbox account and with iCloud for Windows. In Dropbox, it created, listed,
 read, replaced and deleted files and folders, copied a 6 MiB file in both directions, and resumed a saved sign-in.
+With iCloud for Windows, it did the same work on files and folders in a real iCloud Drive, and the files reached
+iCloud.com. iCloud can undo a deletion that is made too soon: see [Set up iCloud Drive](#set-up-icloud-drive).
 
 These have not been tested:
 
 - A real OneDrive account. OneDrive has been tested only against an imitation of the service.
 - Renewing a Dropbox sign-in that expires while a program runs.
-- The upload from iCloud for Windows to iCloud, after the module has written a file to the folder.
+- Recovering a file from Recently Deleted on iCloud.com after the module has deleted it.
 
 Try the module on files that you can afford to lose before you rely on it.
 
@@ -79,7 +81,7 @@ every backend creates missing folders.
 |---|---|
 | `OneDrive` | Go to the OneDrive recycle bin |
 | `Dropbox` | Go to **Deleted files** on the Dropbox website |
-| `iCloud` | Do not go to the Windows Recycle Bin. Apple says that files deleted from iCloud Drive stay in [Recently Deleted](https://support.apple.com/guide/icloud/recover-deleted-files-mmae56ea1ca5/icloud) on iCloud.com for 30 days, but this has not been tested with files that this module deletes |
+| `iCloud` | Do not go to the Windows Recycle Bin. Apple says that files deleted from iCloud Drive stay in [Recently Deleted](https://support.apple.com/guide/icloud/recover-deleted-files-mmae56ea1ca5/icloud) on iCloud.com for 30 days, but this has not been confirmed for files that this module deletes |
 | `Folder` | Are gone, unless the software that looks after the folder keeps a copy |
 
 The backends differ in these ways:
@@ -183,6 +185,20 @@ iCloud, and can take a while to do so. Files that are stored only online can be 
 and reading one downloads it first. To make sure that files can be read without a connection, right-click the folder in
 File Explorer and choose
 [Always keep on this device](https://support.apple.com/guide/icloud-windows/icw8531ad6b7/icloud).
+
+The module works with the folder, not with iCloud itself, so it cannot tell whether a change has reached iCloud:
+
+- **Check that iCloud for Windows is signed in.** If it is signed out, the module still writes files to the folder without
+  an error, but they are not uploaded until you sign in.
+- **Let an upload finish before you delete the file or its folder.** In tests, a folder that was deleted 3 or 10 seconds
+  after its files were written came back within a second, with some of its contents. Folders that were deleted after the
+  upload had finished stayed deleted. For 6 MiB, that took about 20 seconds on the test computer. `Delete` reports no
+  error in either case.
+- **Allow time after you sign in again.** In one test, the files were uploaded when iCloud was signed in again, and were
+  deleted less than three minutes later. iCloud refused the deletion and put everything back. The cause is not known.
+
+The **Status** column in File Explorer shows whether an item is still being uploaded. If a deleted folder comes back,
+wait until its upload has finished, then delete it again.
 
 ## Errors
 
