@@ -628,6 +628,55 @@ Class DesignerSession
         End If
     End Sub
 
+    Private Function ApplySelectionDraft() As Boolean
+        Try
+            Me.ApplyDraft()
+            Return True
+        Catch problem As Exception
+            ' Restore the native selections without reloading the draft value.
+            For index As Integer = 0 To Me.Entries.Count - 1
+                If Me.Entries[index].Item = Me.Selected Then
+                    Me.Window.Find("outline").SelectedIndex = index
+                    Exit For
+                End If
+            Next index
+            Dim properties = Me.Window.Find("properties")
+            Dim fields = properties.Items
+            For index As Integer = 0 To fields.Length - 1
+                If fields[index] = Me.CurrentProperty Then
+                    properties.SelectedIndex = index
+                    Exit For
+                End If
+            Next index
+            Me.Status(problem.Message & " Correct the draft before changing selection.")
+            Return False
+        End Try
+    End Function
+
+    Public Sub ChangeOutline(index As Integer)
+        If index >= 0 And index < Me.Entries.Count Then
+            Dim selected = Me.Entries[index].Item
+            If Me.ApplySelectionDraft() Then
+                Me.SelectItem(selected)
+            End If
+        End If
+    End Sub
+
+    Public Sub ChangeProperty(nextKey As String)
+        If nextKey <> "" And nextKey <> Me.CurrentProperty And Me.ApplySelectionDraft() Then
+            Dim properties = Me.Window.Find("properties")
+            Dim fields = properties.Items
+            For index As Integer = 0 To fields.Length - 1
+                If fields[index] = nextKey Then
+                    properties.SelectedIndex = index
+                    Me.CurrentProperty = nextKey
+                    Me.ReadProperty()
+                    Exit For
+                End If
+            Next index
+        End If
+    End Sub
+
     Private Function OverviewRows() As Integer
         Return Max(1, (Me.Overview.Height - 10) \ 28)
     End Function
@@ -978,26 +1027,9 @@ Class DesignerSession
         If event.Kind = "Change" Then
             Select Case event.Name
                 Case "outline"
-                    Dim index = event.SelectedIndex
-                    If index >= 0 And index < Me.Entries.Count Then
-                        Dim selected = Me.Entries[index].Item
-                        Me.ApplyDraft()
-                        Me.SelectItem(selected)
-                    End If
+                    Me.ChangeOutline(event.SelectedIndex)
                 Case "properties"
-                    Dim nextKey = event.Text
-                    If nextKey <> "" And nextKey <> Me.CurrentProperty Then
-                        Me.ApplyDraft()
-                        Dim properties = Me.Window.Find("properties")
-                        Dim fields = properties.Items
-                        For index As Integer = 0 To fields.Length - 1
-                            If fields[index] = nextKey Then
-                                properties.SelectedIndex = index
-                            End If
-                        Next index
-                        Me.CurrentProperty = nextKey
-                        Me.ReadProperty()
-                    End If
+                    Me.ChangeProperty(event.Text)
                 Case "overviewOn"
                     Me.Window.Find("overview").Visible = event.Checked
             End Select
@@ -1106,8 +1138,41 @@ Sub TestOutlineDrop()
     UiDesignerDocument.Validate(afterMove)
 End Sub
 
+Sub TestInvalidSelectionDraft()
+    Dim session = New DesignerSession("Headless")
+    Dim root = UiDesignerDocument.NewLayout()
+    Dim panel = UiDesignerDocument.Add(root, root, "Panel", 0)
+    session.ResetDocument(root, "", Nothing)
+    Try
+        Dim outline = session.Window.Find("outline")
+        Dim properties = session.Window.Find("properties")
+        Dim field = session.Window.Find("value")
+        properties.SelectedIndex = 1
+        session.ChangeProperty(properties.SelectedText)
+        field.Text = "invalid width"
+
+        outline.SelectedIndex = 1
+        session.ChangeOutline(outline.SelectedIndex)
+        RequireDesigner(outline.SelectedIndex = 0, "Keep the outline on the control with the invalid draft.")
+
+        properties.SelectedIndex = 2
+        session.ChangeProperty(properties.SelectedText)
+        RequireDesigner(properties.SelectedText = "Width" And field.Text = "invalid width", "Keep the original property and its draft editable.")
+        RequireDesigner(InStr(session.Window.Find("status").Text, "Width needs a whole number") > 0, "Explain why the selection stayed on Width.")
+
+        field.Text = "900"
+        outline.SelectedIndex = 1
+        session.ChangeOutline(outline.SelectedIndex)
+        RequireDesigner(root.Setting("Width", "") = "900" And panel.Setting("Width", "") = "", "Apply the corrected draft to the original control.")
+        RequireDesigner(outline.SelectedIndex = 1 And properties.SelectedText = "Name", "Select the new control after applying the corrected draft.")
+    Finally
+        session.Window.Close()
+    End Try
+End Sub
+
 Sub SelfTest()
     TestOutlineDrop()
+    TestInvalidSelectionDraft()
     Dim xml = "<?xml version=""1.0""?><!-- retained if saved without edits --><Window Title=""Legacy &amp; Co"" Width=""680"" Height=""340""><Grid Width=""640"" Height=""288"" Spacing=""0""><Label Row=""0"" Column=""0"" Width=""160"" Height=""48"" /><Button Name=""legacy"" Text=""Open &#x1F686;"" Row=""0"" Column=""1"" Width=""160"" Height=""48"" /></Grid></Window>"
     Dim legacy = UiDesignerDocument.ReadMarkup(xml)
     RequireDesigner(legacy.Setting("Title", "") = "Legacy & Co", "Read a legacy title with XML entities.")
