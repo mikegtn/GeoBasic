@@ -23,7 +23,7 @@ internal static class UiResponsiveLayout
         ContainsResponsive(root) ? Annotate(root, out _) : root;
 
     private static bool ContainsResponsive(UiControlSnapshot element) =>
-        element.Responsive || element.Children.Any(ContainsResponsive);
+        element.Responsive || element.Wrap || element.Children.Any(ContainsResponsive);
 
     internal static bool IsContainer(UiControlSnapshot element) => element.Kind is "Panel" or "StackPanel" or "Grid";
 
@@ -47,7 +47,7 @@ internal static class UiResponsiveLayout
             childClaims[i] = participates ? found : default;
             annotated[i] = child with { Flexible = IsContainer(child) ? child.Responsive : element.Responsive };
         }
-        if (!element.Responsive && !annotated.Any(child => child.ResponsiveLayout))
+        if (!element.Responsive && !element.Wrap && !annotated.Any(child => child.ResponsiveLayout))
         {
             claims = default;
             return element;
@@ -99,7 +99,8 @@ internal static class UiResponsiveLayout
             : new Claims(element.Width > 0 ? Claim.None : horizontalClaim, element.Height > 0 ? Claim.None : verticalClaim);
         return element with
         {
-            Children = annotated, ResponsiveLayout = true, ColumnWeights = columnWeights, RowWeights = rowWeights
+            Children = annotated, ResponsiveLayout = true, ColumnWeights = columnWeights, RowWeights = rowWeights,
+            HeightDependsOnWidth = element.Wrap || annotated.Any(child => child.HeightDependsOnWidth)
         };
     }
 
@@ -110,6 +111,28 @@ internal static class UiResponsiveLayout
         "Label" or "Button" or "CheckBox" => new(Claim.Useful, Claim.None),
         _ => default
     };
+
+    internal static bool GrowsTall(UiControlSnapshot element) =>
+        LeafClaims(element.Kind).Vertical == Claim.First ||
+        element.Responsive && LayoutChildren(element).Any(child => child.Visible && GrowsTall(child));
+
+    internal static IEnumerable<(int First, int Count)> WrapRows(IReadOnlyList<int> widths, int available, int spacing)
+    {
+        int first = 0, length = 0;
+        for (int index = 0; index < widths.Count; index++)
+        {
+            int width = widths[index];
+            if (index > first && (long)length + spacing + width > available)
+            {
+                yield return (first, index - first);
+                first = index;
+                length = width;
+            }
+            else
+                length += width + (index == first ? 0 : spacing);
+        }
+        if (first < widths.Count) yield return (first, widths.Count - first);
+    }
 
     // Single-line controls gain nothing from extra height, so they keep it and are
     // aligned within the cell. Buttons fill a cell unless its row holds tall content.
@@ -232,6 +255,9 @@ internal static class UiResponsiveLayout
             var tracks = Tracks(element, horizontal, child => MinimumSize(child, horizontal, textWidth));
             minimum = tracks.Sum() + Math.Max(0, tracks.Length - 1) * element.Spacing;
         }
+        else if (horizontal && element.Wrap)
+            minimum = LayoutChildren(element).Where(child => child.Visible)
+                .Select(child => MinimumSize(child, true, textWidth)).DefaultIfEmpty().Max();
         else minimum = StackSize(element, horizontal, child => MinimumSize(child, horizontal, textWidth));
         return Math.Min(preferred, minimum);
     }

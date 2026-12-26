@@ -181,6 +181,32 @@ internal static class UiResponsiveTests
         };
     }
 
+    internal static void WrappedRows()
+    {
+        const string markup = """
+            <Window><StackPanel Spacing="4">
+              <StackPanel Name="row" Wrap="True" Orientation="Horizontal" Spacing="10">
+                <Button Name="one" Width="100" Height="25"/>
+                <Button Name="hidden" Width="90" Visible="False"/>
+                <Button Name="two" Width="100" Height="35"/>
+                <Button Name="three" Width="100" Height="25"/>
+              </StackPanel>
+              <Label Name="after" Height="20"/>
+            </StackPanel></Window>
+            """;
+        var wide = Place(markup, 344, 250);
+        Require(wide["one"].Y == wide["three"].Y && wide["after"].Y == wide["one"].Y + 35 + 4,
+            "At the exact-fit width, all visible controls must fit on one line.");
+        var narrow = Place(markup, 343, 250);
+        Require(narrow["two"].X == narrow["one"].X + 110 && narrow["three"].X == narrow["one"].X &&
+            narrow["three"].Y == narrow["one"].Y + 45 && narrow["after"].Y == narrow["three"].Y + 25 + 4,
+            "At one unit below exact fit, the last child must wrap and move the sibling below the row.");
+        Require(!narrow["hidden"].Visible, "A hidden wrap child must not occupy space.");
+        var tight = Place(markup, 100, 250);
+        Require(tight["one"].Width == 76 && tight["two"].Y > tight["one"].Y && tight["three"].Y > tight["two"].Y,
+            "A child wider than the available width must occupy its own clipped row.");
+    }
+
     private static UiWindowSnapshot Parse(string markup)
     {
         var description = UiMarkup.Parse(markup, default);

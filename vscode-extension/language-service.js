@@ -1184,6 +1184,7 @@ function uiMembers(type) {
             property('Width', 'Integer', 'Window width.'),
             property('Height', 'Integer', 'Window height.'),
             property('Responsive', 'Boolean', 'Whether the window’s contents resize with it. Applies to every nested container which does not set its own value. Defaults to False.'),
+            property('TrackResize', 'Boolean', 'Whether this window reports changes to its client area as Resize events. Defaults to False.'),
             property('Backend', 'String', 'Selected toolkit backend name.'),
             property('IsOpen', 'Boolean', 'Whether the window is open.'),
             property('Root', 'UIElement', 'Root container for the window.'), add, find,
@@ -1219,6 +1220,7 @@ function uiMembers(type) {
             property('ColumnSpan', 'Integer', 'Number of Grid columns occupied.'),
             property('Spacing', 'Integer', 'Space between controls in a Grid or stack layout.'),
             property('Responsive', 'Boolean', 'Whether a Panel, StackPanel or Grid and everything it holds resize with the window. Follows the enclosing container or window until set.'),
+            property('Wrap', 'Boolean', 'Whether a horizontal Panel or StackPanel places its children on successive rows when the current row is full. Defaults to False.'),
             property('Items', 'String[]', 'ListBox or ComboBox choices, including choices bound from a List(Of String).'),
             property('Columns', 'String[]', 'DataGrid headings or public member names used by BindRows.'),
             property('Data', 'CsvTable', 'DataGrid rows, including the last committed result of an editable database binding.'),
@@ -1277,7 +1279,9 @@ function uiMembers(type) {
             property('Control', 'Boolean', 'True when Ctrl was held during the Canvas input event.'),
             property('Alt', 'Boolean', 'True when Alt was held during the Canvas input event.'),
             property('DeltaX', 'Double', 'Horizontal Canvas scroll in wheel units. Positive values scroll right. Zero for other events.'),
-            property('DeltaY', 'Double', 'Vertical Canvas scroll in wheel units. Positive values scroll up. Zero for other events.')
+            property('DeltaY', 'Double', 'Vertical Canvas scroll in wheel units. Positive values scroll up. Zero for other events.'),
+            property('ClientWidth', 'Integer?', 'New client width for a Resize event. Nothing for other events.'),
+            property('ClientHeight', 'Integer?', 'New client height for a Resize event. Nothing for other events.')
         ];
         case 'uicanvas': {
             const shape = ['x As Number', 'y As Number', 'width As Number', 'height As Number', 'color As String'];

@@ -18,13 +18,19 @@ internal static class TkUiBackendTests
             CanvasPng: "fixture-base64", CanvasRevision: 8, CanvasWidth: 4, CanvasHeight: 2, TrackInput: true);
         var root = new UiControlSnapshot(1, "StackPanel", "", "", true, true, false, "Vertical", 0, 0, [button, canvas]);
         UiMaskToken[] tokens = [new("Digit"), new("Literal", "/"), new("Letter")];
-        var window = new UiWindowSnapshot("Python UI protocol smoke", 250, 200, root);
+        var window = new UiWindowSnapshot("Python UI protocol smoke", 250, 200, root) { TrackResize = true };
         using (var adapter = Create(toolkit, "normal"))
         {
             adapter.Open(window);
             adapter.Update(window with { Root = root with { Children = [button with { Text = "changed 🛤" }, canvas] } });
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "Resize", ElementId: null, ClientWidth: 410, ClientHeight: 300 },
+                $"The {toolkit} adapter must keep the latest consecutive window resize.");
             var click = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
             Require(click is { Kind: "Click", ElementId: 2 }, $"Missing {toolkit} click event.");
+            Require(adapter.NextEvent(TimeSpan.FromSeconds(2), default) is
+                { Kind: "Resize", ElementId: null, ClientWidth: 420, ClientHeight: 300 },
+                $"The {toolkit} adapter must preserve a resize following an input event.");
             var change = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
             Require(change is { Kind: "Change", ElementId: 3, Text: "Café" }, $"Missing {toolkit} text change event.");
             var check = adapter.NextEvent(TimeSpan.FromSeconds(2), default);
@@ -210,7 +216,11 @@ internal static class TkUiBackendTests
                 if (operation == "update")
                 {
                     Require(button.GetProperty("text").GetString() == "changed 🛤", "Toolkit update did not preserve UTF-8 text.");
+                    Require(window.GetProperty("trackResize").GetBoolean(), "Resize tracking was not sent to the toolkit.");
+                    Emit(new { type = "event", kind = "Resize", clientWidth = 400, clientHeight = 300 });
+                    Emit(new { type = "event", kind = "Resize", clientWidth = 410, clientHeight = 300 });
                     Emit(new { type = "event", kind = "Click", elementId = 2 });
+                    Emit(new { type = "event", kind = "Resize", clientWidth = 420, clientHeight = 300 });
                     Emit(new { type = "event", kind = "Change", elementId = 3, text = "Café" });
                     Emit(new { type = "event", kind = "Change", elementId = 4, @checked = true });
                     Emit(new { type = "event", kind = "Change", elementId = 5, selectedIndex = 1, selectionRevision = 2 });

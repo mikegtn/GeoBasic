@@ -1079,6 +1079,8 @@ From 0.46, add `Responsive="True"` to a window, Panel, StackPanel or Grid to res
 
 Containers inside a responsive window follow its setting. Use `Responsive="False"` on a container, such as a row of buttons, to keep its ordinary layout. The specification lists [which controls grow](docs/language-specification.md#responsive-containers).
 
+With GeoBasic 0.49, add `Wrap="True"` to a horizontal Panel or StackPanel to move controls to the next row when their starting widths exceed the available space. Add `TrackResize="True"` to the Window to receive `Resize` through `NextEvent()`. Read `event.ClientWidth` and `event.ClientHeight` for the allocated dimensions. [Wrapping rows and Resize events](docs/language-specification.md#wrapping-rows-and-resize-events)
+
 Run the [station finder](examples/ui-responsive.bas) from the repository root and resize its window.
 
 ```powershell

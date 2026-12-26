@@ -165,6 +165,22 @@ internal static class Win32UiBackendTests
         Require(Column(0) > columnBefore + 100, "The table's columns did not use its new width.");
         Require(backend.NextEvent(TimeSpan.FromMilliseconds(50), default) is null, "Resizing generated an input event.");
 
+        var tracking = window with { Width = 700, Height = 400, Root = resolved, TrackResize = true };
+        backend.Update(tracking);
+        Require(backend.NextEvent(TimeSpan.FromMilliseconds(50), default) is null, "Enabling resize tracking generated an initial event.");
+        backend.Update(tracking with { Width = 710 });
+        backend.Update(tracking with { Width = 720 });
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "Resize", ElementId: null, ClientWidth: 720, ClientHeight: 400 },
+            "Programmatic resizing did not report the latest client dimensions.");
+        Require(backend.NextEvent(TimeSpan.Zero, default) is null, "A second consecutive resize was not coalesced.");
+        var ownerSize = Size(owner);
+        Require(SetWindowPos(owner, 0, 0, 0, ownerSize.Width + 80, ownerSize.Height + 40, 0x0002 | 0x0004 | 0x0010),
+            "Could not resize the tracked native window.");
+        Require(backend.NextEvent(TimeSpan.FromSeconds(2), default) is
+            { Kind: "Resize", ElementId: null, ClientWidth: > 720, ClientHeight: > 400 },
+            "Native resizing did not report new client dimensions.");
+
         // A table with more rows than fit keeps its columns clear of the vertical scroll bar.
         table = table with { Rows = [.. Enumerable.Range(1, 60).Select(row => new[] { "Station " + row, "S" + row })] };
         resolved = UiResponsiveLayout.Resolve(root with { Responsive = true, Children = [

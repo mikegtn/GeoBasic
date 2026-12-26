@@ -500,6 +500,21 @@ class QtBridgeTests(unittest.TestCase):
         responsive.verify_form(small, self.responsive_bounds(form, 1000, 700), (300, 240))
         responsive.verify_fits(self.responsive_bounds(form, 420, 220), 420, 220)
 
+    def test_wrapping_preserves_widgets_and_reports_client_size(self):
+        self.snapshot = responsive.wrapping()
+        self.update()
+        ids = (responsive.WRAP_ENTRY, responsive.WRAP_BUTTON, responsive.WRAP_LAST, responsive.WRAP_FOOTER)
+        entry = self.widget(responsive.WRAP_ENTRY)
+        entry.setText('unsent draft')
+        wide = self.responsive_bounds(ids, 600, 350)
+        self.messages.clear()
+        narrow = self.responsive_bounds(ids, 400, 350)
+        responsive.verify_wrapping(wide, narrow)
+        self.assertIs(self.widget(responsive.WRAP_ENTRY), entry)
+        self.assertEqual(entry.text(), 'unsent draft')
+        self.assertEqual([item for item in self.messages if item['kind'] == 'Resize'],
+                         [dict(type='event', kind='Resize', clientWidth=400, clientHeight=350)])
+
 
 if __name__ == '__main__':
     unittest.main()

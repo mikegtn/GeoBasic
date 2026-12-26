@@ -46,6 +46,7 @@ internal static class TerminalUiLayout
     {
         bool grid = node.Kind == "Grid", horizontal = !grid && node.Orientation == "Horizontal";
         if (children.Length == 0) return new([], []);
+        if (node.Wrap) return Wrapped(node, children, width, height, enabled, cursor);
         // Lay a stack out as a Grid with a single row or column.
         var cells = children.Select((child, index) => grid ? child : child with
         {
@@ -79,6 +80,52 @@ internal static class TerminalUiLayout
         }
         return Compose(cells.Select((child, i) =>
             new Tile(views[i], Left(child.Column), rows.Take(child.Row).Sum(), Span(child))).ToArray());
+    }
+
+    private static View Wrapped(UiControlSnapshot node, UiControlSnapshot[] children, int width, int height,
+        bool enabled, Cursor cursor)
+    {
+        int gap = node.Spacing == 0 ? 0 : Math.Max(1, node.Spacing / 8);
+        var natural = children.Select(CellWidth).ToArray();
+        var rows = UiResponsiveLayout.WrapRows(natural, width, gap).ToArray();
+        var views = new View[children.Length];
+        var lengths = new int[children.Length];
+        var rowHeights = new int[rows.Length];
+        var rowWeights = new int[rows.Length];
+        for (int row = 0; row < rows.Length; row++)
+        {
+            var (first, count) = rows[row];
+            var sizes = natural.AsSpan(first, count).ToArray();
+            var widths = UiResponsiveLayout.Distribute(sizes, sizes.Select(size => Math.Min(size, 3)).ToArray(),
+                children.AsSpan(first, count).ToArray().Select(child => child.Grow).ToArray(), width - gap * (count - 1));
+            for (int column = 0; column < count; column++)
+            {
+                int index = first + column;
+                lengths[index] = Math.Max(1, Math.Min(width, widths[column]));
+                views[index] = Build(children[index], lengths[index], enabled, cursor);
+                rowHeights[row] = Math.Max(rowHeights[row], views[index].Lines.Count);
+                if (node.Responsive && UiResponsiveLayout.GrowsTall(children[index])) rowWeights[row] = 1;
+            }
+        }
+        var arrangedHeights = UiResponsiveLayout.Distribute(rowHeights, rowHeights, rowWeights,
+            height - gap * Math.Max(0, rows.Length - 1));
+        var tiles = new List<Tile>();
+        int top = 0;
+        for (int row = 0; row < rows.Length; row++)
+        {
+            var (first, count) = rows[row];
+            int left = 0;
+            for (int index = first; index < first + count; index++)
+            {
+                var view = arrangedHeights[row] > rowHeights[row] && UiResponsiveLayout.GrowsTall(children[index])
+                    ? Build(children[index], lengths[index], enabled, cursor, arrangedHeights[row])
+                    : views[index];
+                tiles.Add(new(view, left, top, lengths[index]));
+                left += lengths[index] + gap;
+            }
+            top += arrangedHeights[row] + gap;
+        }
+        return Compose(tiles);
     }
 
     // Text beside a growing control keeps its own width, so that width must fit its text and markers.

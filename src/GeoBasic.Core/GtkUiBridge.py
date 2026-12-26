@@ -7,7 +7,7 @@ import queue
 import sys
 import threading
 from functools import lru_cache
-from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, ResponsivePlan, assemble_secret,
+from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, ResponsivePlan, WindowResize, assemble_secret,
                             canvas_key_name, fit_image, logical_point, secret_paste, token_matches, valid_secret)
 
 
@@ -21,16 +21,19 @@ def responsive_layout(gtk, gdk):
     class ResponsiveLayout(gtk.LayoutManager):
         plan, widgets = None, ()
 
-        def measure_child(self, index, axis):
+        def measure_child(self, index, axis, width=None):
             orientation = gtk.Orientation.VERTICAL if axis else gtk.Orientation.HORIZONTAL
-            return self.widgets[index].measure(orientation, -1)[:2]
+            return self.widgets[index].measure(orientation, width if axis and width is not None else -1)[:2]
 
         def do_get_request_mode(self, _widget):
+            if self.plan is not None and self.plan.height_depends_on_width:
+                return gtk.SizeRequestMode.HEIGHT_FOR_WIDTH
             return gtk.SizeRequestMode.CONSTANT_SIZE
 
-        def do_measure(self, _widget, orientation, _for_size):
+        def do_measure(self, _widget, orientation, for_size):
             axis = 1 if orientation == gtk.Orientation.VERTICAL else 0
-            minimum, natural = self.plan.extent(axis, self.measure_child) if self.plan else (0, 0)
+            width = for_size if axis and for_size >= 0 else None
+            minimum, natural = self.plan.extent(axis, self.measure_child, width) if self.plan else (0, 0)
             return minimum, natural, -1, -1
 
         def do_allocate(self, _widget, width, height, _baseline):
@@ -57,11 +60,31 @@ class GtkBridge:
         self.output = output
         self.nodes = {}
         self.size = None
+        self.resize = WindowResize(output)
+        self.pending_resize = False
         self.updating = False
         self.closing = False
         self.commands = queue.Queue()
         self.menu_host = None
         window.connect('close-request', self.user_close)
+        window.connect('realize', self.observe_surface)
+        window.connect('map', self.queue_window_observation)
+
+    def observe_surface(self, window):
+        window.get_surface().connect('layout', self.queue_window_observation)
+
+    def queue_window_observation(self, *_):
+        if not self.closing and not self.pending_resize:
+            self.pending_resize = True
+            self.glib.idle_add(self.observe_window_size)
+
+    def observe_window_size(self):
+        self.pending_resize = False
+        if not self.closing and self.window.get_mapped():
+            surface = self.window.get_surface()
+            if not surface.get_state() & self.gdk.ToplevelState.MINIMIZED:
+                self.resize.observe(self.window.get_width(), self.window.get_height())
+        return False
 
     def event(self, kind, ident, **values):
         if not self.updating and not self.closing:
@@ -771,6 +794,7 @@ class GtkBridge:
         return widget
 
     def apply(self, snapshot, show=False):
+        self.resize.enabled = snapshot.get('trackResize', False)
         self.updating = True
         try:
             self.window.set_title(snapshot['title'])

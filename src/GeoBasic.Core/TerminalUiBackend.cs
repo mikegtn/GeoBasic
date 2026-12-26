@@ -15,6 +15,7 @@ internal sealed class TerminalUiBackend : IUiBackend
     private int textCursor, canvasX, canvasY, scroll;
     private char pendingTextSurrogate;
     private int columns, rows;
+    private (int Columns, int Rows) observedSize;
     private string? rendered;
 
     public void Open(UiWindowSnapshot window)
@@ -24,6 +25,7 @@ internal sealed class TerminalUiBackend : IUiBackend
             terminal.Open();
             this.window = window;
             Render();
+            observedSize = (columns, rows);
         }
     }
 
@@ -47,6 +49,13 @@ internal sealed class TerminalUiBackend : IUiBackend
             {
                 if (window is null) return null;
                 if (terminal.Size != (columns, rows)) Render();
+                var nextSize = (columns, rows);
+                if (nextSize != observedSize && columns > 0 && rows > 0)
+                {
+                    observedSize = nextSize;
+                    if (window.TrackResize)
+                        return new UiBackendEvent("Resize") { ClientWidth = columns, ClientHeight = rows };
+                }
                 if (Console.KeyAvailable)
                 {
                     var result = HandleKey(Console.ReadKey(intercept: true));

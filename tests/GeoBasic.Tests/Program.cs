@@ -28,6 +28,8 @@ if (args is ["--ui-responsive"])
     UiResponsiveTests.WindowsLayout();
     UiResponsiveTests.GridsAndNesting();
     UiResponsiveTests.TerminalLayout();
+    UiResizeTests.Run();
+    UiResponsiveTests.WrappedRows();
     Console.WriteLine("PASS responsive UI containers");
     return 0;
 }
@@ -1945,6 +1947,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("Responsive Windows layout growth, shrinkage and compatibility", UiResponsiveTests.WindowsLayout),
     ("Responsive grids, nesting and fixed sections", UiResponsiveTests.GridsAndNesting),
     ("Responsive Terminal layout", UiResponsiveTests.TerminalLayout),
+    ("Window resize events and wrapping properties", UiResizeTests.Run),
+    ("Horizontal wrapping and width-dependent height", UiResponsiveTests.WrappedRows),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>

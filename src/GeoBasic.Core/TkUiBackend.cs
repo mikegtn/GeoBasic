@@ -26,7 +26,7 @@ internal sealed class TkUiBackend : PythonUiBackend
 
         import tkinter as tk
         from tkinter import filedialog, font, messagebox, ttk
-        from UiBridgeCommon import (CanvasGesture, CanvasHover, SMALLEST_GROWING_SIZE, assemble_secret,
+        from UiBridgeCommon import (CanvasGesture, CanvasHover, ResponsivePlan, SMALLEST_GROWING_SIZE, WindowResize, assemble_secret,
                                     canvas_key_name, logical_point, secret_paste, token_matches, valid_secret)
 
         def emit(message):
@@ -51,6 +51,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                 self.selection_counters = {}
                 self.root_id = None
                 self.size = None
+                self.resize = WindowResize(output)
+                self.resize_pending = False
                 self.menu = None
                 self.menu_model = None
                 self.cell_editor = None
@@ -61,6 +63,17 @@ internal sealed class TkUiBackend : PythonUiBackend
                 self.commands = queue.Queue()
                 root.withdraw()
                 root.protocol('WM_DELETE_WINDOW', self.user_close)
+                root.bind('<Configure>', self.window_configured, add='+')
+
+            def window_configured(self, event):
+                if event.widget is self.root and not self.closing and not self.resize_pending:
+                    self.resize_pending = True
+                    self.root.after_idle(self.report_resize)
+
+            def report_resize(self):
+                self.resize_pending = False
+                if not self.closing and self.root.state() in ('normal', 'zoomed'):
+                    self.resize.observe(self.root.winfo_width(), self.root.winfo_height())
 
             def event(self, kind, ident, **values):
                 if not self.updating and not self.closing:
@@ -116,11 +129,13 @@ internal sealed class TkUiBackend : PythonUiBackend
                 node = dict(frame=frame, widget=None, variable=None, content=None, parent=parent, kind=kind,
                             layout=None, pending=[], model=None, data=None, native_selection=-1,
                             acknowledged_revision=0, enabled=True, tracks=(0, 0),
-                            editable_columns=(), grid_revision=0, request=(0, 0), struts=[])
+                            editable_columns=(), grid_revision=0, request=(0, 0), struts=[],
+                            wrap_plan=None, wrap_pending=False)
                 self.nodes[ident] = node
                 if kind in ('StackPanel', 'Panel', 'Grid'):
                     node['content'] = ttk.Frame(frame)
                     node['content'].grid(row=0, column=0, sticky='nsew')
+                    node['content'].bind('<Configure>', lambda _: self.schedule_wrap(node), add='+')
                 elif kind == 'Label':
                     node['widget'] = ttk.Label(frame)
                 elif kind == 'Button':
@@ -663,15 +678,24 @@ internal sealed class TkUiBackend : PythonUiBackend
                 positions = tuple((child['id'], child.get('row', 0), child.get('column', 0),
                                    child.get('rowSpan', 1), child.get('columnSpan', 1)) for child in visible)
                 responsive = bool(control.get('responsiveLayout'))
+                wrapping = control.get('wrap', False) and orientation == 'Horizontal'
+                if wrapping:
+                    node['wrap_plan'] = ResponsivePlan(control)
+                    self.schedule_wrap(node)
+                elif node['wrap_plan'] is not None:
+                    node['wrap_plan'] = None
+                    content.configure(width=0, height=0)
                 sizing = responsive and (tuple((child.get('grow', 0), child.get('verticalFit')) for child in visible),
                                          tuple(control.get('columnWeights') or ()), tuple(control.get('rowWeights') or ()))
-                layout = (orientation, spacing, positions, sizing)
+                layout = (orientation, spacing, positions, sizing, wrapping)
                 if node['layout'] == layout:
                     return
                 for packed in content.pack_slaves():
                     packed.pack_forget()
                 for gridded in content.grid_slaves():
                     gridded.grid_forget()
+                for placed in content.place_slaves():
+                    placed.place_forget()
                 padding = (spacing // 2, spacing - spacing // 2)
                 old_rows, old_columns = node['tracks']
                 for row in range(old_rows):
@@ -679,6 +703,9 @@ internal sealed class TkUiBackend : PythonUiBackend
                 for column in range(old_columns):
                     content.columnconfigure(column, weight=0, uniform='', minsize=0)
                 node['tracks'] = (0, 0)
+                node['layout'] = layout
+                if wrapping:
+                    return
                 if responsive:
                     self.arrange_responsive(node, positions, *sizing, padding, orientation)
                 elif node['kind'] == 'Grid':
@@ -698,7 +725,39 @@ internal sealed class TkUiBackend : PythonUiBackend
                     for child in visible:
                         self.nodes[child['id']]['frame'].pack(side=side, anchor='nw', fill=fill,
                                                                padx=padding, pady=padding)
-                node['layout'] = layout
+
+            def schedule_wrap(self, node):
+                if node['wrap_plan'] is not None and not node['wrap_pending'] and not self.closing:
+                    node['wrap_pending'] = True
+                    self.root.after_idle(lambda: self.arrange_wrapped(node))
+
+            def arrange_wrapped(self, node):
+                node['wrap_pending'] = False
+                plan, content = node['wrap_plan'], node['content']
+                if self.closing or plan is None or not content.winfo_exists():
+                    return
+                children = [self.nodes[child['id']] for child in plan.children]
+                measure = self.wrap_measure(node)
+                width = max(1, content.winfo_width())
+                natural = plan.extent(1, measure, width)[1]
+                if int(content.cget('height')) != max(1, natural):
+                    content.configure(height=max(1, natural))
+                for index, x, y, child_width, child_height in plan.place(width, max(natural, content.winfo_height()), measure):
+                    frame = children[index]['frame']
+                    if child_width and child_height:
+                        frame.place(x=x, y=y, width=child_width, height=child_height)
+                    else:
+                        frame.place_forget()
+
+            def wrap_measure(self, node):
+                def measure(index, axis, width):
+                    child = self.nodes[node['wrap_plan'].children[index]['id']]
+                    if axis and width is not None and child['wrap_plan'] is not None:
+                        return child['wrap_plan'].extent(1, self.wrap_measure(child), width)
+                    frame = child['frame']
+                    extent = frame.winfo_reqheight() if axis else frame.winfo_reqwidth()
+                    return extent, extent
+                return measure
 
             def arrange_responsive(self, node, positions, sizing, columns, rows, padding, orientation):
                 # Tk's grid geometry manager also arranges stacks here, as a
@@ -827,6 +886,7 @@ internal sealed class TkUiBackend : PythonUiBackend
             def apply(self, snapshot, show=False):
                 self.updating = True
                 try:
+                    self.resize.enabled = snapshot.get('trackResize', False)
                     self.root.title(snapshot['title'])
                     size = (snapshot['width'], snapshot['height'])
                     if size != self.size:

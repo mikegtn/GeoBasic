@@ -14,6 +14,7 @@ def element(ident, kind, **properties):
 
 CAPTION, QUERY, GO, SHELVES, BOOKS, REFRESH, STATUS = 11, 12, 13, 21, 22, 23, 30
 FORM_LABEL, FORM_ENTRY, FORM_BUTTON, FORM_TABLE = 41, 42, 43, 44
+WRAP_ENTRY, WRAP_BUTTON, WRAP_LAST, WRAP_FOOTER = 71, 72, 73, 74
 
 
 def container(ident, kind, children, **properties):
@@ -49,6 +50,24 @@ def form(width=700, height=460):
         element(FORM_TABLE, 'DataGrid', columns=['Title'], rows=[['Austerlitz']], row=1, column=1, verticalFit='Fill', **cell),
     ], columnWeights=[0, 160], rowWeights=[0, 180], verticalFit='Fill', grow=180)
     return dict(title='Responsive form', width=width, height=height, root=container(1, 'StackPanel', [grid]))
+
+
+def wrapping(width=600, height=350):
+    row = container(2, 'StackPanel', [
+        element(WRAP_ENTRY, 'TextBox', width=150, flexible=True),
+        element(WRAP_BUTTON, 'Button', width=150, text='Second', flexible=True),
+        element(WRAP_LAST, 'Button', width=150, text='Third', flexible=True),
+    ], orientation='Horizontal', wrap=True, heightDependsOnWidth=True)
+    root = container(1, 'StackPanel', [row, element(WRAP_FOOTER, 'Label', text='After row')],
+                     heightDependsOnWidth=True)
+    return dict(title='Wrapping', width=width, height=height, root=root, trackResize=True)
+
+
+def verify_wrapping(wide, narrow):
+    assert wide[WRAP_ENTRY][1] == wide[WRAP_LAST][1], f'Unnecessary row break: {wide}'
+    assert narrow[WRAP_ENTRY][1] == narrow[WRAP_BUTTON][1], f'Leading children wrapped: {narrow}'
+    assert narrow[WRAP_LAST][0] == narrow[WRAP_ENTRY][0] and narrow[WRAP_LAST][1] > narrow[WRAP_ENTRY][1], narrow
+    assert narrow[WRAP_FOOTER][1] > wide[WRAP_FOOTER][1], f'Later sibling did not move: {wide}, {narrow}'
 
 
 def close(actual, expected, tolerance, message):

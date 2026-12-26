@@ -1963,6 +1963,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Title | String (read/write) |
 | Width, Height | Integer (read/write) |
 | Responsive | Boolean (read/write, defaults to False) |
+| TrackResize | Boolean (read/write, defaults to False) |
 | Backend | String (read-only) |
 | IsOpen | Boolean (read-only) |
 | Root | UIElement (read-only) |
@@ -1984,6 +1985,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Width, Height | Integer (read/write) |
 | Row, Column, RowSpan, ColumnSpan, Spacing | Integer (read/write) |
 | Responsive | Boolean (read/write, Panel, StackPanel and Grid) |
+| Wrap | Boolean (read/write, Panel and StackPanel, defaults to False) |
 | Items, Columns | String[] (read/write snapshot) |
 | Data | CsvTable (read/write) |
 | Canvas | UICanvas (read/write, Canvas controls) |
@@ -2028,6 +2030,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Button, Key | String (read-only) |
 | Shift, Control, Alt | Boolean (read-only) |
 | DeltaX, DeltaY | Double (read-only, scroll events) |
+| ClientWidth, ClientHeight | Integer? (read-only, Resize events) |
 
 The general event kinds are Click, Change, CellEdit, RowInsert, RowDelete and Close. A Click event identifies a button, menu item or primary Canvas click. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. RowInsert describes a new-record proposal, and RowDelete describes a deletion proposal with the captured zero-based RowIndex. ColumnIndex is -1 for non-cell events, ColumnName and OldText are empty and OldValue is Nothing. RowIndex is -1 for events without a specified row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
@@ -2093,7 +2096,15 @@ Controls that grow in the same direction share the space in proportion to their 
 
 When the window becomes smaller, the controls that grow give up space first, down to a small usable size. GTK and Qt stop the window from becoming smaller than its contents need. Windows and Tk clip controls which no longer fit. The Terminal backend uses the full terminal width and gives spare rows to lists and tables.
 
-A responsive container inside an ordinary container takes the space its siblings leave. An ordinary container with an explicit Width or Height keeps that size. Resizing the window does not change the Width and Height values that the program reads, move controls between rows or generate an event.
+A responsive container inside an ordinary container takes the space its siblings leave. An ordinary container with an explicit Width or Height keeps that size. The window's Width and Height properties hold the dimensions requested by the program.
+
+#### Wrapping rows and Resize events
+
+From 0.49, set `Wrap="True"` on a horizontal Panel or StackPanel to start another row when the next visible child would exceed the available width. The container considers the children's preferred widths in declaration order and adds Spacing between neighbouring controls and between rows. A child too wide to fit on a row sits on its own. Its available width remains subject to the toolkit's minimum sizes and clipping rules. The width allocated to the stack determines how much height the rows require. Responsive controls can share spare space within their row. Controls keep their names, bindings, focus order and state during reflow. Wrap applies only to the stack itself and has no effect while its Orientation is Vertical. Grid retains its explicit row and column assignments.
+
+Set `TrackResize="True"` on a Window or assign `window.TrackResize = True` to receive Resize events through NextEvent. TrackResize applies independently of Responsive and Wrap. LoadXml and LoadFile keep the window's current setting when the markup omits the attribute. A Resize event has no Target and an empty Name. ClientWidth and ClientHeight contain the actual client dimensions in logical pixels, or columns and rows under Terminal. Both properties are Nothing on other events. Headless has no client area.
+
+The first client allocation, unchanged sizes, and minimised or zero-size allocations do not generate Resize events. User and programmatic changes can both generate an event after the backend applies the new size. Consecutive pending Resize events may be combined into the latest size. Ordinary input events keep their position in the queue.
 
 #### Canvas drawing surfaces
 

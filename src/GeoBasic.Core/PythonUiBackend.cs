@@ -20,7 +20,7 @@ internal class PythonUiBackend : IUiBackend
     private readonly object eventGate = new();
     private readonly StringBuilder diagnostics = new();
     private readonly Channel<PendingEvent> events = Channel.CreateUnbounded<PendingEvent>();
-    private PendingEvent? lastMotion;
+    private PendingEvent? lastContinuousEvent;
     private Process? process;
     private Task? receiver;
     private Task? diagnosticReader;
@@ -337,15 +337,16 @@ internal class PythonUiBackend : IUiBackend
     {
         lock (eventGate)
         {
-            bool motion = item.Kind is "PointerMove" or "DragMove";
-            // Preserve gesture edges and keep ordinary pointer and drag motion distinct.
-            if (motion && lastMotion is { } pending && pending.Value.Kind == item.Kind && pending.Value.ElementId == item.ElementId)
+            bool continuous = item.Kind is "PointerMove" or "DragMove" or "Resize";
+            // A different event closes the current run and preserves its position in the queue.
+            if (continuous && lastContinuousEvent is { } pending && pending.Value.Kind == item.Kind &&
+                pending.Value.ElementId == item.ElementId)
             {
                 pending.Value = item;
                 return;
             }
             var queued = new PendingEvent(item);
-            lastMotion = motion ? queued : null;
+            lastContinuousEvent = continuous ? queued : null;
             events.Writer.TryWrite(queued);
         }
     }
@@ -354,7 +355,7 @@ internal class PythonUiBackend : IUiBackend
     {
         lock (eventGate)
         {
-            if (ReferenceEquals(lastMotion, item)) lastMotion = null;
+            if (ReferenceEquals(lastContinuousEvent, item)) lastContinuousEvent = null;
             return item.Value;
         }
     }

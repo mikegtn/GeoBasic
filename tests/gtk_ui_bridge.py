@@ -107,6 +107,25 @@ def test_responsive_containers():
     window.close()
 
 
+def test_wrapping_preserves_widgets_and_reports_client_size():
+    messages = []
+    window = Gtk.Window()
+    bridge = GtkBridge(Gtk, Gdk, window, GLib.MainLoop(), messages.append)
+    bridge.apply(responsive.wrapping(), show=True)
+    ids = (responsive.WRAP_ENTRY, responsive.WRAP_BUTTON, responsive.WRAP_LAST, responsive.WRAP_FOOTER)
+    wide = responsive_bounds(window, bridge, ids, 600, 350)
+    assert not any(message['kind'] == 'Resize' for message in messages)
+    entry = bridge.nodes[responsive.WRAP_ENTRY]['widget']
+    entry.set_text('unsent draft')
+    messages.clear()
+    narrow = responsive_bounds(window, bridge, ids, 400, 350)
+    responsive.verify_wrapping(wide, narrow)
+    assert bridge.nodes[responsive.WRAP_ENTRY]['widget'] is entry and entry.get_text() == 'unsent draft'
+    sizes = [item for item in messages if item['kind'] == 'Resize']
+    assert sizes and sizes[-1] == dict(type='event', kind='Resize', clientWidth=400, clientHeight=350), sizes
+    window.close()
+
+
 def test_extended_controls():
     messages = []
     window = Gtk.Window()
@@ -483,6 +502,7 @@ def main():
     assert messages == [dict(type='ack', id=2)]
     test_extended_controls()
     test_responsive_containers()
+    test_wrapping_preserves_widgets_and_reports_client_size()
     test_canvas_and_secret()
     print('PASS GTK native controls, visible window resizing, responsive containers, user signals, reconciliation, menus, grid, selections and dialogs')
 

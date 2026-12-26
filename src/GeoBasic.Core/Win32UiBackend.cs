@@ -35,7 +35,9 @@ internal sealed partial class Win32UiBackend : IUiBackend
     private readonly ConcurrentQueue<WorkItem> work = new();
     private readonly BlockingCollection<PendingEvent> events = new();
     private readonly object eventGate = new();
-    private PendingEvent? pendingPointerMove;
+    private PendingEvent? pendingContinuousEvent;
+    private (int Width, int Height)? clientSize;
+    private bool shown;
     private readonly ConcurrentDictionary<long, string> deliveredText = new();
     private readonly ConcurrentDictionary<long, bool> deliveredCheck = new();
     private readonly ConcurrentDictionary<long, int> deliveredSelection = new();
@@ -151,7 +153,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
         UiBackendEvent item;
         lock (eventGate)
         {
-            if (ReferenceEquals(pendingPointerMove, pending)) pendingPointerMove = null;
+            if (ReferenceEquals(pendingContinuousEvent, pending)) pendingContinuousEvent = null;
             item = pending!.Value;
         }
         if (item.ElementId is long id)
@@ -167,15 +169,15 @@ internal sealed partial class Win32UiBackend : IUiBackend
     {
         lock (eventGate)
         {
-            bool move = item.Kind is "PointerMove" or "DragMove";
-            if (move && pendingPointerMove is { } previous && previous.Value.Kind == item.Kind &&
+            bool continuous = item.Kind is "PointerMove" or "DragMove" or "Resize";
+            if (continuous && pendingContinuousEvent is { } previous && previous.Value.Kind == item.Kind &&
                 previous.Value.ElementId == item.ElementId)
             {
                 previous.Value = item;
                 return;
             }
             var pending = new PendingEvent(item);
-            pendingPointerMove = move ? pending : null;
+            pendingContinuousEvent = continuous ? pending : null;
             events.Add(pending);
         }
     }
@@ -276,6 +278,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
             ApplyLayout(initial);
             ShowWindow(window, ShowNoActivate);
             NativeUpdateWindow(window);
+            shown = true;
             ready.TrySetResult();
 
             int result;
@@ -367,7 +370,8 @@ internal sealed partial class Win32UiBackend : IUiBackend
                 return 0;
             case 0x0005: // WM_SIZE
                 CancelCanvasHover();
-                if (snapshot is not null && !updating && Volatile.Read(ref handle) != 0) ApplyLayout(snapshot);
+                if ((long)wParam != 1 && snapshot is not null && !updating && Volatile.Read(ref handle) != 0)
+                    ApplyLayout(snapshot);
                 return 0;
             case 0x0003: // WM_MOVE
                 CancelCanvasHover();
@@ -531,6 +535,14 @@ internal sealed partial class Win32UiBackend : IUiBackend
             }
         }
         finally { updating = false; }
+        if (!GetClientRect(parent, out var size) || IsIconic(parent)) return;
+        int clientWidth = appearance?.Unscale(size.Right) ?? size.Right;
+        int clientHeight = appearance?.Unscale(size.Bottom) ?? size.Bottom;
+        if (clientWidth <= 0 || clientHeight <= 0) return;
+        var previous = clientSize;
+        clientSize = (clientWidth, clientHeight);
+        if (shown && window.TrackResize && previous is not null && previous != clientSize)
+            QueueEvent(new UiBackendEvent("Resize") { ClientWidth = clientWidth, ClientHeight = clientHeight });
     }
 
     private static UiControlSnapshot? VisibleMenu(UiWindowSnapshot window) => window.Root.Visible
@@ -1995,6 +2007,7 @@ internal sealed partial class Win32UiBackend : IUiBackend
     [DllImport("user32.dll", EntryPoint = "UpdateWindow")] private static extern bool NativeUpdateWindow(nint window);
     [DllImport("user32.dll", SetLastError = true)] private static extern bool AdjustWindowRectEx(ref Rect bounds, uint style, bool menu, uint exStyle);
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool InvalidateRect(nint window, nint bounds, bool erase);
     [DllImport("user32.dll")] private static extern nint BeginPaint(nint window, out PaintInfo paint);
     [DllImport("user32.dll")] private static extern bool EndPaint(nint window, ref PaintInfo paint);
