@@ -268,6 +268,24 @@ An eight-pair repeat reversed the direction of both control results. The procedu
 
 The conformance suite compared artifacts byte for byte and covered case-sensitive import collisions, compiled-module precedence and generic compiled imports. The interactive and embedded compilers each produced byte-identical stages 0, 1 and 2.
 
+### Single-character slices and parser keyword keys
+
+`Mid` reuses strings for ASCII slices when the requested count is one. Other slices use the existing UTF-16 substring path. The parser compares grammar keywords with the normalised keys the lexer already supplies, while using the existing spellings in diagnostics.
+
+Six balanced fresh-process rounds on Windows x64 compared both changes with `ea6971a` independently and together. The two Release runtime builds used the same SDK. Each round ran all four self-hosted combinations and both C# reference controls on the same source, with byte-for-byte comparison outside the timing.
+
+| Workload | Baseline | ASCII `Mid` only | Keyword keys only | Combined |
+| --- | ---: | ---: | ---: | ---: |
+| Procedural example | 563.9 ms | 572.6 ms | 567.3 ms | 566.6 ms |
+| Generic interfaces example | 637.9 ms | 630.5 ms | 626.4 ms | 630.4 ms |
+| Generated 5,000 statements | 1,820.0 ms | 1,837.7 ms | 1,836.4 ms | 1,844.8 ms |
+| Named module with 3,000 assignments | 1,585.9 ms | 1,577.6 ms | 1,645.9 ms | 1,645.1 ms |
+| Fixed compiler source | 3,180.0 ms | 3,128.3 ms | 3,192.6 ms | 3,205.3 ms |
+
+The combined small-program medians moved by +0.5% and -1.2%. The fixed compiler source took 1.6% less time with the `Mid` change alone and 0.8% longer with both changes. A twelve-round repeat on the named module measured 1,548.6 ms at baseline, 1,574.9 ms with `Mid`, 1,640.0 ms with keyword keys and 1,682.4 ms combined. The keyword-only slowdown was 5.9% and the combined slowdown was 8.6% in that repeat. Separate instrumentation measured higher medians across both parse passes and several other phases on that workload.
+
+All 252 timed artifacts matched the C# reference byte for byte. The 492 runtime tests and full compiler conformance suite passed. The interactive and embedded compiler bootstraps each produced identical artifacts at stages 0, 1 and 2. The native Windows x64 CLI pair and 255 MiB capacity checks also passed.
+
 ## Language coverage
 
 The compiler supports the following language features.
