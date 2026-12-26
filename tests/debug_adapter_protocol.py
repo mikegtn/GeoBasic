@@ -79,7 +79,7 @@ class Client:
     def event(self, name):
         return self.wait(lambda value: value.get("type") == "event" and value.get("event") == name).get("body", {})
 
-    def launch(self, program, *, stop_on_entry=False, input_lines=None):
+    def launch(self, program, *, stop_on_entry=False, input_lines=None, arguments=None):
         self.request("initialize", {
             "adapterID": "geobasic", "clientID": "protocol-test",
             "linesStartAt1": True, "columnsStartAt1": True,
@@ -91,6 +91,8 @@ class Client:
         }
         if input_lines is not None:
             args["input"] = input_lines
+        if arguments is not None:
+            args["args"] = arguments
         self.request("launch", args)
         self.event("initialized")
 
@@ -256,6 +258,23 @@ def input_program(runtime, directory):
         assert "GLASTONBURY\n" in adapter.completed()
     finally:
         adapter.close()
+
+
+def command_program(runtime, directory):
+    source = write(directory, "command.bas", """For Each value In Arguments()
+    Print "[" & value & "]"
+Next value
+SetExitCode(Arguments().Length)
+""")
+    for given in (["Bath Spa", "", "--help"], None):
+        adapter = Client(runtime, directory)
+        try:
+            adapter.launch(source, arguments=given)
+            adapter.request("configurationDone")
+            output = adapter.completed(expected_code=len(given or []))
+            assert output == "".join(f"[{value}]\n" for value in given or []), output
+        finally:
+            adapter.close()
 
 
 def pause_and_terminate(runtime, directory):
@@ -895,6 +914,8 @@ Print total
         print("PASS method frames and object field inspection")
         input_program(runtime, directory)
         print("PASS configured program input")
+        command_program(runtime, directory)
+        print("PASS configured program arguments and the program's exit code")
         pause_and_terminate(runtime, directory)
         print("PASS pause and terminate")
         caught = write(directory, "caught.bas", """Sub Fail()
@@ -1243,7 +1264,7 @@ Print "resumed"
             exercise(runtime, directory, source, source)
             exercise(runtime, directory, source, compiled)
             print(f"PASS {source.stem} waiting and debugging in source and bytecode")
-        print("50/50 DAP protocol smoke tests passed")
+        print("52/52 DAP protocol smoke tests passed")
 
 
 if __name__ == "__main__":

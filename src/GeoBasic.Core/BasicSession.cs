@@ -19,6 +19,9 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null) : 
     private IReadOnlySet<string> visibleImports = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
     private Interpreter.Execution execution = NewExecution(output, input);
 
+    /// <summary>The exit code set by the session's statements, or 0.</summary>
+    public int ExitCode => execution.ExitCode;
+
     public void Submit(string source, string? sourceName = null) =>
         SubmitProgram(Parser.Parse(source, sourceName), null);
 

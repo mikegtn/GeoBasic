@@ -15,6 +15,7 @@ internal sealed class DebugAdapter
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
     private readonly Dictionary<int, DebugThread> threads = new();
     private BasicDebugProgram? program;
+    private BasicCommand programCommand = new();
     private TextReader programInput = TextReader.Null;
     private Task? worker;
     private bool stopOnEntry, noDebug, started, cancelled, finished;
@@ -267,6 +268,13 @@ internal sealed class DebugAdapter
             programInput = new StringReader(input.GetString()!);
         else if (input.ValueKind != JsonValueKind.Undefined)
             throw new ArgumentException("'input' must contain text or an array of strings.");
+        var given = Property(arguments, "args");
+        if (given.ValueKind == JsonValueKind.Array)
+            programCommand = new BasicCommand([.. given.EnumerateArray().Select(argument =>
+                argument.ValueKind == JsonValueKind.String ? argument.GetString()!
+                    : throw new ArgumentException("Each program argument in 'args' must be a string."))]);
+        else if (given.ValueKind is not (JsonValueKind.Undefined or JsonValueKind.Null))
+            throw new ArgumentException("'args' must be an array of strings.");
         program = prepared;
     }
 
@@ -344,7 +352,8 @@ internal sealed class DebugAdapter
         int exitCode = 0;
         try
         {
-            program!.Run(new DebugOutput(transport), programInput, main);
+            program!.Run(new DebugOutput(transport), programInput, main, programCommand);
+            exitCode = programCommand.ExitCode;
         }
         catch (OperationCanceledException) when (cancelled) { }
         catch (BasicException exception)

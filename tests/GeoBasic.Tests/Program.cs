@@ -98,6 +98,22 @@ if (args is ["--everyday-language", .. var groups])
     return failed == 0 ? 0 : 1;
 }
 
+if (args is ["--everyday-library", .. var libraryGroups])
+{
+    var library = new Dictionary<string, Action>
+    {
+        [nameof(EverydayLibraryTests.ReadingArguments)] = EverydayLibraryTests.ReadingArguments,
+        [nameof(EverydayLibraryTests.ExitCodes)] = EverydayLibraryTests.ExitCodes,
+        [nameof(EverydayLibraryTests.SessionArguments)] = EverydayLibraryTests.SessionArguments
+    };
+    foreach (var group in libraryGroups.Length == 0 ? library.Keys : libraryGroups.AsEnumerable())
+    {
+        library[group]();
+        Console.WriteLine($"PASS {group}");
+    }
+    return 0;
+}
+
 if (args is ["--credentials-conformance"])
 {
     CredentialTests.Run();
@@ -1926,6 +1942,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("canvas pointer, button and keyboard input", UiCanvasInputTests.Run),
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
+    ("command-line arguments and exit codes", EverydayLibraryTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),

@@ -56,6 +56,8 @@ internal static class StandardLibrary
         ["CheckFile"] = new("Void", "String"),
         ["CompileFile"] = new("Void", "String", "String"),
         ["Environment"] = new("String?", "String"),
+        ["Arguments"] = new("String[]"),
+        ["SetExitCode"] = new("Void", "Integer"),
         ["Today"] = new("String"),
         ["Now"] = new("String")
     };
@@ -70,7 +72,7 @@ internal static class StandardLibrary
     {
         string operation = name.ToUpperInvariant();
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
-            "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" ||
+            "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" or "SETEXITCODE" ||
             StructuredFileLibrary.IsExternalOperation(operation) || FileSystemLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
@@ -145,7 +147,8 @@ internal static class StandardLibrary
     private static bool IsNumeric(string type) => type is "Integer" or "Double";
     private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String" or "Integer?" or "String?";
 
-    internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, TextReader input, CancellationToken cancellationToken = default)
+    internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span,
+        TextReader input, CancellationToken cancellationToken = default, BasicCommand? command = null)
     {
         try
         {
@@ -213,6 +216,8 @@ internal static class StandardLibrary
                 "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
                 "ENVIRONMENT" => EnvironmentValue(Text(arguments[0]), span) ??
                     (arguments.Count == 2 ? Text(arguments[1]) : null),
+                "ARGUMENTS" => (command ?? new BasicCommand()).ReadArguments(span),
+                "SETEXITCODE" => (command ?? new BasicCommand()).SetExitCode((long)arguments[0]!, span),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
                 "NOW" => DateTime.UtcNow.ToString("O", Culture),
                 _ => throw new InvalidOperationException($"Unknown built-in routine '{name}'.")

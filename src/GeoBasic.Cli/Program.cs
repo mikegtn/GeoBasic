@@ -5,21 +5,28 @@ using System.Text;
 Console.InputEncoding = Encoding.UTF8;
 Console.OutputEncoding = Encoding.UTF8;
 
-if (StandaloneLinker.TryRunEmbedded(Console.Out, Console.In, out int embeddedExitCode))
+if (StandaloneLinker.TryRunEmbedded(args, Console.Out, Console.In, out int embeddedExitCode))
     return embeddedExitCode;
 
 if (args.Length == 1 && args[0] == "debug-adapter")
     return DebugAdapter.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
 
 string commandName = typeof(SelfHostedCompiler).Assembly.GetName().Name!;
+if (args is ["--version"])
+{
+    Console.WriteLine($"GeoBasic {CommandVersion.Text}");
+    return 0;
+}
+
 if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 {
     Console.WriteLine($$"""
-        GeoBasic 0.48.0
+        GeoBasic {{CommandVersion.Text}}
         Compiler: {{SelfHostedCompiler.Identity}}
 
         Usage:
-          {{commandName}} run <file.bas|file.blc>    Check and execute a BASIC program with the shared runtime
+          {{commandName}} run <file.bas|file.blc> [arguments]
+                                             Check and execute a BASIC program with the shared runtime
           {{commandName}} check <file.bas|file.blc>  Check source or verify compiled bytecode without running it
           {{commandName}} compile <file.bas> [file.blc]  Compile a program or module to bytecode
           {{commandName}} link <program.blc> [output] [--rid RID] [--template PATH]
@@ -35,9 +42,10 @@ if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
           {{commandName}} save-credential <name>    Ask for a secret and save it for programs that import Credentials
           {{commandName}} disassemble <file.blc>     Display compiled instructions
           {{commandName}} symbols <file.blc>         Display compiled module declarations as JSON
-          {{commandName}} run -                     Read a program from standard input
+          {{commandName}} run - [arguments]         Read a program from standard input
           {{commandName}} repl                      Start an interactive BASIC session
           {{commandName}} debug-adapter             Run a Debug Adapter Protocol session over standard I/O
+          {{commandName}} --version                 Display the version
         """);
     return 0;
 }
@@ -45,12 +53,14 @@ if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
 if (args.Length == 1 && args[0] == "repl")
     return Repl.Run(Console.In, Console.Out, Console.Error, !Console.IsInputRedirected);
 
-bool fileCommand = args.Length == 2 && (args[0] is "run" or "check" or "disassemble" or "symbols");
+// Everything after the file belongs to the program that runs, including words that look like options.
+bool runCommand = args.Length >= 2 && args[0] == "run";
+bool fileCommand = args.Length == 2 && (args[0] is "check" or "disassemble" or "symbols");
 bool compileCommand = args.Length is 2 or 3 && args[0] == "compile";
 bool linkCommand = args[0] == "link";
 bool moduleCommand = ModuleCommands.IsCommand(args[0]);
 bool credentialCommand = args[0] == "save-credential";
-if (!fileCommand && !compileCommand && !linkCommand && !moduleCommand && !credentialCommand)
+if (!runCommand && !fileCommand && !compileCommand && !linkCommand && !moduleCommand && !credentialCommand)
 {
     Console.Error.WriteLine($"Invalid GeoBasic command or arguments. Run {commandName} --help for usage.");
     return 2;
@@ -91,10 +101,12 @@ try
     }
     else
     {
+        var command = new BasicCommand(args[2..]);
         if (args[1] == "-")
-            BasicEngine.Run(Console.In.ReadToEnd(), Console.Out, Console.In);
+            BasicEngine.Run(Console.In.ReadToEnd(), Console.Out, Console.In, command);
         else
-            BasicEngine.RunFile(args[1], Console.Out, Console.In);
+            BasicEngine.RunFile(args[1], Console.Out, Console.In, command);
+        return command.ExitCode;
     }
     return 0;
 }
