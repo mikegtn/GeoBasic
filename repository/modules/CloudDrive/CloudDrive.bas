@@ -406,7 +406,8 @@ Class OneDrive Inherits WebDrive
 
     Protected Overrides Function ReadFile(path As String) As BinaryData
         Dim task = "read '" & path & "'"
-        Dim found = ParseJson(Me.Send(task, "GET", Me.Place(path, "") & "?$select=id,@microsoft.graph.downloadUrl", Nothing).Body)
+        ' Do not add $select. A personal OneDrive then leaves out the download address, even if $select names it.
+        Dim found = ParseJson(Me.Send(task, "GET", Me.Place(path, ""), Nothing).Body)
         Dim address = TextMember(found, "@microsoft.graph.downloadUrl")
         If address = "" Then
             Throw NotDownloadable(task)

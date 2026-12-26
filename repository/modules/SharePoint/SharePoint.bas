@@ -324,7 +324,8 @@ Class Library
     ' Reads a file of up to 256 MiB.
     Public Function Read(path As String) As BinaryData
         Dim task = "read " & Described(path)
-        Dim found = Me.client.Fetch(task, Me.Place(RequireFile(path), "") & "?$select=id,@microsoft.graph.downloadUrl")
+        ' Do not add $select. Microsoft Graph can then leave out the download address, even if $select names it.
+        Dim found = Me.client.Fetch(task, Me.Place(RequireFile(path), ""))
         Dim address = TextMember(found, "@microsoft.graph.downloadUrl")
         If address = "" Then
             Throw "Could not " & task & ". It is a folder, or a file that cannot be downloaded."

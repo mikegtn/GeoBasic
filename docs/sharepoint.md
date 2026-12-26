@@ -3,8 +3,12 @@
 The SharePoint module reads and writes files and lists on SharePoint Online sites, through Microsoft Graph. It needs
 GeoBasic 0.46 or later. It does not work with SharePoint Server on an organisation's own servers.
 
-Version 1.0.0 has been tested against an imitation of SharePoint, and not yet on a real site. Try it on a test site
+The module has been tested against an imitation of SharePoint, and not yet on a real site. Try it on a test site
 before you rely on it.
+
+**Use version 1.0.1 or later to read files.** Version 1.0.0 asks for a file in a way that failed on a real personal
+OneDrive, which uses the same Microsoft service. It is likely to fail on SharePoint too, with "It is a folder, or a file
+that cannot be downloaded." To get the new version, run `geobasic update-module SharePoint`.
 
 ```powershell
 geobasic install-module SharePoint
@@ -63,8 +67,9 @@ SharePoint administrator to grant it access to each one.
 `SignIn` uses Microsoft's device code flow. Microsoft
 [recommends that organisations block it](https://learn.microsoft.com/entra/identity/conditional-access/policy-block-authentication-flows)
 where they can, because attackers misuse it. If your organisation does, use `SignInAsApplication` or `UseToken`. For a
-quick trial with `UseToken`, sign in to [Graph Explorer](https://developer.microsoft.com/graph/graph-explorer), which
-shows its access token.
+quick trial with `UseToken`, take a token from [Graph Explorer](https://developer.microsoft.com/graph/graph-explorer). The
+[CloudDrive guide](cloud-drive.md#set-up-onedrive-once) explains how. For SharePoint, consent to `Sites.Read.All` or
+`Sites.ReadWrite.All` instead.
 
 The module renews sign-ins while the program runs, except for tokens given to `UseToken`, which usually last about an
 hour. It never saves passwords, secrets or tokens. Do not write a client secret in a program's source. From
