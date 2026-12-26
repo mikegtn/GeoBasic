@@ -47,6 +47,10 @@ internal static class StandardLibrary
         ["Round"] = new("Double", Numeric),
         ["Floor"] = new("Double", Numeric),
         ["Ceiling"] = new("Double", Numeric),
+        ["FormatNumber"] = new("String", Numeric, "String"),
+        ["RandomInteger"] = new("Integer", "Integer", "Integer"),
+        ["RandomDouble"] = new("Double"),
+        ["RandomBytes"] = new("BinaryData", "Integer"),
         ["ReadLine"] = new("String"),
         ["ReadText"] = new("String", "String"),
         ["WriteText"] = new("Void", "String", "String"),
@@ -56,6 +60,8 @@ internal static class StandardLibrary
         ["CheckFile"] = new("Void", "String"),
         ["CompileFile"] = new("Void", "String", "String"),
         ["Environment"] = new("String?", "String"),
+        // CheckValueOr accepts an Integer? as well.
+        ["ValueOr"] = new("String", "String?", "String"),
         ["Arguments"] = new("String[]"),
         ["SetExitCode"] = new("Void", "Integer"),
         ["Today"] = new("String"),
@@ -111,11 +117,15 @@ internal static class StandardLibrary
         if (OptionalLibraryModules.IsCredentialRoutine(name))
             return CredentialLibrary.CheckCall(name, argumentTypes, span);
 
+        if (name.Equals("ValueOr", StringComparison.OrdinalIgnoreCase))
+            return OptionalValues.CheckValueOr(argumentTypes, span);
+
         var signature = Signatures[name];
-        bool optionalSecond = name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) ||
+        bool rounding = name.Equals("Round", StringComparison.OrdinalIgnoreCase);
+        bool optionalSecond = rounding || name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("Environment", StringComparison.OrdinalIgnoreCase);
         if (optionalSecond && argumentTypes.Count == 2)
-            signature = new Signature("String", "String", "String");
+            signature = rounding ? new Signature("Double", Numeric, "Integer") : new Signature("String", "String", "String");
         else if (optionalSecond && argumentTypes.Count != 1)
             throw new BasicException(span, $"'{name}' expects 1 or 2 arguments, but received {argumentTypes.Count}.");
 
@@ -136,7 +146,7 @@ internal static class StandardLibrary
                 _ => expected == actual
             };
             if (!matches)
-                throw new BasicException(span, $"'{name}' expects {expected} for argument {index + 1}, but received {actual}.");
+                throw new BasicException(span, $"'{name}' expects {expected} for argument {index + 1}, but received {actual}." + OptionalValues.Advice(expected, actual));
         }
 
         return signature.Result == Numeric
@@ -201,7 +211,13 @@ internal static class StandardLibrary
                 "MIN" => Extremum(arguments[0], arguments[1], minimum: true),
                 "MAX" => Extremum(arguments[0], arguments[1], minimum: false),
                 "SQRT" => SquareRoot(arguments[0], span),
-                "ROUND" => Math.Round(Number(arguments[0]), MidpointRounding.ToEven),
+                "ROUND" => arguments.Count == 2 ? Round(Number(arguments[0]), (long)arguments[1]!, span)
+                    : Math.Round(Number(arguments[0]), MidpointRounding.ToEven),
+                "FORMATNUMBER" => FormatNumber(arguments[0]!, Text(arguments[1]), span),
+                "RANDOMINTEGER" => RandomValues.Integer((long)arguments[0]!, (long)arguments[1]!, span),
+                "RANDOMDOUBLE" => RandomValues.Double(),
+                "RANDOMBYTES" => RandomValues.Bytes((long)arguments[0]!, span),
+                "VALUEOR" => arguments[0] ?? arguments[1],
                 "FLOOR" => Math.Floor(Number(arguments[0])),
                 "CEILING" => Math.Ceiling(Number(arguments[0])),
                 "READLINE" => input.ReadLine() ?? throw new BasicException(span, "ReadLine reached the end of input."),
@@ -322,6 +338,22 @@ internal static class StandardLibrary
         int offset = (int)(start - 1);
         int match = text.AsSpan(offset).IndexOfAnyExcept(characters.AsSpan());
         return match < 0 ? 0 : start + match;
+    }
+
+    private static double Round(double value, long places, SourceSpan span)
+    {
+        if (places is < 0 or > 15)
+            throw new BasicException(span, "Round expects between 0 and 15 decimal places.");
+        return Math.Round(value, (int)places, MidpointRounding.ToEven);
+    }
+
+    private static string FormatNumber(object value, string format, SourceSpan span)
+    {
+        try { return ((IFormattable)value).ToString(format, Culture); }
+        catch (FormatException)
+        {
+            throw new BasicException(span, $"FormatNumber does not support the format '{format}' for this number.");
+        }
     }
 
     internal static string FormatInteger(long value) => value.ToString(Culture);

@@ -104,7 +104,11 @@ if (args is ["--everyday-library", .. var libraryGroups])
     {
         [nameof(EverydayLibraryTests.ReadingArguments)] = EverydayLibraryTests.ReadingArguments,
         [nameof(EverydayLibraryTests.ExitCodes)] = EverydayLibraryTests.ExitCodes,
-        [nameof(EverydayLibraryTests.SessionArguments)] = EverydayLibraryTests.SessionArguments
+        [nameof(EverydayLibraryTests.SessionArguments)] = EverydayLibraryTests.SessionArguments,
+        [nameof(EverydayLibraryTests.RandomValues)] = EverydayLibraryTests.RandomValues,
+        [nameof(EverydayLibraryTests.NumberFormatting)] = EverydayLibraryTests.NumberFormatting,
+        [nameof(EverydayLibraryTests.TimeZones)] = EverydayLibraryTests.TimeZones,
+        [nameof(EverydayLibraryTests.OptionalValues)] = EverydayLibraryTests.OptionalValues
     };
     foreach (var group in libraryGroups.Length == 0 ? library.Keys : libraryGroups.AsEnumerable())
     {
@@ -1942,7 +1946,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("canvas pointer, button and keyboard input", UiCanvasInputTests.Run),
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
-    ("command-line arguments and exit codes", EverydayLibraryTests.Run),
+    ("command line, random values, number formats, time zones and optional values", EverydayLibraryTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),

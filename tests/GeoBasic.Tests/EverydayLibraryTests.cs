@@ -1,6 +1,6 @@
 using GeoBasic.Core;
 
-/// <summary>Command-line arguments and exit codes, added in 0.48.</summary>
+/// <summary>The command line, random values, number formatting, time zones and optional values, added in 0.48.</summary>
 internal static class EverydayLibraryTests
 {
     internal static void Run()
@@ -8,6 +8,10 @@ internal static class EverydayLibraryTests
         ReadingArguments();
         ExitCodes();
         SessionArguments();
+        RandomValues();
+        NumberFormatting();
+        TimeZones();
+        OptionalValues();
     }
 
     internal static void ReadingArguments()
@@ -131,6 +135,258 @@ internal static class EverydayLibraryTests
             throw new InvalidOperationException("Reset must clear the exit code.");
     }
 
+    internal static void RandomValues()
+    {
+        CheckProgram("""
+            Dim seen = New Dictionary(Of Integer, Integer)()
+            For i As Integer = 1 To 6000
+                Dim roll = RandomInteger(1, 6)
+                If seen.ContainsKey(roll) Then
+                    seen[roll] += 1
+                Else
+                    seen[roll] = 1
+                End If
+            Next i
+            Print seen.Count
+            For face As Integer = 1 To 6
+                If Not seen.ContainsKey(face) Then
+                    Print "missing " & ToStr(face)
+                ElseIf seen[face] < 700 Or seen[face] > 1300 Then
+                    Print "uneven " & ToStr(face) & ": " & ToStr(seen[face])
+                End If
+            Next face
+
+            Print RandomInteger(-3, -3)
+            Dim negative = False
+            Dim positive = False
+            For i As Integer = 1 To 200
+                Dim wide = RandomInteger(-9223372036854775807 - 1, 9223372036854775807)
+                negative = negative Or wide < 0
+                positive = positive Or wide > 0
+                Dim part = RandomDouble()
+                If part < 0 Or part >= 1 Then
+                    Print "outside: " & ToStr(part)
+                End If
+            Next i
+            Print negative And positive
+            Print RandomDouble() <> RandomDouble()
+
+            Dim key = RandomBytes(32)
+            Print key.Length
+            Print Len(key.Base64)
+            Print BinaryEquals(key, RandomBytes(32))
+            Print RandomBytes(0).Length
+            Transaction
+                Print RandomInteger(4, 4)
+            End Transaction
+            Try
+                Print RandomInteger(2, 1)
+            Catch err
+                Print err.Message
+            End Try
+            Try
+                Print RandomBytes(-1).Length
+            Catch err
+                Print err.Message
+            End Try
+            """, """
+            6
+            -3
+            True
+            True
+            32
+            44
+            False
+            0
+            4
+            RandomInteger expects a minimum that is not greater than the maximum.
+            RandomBytes expects a count between 0 and 268435456.
+            """);
+        Reject("Print RandomInteger(6)", "'RandomInteger' expects 2 arguments, but received 1.");
+        Reject("Print RandomInteger(1, 6.5)", "expects Integer for argument 2, but received Double");
+        Reject("Dim part As Integer = RandomDouble()", "Double");
+    }
+
+    internal static void NumberFormatting()
+    {
+        CheckProgram("""
+            Print FormatNumber(1234567.891, "N2")
+            Print FormatNumber(1234567, "N0")
+            Print FormatNumber(0.1 + 0.2, "F2")
+            Print FormatNumber(0.256, "P1")
+            Print FormatNumber(7, "000")
+            Print FormatNumber(-1234.5, "#,##0.00")
+            Print (12.5).FormatNumber("F3")
+            Print Round(2.71828, 3)
+            Print Round(0.1 + 0.2, 2)
+            Print Round(0.125, 2)
+            Print Round(0.375, 2)
+            Print Round(-1.55, 0)
+            Print Round(1250, 2)
+            Print Round(2.5)
+            Dim fare As Double = 53.599999999999994
+            Print fare.Round(2)
+            For places As Integer = -1 To 16 Step 17
+                Try
+                    Print Round(1.5, places)
+                Catch err
+                    Print err.Message
+                End Try
+            Next places
+            Try
+                Print FormatNumber(1.5, "Q9")
+            Catch err
+                Print err.Message
+            End Try
+            Try
+                Print FormatNumber(1.5, "D3")
+            Catch err
+                Print err.Message
+            End Try
+            """, """
+            1,234,567.89
+            1,234,567
+            0.30
+            25.6 %
+            007
+            -1,234.50
+            12.500
+            2.718
+            0.3
+            0.12
+            0.38
+            -2
+            1250
+            2
+            53.6
+            Round expects between 0 and 15 decimal places.
+            Round expects between 0 and 15 decimal places.
+            FormatNumber does not support the format 'Q9' for this number.
+            FormatNumber does not support the format 'D3' for this number.
+            """);
+        Reject("Print Round()", "'Round' expects 1 or 2 arguments, but received 0.");
+        Reject("Print Round(1.5, 1.5)", "'Round' expects Integer for argument 2, but received Double.");
+        Reject("Print Round(\"1.5\", 1)", "'Round' expects Number for argument 1, but received String.");
+        Reject("Print FormatNumber(\"1\", \"N2\")", "'FormatNumber' expects Number for argument 1, but received String.");
+        Reject("Dim places As Integer = Round(1.5, 1)", "Double");
+    }
+
+    internal static void TimeZones()
+    {
+        CheckProgram("""
+            Sub Show(moment As DateTime)
+                Print FormatDateTime(moment, "yyyy-MM-dd HH:mm")
+            End Sub
+
+            Const London = "Europe/London"
+            Show(MakeDateTime(2026, 7, 1, 8, 30, 0).ToTimeZone(London))
+            Show(MakeDateTime(2026, 12, 26, 8, 30, 0).ToTimeZone(London))
+            Show(MakeDateTime(2026, 12, 26, 20, 30, 0).ToTimeZone("Asia/Tokyo"))
+            Show(MakeDateTime(2026, 7, 1, 9, 30, 0).FromTimeZone(London))
+            Show(MakeDateTime(2026, 12, 26, 9, 30, 0).FromTimeZone(London))
+            Print FormatDateTime(MakeDateTime(2026, 1, 1, 0, 0, 0).ToTimeZone("Asia/Kolkata"), "HH:mm")
+
+            ' The clocks go back at 02:00 on 25 October, so 01:30 happens twice. The first is used.
+            Dim repeated = MakeDateTime(2026, 10, 25, 1, 30, 0).FromTimeZone(London)
+            Show(repeated)
+            Show(repeated.ToTimeZone(London))
+            Show((repeated + Hours(1)).ToTimeZone(London))
+            ' They go forward at 01:00 on 29 March, so 01:30 does not happen.
+            Try
+                Show(MakeDateTime(2026, 3, 29, 1, 30, 0).FromTimeZone(London))
+            Catch err
+                Print err.Message
+            End Try
+            Show(MakeDateTime(2026, 3, 29, 2, 0, 0).FromTimeZone(London))
+            Try
+                Show(UtcNow().ToTimeZone("Europe/Atlantis"))
+            Catch err
+                Print err.Message
+            End Try
+            Try
+                Show(UtcNow().FromTimeZone(""))
+            Catch err
+                Print err.Message
+            End Try
+
+            Dim moment = UtcNow()
+            Print moment.ToTimeZone(LocalTimeZone()).FromTimeZone(LocalTimeZone()) = moment
+            Print moment.ToTimeZone("UTC") = moment
+            Print TotalHours(MakeDate(2026, 7, 1).ToTimeZone(London) - MakeDate(2026, 7, 1))
+            Print Len(LocalTimeZone()) > 0
+            """, """
+            2026-07-01 09:30
+            2026-12-26 08:30
+            2026-12-27 05:30
+            2026-07-01 08:30
+            2026-12-26 09:30
+            05:30
+            2026-10-25 00:30
+            2026-10-25 01:30
+            2026-10-25 01:30
+            FromTimeZone found that 2026-03-29 01:30:00 does not occur in Europe/London, because the clocks go forward.
+            2026-03-29 01:00
+            ToTimeZone does not know the time zone 'Europe/Atlantis'. Use a name such as Europe/London.
+            FromTimeZone does not know the time zone ''. Use a name such as Europe/London.
+            True
+            True
+            1
+            True
+            """);
+        Reject("Print UtcNow().ToTimeZone()", "'ToTimeZone' expects 2 arguments, but received 1.");
+        Reject("Print ToTimeZone(\"now\", \"UTC\")", "expects DateTime for argument 1, but received String");
+    }
+
+    internal static void OptionalValues()
+    {
+        CheckProgram("""
+            Sub Sign(key As String, retries As Integer)
+                Print "[" & key & "] " & ToStr(retries)
+            End Sub
+
+            Dim missing As String?
+            Dim present As String? = "key"
+            Dim empty As String? = ""
+            Dim noCount As Integer?
+            Dim count As Integer? = 4
+            Sign(ValueOr(missing, "none"), ValueOr(noCount, 3))
+            Sign(ValueOr(present, "none"), ValueOr(count, 3))
+            Sign(empty.ValueOr("none"), count.ValueOr(3))
+            Sign(ValueOr("plain", "none"), ValueOr(7, 3))
+            Print ValueOr(Environment("GEOBASIC_NEVER_SET"), "unset")
+            Dim values As Integer[]
+            Print ValueOr(ArrayLen(values), 0) + 1
+            """, """
+            [none] 3
+            [key] 4
+            [] 4
+            [plain] 7
+            unset
+            1
+            """);
+        Reject("Print ValueOr(Nothing, \"x\")",
+            "'ValueOr' expects (String?, String) or (Integer?, Integer), but received (Nothing, String).");
+        Reject("Dim text As String?\nPrint ValueOr(text, 3)",
+            "'ValueOr' expects (String?, String) or (Integer?, Integer), but received (String?, Integer).");
+        Reject("Print ValueOr(1.5, 2.5)", "but received (Double, Double).");
+        Reject("Print ValueOr(\"x\")", "'ValueOr' expects 2 arguments, but received 1.");
+
+        // Where a value might be Nothing, the message says what to do about it.
+        const string text = " Use ValueOr to supply a String when it is Nothing.";
+        const string number = " Use ValueOr to supply an Integer when it is Nothing.";
+        Reject("Dim key As String = Environment(\"KEY\")", "Variable 'key' expects String, but received String?." + text);
+        Reject("Sub Sign(key As String)\nEnd Sub\nSign(Environment(\"KEY\"))", "but received String?." + text);
+        Reject("Print Len(Environment(\"KEY\"))", "but received String?." + text);
+        Reject("Print Trim(Environment(\"KEY\"))", "'Trim' expects String for argument 1, but received String?." + text);
+        Reject("Print FileExists(Environment(\"KEY\"))", "but received String?." + text);
+        Reject("Dim values = New Integer[2]\nDim count As Integer = ArrayLen(values)", "but received Integer?." + number);
+        Reject("Dim values = New Integer[2]\nFor i As Integer = 1 To ArrayLen(values)\nNext i", "but received Integer?." + number);
+        Reject("Dim values = New Integer[2]\nPrint Sqrt(ArrayLen(values))", "but received Integer?." + number);
+        Reject("Dim values = New Integer[2]\nPrint Left(\"abc\", ArrayLen(values))", "but received Integer?." + number);
+        Reject("Dim values = New Integer[2]\nDim size As Double = ArrayLen(values)", "but received Integer?." + number);
+        Reject("Dim count As Integer = Environment(\"KEY\")", "expects Integer, but received String?.", exact: true);
+    }
+
     private static void CheckProgram(string program, string expected, string[]? arguments = null, int exitCode = 0)
     {
         var directory = Directory.CreateTempSubdirectory("geobasic-library-");
@@ -160,10 +416,11 @@ internal static class EverydayLibraryTests
             throw new InvalidOperationException($"Expected:\n{expected}\nReceived:\n{actual}");
     }
 
-    private static void Reject(string source, string message)
+    private static void Reject(string source, string message, bool exact = false)
     {
         try { BasicEngine.Check(source); }
-        catch (BasicException error) when (error.Message.Contains(message, StringComparison.Ordinal)) { return; }
+        catch (BasicException error) when (exact ? error.Message.EndsWith(message, StringComparison.Ordinal)
+            : error.Message.Contains(message, StringComparison.Ordinal)) { return; }
         catch (BasicException error)
         {
             throw new InvalidOperationException($"Expected '{message}', received '{error.Message}':\n{source}");

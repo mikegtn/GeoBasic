@@ -65,7 +65,7 @@ internal static class HttpLibrary
             if (matches.Length == 0)
             {
                 string expected = string.Join(" or ", candidates.Select(signature => signature[index]).Distinct());
-                throw new BasicException(span, $"'{name}' expects {expected} for argument {index + 1}, but received {actual}.");
+                throw new BasicException(span, $"'{name}' expects {expected} for argument {index + 1}, but received {actual}." + OptionalValues.Advice(expected, actual));
             }
             candidates = matches;
         }

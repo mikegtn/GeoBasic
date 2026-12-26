@@ -1,0 +1,23 @@
+namespace GeoBasic.Core;
+
+/// <summary>Replacing a String? or Integer? that is Nothing, and explaining that where a plain value is needed.</summary>
+internal static class OptionalValues
+{
+    internal static string CheckValueOr(IReadOnlyList<string> types, SourceSpan span)
+    {
+        if (types.Count != 2)
+            throw new BasicException(span, $"'ValueOr' expects 2 arguments, but received {types.Count}.");
+        if (types[1] is "String" or "Integer" && (types[0] == types[1] || types[0] == types[1] + "?"))
+            return types[1];
+        throw new BasicException(span, "'ValueOr' expects (String?, String) or (Integer?, Integer), " +
+            $"but received ({string.Join(", ", types)}).");
+    }
+
+    /// <summary>The advice to add to a message that says a value has the wrong type, or an empty string.</summary>
+    internal static string Advice(string expected, string actual) => (expected, actual) switch
+    {
+        ("String" or "String or array", "String?") => " Use ValueOr to supply a String when it is Nothing.",
+        ("Integer" or "Double" or "Number", "Integer?") => " Use ValueOr to supply an Integer when it is Nothing.",
+        _ => ""
+    };
+}

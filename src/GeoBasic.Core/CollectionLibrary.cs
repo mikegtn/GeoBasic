@@ -106,7 +106,7 @@ internal static class CollectionLibrary
     {
         if (!string.Equals(expected, argumentTypes[index], StringComparison.OrdinalIgnoreCase))
             throw new BasicException(span,
-                $"'{name}' expects {expected} for argument {index + 1}, but received {argumentTypes[index]}.");
+                $"'{name}' expects {expected} for argument {index + 1}, but received {argumentTypes[index]}." + OptionalValues.Advice(expected, argumentTypes[index]));
     }
 
     private static void RequireAssignable(string name, IReadOnlyList<string> argumentTypes, int index,
@@ -114,7 +114,7 @@ internal static class CollectionLibrary
     {
         if (!isAssignable(elementType, argumentTypes[index]))
             throw new BasicException(span,
-                $"'{name}' expects a value assignable to {elementType} for argument {index + 1}, but received {argumentTypes[index]}.");
+                $"'{name}' expects a value assignable to {elementType} for argument {index + 1}, but received {argumentTypes[index]}." + OptionalValues.Advice(elementType, argumentTypes[index]));
     }
 
     internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span)
