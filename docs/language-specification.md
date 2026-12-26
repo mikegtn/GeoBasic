@@ -1379,7 +1379,7 @@ The child starts in the current directory and inherits the host environment with
 
 The time limit is a positive Duration or a positive number of seconds, and is 60 seconds if it is left out. RunProgram raises an exception at the deadline, or when either output exceeds 64 MiB. If the child is still running, GeoBasic asks the operating system to stop it and its process tree. A descendant that outlives an exited child can keep an output pipe open until the deadline and can survive it. Have a worker wait for its own subprocesses or let them close their inherited pipes before the worker exits. RunProgram also raises an exception if the program cannot be found or started. An exit code other than 0 is not an exception, so test ExitCode.
 
-RunProgram blocks the calling execution. To continue in the meantime, schedule it with Async, as in `Async(RunProgram("git", words) As ProgramResult, Finished)`. Cancelling that worker stops the program. RunProgram cannot be used within Transaction.
+RunProgram blocks the calling execution. `Wait(RunProgram("git", words) As ProgramResult, Finished)` delivers the result to Finished before the program continues. `Async(RunProgram("git", words) As ProgramResult, Finished)` lets the program continue while the child runs. Cancelling that worker stops the child if it is still running. RunProgram cannot be used within Transaction.
 
 Only a program can use RunProgram. A module that calls it is refused when it is checked or compiled, so importing a module cannot start other programs without the importing program showing it. A module may accept or return a ProgramResult.
 
@@ -3016,4 +3016,4 @@ Version 0.48 also adds string literals that begin with `$`, which had no meaning
 
 Version 0.49 adds SetEnvironment with existing native call instructions. Existing user-defined routines with this name retain their priority. Compiled programs that use the new routine need version 0.49 or later.
 
-Version 0.49 adds RegexMatch, RegexReplace and GlobMatch, and reserves RegexMatchResult as a native type name. The calls use existing bytecode instructions. Programs that use the additions need GeoBasic 0.49 or later.
+Version 0.49 adds RegexMatch, RegexReplace and GlobMatch, and reserves RegexMatchResult as a native type name. Rename any user-defined type called RegexMatchResult and recompile it for this runtime. The calls use existing bytecode instructions. Programs that use the additions need GeoBasic 0.49 or later.
