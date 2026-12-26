@@ -166,10 +166,13 @@ jobs:
       - name: Verify Qt widgets, cell editors, forms and live web canvas
         if: matrix.toolkit == 'Qt'
         run: |
-          sudo apt-get install -y python3-venv libegl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 libxcb-keysyms1 libxcb-xkb1
+          sudo apt-get install -y python3-venv libegl1 libgl1 libxkbcommon-x11-0 libxcb-cursor0 libxcb-icccm4 \
+            libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-sync1 libxcb-xfixes0 libxcb-xkb1
           /usr/bin/python3 -m venv "$RUNNER_TEMP/qt"
           "$RUNNER_TEMP/qt/bin/python" -m pip install PySide6==6.12.1
           export GEOBASIC_QT_PYTHON="$RUNNER_TEMP/qt/bin/python"
+          # Qt does not say which library is missing when it cannot open a window.
+          if ldd "$RUNNER_TEMP"/qt/lib/python3*/site-packages/PySide6/Qt/plugins/platforms/libqxcb.so | grep 'not found'; then exit 1; fi
           "$GEOBASIC_QT_PYTHON" tests/qt_ui_bridge_test.py
           QT_QPA_PLATFORM=offscreen "$GEOBASIC_QT_PYTHON" tests/ui_cell_editor_conformance.py --backend Qt
           xvfb-run -a /usr/bin/python3 tests/ui_toolkit_conformance.py --runtime "$RUNTIME" --backend Qt --form all
