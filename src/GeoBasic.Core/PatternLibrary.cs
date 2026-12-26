@@ -114,9 +114,15 @@ internal static class PatternLibrary
         if ((text.Length + 1L) * (pattern.Length + 1L) > MaxGlobWork)
             throw new BasicException(span, "Glob input and pattern exceed the combined evaluation limit.");
 
-        return text.Length == 0
-            ? pattern.AsSpan().IndexOfAnyExcept('*') < 0
-            : FileSystemName.MatchesSimpleExpression(pattern, text, ignoreCase);
+        if (text.Length == 0)
+            return pattern.AsSpan().IndexOfAnyExcept('*') < 0;
+
+        // The platform matcher fast-paths a leading star followed by a literal suffix,
+        // but that path compares backslashes literally. An extra star preserves the
+        // meaning and keeps escaped patterns on the general, escape-aware path.
+        if (pattern.StartsWith('*') && pattern.Contains('\\'))
+            pattern = "*" + pattern;
+        return FileSystemName.MatchesSimpleExpression(pattern, text, ignoreCase);
     }
 
     private static Regex CreateRegex(string pattern, bool ignoreCase, SourceSpan span)
