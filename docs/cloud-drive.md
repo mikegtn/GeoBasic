@@ -19,7 +19,7 @@ These have not been tested:
 
 - A real OneDrive account. OneDrive has been tested only against an imitation of the service.
 - Renewing a Dropbox sign-in that expires while a program runs.
-- Recovering a file from Recently Deleted on iCloud.com after the module has deleted it.
+- Restoring a file from Recently Deleted on iCloud.com. Files that the module deleted did appear there.
 
 Try the module on files that you can afford to lose before you rely on it.
 
@@ -81,7 +81,7 @@ every backend creates missing folders.
 |---|---|
 | `OneDrive` | Go to the OneDrive recycle bin |
 | `Dropbox` | Go to **Deleted files** on the Dropbox website |
-| `iCloud` | Do not go to the Windows Recycle Bin. Apple says that files deleted from iCloud Drive stay in [Recently Deleted](https://support.apple.com/guide/icloud/recover-deleted-files-mmae56ea1ca5/icloud) on iCloud.com for 30 days, but this has not been confirmed for files that this module deletes |
+| `iCloud` | Go to [Recently Deleted](https://support.apple.com/guide/icloud/recover-deleted-files-mmae56ea1ca5/icloud) on iCloud.com, where Apple says that they stay for 30 days. They do not go to the Windows Recycle Bin |
 | `Folder` | Are gone, unless the software that looks after the folder keeps a copy |
 
 The backends differ in these ways:
