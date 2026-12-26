@@ -2,6 +2,17 @@
 Module CompilerLibrary
     Import CompilerSyntax
 
+    ' Advice for a message that says a value has the wrong type, or an empty string.
+    Function ValueOrAdvice(expected As String, actual As String) As String
+        If actual = "String?" And (expected = "String" Or expected = "StringOrArray") Then
+            Return " Use ValueOr to supply a String when it is Nothing."
+        End If
+        If actual = "Integer?" And (expected = "Integer" Or expected = "Double" Or expected = "Number") Then
+            Return " Use ValueOr to supply an Integer when it is Nothing."
+        End If
+        Return ""
+    End Function
+
     Class Catalog
         Private Signatures As Dictionary(Of String, String)
         Private ParsedSignatures As Dictionary(Of String, List(Of String[]))
@@ -27,7 +38,12 @@ Module CompilerLibrary
             Me.Register("TOSTR", "String|TextConvertible")
             Me.Register("ABS", "Number|Number")
             Me.Register("MIN MAX", "Number|Number|Number")
-            Me.Register("SQRT ROUND FLOOR CEILING MATH.SQRT MATH.ABS MATH.FLOOR MATH.CEILING MATH.ROUND MATH.TRUNCATE MATH.SIN MATH.COS MATH.TAN MATH.ASIN MATH.ACOS MATH.ATAN MATH.SINH MATH.COSH MATH.TANH MATH.EXP MATH.EXPM1 MATH.LOG MATH.LOG1P MATH.LOG10 MATH.LOG2 MATH.ERF MATH.ERFC MATH.GAMMA MATH.LOGGAMMA MATH.DEGREES MATH.RADIANS", "Double|Number")
+            Me.Register("ROUND", "Double|Number;Double|Number|Integer")
+            Me.Register("FORMATNUMBER", "String|Number|String")
+            Me.Register("RANDOMINTEGER", "Integer|Integer|Integer")
+            Me.Register("RANDOMDOUBLE", "Double")
+            Me.Register("RANDOMBYTES", "BinaryData|Integer")
+            Me.Register("SQRT FLOOR CEILING MATH.SQRT MATH.ABS MATH.FLOOR MATH.CEILING MATH.ROUND MATH.TRUNCATE MATH.SIN MATH.COS MATH.TAN MATH.ASIN MATH.ACOS MATH.ATAN MATH.SINH MATH.COSH MATH.TANH MATH.EXP MATH.EXPM1 MATH.LOG MATH.LOG1P MATH.LOG10 MATH.LOG2 MATH.ERF MATH.ERFC MATH.GAMMA MATH.LOGGAMMA MATH.DEGREES MATH.RADIANS", "Double|Number")
             Me.Register("READLINE TODAY NOW CURRENTDIRECTORY HOMEDIRECTORY DOCUMENTSDIRECTORY APPDATADIRECTORY TEMPDIRECTORY", "String")
             Me.Register("WRITETEXT COMPILEFILE APPENDTEXT COPYDIRECTORY MOVEDIRECTORY REPLACEFILE", "Void|String|String")
             Me.Register("FULLPATH", "String|String;String|String|String")
@@ -66,6 +82,9 @@ Module CompilerLibrary
             Me.Register("JSONSET", "JsonValue|NullableJson|String|NullableJson")
             Me.Register("JSONAPPEND", "JsonValue|NullableJson|NullableJson")
             Me.Register("ENVIRONMENT", "String?|String;String|String|String")
+            Me.Register("VALUEOR", "String|String?|String;Integer|Integer?|Integer")
+            Me.Register("ARGUMENTS", "String[]")
+            Me.Register("SETEXITCODE", "Void|Integer")
             Me.Register("UTCNOW UTCTODAY", "DateTime")
             Me.Register("MAKEDATE", "DateTime|Integer|Integer|Integer")
             Me.Register("MAKEDATETIME", "DateTime|Integer|Integer|Integer|Integer|Integer|Integer")
@@ -77,6 +96,8 @@ Module CompilerLibrary
             Me.Register("TOTALDAYS TOTALHOURS TOTALMINUTES TOTALSECONDS", "Double|Duration")
             Me.Register("PARSEDURATION", "Duration|String")
             Me.Register("FORMATDURATION", "String|Duration|String")
+            Me.Register("TOTIMEZONE FROMTIMEZONE", "DateTime|DateTime|String")
+            Me.Register("LOCALTIMEZONE", "String")
             Me.Register("ARRAYLEN", "Integer?|ArrayOrNothing")
             Me.Register("ARRAYCOPY ARRAYREVERSE", "Array|Array")
             Me.Register("ARRAYSLICE", "Array|Array|Integer|Integer")
@@ -172,6 +193,9 @@ Module CompilerLibrary
             Dim isScalar = isNumber Or actual = "Integer?" Or actual = "String?" Or actual = "String" Or actual = "Boolean"
             If expected = "Number" Then
                 Return isNumber
+            End If
+            If expected = "String?" Or expected = "Integer?" Then
+                Return actual = expected Or actual & "?" = expected
             End If
             If expected = "Scalar" Then
                 Return isScalar
@@ -292,7 +316,7 @@ Module CompilerLibrary
                         expectedTypes.Add(expected)
                         If Not Me.Matches(expected, actual, firstType, enumArgument, arrayElementAssignable) Then
                             If matches Then
-                                mismatch = "'" & name & "' expects " & expected & " for argument " & ToStr(index + 1) & ", but received " & actual & "."
+                                mismatch = "'" & name & "' expects " & expected & " for argument " & ToStr(index + 1) & ", but received " & actual & "." & ValueOrAdvice(expected, actual)
                             End If
                             matches = False
                         End If

@@ -118,7 +118,7 @@ internal static class StandardLibrary
             return CredentialLibrary.CheckCall(name, argumentTypes, span);
 
         if (name.Equals("ValueOr", StringComparison.OrdinalIgnoreCase))
-            return OptionalValues.CheckValueOr(argumentTypes, span);
+            return OptionalValues.CheckValueOr(name, argumentTypes, span);
 
         var signature = Signatures[name];
         bool rounding = name.Equals("Round", StringComparison.OrdinalIgnoreCase);

@@ -3,13 +3,13 @@ namespace GeoBasic.Core;
 /// <summary>Replacing a String? or Integer? that is Nothing, and explaining that where a plain value is needed.</summary>
 internal static class OptionalValues
 {
-    internal static string CheckValueOr(IReadOnlyList<string> types, SourceSpan span)
+    internal static string CheckValueOr(string name, IReadOnlyList<string> types, SourceSpan span)
     {
         if (types.Count != 2)
-            throw new BasicException(span, $"'ValueOr' expects 2 arguments, but received {types.Count}.");
+            throw new BasicException(span, $"'{name}' expects 2 arguments, but received {types.Count}.");
         if (types[1] is "String" or "Integer" && (types[0] == types[1] || types[0] == types[1] + "?"))
             return types[1];
-        throw new BasicException(span, "'ValueOr' expects (String?, String) or (Integer?, Integer), " +
+        throw new BasicException(span, $"'{name}' expects (String?, String) or (Integer?, Integer), " +
             $"but received ({string.Join(", ", types)}).");
     }
 
