@@ -454,7 +454,8 @@ def same_rejection(runtime, compilers, directory, name, source, diagnostic):
     """Both compilers must refuse a program at the same place and in the same words."""
     path = directory / f"{name}.bas"
     path.write_text(source, encoding="utf-8")
-    located = re.compile(re.escape(str(path)) + r":(\d+:\d+): (?:error: )?(.+)$", re.MULTILINE)
+    # Windows can give the temporary folder a short name, and the diagnostic its long one.
+    located = re.compile(re.escape(path.name) + r":(\d+:\d+): (?:error: )?(.+)$", re.MULTILINE)
     reference = invoke(runtime, "check", path, success=False).stderr
     expected = located.search(reference)
     assert expected and diagnostic in expected[2], (name, reference)
