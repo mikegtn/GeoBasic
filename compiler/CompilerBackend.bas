@@ -1173,8 +1173,11 @@ Module CompilerBackend
     End Function
 
     Function BuildArtifact(tree As CompilerSyntax.ProgramTree, kind As Integer, bodies As List(Of Body)) As BinaryData
+        Return BuildEncodedArtifact(BinaryUtf8(ProgramJson(tree)), tree.Span, kind, bodies)
+    End Function
+
+    Function BuildEncodedArtifact(metadata As BinaryData, span As CompilerSyntax.SourceLocation, kind As Integer, bodies As List(Of Body)) As BinaryData
         Dim parts = New List(Of BinaryData)()
-        Dim metadata = BinaryUtf8(ProgramJson(tree))
         parts.Add(BinaryUtf8("BLBC"))
         parts.Add(BinaryInt32(1))
         parts.Add(BinaryByte(kind))
@@ -1187,7 +1190,7 @@ Module CompilerBackend
         For Each part In parts
             length = length + part.Length
             If length > 268435456 Then
-                CompilerSyntax.Fail(tree.Span, "Compiled bytecode exceeds the supported file size.")
+                CompilerSyntax.Fail(span, "Compiled bytecode exceeds the supported file size.")
             End If
         Next part
 
@@ -1203,8 +1206,8 @@ Module CompilerBackend
         Return BuildArtifact(tree, 1, CompileBodies(tree, ""))
     End Function
 
-    Function BuildModule(rawTree As CompilerSyntax.ProgramTree, linkedTree As CompilerSyntax.ProgramTree) As BinaryData
-        Return BuildArtifact(rawTree, 2, CompileBodies(linkedTree, rawTree.ModuleName))
+    Function BuildModule(metadata As BinaryData, span As CompilerSyntax.SourceLocation, bodies As List(Of Body)) As BinaryData
+        Return BuildEncodedArtifact(metadata, span, 2, bodies)
     End Function
 
     Sub WriteProgram(tree As CompilerSyntax.ProgramTree, outputPath As String)

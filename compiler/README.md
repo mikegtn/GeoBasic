@@ -251,7 +251,7 @@ A three-sample phase profile on the Windows machine measured the following media
 
 ### Filtered imports and named-module tokens
 
-For ASCII identifier keys, `ListFiles` filters out unrelated filenames before the existing exact comparison and duplicate checks. Other keys and the POSIX path cases where the filename rules differ retain the full scan. When compiling a named module, two parser instances share one token stream and build independent trees for linking and artifact metadata.
+For ASCII identifier keys, `ListFiles` filters out unrelated filenames before the existing exact comparison and duplicate checks. Other keys and the POSIX path cases where the filename rules differ retain the full scan. The token-reuse change used one token stream to build two independent trees for linking and artifact metadata.
 
 Five interleaved fresh-process samples per case compared the changes with `v0.49.0` on Windows x64 using the same released runtime. Times include startup and output writes. Every timed artifact matched the C# reference SHA-256 for its input. The two targeted workloads are opt-in cases for `tests/benchmark_compiler_pair.py`.
 
@@ -285,6 +285,24 @@ Six balanced fresh-process rounds on Windows x64 compared both changes with `ea6
 The combined small-program medians moved by +0.5% and -1.2%. The fixed compiler source took 1.6% less time with the `Mid` change alone and 0.8% longer with both changes. A twelve-round repeat on the named module measured 1,548.6 ms at baseline, 1,574.9 ms with `Mid`, 1,640.0 ms with keyword keys and 1,682.4 ms combined. The keyword-only slowdown was 5.9% and the combined slowdown was 8.6% in that repeat. Separate instrumentation measured higher medians across both parse passes and several other phases on that workload.
 
 All 252 timed artifacts matched the C# reference byte for byte. The 492 runtime tests and full compiler conformance suite passed. The interactive and embedded compiler bootstraps each produced identical artifacts at stages 0, 1 and 2. The native Windows x64 CLI pair and 255 MiB capacity checks also passed.
+
+### Named-module metadata snapshot
+
+Named modules now parse once. The compiler serialises the original syntax into module metadata before linking rewrites the tree. A snapshot error defers to any linking or instruction-emission error, preserving diagnostic order and leaving any existing destination intact.
+
+Eight balanced fresh-process rounds on Windows x64 used the same runtime with the ASCII `Mid` cache for every compiler variant. The ASCII-only control uses the parser from `ea6971a`. The previous compiler is `a00fbab`, which also uses canonical keyword keys. All 160 timed artifacts matched the C# reference byte for byte.
+
+| Workload | ASCII-only control | Previous compiler | Metadata snapshot | Change from previous |
+| --- | ---: | ---: | ---: | ---: |
+| Procedural example | 647.3 ms | 655.3 ms | 626.4 ms | -4.4% |
+| Generic interfaces example | 643.4 ms | 667.8 ms | 663.6 ms | -0.6% |
+| Generated 5,000 statements | 1,849.9 ms | 1,893.8 ms | 1,888.9 ms | -0.3% |
+| Named module with 3,000 assignments | 1,630.3 ms | 1,692.3 ms | 1,578.3 ms | -6.7% |
+| Fixed compiler source | 3,209.7 ms | 3,215.6 ms | 3,195.2 ms | -0.6% |
+
+In a separate six-pair phase profile, the previous compiler spent a median 146.5 ms on the second parse and 107.0 ms on metadata. The new compiler serialised metadata in 135.2 ms and reduced the internal total from 1,200.1 to 1,120.6 ms. The phase profiler follows the appropriate path for both compiler versions.
+
+The full compiler conformance suite and all 492 runtime tests passed. The interactive and embedded compiler bootstraps each produced identical artifacts at stages 0, 1 and 2. The Windows x64 CLI interoperability and 255 MiB capacity checks also passed.
 
 ## Language coverage
 

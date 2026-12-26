@@ -171,6 +171,15 @@ End Try
 
 
 def module_rejections(runtime, compilers, directory):
+    # Serializing this left-associated tree can fail before a missing import
+    # would be resolved. Linking retains diagnostic priority.
+    additions = " + ".join(["1"] * 300)
+    rejects(runtime, compilers, directory, "module-metadata-error-order",
+            "Module MetadataFailure\nImport MissingMetadataDependency\n"
+            "Function Total() As Integer\n"
+            f"Return {additions}\nEnd Function\nEnd Module\n",
+            "Cannot import module 'MissingMetadataDependency'", diagnostic_position=(2, 1))
+
     (directory / "CycleA.bas").write_text("Module CycleA\nImport CycleB\nEnd Module\n", encoding="utf-8")
     cycle_b = directory / "CycleB.bas"
     cycle_b.write_text("Module CycleB\nImport CycleA\nEnd Module\n", encoding="utf-8")
