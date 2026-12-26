@@ -20,7 +20,7 @@ Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 - Completion (Ctrl+Space) for keywords, types, all 172 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
-- Snippets for common declarations and control structures, including `Select Case` (type `selectcase`).
+- Snippets for common declarations and control structures, including `Select Case` (type `selectcase`), `If` with `ElseIf` (type `ifelse`) and `Const` (type `const`).
 - **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
 - **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
 

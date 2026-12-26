@@ -262,6 +262,12 @@ internal sealed class PrimitiveRoutine
                 case ForStmt loop:
                     For(loop);
                     return false;
+                case ExitStmt exit:
+                    il.Emit(OpCodes.Br, NamedLoop(exit.Loop).Exit);
+                    return true;
+                case ContinueStmt next:
+                    il.Emit(OpCodes.Br, NamedLoop(next.Loop).Next);
+                    return true;
                 default:
                     throw new UnsupportedRoutineException();
             }
@@ -296,6 +302,18 @@ internal sealed class PrimitiveRoutine
             return thenReturns && elseReturns;
         }
 
+        // Next starts the following pass of the loop and Exit is the first instruction after it.
+        private readonly Stack<(string Kind, Label Next, Label Exit)> loops = new();
+
+        private (string Kind, Label Next, Label Exit) NamedLoop(string kind) => loops.First(loop => loop.Kind == kind);
+
+        private void LoopBody(string kind, IReadOnlyList<Stmt> body, Label next, Label exit)
+        {
+            loops.Push((kind, next, exit));
+            ScopedStatements(body);
+            loops.Pop();
+        }
+
         private void While(WhileStmt loop)
         {
             var test = il.DefineLabel();
@@ -303,7 +321,7 @@ internal sealed class PrimitiveRoutine
             il.MarkLabel(test);
             Require(Expression(loop.Condition), PrimitiveType.Boolean);
             il.Emit(OpCodes.Brfalse, done);
-            ScopedStatements(loop.Body);
+            LoopBody("While", loop.Body, test, done);
             il.Emit(OpCodes.Br, test);
             il.MarkLabel(done);
         }
@@ -356,6 +374,7 @@ internal sealed class PrimitiveRoutine
             il.Emit(OpCodes.Stloc, variable.Storage);
 
             var test = il.DefineLabel();
+            var next = il.DefineLabel();
             var done = il.DefineLabel();
             if (constantStep is long constant && constant != 0)
             {
@@ -363,7 +382,8 @@ internal sealed class PrimitiveRoutine
                 il.Emit(OpCodes.Ldloc, variable.Storage);
                 il.Emit(OpCodes.Ldloc, end);
                 il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
-                ScopedStatements(loop.Body);
+                LoopBody("For", loop.Body, next, done);
+                il.MarkLabel(next);
 
                 // The body can modify the control variable. Test its actual
                 // value against the last representable increment before advancing.
@@ -398,7 +418,8 @@ internal sealed class PrimitiveRoutine
             il.Emit(OpCodes.Ldloc, end);
             il.Emit(OpCodes.Blt, done);
             il.MarkLabel(body);
-            ScopedStatements(loop.Body);
+            LoopBody("For", loop.Body, next, done);
+            il.MarkLabel(next);
 
             // Increment overflow terminates a For loop, leaving its last
             // representable counter unchanged. Check it before updating.

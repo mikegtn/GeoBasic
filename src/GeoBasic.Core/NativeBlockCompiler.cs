@@ -483,6 +483,12 @@ internal sealed partial class NativeBlock
                 case ForEachStmt loop:
                     ForEachObject(loop);
                     return false;
+                case ExitStmt exit:
+                    il.Emit(OpCodes.Br, NamedLoop(exit.Loop).Exit);
+                    return true;
+                case ContinueStmt next:
+                    il.Emit(OpCodes.Br, NamedLoop(next.Loop).Next);
+                    return true;
                 default:
                     throw new UnsupportedBlockException();
             }
@@ -538,6 +544,25 @@ internal sealed partial class NativeBlock
             return thenReturns && elseReturns;
         }
 
+        // Next starts the following pass of the loop and Exit is the first instruction after it.
+        private readonly Stack<(string Kind, Label Next, Label Exit)> loops = new();
+
+        // A compiled region can begin inside the loop that a statement names. The VM then runs the region.
+        private (string Kind, Label Next, Label Exit) NamedLoop(string kind)
+        {
+            foreach (var loop in loops)
+                if (loop.Kind == kind)
+                    return loop;
+            throw new UnsupportedBlockException();
+        }
+
+        private void LoopBody(string kind, IReadOnlyList<Stmt> body, Label next, Label exit)
+        {
+            loops.Push((kind, next, exit));
+            ScopedStatements(body);
+            loops.Pop();
+        }
+
         private void While(WhileStmt loop)
         {
             var test = il.DefineLabel();
@@ -545,7 +570,7 @@ internal sealed partial class NativeBlock
             il.MarkLabel(test);
             Require(Expression(loop.Condition), ValueType.Boolean);
             il.Emit(OpCodes.Brfalse, done);
-            ScopedStatements(loop.Body);
+            LoopBody("While", loop.Body, test, done);
             il.Emit(OpCodes.Br, test);
             il.MarkLabel(done);
         }
@@ -591,6 +616,7 @@ internal sealed partial class NativeBlock
             Store(variable);
 
             var test = il.DefineLabel();
+            var next = il.DefineLabel();
             var done = il.DefineLabel();
             if (constantStep is long constant && constant != 0)
             {
@@ -598,7 +624,8 @@ internal sealed partial class NativeBlock
                 il.Emit(OpCodes.Ldloc, variable.Storage);
                 il.Emit(OpCodes.Ldloc, end);
                 il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
-                ScopedStatements(loop.Body);
+                LoopBody("For", loop.Body, next, done);
+                il.MarkLabel(next);
 
                 // Use the control variable's value after the body, which may
                 // have changed it, and do not increment beyond its integer range.
@@ -633,7 +660,8 @@ internal sealed partial class NativeBlock
             il.Emit(OpCodes.Ldloc, end);
             il.Emit(OpCodes.Blt, done);
             il.MarkLabel(body);
-            ScopedStatements(loop.Body);
+            LoopBody("For", loop.Body, next, done);
+            il.MarkLabel(next);
 
             // Overflow on the automatic increment ends the For without changing
             // the last representable loop variable; overflow in its body faults.

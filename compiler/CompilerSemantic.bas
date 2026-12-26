@@ -38,15 +38,11 @@ Module CompilerSemantic
             Dim character = Mid(name, index, 1)
             If character = "(" Then
                 depth = depth + 1
-            Else
-                If character = ")" Then
-                    depth = depth - 1
-                Else
-                    If character = "," And depth = 0 Then
-                        arguments.Add(Trim(Mid(name, start, index - start)))
-                        start = index + 1
-                    End If
-                End If
+            ElseIf character = ")" Then
+                depth = depth - 1
+            ElseIf character = "," And depth = 0 Then
+                arguments.Add(Trim(Mid(name, start, index - start)))
+                start = index + 1
             End If
         Next index
         arguments.Add(Trim(Mid(name, start, Len(name) - start)))
@@ -65,18 +61,39 @@ Module CompilerSemantic
         Return Left(name, separator)
     End Function
 
+    ' Whether an Exit or Continue can reach an enclosing loop. Finally must complete, so it hides outer loops.
+    Enum LoopReach
+        None
+        Open
+        Closed
+    End Enum
+
     Class Scope
         Private ParentScope As Scope
         Private Variables As Dictionary(Of String, String)
         Private ReadOnlyNames As Dictionary(Of String, Boolean)
         Public InCatch As Boolean
         Public InFinally As Boolean
+        Public ForLoop As LoopReach
+        Public WhileLoop As LoopReach
 
         Public Sub New(parent As Scope)
             Me.ParentScope = parent
             If parent <> Nothing Then
                 Me.InCatch = parent.InCatch
                 Me.InFinally = parent.InFinally
+                Me.ForLoop = parent.ForLoop
+                Me.WhileLoop = parent.WhileLoop
+            End If
+        End Sub
+
+        Public Sub EnterFinally()
+            Me.InFinally = True
+            If Me.ForLoop = LoopReach.Open Then
+                Me.ForLoop = LoopReach.Closed
+            End If
+            If Me.WhileLoop = LoopReach.Open Then
+                Me.WhileLoop = LoopReach.Closed
             End If
         End Sub
 
@@ -342,34 +359,32 @@ Module CompilerSemantic
                     Dim satisfied = False
                     If marker = "CLASS" Then
                             satisfied = Me.IsAssignable(actual, "Nothing") And Right(actual, 1) <> "?"
+                    ElseIf marker = "STRUCTURE" Then
+                        satisfied = InStr("|Integer|Double|Boolean|String|DateTime|Duration|", "|" & actual & "|") > 0 Or Me.Records.ContainsKey(actualKey) Or Me.Enums.ContainsKey(actualKey)
                     Else
-                        If marker = "STRUCTURE" Then
-                            satisfied = InStr("|Integer|Double|Boolean|String|DateTime|Duration|", "|" & actual & "|") > 0 Or Me.Records.ContainsKey(actualKey) Or Me.Enums.ContainsKey(actualKey)
+                        If marker = "NEW" Then
+                        satisfied = Me.Records.ContainsKey(actualKey) Or definition = "List" Or definition = "Dictionary"
+                        If Me.Classes.ContainsKey(actualKey) Then
+                            Dim owner = Me.Classes[actualKey]
+                            If Not owner.IsAbstract Then
+                                Dim constructor = Me.FindMember(owner, "New")
+                                satisfied = constructor = Nothing Or (constructor.Method <> Nothing And constructor.Method.Access = 0 And constructor.Method.Parameters.Count = 0)
+                            End If
+                        End If
                         Else
-                            If marker = "NEW" Then
-                            satisfied = Me.Records.ContainsKey(actualKey) Or definition = "List" Or definition = "Dictionary"
-                            If Me.Classes.ContainsKey(actualKey) Then
-                                Dim owner = Me.Classes[actualKey]
-                                If Not owner.IsAbstract Then
-                                    Dim constructor = Me.FindMember(owner, "New")
-                                    satisfied = constructor = Nothing Or (constructor.Method <> Nothing And constructor.Method.Access = 0 And constructor.Method.Parameters.Count = 0)
-                                End If
+                        Dim expected = Me.CanonicalType(requirement, check.Span)
+                        satisfied = expected = actual
+                        If Me.Classes.ContainsKey(actualKey) Then
+                            If Me.Classes.ContainsKey(CompilerSyntax.NameKey(expected)) Then
+                                satisfied = Me.IsSameOrDerived(actual, expected)
                             End If
-                            Else
-                            Dim expected = Me.CanonicalType(requirement, check.Span)
-                            satisfied = expected = actual
-                            If Me.Classes.ContainsKey(actualKey) Then
-                                If Me.Classes.ContainsKey(CompilerSyntax.NameKey(expected)) Then
-                                    satisfied = Me.IsSameOrDerived(actual, expected)
-                                End If
-                                If Me.Interfaces.ContainsKey(CompilerSyntax.NameKey(expected)) Then
-                                    satisfied = Me.ImplementsInterface(actual, expected)
-                                End If
+                            If Me.Interfaces.ContainsKey(CompilerSyntax.NameKey(expected)) Then
+                                satisfied = Me.ImplementsInterface(actual, expected)
                             End If
-                            If Me.Interfaces.ContainsKey(actualKey) Then
-                                satisfied = satisfied Or Me.InterfaceAncestors[actualKey].Contains(CompilerSyntax.NameKey(expected))
-                            End If
-                            End If
+                        End If
+                        If Me.Interfaces.ContainsKey(actualKey) Then
+                            satisfied = satisfied Or Me.InterfaceAncestors[actualKey].Contains(CompilerSyntax.NameKey(expected))
+                        End If
                         End If
                     End If
                     If Not satisfied Then
@@ -717,10 +732,8 @@ Module CompilerSemantic
                             body.Add(routine.Body[index])
                         Next index
                     End If
-                Else
-                    If explicitCall <> Nothing Then
-                        CompilerSyntax.Fail(explicitCall.Span, "MyBase requires a base class.")
-                    End If
+                ElseIf explicitCall <> Nothing Then
+                    CompilerSyntax.Fail(explicitCall.Span, "MyBase requires a base class.")
                 End If
             End If
             Dim alwaysReturns = Me.CheckStatements(body, locals, resultType)
@@ -797,10 +810,8 @@ Module CompilerSemantic
                         If member.Method.Body.Count <> 0 Then
                             CompilerSyntax.Fail(MemberSpan(member), "Abstract method must not have a body.")
                         End If
-                    Else
-                        If member.PropertyMember.Getter <> Nothing Or member.PropertyMember.Setter <> Nothing Then
-                            CompilerSyntax.Fail(MemberSpan(member), "Abstract property must not have a body.")
-                        End If
+                    ElseIf member.PropertyMember.Getter <> Nothing Or member.PropertyMember.Setter <> Nothing Then
+                        CompilerSyntax.Fail(MemberSpan(member), "Abstract property must not have a body.")
                     End If
                 End If
                 Dim inherited As ResolvedMember
@@ -814,10 +825,8 @@ Module CompilerSemantic
                     If MemberAccess(member) <> MemberAccess(inherited.Declaration) Or Not Me.SignaturesMatch(inherited.Declaration, member, False) Then
                         CompilerSyntax.Fail(MemberSpan(member), "Override of '" & name & "' must match the base member signature and access.")
                     End If
-                Else
-                    If inherited <> Nothing Then
-                        CompilerSyntax.Fail(MemberSpan(member), "Member '" & name & "' would hide an inherited member.")
-                    End If
+                ElseIf inherited <> Nothing Then
+                    CompilerSyntax.Fail(MemberSpan(member), "Member '" & name & "' would hide an inherited member.")
                 End If
             Next member
             If baseOwner <> Nothing And Me.FindMember(owner, "New") = Nothing Then
@@ -831,14 +840,10 @@ Module CompilerSemantic
                     For Each requirement In Me.InterfaceMembers[CompilerSyntax.NameKey(implemented)]
                         If Not requirements.ContainsKey(requirement.Key) Then
                             requirements.Add(requirement.Key, requirement.Value)
-                        Else
-                            If Me.SignaturesMatch(requirements[requirement.Key], requirement.Value, True) Then
-                                requirements[requirement.Key] = requirement.Value
-                            Else
-                                If Not Me.SignaturesMatch(requirement.Value, requirements[requirement.Key], True) Then
-                                    CompilerSyntax.Fail(owner.Span, "Conflicting interface contracts for '" & MemberName(requirement.Value) & "'.")
-                                End If
-                            End If
+                        ElseIf Me.SignaturesMatch(requirements[requirement.Key], requirement.Value, True) Then
+                            requirements[requirement.Key] = requirement.Value
+                        ElseIf Not Me.SignaturesMatch(requirement.Value, requirements[requirement.Key], True) Then
+                            CompilerSyntax.Fail(owner.Span, "Conflicting interface contracts for '" & MemberName(requirement.Value) & "'.")
                         End If
                     Next requirement
                 Next implemented
@@ -951,13 +956,11 @@ Module CompilerSemantic
                 For Each member In declaration.Members
                     If member.Field <> Nothing Then
                         names.Declare(member.Field.Name, Me.CanonicalType(member.Field.TypeName, member.Field.Span), member.Field.Span)
+                    ElseIf member.PropertyMember <> Nothing Then
+                        names.Declare(member.PropertyMember.Name, Me.CanonicalType(member.PropertyMember.TypeName, member.PropertyMember.Span), member.PropertyMember.Span)
                     Else
-                        If member.PropertyMember <> Nothing Then
-                            names.Declare(member.PropertyMember.Name, Me.CanonicalType(member.PropertyMember.TypeName, member.PropertyMember.Span), member.PropertyMember.Span)
-                        Else
-                            names.Declare(member.Method.Name, Me.RoutineType(member.Method), member.Method.Span)
-                            Me.CheckSignature(member.Method)
-                        End If
+                        names.Declare(member.Method.Name, Me.RoutineType(member.Method), member.Method.Span)
+                        Me.CheckSignature(member.Method)
                     End If
                     If CompilerSyntax.NameKey(MemberName(member)) = "NEW" Then
                         If member.Method = Nothing Or member.Method.ReturnType <> "" Then
@@ -981,10 +984,8 @@ Module CompilerSemantic
                     If MemberVirtualKind(member) <> 3 Then
                         If member.Method <> Nothing Then
                             Me.CheckRoutineBody(member.Method)
-                        Else
-                            If member.PropertyMember <> Nothing Then
-                                Me.CheckPropertyBody(member.PropertyMember)
-                            End If
+                        ElseIf member.PropertyMember <> Nothing Then
+                            Me.CheckPropertyBody(member.PropertyMember)
                         End If
                     End If
                 Next member
@@ -1049,6 +1050,7 @@ Module CompilerSemantic
                 Me.RequireAssignable("Integer", Me.CheckValue(node.StepValue, locals), node.StepValue.Span, "For step")
             End If
             Dim bodyScope = New Scope(locals)
+            bodyScope.ForLoop = LoopReach.Open
             If node.DeclaredType <> "" Then
                 Me.RequireAssignable("Integer", Me.CanonicalType(node.DeclaredType, node.Span), node.Span, "For variable")
                 bodyScope.Declare(node.Name, "Integer", node.Span)
@@ -1072,12 +1074,10 @@ Module CompilerSemantic
                 Dim arguments = Me.CheckedTypeArguments(sourceType)
                 If definition = "List" Then
                     itemType = arguments[0]
+                ElseIf definition = "Dictionary" Then
+                    itemType = FormatType("KeyValuePair", arguments)
                 Else
-                    If definition = "Dictionary" Then
-                        itemType = FormatType("KeyValuePair", arguments)
-                    Else
-                        CompilerSyntax.Fail(node.Span, "For Each requires an array or collection.")
-                    End If
+                    CompilerSyntax.Fail(node.Span, "For Each requires an array or collection.")
                 End If
             End If
             Dim variableType = itemType
@@ -1087,6 +1087,7 @@ Module CompilerSemantic
             End If
             node.ValueType = variableType
             Dim bodyScope = New Scope(locals)
+            bodyScope.ForLoop = LoopReach.Open
             bodyScope.Declare(node.Name, variableType, node.Span)
             Me.CheckStatements(node.Body, bodyScope, returnType)
         End Sub
@@ -1108,7 +1109,7 @@ Module CompilerSemantic
             Dim cleanupExits = False
             If node.FinallySpan <> Nothing Then
                 Dim cleanup = New Scope(locals)
-                cleanup.InFinally = True
+                cleanup.EnterFinally()
                 cleanupExits = Me.CheckStatements(node.FinallyBody, cleanup, returnType)
             End If
             Return cleanupExits Or (bodyExits And handlerExits)
@@ -1283,7 +1284,9 @@ Module CompilerSemantic
             End If
             If node.Kind = "WhileStmt" Then
                 Me.RequireAssignable("Boolean", Me.CheckValue(node.Value, locals), node.Value.Span, "Condition")
-                Me.CheckStatements(node.Body, New Scope(locals), returnType)
+                Dim bodyScope = New Scope(locals)
+                bodyScope.WhileLoop = LoopReach.Open
+                Me.CheckStatements(node.Body, bodyScope, returnType)
                 Return False
             End If
             If node.Kind = "ForStmt" Then
@@ -1317,9 +1320,35 @@ Module CompilerSemantic
                 End If
                 Return True
             End If
+            ' Neither can complete normally, and both occur only within a loop, whose own result is unaffected.
+            If node.Kind = "ExitStmt" Then
+                Me.CheckLoopControl("Exit", node, locals)
+                Return True
+            End If
+            If node.Kind = "ContinueStmt" Then
+                Me.CheckLoopControl("Continue", node, locals)
+                Return True
+            End If
             CompilerSyntax.Fail(node.Span, "Unsupported statement: " & node.Kind)
             Return False
         End Function
+
+        Private Sub CheckLoopControl(word As String, node As CompilerSyntax.Statement, locals As Scope)
+            Dim reach = LoopReach.None
+            If node.Name = "For" Then
+                reach = locals.ForLoop
+            ElseIf node.Name = "While" Then
+                reach = locals.WhileLoop
+            Else
+                CompilerSyntax.Fail(node.Span, "Unknown loop '" & node.Name & "'.")
+            End If
+            If reach = LoopReach.Closed Then
+                CompilerSyntax.Fail(node.Span, word & " " & node.Name & " is not permitted to leave a Finally block.")
+            End If
+            If reach = LoopReach.None Then
+                CompilerSyntax.Fail(node.Span, word & " " & node.Name & " is only permitted inside a " & node.Name & " loop.")
+            End If
+        End Sub
 
         Private Function CheckValue(node As CompilerSyntax.Expression, locals As Scope) As String
             Dim valueType = Me.CheckExpression(node, locals)
@@ -1334,41 +1363,37 @@ Module CompilerSemantic
                 If locals.IsReadOnly(node.Text) Then
                     CompilerSyntax.Fail(node.Span, "Variable '" & node.Text & "' is read-only.")
                 End If
-            Else
-                If node.Kind = "MemberExpr" Then
-                    Dim ownerType = Me.CheckReceiverType(node.Left, locals)
-                    Dim nativeProperty = CompilerNative.PropertyType(ownerType, node.Text)
-                    If nativeProperty <> "" Then
-                        If Not CompilerNative.IsWritable(ownerType, node.Text) Then
-                            CompilerSyntax.Fail(node.Span, "Property '" & node.Text & "' is read-only.")
-                        End If
-                        node.ValueType = nativeProperty
-                        Return nativeProperty
+            ElseIf node.Kind = "MemberExpr" Then
+                Dim ownerType = Me.CheckReceiverType(node.Left, locals)
+                Dim nativeProperty = CompilerNative.PropertyType(ownerType, node.Text)
+                If nativeProperty <> "" Then
+                    If Not CompilerNative.IsWritable(ownerType, node.Text) Then
+                        CompilerSyntax.Fail(node.Span, "Property '" & node.Text & "' is read-only.")
                     End If
-                    Dim key = CompilerSyntax.NameKey(ownerType)
-                    If Me.Records.ContainsKey(key) Then
-                        Me.RequireWritableRecordStorage(node.Left, locals)
-                    Else
-                        Dim member = Me.ResolveReferenceMember(ownerType, node.Text)
-                        If member = Nothing Then
-                            CompilerSyntax.Fail(node.Span, "Member is read-only or is not a class field or property.")
-                        End If
-                        If member.Declaration.PropertyMember <> Nothing And member.Declaration.PropertyMember.IsReadOnly Then
-                            CompilerSyntax.Fail(node.Span, "Property '" & node.Text & "' is read-only.")
-                        End If
-                        If Me.IsWriteOnlyApiProperty(member.Declaration) Then
-                            node.ValueType = "String"
-                            Return "String"
-                        End If
-                        ' The receiver and member have already been resolved.
-                        node.ValueType = Me.ReadResolvedMember(node, member)
-                        Return node.ValueType
-                    End If
-                Else
-                    If node.Kind <> "IndexExpr" Then
-                        CompilerSyntax.Fail(node.Span, "Assignment requires a variable, field or indexed element.")
-                    End If
+                    node.ValueType = nativeProperty
+                    Return nativeProperty
                 End If
+                Dim key = CompilerSyntax.NameKey(ownerType)
+                If Me.Records.ContainsKey(key) Then
+                    Me.RequireWritableRecordStorage(node.Left, locals)
+                Else
+                    Dim member = Me.ResolveReferenceMember(ownerType, node.Text)
+                    If member = Nothing Then
+                        CompilerSyntax.Fail(node.Span, "Member is read-only or is not a class field or property.")
+                    End If
+                    If member.Declaration.PropertyMember <> Nothing And member.Declaration.PropertyMember.IsReadOnly Then
+                        CompilerSyntax.Fail(node.Span, "Property '" & node.Text & "' is read-only.")
+                    End If
+                    If Me.IsWriteOnlyApiProperty(member.Declaration) Then
+                        node.ValueType = "String"
+                        Return "String"
+                    End If
+                    ' The receiver and member have already been resolved.
+                    node.ValueType = Me.ReadResolvedMember(node, member)
+                    Return node.ValueType
+                End If
+            ElseIf node.Kind <> "IndexExpr" Then
+                CompilerSyntax.Fail(node.Span, "Assignment requires a variable, field or indexed element.")
             End If
             Return Me.CheckValue(node, locals)
         End Function

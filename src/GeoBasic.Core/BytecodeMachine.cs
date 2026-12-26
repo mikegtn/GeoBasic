@@ -9,7 +9,9 @@ public static partial class Interpreter
         private readonly record struct StackValue(VmValue Value, int Address);
 
         private readonly record struct ForFrame(Cell Variable, long End, long Step);
-        private readonly record struct BytecodeResult(bool HasReturned, VmValue Value);
+        // A range that ends early either returns a value or leaves a loop that began outside it.
+        // Address 0 is never the target of LeaveLoop, so it means that no loop is being left.
+        private readonly record struct BytecodeResult(bool HasReturned, VmValue Value, int LeaveTarget = 0);
         private sealed record DictionaryVmAddress(BasicDictionary Dictionary, VmValue Key, SourceSpan Span);
 
         private object? ExecuteBytecode(BytecodeBody body, Scope scope, bool debugStatements = true) =>
@@ -470,6 +472,8 @@ public static partial class Interpreter
                                 if (result.HasReturned)
                                     return result;
                                 address = nextAddress;
+                                if (result.LeaveTarget != 0 && !LeaveLoop(result.LeaveTarget))
+                                    return result;
                                 break;
                             }
                             case OpCode.TransactionEnter:
@@ -482,8 +486,14 @@ public static partial class Interpreter
                                 if (result.HasReturned)
                                     return result;
                                 address = end + 1;
+                                if (result.LeaveTarget != 0 && !LeaveLoop(result.LeaveTarget))
+                                    return result;
                                 break;
                             }
+                            case OpCode.LeaveLoop:
+                                if (!LeaveLoop(instruction.Operand))
+                                    return new BytecodeResult(false, default, instruction.Operand);
+                                break;
                             case OpCode.AsyncStart:
                                 ScheduleAsync(new PreparedCall(instruction.Text!, false, null, [], span),
                                     instruction.TypeName!, Take()!, span);
@@ -633,6 +643,26 @@ public static partial class Interpreter
                         address = target;
                     }
 
+                    // Close the blocks between here and the target. The target of a loop that began
+                    // outside this range lies beyond it, and is left to the range that contains it.
+                    bool LeaveLoop(int target)
+                    {
+                        if (target < address)
+                            throw InvalidBytecode("invalid loop exit");
+                        if (target > limit)
+                            return false;
+                        var start = plan.Depths![rangeStart];
+                        var depth = plan.Depths[target];
+                        while (loops.Count > depth.Loops - start.Loops)
+                            loops.Pop();
+                        while (collections.Count > depth.Collections - start.Collections)
+                            collections.Pop();
+                        while (scopes.Count > depth.Scopes - start.Scopes)
+                            ExitScope();
+                        Jump(target);
+                        return true;
+                    }
+
                     BasicException InvalidBytecode(string message) => new(span, $"Invalid bytecode: {message}.");
                 }
 
@@ -723,7 +753,7 @@ public static partial class Interpreter
                     }
                     var result = ExecuteBytecodeRange(body, finallyScope, finallyStart + 1, end,
                         enclosingCatch, debugStatements);
-                    if (result.HasReturned)
+                    if (result.HasReturned || result.LeaveTarget != 0)
                         throw InvalidRegion();
                 }
             }

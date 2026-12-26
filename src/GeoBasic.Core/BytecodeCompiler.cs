@@ -109,6 +109,8 @@ internal static class BytecodeCompiler
     {
         private readonly List<Instruction> instructions = [];
         private readonly List<NativeLoopRegion> nativeLoops = [];
+        private sealed record LoopExits(string Kind, List<int> Exits, List<int> Continues);
+        private readonly Stack<LoopExits> loops = new();
 
         public BytecodeBody Body(string key)
         {
@@ -189,6 +191,12 @@ internal static class BytecodeCompiler
                     break;
                 case ForEachStmt loop:
                     ForEach(loop);
+                    break;
+                case ExitStmt exit:
+                    loops.First(loop => loop.Kind == exit.Loop).Exits.Add(Jump(OpCode.LeaveLoop, exit.Span));
+                    break;
+                case ContinueStmt next:
+                    loops.First(loop => loop.Kind == next.Loop).Continues.Add(Jump(OpCode.LeaveLoop, next.Span));
                     break;
                 case TryStmt attempt:
                     Try(attempt);
@@ -271,14 +279,29 @@ internal static class BytecodeCompiler
             PatchJump(endJump);
         }
 
+        // Continue goes to the instruction after the body, which begins the next pass as
+        // if the body had finished. The caller patches the exits when it knows their address.
+        private LoopExits LoopBody(string kind, IReadOnlyList<Stmt> body, SourceSpan span)
+        {
+            var exits = new LoopExits(kind, [], []);
+            loops.Push(exits);
+            ScopedBlock(body, span);
+            loops.Pop();
+            foreach (int address in exits.Continues)
+                PatchJump(address);
+            return exits;
+        }
+
         private void While(WhileStmt loop)
         {
             int test = instructions.Count;
             Expression(loop.Condition);
             int endJump = Jump(OpCode.JumpIfFalse, loop.Condition.Span);
-            ScopedBlock(loop.Body, loop.Span);
+            var exits = LoopBody("While", loop.Body, loop.Span);
             Emit(OpCode.Jump, loop.Span, operand: test);
             PatchJump(endJump);
+            foreach (int address in exits.Exits)
+                PatchJump(address);
             nativeLoops.Add(new NativeLoopRegion(test, instructions.Count, endJump, loop));
         }
 
@@ -294,9 +317,11 @@ internal static class BytecodeCompiler
 
             Emit(OpCode.ForStart, loop.Span, loop.Variable, loop.TypeName);
             int test = Jump(OpCode.ForTest, loop.Span);
-            ScopedBlock(loop.Body, loop.Span);
+            var exits = LoopBody("For", loop.Body, loop.Span);
             Emit(OpCode.ForNext, loop.Span, operand: test);
             PatchJump(test);
+            foreach (int address in exits.Exits)
+                PatchJump(address);
             Emit(OpCode.ForEnd, loop.Span);
             nativeLoops.Add(new NativeLoopRegion(start, instructions.Count, test, loop));
         }
@@ -307,9 +332,11 @@ internal static class BytecodeCompiler
             Expression(loop.Collection);
             Emit(OpCode.ForEachStart, loop.Span, loop.Variable, loop.InferredType ?? loop.TypeName);
             int test = Jump(OpCode.ForEachTest, loop.Span);
-            ScopedBlock(loop.Body, loop.Span);
+            var exits = LoopBody("For", loop.Body, loop.Span);
             Emit(OpCode.ForEachNext, loop.Span, operand: test);
             PatchJump(test);
+            foreach (int address in exits.Exits)
+                PatchJump(address);
             Emit(OpCode.ForEachEnd, loop.Span);
             nativeLoops.Add(new NativeLoopRegion(start, instructions.Count, test, loop));
         }

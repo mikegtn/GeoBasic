@@ -23,15 +23,11 @@ Module CompilerGeneric
             Dim character = Mid(name, index, 1)
             If character = "(" Then
                 depth = depth + 1
-            Else
-                If character = ")" Then
-                    depth = depth - 1
-                Else
-                    If character = "," And depth = 0 Then
-                        values.Add(Trim(Mid(name, start, index - start)))
-                        start = index + 1
-                    End If
-                End If
+            ElseIf character = ")" Then
+                depth = depth - 1
+            ElseIf character = "," And depth = 0 Then
+                values.Add(Trim(Mid(name, start, index - start)))
+                start = index + 1
             End If
         Next index
         values.Add(Trim(Mid(name, start, Len(name) - start)))
@@ -506,18 +502,16 @@ Module CompilerGeneric
             Dim result = New CompilerSyntax.ClassMember()
             If member.Field <> Nothing Then
                 result.Field = Me.CloneField(member.Field, bindings)
+            ElseIf member.PropertyMember <> Nothing Then
+                Dim propertyValue = member.PropertyMember
+                Dim copy = New CompilerSyntax.PropertyDeclaration(propertyValue.Name, Me.TypeName(propertyValue.TypeName, propertyValue.Span, bindings, False), propertyValue.Access, propertyValue.Span)
+                copy.VirtualKind = propertyValue.VirtualKind
+                copy.IsReadOnly = propertyValue.IsReadOnly
+                copy.Getter = Me.CloneStatements(propertyValue.Getter, bindings)
+                copy.Setter = Me.CloneStatements(propertyValue.Setter, bindings)
+                result.PropertyMember = copy
             Else
-                If member.PropertyMember <> Nothing Then
-                    Dim propertyValue = member.PropertyMember
-                    Dim copy = New CompilerSyntax.PropertyDeclaration(propertyValue.Name, Me.TypeName(propertyValue.TypeName, propertyValue.Span, bindings, False), propertyValue.Access, propertyValue.Span)
-                    copy.VirtualKind = propertyValue.VirtualKind
-                    copy.IsReadOnly = propertyValue.IsReadOnly
-                    copy.Getter = Me.CloneStatements(propertyValue.Getter, bindings)
-                    copy.Setter = Me.CloneStatements(propertyValue.Setter, bindings)
-                    result.PropertyMember = copy
-                Else
-                    result.Method = Me.CloneRoutine(member.Method, bindings)
-                End If
+                result.Method = Me.CloneRoutine(member.Method, bindings)
             End If
             Return result
         End Function
@@ -1199,10 +1193,8 @@ Module CompilerGeneric
                     CompilerSyntax.Fail(member.Span(), "Override of generic method must match base member access.")
                 End If
                 Me.CheckShared(prior, member, member.Span(), "Override of")
-            Else
-                If prior <> Nothing Then
-                    CompilerSyntax.Fail(member.Span(), "Member '" & member.Name() & "' would hide an inherited member; only an explicit override is permitted.")
-                End If
+            ElseIf prior <> Nothing Then
+                CompilerSyntax.Fail(member.Span(), "Member '" & member.Name() & "' would hide an inherited member; only an explicit override is permitted.")
             End If
         End Sub
 

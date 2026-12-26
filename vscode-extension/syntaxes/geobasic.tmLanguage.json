@@ -72,6 +72,18 @@
       "match": "(?i)^\\s*(?:(?:Select\\s+Case|End\\s+Select)\\b|Case\\b(?=\\s+[^\\s=(]))"
     },
     {
+      "name": "keyword.control.contextual.geobasic",
+      "match": "(?i)^\\s*(?:ElseIf\\b(?=.*\\bThen\\b)|(?:Exit|Continue)\\s+(?:For|While)\\b)"
+    },
+    {
+      "match": "(?i)^\\s*(Const)(?=\\s+[\\p{L}_])",
+      "captures": {
+        "1": {
+          "name": "storage.type.geobasic"
+        }
+      }
+    },
+    {
       "name": "keyword.control.geobasic",
       "match": "\\b(?i:If|Then|Else|End|While|For|Each|In|To|Step|Next|Return|Try|Catch|Finally|Throw|Transaction|Async|Wait)\\b"
     },
@@ -107,7 +119,7 @@
     },
     {
       "name": "keyword.operator.geobasic",
-      "match": "<>|<=|>=|[?=+\\-*/\\\\&<>]"
+      "match": "<>|<=|>=|[+\\-*/&]=|[?=+\\-*/\\\\&<>]"
     },
     {
       "name": "punctuation.separator.geobasic",

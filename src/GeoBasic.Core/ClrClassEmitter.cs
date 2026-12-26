@@ -215,6 +215,12 @@ internal sealed partial class ClrClassEmitter
                 EmitForEach(loop);
                 nonNullLocals.Clear();
                 break;
+            case ExitStmt exit:
+                il.Emit(OpCodes.Br, loops.First(loop => loop.Kind == exit.Loop).Exit);
+                break;
+            case ContinueStmt next:
+                il.Emit(OpCodes.Br, loops.First(loop => loop.Kind == next.Loop).Next);
+                break;
             default:
                 throw new ClrClassUnsupportedException();
         }

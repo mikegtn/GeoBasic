@@ -42,6 +42,7 @@ Module CompilerSyntax
     Class Statement
         Public Kind As String
         Public Span As SourceLocation
+        ' For Exit and Continue, the kind of loop: For, which includes For Each, or While.
         Public Name As String
         Public DeclaredType As String
         Public ValueType As String
@@ -227,11 +228,14 @@ Module CompilerSyntax
         Public Interfaces As List(Of InterfaceDeclaration)
         Public Records As List(Of RecordDeclaration)
         Public Statements As List(Of Statement)
+        ' File-level constants. Linking replaces every use with the value, so only a module keeps them.
+        Public Constants As List(Of Statement)
         Public Routines As List(Of Routine)
 
         Public Sub New(sourceName As String)
             Me.Span = New SourceLocation(sourceName, 1, 1)
             Me.Statements = New List(Of Statement)()
+            Me.Constants = New List(Of Statement)()
             Me.Routines = New List(Of Routine)()
             Me.Imports = New List(Of ImportDeclaration)()
             Me.Classes = New List(Of ClassDeclaration)()
@@ -240,6 +244,16 @@ Module CompilerSyntax
             Me.Records = New List(Of RecordDeclaration)()
         End Sub
     End Class
+
+    ' Copy a literal, or the text of a name, but not its position.
+    Sub CopyLiteral(source As Expression, target As Expression)
+        target.Kind = source.Kind
+        target.ValueType = source.ValueType
+        target.Text = source.Text
+        target.IntegerValue = source.IntegerValue
+        target.DoubleValue = source.DoubleValue
+        target.BooleanValue = source.BooleanValue
+    End Sub
 
     Function NameKey(name As String) As String
         ' The reference compiler uses OrdinalIgnoreCase for identifiers.

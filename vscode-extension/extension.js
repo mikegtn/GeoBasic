@@ -44,6 +44,7 @@ function completionKind(symbol) {
         interface: vscode.CompletionItemKind.Interface,
         enum: vscode.CompletionItemKind.Enum,
         enumMember: vscode.CompletionItemKind.EnumMember,
+        constant: vscode.CompletionItemKind.Constant,
         module: vscode.CompletionItemKind.Module,
         field: vscode.CompletionItemKind.Field,
         property: vscode.CompletionItemKind.Property,

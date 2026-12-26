@@ -1315,6 +1315,87 @@ test('inferred generic class constructors provide completed types and constructo
     assert.deepEqual(hint.symbol.parameters, ['value As Integer']);
 });
 
+test('constants have inferred types within their scope and across modules', () => {
+    const units = ls.parseDocument([
+        'Module Units',
+        '    Const MetresPerMile = 1609.344',
+        '    Const Marathon = MetresPerMile * 26.2',
+        '    Const Feet As Integer = 5280',
+        'End Module'
+    ].join('\n'), path.resolve('Units.bas'));
+    const source = ls.parseDocument([
+        'Import Units',
+        'Const Day = 24 * 60 * 60',
+        "Const Greeting = \"Hello, \" & \"it's\" ' a comment",
+        'Const Quick = Not False',
+        'Const Tenth = .5 / 5',
+        'Const Long = Units.Marathon + Day',
+        'Function Age(seconds As Integer) As Double',
+        '    Const Week = Day * 7',
+        '    Return seconds / Week',
+        'End Function',
+        'Print Day'
+    ].join('\n'), entryPath);
+    const all = [source, units];
+    const hover = (line, expression) => ls.hoverSymbol(source, all, line, expression);
+    const type = (line, expression) => hover(line, expression)?.type;
+    assert.equal(type(10, 'Day'), 'Integer');
+    assert.equal(type(10, 'Greeting'), 'String');
+    assert.equal(type(10, 'Quick'), 'Boolean');
+    assert.equal(type(10, 'Tenth'), 'Double');
+    assert.equal(type(10, 'Long'), 'Double');
+    assert.equal(type(8, 'Week'), 'Integer');
+    assert.equal(type(10, 'Week'), undefined);
+    assert.equal(type(10, 'Units.Marathon'), 'Double');
+    assert.equal(type(10, 'Units.Feet'), 'Integer');
+    assert.match(hover(10, 'Greeting').description, /"Hello, " & "it's"\./);
+    assert.equal(ls.labelFor(hover(10, 'Day')), 'Const Day As Integer');
+    assert.equal(ls.labelFor(hover(10, 'Units.Feet')), 'Const Feet As Integer');
+    const completion = (line, before) => ls.completionSymbols(source, all, line, before);
+    assert.ok(completion(8, 'Print ').some(item => item.name === 'Day' && item.kind === 'constant'));
+    assert.ok(names(completion(8, 'Print ')).includes('Week'));
+    assert.ok(!names(completion(10, 'Print ')).includes('Week'));
+    assert.ok(names(completion(10, 'Print Units.')).includes('Marathon'));
+    assert.ok(names(completion(10, 'Print Greeting.')).includes('UCase'));
+});
+
+test('ElseIf, Exit, Continue, Const and shorthand assignment have help, highlighting and snippets', () => {
+    for (const word of ['ElseIf', 'Exit', 'Continue', 'Const'])
+        assert.ok(ls.library.some(item => item.name === word && item.kind === 'keyword' && item.description), word);
+
+    // None of these words is reserved, so an ordinary use is not highlighted as a statement.
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const scope = text => {
+        const rule = patterns.find(({ match }) => {
+            // The grammar's inline case option applies to the whole pattern in these rules.
+            const found = match?.startsWith('(?i)') && new RegExp(match.slice(4), 'iu').exec(text);
+            return found && found.index === 0 && found[0].trim();
+        });
+        return rule && (rule.name || rule.captures['1'].name);
+    };
+    for (const text of ['ElseIf total > 3 Then', '    elseif (a) = 2 Then', 'Exit For', '  Continue While'])
+        assert.equal(scope(text), 'keyword.control.contextual.geobasic', text);
+    assert.equal(scope('Const Day = 86400'), 'storage.type.geobasic');
+    for (const text of ['ElseIf(3)', 'exit = 2', 'Exit()', 'continue += 1', 'const = 4', 'const.Name = 1'])
+        assert.equal(scope(text), undefined, text);
+    const operator = new RegExp(patterns.find(pattern => pattern.name === 'keyword.operator.geobasic').match);
+    for (const text of ['+=', '-=', '*=', '/=', '&=']) assert.equal(operator.exec(text)[0], text);
+
+    const { increaseIndentPattern, decreaseIndentPattern } = require('../language-configuration.json').indentationRules;
+    for (const text of ['ElseIf total = 2 Then', '    elseif total = 2 then', 'Else If total = 2 Then', 'Else']) {
+        assert.ok(new RegExp(increaseIndentPattern).test(text), text);
+        assert.ok(new RegExp(decreaseIndentPattern).test(text), text);
+    }
+    for (const text of ['Exit For', 'Continue While', 'elseif = 2']) {
+        assert.ok(!new RegExp(increaseIndentPattern).test(text), text);
+        assert.ok(!new RegExp(decreaseIndentPattern).test(text), text);
+    }
+    const snippets = require('../snippets/geobasic.json');
+    assert.deepEqual(snippets['If / ElseIf / Else block'].body,
+        ['If ${1:condition} Then', '    ${2}', 'ElseIf ${3:condition} Then', '    ${4}', 'Else', '    $0', 'End If']);
+    assert.deepEqual(snippets['Constant'].body, ['Const ${1:Name} = ${2:value}', '$0']);
+});
+
 test('For Each grammar and snippet follow the existing For block indentation', () => {
     const grammar = require('../syntaxes/geobasic.tmLanguage.json');
     const control = grammar.patterns.find(pattern => pattern.name === 'keyword.control.geobasic');

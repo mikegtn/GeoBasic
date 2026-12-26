@@ -9,6 +9,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null) : 
     private readonly List<EnumDecl> enums = [];
     private readonly List<InterfaceDecl> interfaces = [];
     private readonly List<Stmt> completedStatements = [];
+    private Dictionary<string, LiteralExpr> constants = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> usedBuiltins = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> concreteClasses = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> concreteRoutines = new(StringComparer.OrdinalIgnoreCase);
@@ -48,9 +49,10 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null) : 
     {
         var candidateLoader = moduleLoader.Clone();
         var result = candidateLoader.Load(program, filePath, visibleImports, compiledCode);
+        var candidateConstants = new Dictionary<string, LiteralExpr>(constants, StringComparer.OrdinalIgnoreCase);
         var submission = ModuleLinker.Link(result, candidateLoader.ModuleNames,
             completedStatements.OfType<DimStmt>().Select(declaration => declaration.Name),
-            enums.Select(declaration => declaration.Name).Where(name => !name.Contains('.')));
+            enums.Select(declaration => declaration.Name).Where(name => !name.Contains('.')), candidateConstants);
         CheckPreviouslyDeclaredTypes(submission);
         foreach (var routine in submission.Routines)
         {
@@ -102,6 +104,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null) : 
         interfaces.AddRange(submission.Interfaces);
         usedBuiltins.UnionWith(candidateBuiltins);
         moduleLoader = candidateLoader;
+        constants = candidateConstants;
         visibleImports = result.Entry.Imports;
 
         try
@@ -130,6 +133,7 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null) : 
         enums.Clear();
         interfaces.Clear();
         completedStatements.Clear();
+        constants.Clear();
         usedBuiltins.Clear();
         concreteClasses.Clear();
         concreteRoutines.Clear();

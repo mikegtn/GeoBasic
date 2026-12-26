@@ -254,7 +254,7 @@ A three-sample phase profile on the Windows machine measured the following media
 The compiler supports the following language features.
 
 - Scalar values and nullable String and Integer types, expressions, declarations, assignments, Print and routine calls.
-- If/Else, Select Case, While, For, For Each, typed Sub and Function declarations, recursive calls and Return.
+- If/ElseIf/Else, Select Case, While, For, For Each, Exit and Continue, constants, shorthand assignment, typed Sub and Function declarations, recursive calls and Return.
 - Named and quoted-path imports of source and compiled modules, central module store discovery, bundled module imports and separate named `.blc` module artifacts.
 - Classes with fields, constructors, methods, properties, abstract and virtual members, inheritance and interface implementation.
 - Records, enums, arrays, generic collections and user-defined generic classes, interfaces, routines and methods, with explicit and inferred type arguments.

@@ -26,15 +26,19 @@ const re = pattern => new RegExp(pattern, 'iu');
 const cleanType = value => value.replace(/\s/g, '').replace(/\(of/gi, '(Of ');
 const keywords = {
     Dim: 'Declares a local variable with a type, an initial value or both.',
+    Const: 'Declares a name for a fixed Integer, Double, String or Boolean value. The value can use literals, constants declared earlier, and the arithmetic, text and Boolean operators.',
     As: 'Specifies the type of a variable, parameter, field, property or function result.',
     Of: 'Introduces type parameters in a generic declaration or type arguments in a constructed type or routine call. Use As to constrain a parameter.',
     Structure: 'Constrains a generic type parameter to a nonnullable value type.',
     Print: 'Writes values to the program output, followed by a newline.',
     If: 'Begins a conditional block, followed by a condition and Then.',
     Then: 'Introduces the statements executed when an If condition is True.',
+    ElseIf: 'Introduces another condition, tested only when the earlier conditions of the If block are False.',
     Else: 'Introduces the alternative branch of an If block.',
     End: 'Closes the current declaration or structured statement (for example, End If).',
     While: 'Repeats a block while its Boolean condition is True.',
+    Exit: 'Leaves the innermost loop of the named kind: Exit For, which includes For Each, or Exit While.',
+    Continue: 'Starts the next pass of the innermost loop of the named kind: Continue For, which includes For Each, or Continue While.',
     Try: 'Begins a protected block with a Catch clause, a Finally clause, or both.',
     Catch: 'Handles a runtime exception from the Try block. An optional variable of type Exception exposes its details.',
     Finally: 'Runs cleanup when leaving the Try or Catch block, including on return or exception.',
@@ -62,7 +66,7 @@ const keywords = {
     Me: 'Refers to the current class instance.',
     MyBase: 'Accesses an immediate base class member or constructor.',
     Return: 'Returns from a routine, with an expression in a Function or Get accessor.',
-    Let: 'Optional prefix for an assignment.',
+    Let: 'Optional prefix for an assignment, including the short forms +=, -=, *=, /= and &=.',
     True: 'Boolean truth value.',
     False: 'Boolean false value.',
     Nothing: 'Absent reference or nullable scalar value, including Integer? and String?.',
@@ -382,6 +386,17 @@ function parseDocument(source, fileName = '') {
             loopStack.pop().end = line;
             continue;
         }
+        const constant = re(String.raw`^Const\s+(${identifier})(?:\s+As\s+(${typeName}))?\s*=`).exec(code);
+        if (constant) {
+            // Keep the text of string literals, but not a comment after the value.
+            const end = expressionCode(lines[line]).trimEnd().length;
+            const initializer = lines[line].slice(0, end).trimStart().slice(constant[0].length).trim();
+            const symbol = newSymbol(constant[1], 'constant', constant[2] ? cleanType(constant[2]) : '', line,
+                { initializer, description: `Constant with the value ${initializer}.` });
+            const local = scope || exceptionStack.length || loopStack.length || transactionStack.length;
+            (local ? localVariables() : doc.declarations).push(symbol);
+            continue;
+        }
         const variable = re(String.raw`^Dim\s+(${identifier})(?:\s+As\s+(${typeName}))?`).exec(code);
         const iterator = re(String.raw`^For\s+(${identifier})(?:\s+(As\s+Integer))?\s*=`).exec(code);
         if (variable || iterator) {
@@ -598,6 +613,8 @@ function typeOf(symbol, doc, current, visited = new Set()) {
             const outer = context(current.doc, current.all, symbol.line);
             return iterationType(typeOfExpression(symbol.iteratorSource, outer, visited));
         }
+        if (symbol.kind === 'constant')
+            return { name: constantType(symbol.initializer, context(doc, current.all, symbol.line), visited), doc };
         return typeOfExpression(symbol.initializer || '', current, visited);
     } finally {
         visited.delete(symbol);
@@ -630,6 +647,18 @@ function typeOfExpression(expression, current, visited = new Set()) {
     if (!reference) return { name: '', doc };
     const resolved = resolveChain(chainParts(reference[1]), current, visited);
     return typeOf(resolved?.symbol, resolved?.doc || doc, current, visited);
+}
+
+// A constant's value is a calculation with literals and other constants, so its type follows from theirs.
+function constantType(value, current, visited) {
+    const code = expressionCode(value);
+    if (/\b(?:And|Or|Not|True|False)\b/i.test(code)) return 'Boolean';
+    if (/["&]/.test(code)) return 'String';
+    const operands = [...code.matchAll(new RegExp(memberChain, 'gu'))].map(match => match[0]).filter(name => !/^Mod$/i.test(name));
+    const types = operands.map(operand => typeOfExpression(operand, current, visited).name);
+    const other = types.find(type => !['Integer', 'Double'].includes(type));
+    if (other !== undefined) return other;
+    return types.includes('Double') || /\/|(?<![\p{L}\p{N}_])\.\d/u.test(code) ? 'Double' : 'Integer';
 }
 
 function globalSymbols(current) {
@@ -1633,7 +1662,7 @@ function hoverSymbol(doc, all, line, expression) {
     const current = context(doc, all, line);
     const result = resolveChain(chainParts(expression), current);
     if (!result) return;
-    if (result.symbol.kind === 'variable' && !result.symbol.type) {
+    if (['variable', 'constant'].includes(result.symbol.kind) && !result.symbol.type) {
         return { ...result.symbol, type: typeOf(result.symbol, result.doc, current).name };
     }
     return result.symbol;
@@ -1761,6 +1790,7 @@ function signatureAt(doc, all, line, source) {
 }
 
 function labelFor(symbol) {
+    if (symbol.kind === 'constant') return 'Const ' + symbol.name + (symbol.type ? ' As ' + symbol.type : '');
     if (symbol.kind === 'routine') {
         const modifier = symbol.virtualKind ? symbol.virtualKind[0].toUpperCase() + symbol.virtualKind.slice(1) + ' ' : '';
         return modifier + formatGeneric(symbol.name, genericParametersLabel(symbol)) + '(' + symbol.parameters.join(', ') + ')' + (symbol.type ? ' As ' + symbol.type : '');

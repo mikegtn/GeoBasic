@@ -6,10 +6,8 @@ Dim operation = JsonString(JsonGet(request, "command"))
 Dim sourcePath = JsonString(JsonGet(request, "source"))
 If operation = "compile" Then
     Compiler.Compile(sourcePath, JsonString(JsonGet(request, "output")))
+ElseIf operation = "check" Then
+    Compiler.Check(sourcePath)
 Else
-    If operation = "check" Then
-        Compiler.Check(sourcePath)
-    Else
-        Throw "Unknown compiler command."
-    End If
+    Throw "Unknown compiler command."
 End If

@@ -63,7 +63,17 @@ End Module
 
         program_source = working / "sample café.bas"
         program_source.write_text('''Import "FixtureShared.blc"
+Const Limit = 2 * 7
 Dim scaled = FixtureShared.Scale(3)
+While True
+    If scaled = Limit Then
+        Exit While
+    ElseIf scaled < Limit Then
+        scaled += Limit - scaled
+        Continue While
+    End If
+End While
+scaled -= 2
 Select Case scaled
     Case 11, 12
         Print scaled
