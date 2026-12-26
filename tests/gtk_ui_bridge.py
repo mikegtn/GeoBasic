@@ -126,6 +126,16 @@ def test_wrapping_preserves_widgets_and_reports_client_size():
     window.close()
 
 
+def test_fixed_width_wrapping_uses_its_own_width_in_grid():
+    window = Gtk.Window()
+    bridge = GtkBridge(Gtk, Gdk, window, GLib.MainLoop())
+    bridge.apply(responsive.fixed_wrapping_grid(), show=True)
+    ids = (responsive.FIXED_ROW, responsive.FIXED_FIRST, responsive.FIXED_SECOND, responsive.FIXED_THIRD,
+           responsive.FIXED_TABLE)
+    responsive.verify_fixed_wrapping(responsive_bounds(window, bridge, ids, 600, 350))
+    bridge.close()
+
+
 def test_extended_controls():
     messages = []
     window = Gtk.Window()
@@ -503,6 +513,7 @@ def main():
     test_extended_controls()
     test_responsive_containers()
     test_wrapping_preserves_widgets_and_reports_client_size()
+    test_fixed_width_wrapping_uses_its_own_width_in_grid()
     test_canvas_and_secret()
     print('PASS GTK native controls, visible window resizing, responsive containers, user signals, reconciliation, menus, grid, selections and dialogs')
 

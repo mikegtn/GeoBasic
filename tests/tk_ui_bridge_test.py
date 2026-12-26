@@ -592,6 +592,14 @@ class TkUiBridgeTest(unittest.TestCase):
                          [dict(type='event', kind='Resize', clientWidth=400, clientHeight=350)])
         self.assertEqual(self.responsive_bounds(ids, 600, 350), wide)
 
+    def test_fixed_width_wrapping_uses_its_own_width_in_grid(self):
+        self.snapshot = responsive.fixed_wrapping_grid()
+        self.bridge.apply(self.snapshot, show=True)
+        self.root.update()
+        ids = (responsive.FIXED_ROW, responsive.FIXED_FIRST, responsive.FIXED_SECOND, responsive.FIXED_THIRD,
+               responsive.FIXED_TABLE)
+        responsive.verify_fixed_wrapping(self.responsive_bounds(ids, 600, 350))
+
 
 if __name__ == '__main__':
     unittest.main()

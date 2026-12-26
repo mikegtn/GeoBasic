@@ -515,6 +515,13 @@ class QtBridgeTests(unittest.TestCase):
         self.assertEqual([item for item in self.messages if item['kind'] == 'Resize'],
                          [dict(type='event', kind='Resize', clientWidth=400, clientHeight=350)])
 
+    def test_fixed_width_wrapping_uses_its_own_width_in_grid(self):
+        self.snapshot = responsive.fixed_wrapping_grid()
+        self.update()
+        ids = (responsive.FIXED_ROW, responsive.FIXED_FIRST, responsive.FIXED_SECOND, responsive.FIXED_THIRD,
+               responsive.FIXED_TABLE)
+        responsive.verify_fixed_wrapping(self.responsive_bounds(ids, 600, 350))
+
 
 if __name__ == '__main__':
     unittest.main()

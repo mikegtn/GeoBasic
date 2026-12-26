@@ -250,6 +250,10 @@ def share_space(natural, minimum, weights, available):
     return sizes
 
 
+def fixed_wrap_width(control):
+    return control['width'] if control.get('wrap') and not control.get('flexible') else 0
+
+
 class ResponsivePlan:
     """Measure and place the visible children of one container for toolkits with custom layouts.
 
@@ -269,7 +273,11 @@ class ResponsivePlan:
 
     def child_extent(self, index, axis, measure, width=None):
         child = self.children[index]
+        if width is not None:
+            width = self.child_width(index, width)
         minimum, natural = measure(index, axis, width)
+        if not axis and (fixed := fixed_wrap_width(child)):
+            return max(minimum, fixed), max(minimum, fixed)
         explicit = child['height' if axis else 'width']
         if explicit and not child.get('flexible'):
             # An ordinary element is never smaller than its explicit size.
@@ -280,6 +288,10 @@ class ResponsivePlan:
             # An image has no minimum of its own, but should not vanish in a small window.
             minimum = max(minimum, min(natural, SMALLEST_GROWING_SIZE))
         return minimum, max(minimum, natural)
+
+    def child_width(self, index, available):
+        fixed = fixed_wrap_width(self.children[index])
+        return min(fixed, available) if fixed else available
 
     def spans(self, axis):
         first, span = ('row', 'rowSpan') if axis else ('column', 'columnSpan')
@@ -359,6 +371,7 @@ class ResponsivePlan:
             return
         across, down = self.positions(0, width, measure), self.positions(1, height, measure, width)
         for index, ((x, cell_width), (y, cell_height)) in enumerate(zip(across, down)):
+            cell_width = self.child_width(index, cell_width)
             fit = self.children[index].get('verticalFit')
             if fit in ('Center', 'Top'):
                 own = min(cell_height, self.child_extent(index, 1, measure, cell_width)[1])
@@ -403,7 +416,8 @@ class ResponsivePlan:
             x = 0
             row_height = max(0, min(row_height, height - y))
             for index, (length, (_, own), fills) in enumerate(zip(lengths, own_heights, grows)):
-                yield start + index, x, y, length, row_height if fills else min(own, row_height)
+                child = start + index
+                yield child, x, y, self.child_width(child, length), row_height if fills else min(own, row_height)
                 x += length + self.spacing
             y += row_height + self.spacing
 

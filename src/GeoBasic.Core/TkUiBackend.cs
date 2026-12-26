@@ -27,7 +27,7 @@ internal sealed class TkUiBackend : PythonUiBackend
         import tkinter as tk
         from tkinter import filedialog, font, messagebox, ttk
         from UiBridgeCommon import (CanvasGesture, CanvasHover, ResponsivePlan, SMALLEST_GROWING_SIZE, WindowResize, assemble_secret,
-                                    canvas_key_name, logical_point, secret_paste, token_matches, valid_secret)
+                                    canvas_key_name, fixed_wrap_width, logical_point, secret_paste, token_matches, valid_secret)
 
         def emit(message):
             print(json.dumps(message, ensure_ascii=True), flush=True)
@@ -685,7 +685,8 @@ internal sealed class TkUiBackend : PythonUiBackend
                 elif node['wrap_plan'] is not None:
                     node['wrap_plan'] = None
                     content.configure(width=0, height=0)
-                sizing = responsive and (tuple((child.get('grow', 0), child.get('verticalFit')) for child in visible),
+                sizing = responsive and (tuple((child.get('grow', 0), child.get('verticalFit'), fixed_wrap_width(child))
+                                                 for child in visible),
                                          tuple(control.get('columnWeights') or ()), tuple(control.get('rowWeights') or ()))
                 layout = (orientation, spacing, positions, sizing, wrapping)
                 if node['layout'] == layout:
@@ -765,7 +766,7 @@ internal sealed class TkUiBackend : PythonUiBackend
                 # proportional to their weights as the window grows or shrinks.
                 content = node['content']
                 if node['kind'] != 'Grid':
-                    lengths = tuple(grow for grow, _ in sizing)
+                    lengths = tuple(grow for grow, _, _ in sizing)
                     vertical = orientation == 'Vertical'
                     rows, columns = (lengths, (1,)) if vertical else ((1,), lengths)
                     positions = tuple((position[0], index if vertical else 0, 0 if vertical else index, 1, 1)
@@ -776,9 +777,12 @@ internal sealed class TkUiBackend : PythonUiBackend
                                   minsize=min(weight, SMALLEST_GROWING_SIZE))
                 node['tracks'] = (len(rows), len(columns))
                 sticky = {'Center': 'ew', 'Top': 'new'}
-                for (ident, row, column, row_span, column_span), (_, fit) in zip(positions, sizing):
+                for (ident, row, column, row_span, column_span), (_, fit, fixed_width) in zip(positions, sizing):
+                    anchor = sticky.get(fit, 'nsew')
+                    if fixed_width:
+                        anchor = anchor.replace('e', '')
                     self.nodes[ident]['frame'].grid(row=row, column=column, rowspan=row_span, columnspan=column_span,
-                                                    sticky=sticky.get(fit, 'nsew'), padx=padding, pady=padding)
+                                                    sticky=anchor, padx=padding, pady=padding)
 
             def reconcile(self, control, parent, enabled, seen):
                 ident, kind = control['id'], control['kind']
