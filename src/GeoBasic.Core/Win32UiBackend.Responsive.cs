@@ -12,8 +12,10 @@ internal sealed partial class Win32UiBackend
         if (element.Kind == "Grid")
         {
             var (columns, columnGap) = FitResponsiveTracks(element, width, horizontal: true);
-            var (rows, rowGap) = FitResponsiveTracks(element, height, horizontal: false,
-                element.HeightDependsOnWidth ? child => HeightAtWidth(child, SpanSize(columns, child.Column, child.ColumnSpan, columnGap)) : null);
+            Func<UiControlSnapshot, int>? heightInCell = element.HeightDependsOnWidth
+                ? child => HeightAtWidth(child, WidthInCell(child, SpanSize(columns, child.Column, child.ColumnSpan, columnGap)))
+                : null;
+            var (rows, rowGap) = FitResponsiveTracks(element, height, horizontal: false, heightInCell);
             foreach (var child in LayoutChildren(element))
             {
                 int left = columns.Take(child.Column).Sum() + columnGap * child.Column;

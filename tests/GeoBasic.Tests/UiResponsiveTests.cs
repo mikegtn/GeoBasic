@@ -205,6 +205,21 @@ internal static class UiResponsiveTests
         var tight = Place(markup, 100, 250);
         Require(tight["one"].Width == 76 && tight["two"].Y > tight["one"].Y && tight["three"].Y > tight["two"].Y,
             "A child wider than the available width must occupy its own clipped row.");
+
+        const string fixedWidthGrid = """
+            <Window Responsive="True"><Grid Spacing="10">
+              <StackPanel Responsive="False" Width="220" Wrap="True" Orientation="Horizontal" Spacing="10">
+                <Button Name="first" Width="100" Height="25"/>
+                <Button Name="second" Width="100" Height="25"/>
+                <Button Name="third" Width="100" Height="25"/>
+              </StackPanel>
+              <DataGrid Name="below" Row="1" Height="80" Columns="Name"/>
+            </Grid></Window>
+            """;
+        var grid = Place(fixedWidthGrid, 624, 324);
+        Require(grid["third"].Y == grid["first"].Y + 35 && grid["third"].Height == 25 &&
+            grid["below"].Y == grid["third"].Y + 35,
+            "A responsive Grid must measure an ordinary wrapping stack at its fixed width before laying out the next row.");
     }
 
     private static UiWindowSnapshot Parse(string markup)
