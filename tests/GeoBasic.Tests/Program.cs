@@ -28,6 +28,8 @@ if (args is ["--ui-responsive"])
     UiResponsiveTests.WindowsLayout();
     UiResponsiveTests.GridsAndNesting();
     UiResponsiveTests.TerminalLayout();
+    UiResizeTests.Run();
+    UiResponsiveTests.WrappedRows();
     Console.WriteLine("PASS responsive UI containers");
     return 0;
 }
@@ -103,6 +105,13 @@ if (args is ["--everyday-library", .. var libraryGroups])
     foreach (var (name, run) in RunProgramTests.Groups)
         library[name] = run;
     return RunGroups(library, libraryGroups);
+}
+
+if (args is ["--patterns"])
+{
+    PatternTests.Run();
+    Console.WriteLine("PASS regular expressions and glob matching");
+    return 0;
 }
 
 if (args is ["--credentials-conformance"])
@@ -1934,6 +1943,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
     ("command line, random values, number formats, time zones and optional values", EverydayLibraryTests.Run),
+    ("regular expressions and glob matching", PatternTests.Run),
     ("running other programs", RunProgramTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
@@ -1945,6 +1955,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("Responsive Windows layout growth, shrinkage and compatibility", UiResponsiveTests.WindowsLayout),
     ("Responsive grids, nesting and fixed sections", UiResponsiveTests.GridsAndNesting),
     ("Responsive Terminal layout", UiResponsiveTests.TerminalLayout),
+    ("Window resize events and wrapping properties", UiResizeTests.Run),
+    ("Horizontal wrapping and width-dependent height", UiResponsiveTests.WrappedRows),
     ("UI diagnostics and compiled modules", UiTests.DiagnosticsAndModules),
     ("Python toolkit backend process protocol", TkUiBackendTests.ProtocolFixture),
     ("date strings", () =>

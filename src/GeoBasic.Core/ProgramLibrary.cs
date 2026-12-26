@@ -45,12 +45,19 @@ internal static class ProgramLibrary
     /// <summary>A program decides what runs on the computer. A module that it imports cannot.</summary>
     internal static void RequireProgram(string name, string modulePrefix, SourceSpan span)
     {
-        if (modulePrefix.Length > 0 && IsBuiltIn(name))
-            throw new BasicException(span, $"Only a program can use RunProgram, but '{modulePrefix.TrimEnd('.')}' is a module. " +
+        if (modulePrefix.Length == 0)
+            return;
+        string module = modulePrefix.TrimEnd('.');
+        if (IsBuiltIn(name))
+            throw new BasicException(span, $"Only a program can use RunProgram, but '{module}' is a module. " +
                 "Call it in the program and pass the result to the module.");
+        if (name.Equals("SetEnvironment", StringComparison.OrdinalIgnoreCase))
+            throw new BasicException(span, $"Only a program can use SetEnvironment, but '{module}' is a module. " +
+                "Set it in the program before calling the module.");
     }
 
-    internal static object Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, CancellationToken cancellation)
+    internal static object Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span,
+        CancellationToken cancellation, ProgramEnvironment? environment)
     {
         string program = (string)arguments[0]!;
         string[] given = [];
@@ -66,12 +73,15 @@ internal static class ProgramLibrary
 
         var start = new ProcessStartInfo(Find(name, program, span), given)
         {
+            UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
             // Share the console, which GeoBasic has set to UTF-8. Without one, Windows would open a new window.
             CreateNoWindow = OperatingSystem.IsWindows() && GetConsoleOutputCP() == 0
         };
+        environment?.ApplyTo(start);
+        cancellation.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = start };
         try
         {
@@ -96,10 +106,14 @@ internal static class ProgramLibrary
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
+            if (tooLong)
+                throw new BasicException(span, $"'{name}' stopped '{program}', because it wrote more than 64 MB. Let it write to a file instead.");
             string seconds = limit.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture);
-            throw new BasicException(span, tooLong
-                ? $"'{name}' stopped '{program}', because it wrote more than 64 MB. Let it write to a file instead."
-                : $"'{name}' stopped '{program}', which was still running after {seconds} second{(seconds == "1" ? "" : "s")}. The third argument sets the time limit.");
+            string duration = $"{seconds} second{(seconds == "1" ? "" : "s")}";
+            string failure = process.HasExited && !reading.IsCompletedSuccessfully
+                ? $"'{name}' timed out waiting for output from '{program}' after {duration}."
+                : $"'{name}' stopped '{program}', which was still running after {duration}.";
+            throw new BasicException(span, $"{failure} The third argument sets the time limit.");
         }
         finally
         {

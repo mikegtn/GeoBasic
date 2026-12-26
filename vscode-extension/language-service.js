@@ -97,6 +97,7 @@ const types = {
     CsvTable: 'Reference to an immutable rectangular table of text fields.',
     JsonValue: 'Reference to an immutable JSON value.',
     Exception: 'Immutable reference value describing a runtime exception. Message, Source, Line and Column are read-only.',
+    RegexMatchResult: 'Immutable regular expression match with its text, UTF-16 position and captured groups.',
     ProgramResult: 'Read-only result of a program that RunProgram has run: its exit code, and the text it wrote to its output and error output.',
     HttpResponse: 'Immutable HTTP response returned by HttpRequest. Includes the requested address, status code, reason phrase, response body and headers. HeaderValues(name) returns all values for a header using case-insensitive lookup. QueryValues() returns the decoded query string of the address.',
     API: 'Native, inheritable authenticated API client. Configure Endpoint and optional authentication and headers, discover OpenAPI or MCP, and call HTTP methods. Derived classes may override the protected Call method and add domain-specific methods.',
@@ -830,7 +831,7 @@ function knownArgumentKind(actual, current) {
     if (declared) return declared.symbol.kind;
     if (actual.name.endsWith('[]')) return 'reference';
     const name = key(genericType(actual.name).definition);
-    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse', 'programresult',
+    if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse', 'regexmatchresult', 'programresult',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'binarydata', 'uiwindow', 'uielement', 'uievent',
         'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
     if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
@@ -1013,6 +1014,17 @@ function collectionMembers(type) {
     }
 }
 
+function regexMatchMembers() {
+    return [
+        { name: 'Value', kind: 'property', type: 'String', description: 'The entire text matched by the pattern.' },
+        { name: 'Index', kind: 'property', type: 'Integer', description: 'The zero-based UTF-16 offset of this match in the input.' },
+        { name: 'Length', kind: 'property', type: 'Integer', description: 'The length of this match in UTF-16 code units.' },
+        { name: 'GroupCount', kind: 'property', type: 'Integer', description: 'The count of capture groups, including group 0 for the entire match.' },
+        { name: 'Group', kind: 'routine', type: 'String?', parameters: ['number As Integer'], overloads: [['name As String']],
+            description: 'Returns the selected capture group, or Nothing when it is absent or did not participate.' }
+    ];
+}
+
 function programResultMembers() {
     return [
         { name: 'ExitCode', kind: 'property', type: 'Integer', description: 'Read-only number that the program left when it ended. Most programs use 0 for success.' },
@@ -1184,6 +1196,7 @@ function uiMembers(type) {
             property('Width', 'Integer', 'Window width.'),
             property('Height', 'Integer', 'Window height.'),
             property('Responsive', 'Boolean', 'Whether the window’s contents resize with it. Applies to every nested container which does not set its own value. Defaults to False.'),
+            property('TrackResize', 'Boolean', 'Whether this window reports changes to its client area as Resize events. Defaults to False.'),
             property('Backend', 'String', 'Selected toolkit backend name.'),
             property('IsOpen', 'Boolean', 'Whether the window is open.'),
             property('Root', 'UIElement', 'Root container for the window.'), add, find,
@@ -1219,6 +1232,7 @@ function uiMembers(type) {
             property('ColumnSpan', 'Integer', 'Number of Grid columns occupied.'),
             property('Spacing', 'Integer', 'Space between controls in a Grid or stack layout.'),
             property('Responsive', 'Boolean', 'Whether a Panel, StackPanel or Grid and everything it holds resize with the window. Follows the enclosing container or window until set.'),
+            property('Wrap', 'Boolean', 'Whether a horizontal Panel or StackPanel places its children on successive rows when the current row is full. Defaults to False.'),
             property('Items', 'String[]', 'ListBox or ComboBox choices, including choices bound from a List(Of String).'),
             property('Columns', 'String[]', 'DataGrid headings or public member names used by BindRows.'),
             property('Data', 'CsvTable', 'DataGrid rows, including the last committed result of an editable database binding.'),
@@ -1277,7 +1291,9 @@ function uiMembers(type) {
             property('Control', 'Boolean', 'True when Ctrl was held during the Canvas input event.'),
             property('Alt', 'Boolean', 'True when Alt was held during the Canvas input event.'),
             property('DeltaX', 'Double', 'Horizontal Canvas scroll in wheel units. Positive values scroll right. Zero for other events.'),
-            property('DeltaY', 'Double', 'Vertical Canvas scroll in wheel units. Positive values scroll up. Zero for other events.')
+            property('DeltaY', 'Double', 'Vertical Canvas scroll in wheel units. Positive values scroll up. Zero for other events.'),
+            property('ClientWidth', 'Integer?', 'New client width for a Resize event. Nothing for other events.'),
+            property('ClientHeight', 'Integer?', 'New client height for a Resize event. Nothing for other events.')
         ];
         case 'uicanvas': {
             const shape = ['x As Number', 'y As Number', 'width As Number', 'height As Number', 'color As String'];
@@ -1519,6 +1535,7 @@ function memberList(receiver, current) {
             { name: 'Line', kind: 'property', type: 'Integer', description: 'Read-only line of the original exception (one-based).' },
             { name: 'Column', kind: 'property', type: 'Integer', description: 'Read-only column of the original exception (one-based).' }
         ] : sameName(receiver.valueType?.name || '', 'ProgramResult') ? programResultMembers() :
+            sameName(receiver.valueType?.name || '', 'RegexMatchResult') ? regexMatchMembers() :
             sameName(receiver.valueType?.name || '', 'HttpResponse') ? httpResponseMembers() :
             receiver.type?.symbol.kind === 'enum' ? [] : getMembers(receiver.type, current));
     for (const constraint of receiver.constraints || []) {

@@ -43,6 +43,12 @@ that are already installed keep working.
 Pull requests to branches other than `main` can hold unsigned modules. The build signs those with a temporary key, so
 that it can check everything else.
 
+## Parallel compilation
+
+Use --jobs N to compile up to N module sources at once. The default is one job. Every compiler reads the same source snapshot, and compiled modules become visible together before declaration inspection. Diagnostics and catalogue entries keep their serial order. Installation verification still follows dependencies.
+
+This option schedules separate compiler processes for the repository build. Parallel parsing within a compiler invocation is a separate change. It needs deterministic discovery, diagnostics and link order, with a byte-for-byte comparison against the sequential result.
+
 ## The signing key
 
 The private key and the signing tool stay on the publisher's computer. The key is encrypted with a passphrase, and

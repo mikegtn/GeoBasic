@@ -82,6 +82,7 @@ Module CompilerLibrary
             Me.Register("JSONSET", "JsonValue|NullableJson|String|NullableJson")
             Me.Register("JSONAPPEND", "JsonValue|NullableJson|NullableJson")
             Me.Register("ENVIRONMENT", "String?|String;String|String|String")
+            Me.Register("SETENVIRONMENT", "Void|String|String?")
             Me.Register("VALUEOR", "String|String?|String;Integer|Integer?|Integer")
             Me.Register("ARGUMENTS", "String[]")
             Me.Register("SETEXITCODE", "Void|Integer")
@@ -129,6 +130,9 @@ Module CompilerLibrary
             Me.Register("HTTPPOST HTTPPUT", "String|String|String;String|String|String|String;String|String|String|Headers;String|String|String|String|Headers;String|String|BinaryData|String;String|String|BinaryData|String|Headers")
             Me.Register("HTTPREQUEST", "HttpResponse|String|String;HttpResponse|String|String|Headers;HttpResponse|String|String|String;HttpResponse|String|String|String|String;HttpResponse|String|String|String|Headers;HttpResponse|String|String|String|String|Headers;HttpResponse|String|String|BinaryData|String;HttpResponse|String|String|BinaryData|String|Headers")
             Me.Register("HTTPBASICAUTH", "String|String|String")
+            Me.Register("REGEXMATCH", "RegexMatchResult|String|String;RegexMatchResult|String|String|Boolean")
+            Me.Register("REGEXREPLACE", "String|String|String|String;String|String|String|String|Boolean")
+            Me.Register("GLOBMATCH", "Boolean|String|String;Boolean|String|String|Boolean")
             Me.Register("RUNPROGRAM", "ProgramResult|String;ProgramResult|String|String[];ProgramResult|String|String[]|Duration or Number")
             Me.Register("MATH.PI MATH.E MATH.TAU", "Double")
             Me.Register("MATH.MIN MATH.MAX MATH.ATAN2 MATH.HYPOT MATH.POW MATH.BETA MATH.STUDENTTPDF MATH.STUDENTTCDF MATH.CHISQUAREPDF MATH.CHISQUARECDF", "Double|Number|Number")
@@ -185,7 +189,7 @@ Module CompilerLibrary
             Return Me.Signatures.ContainsKey(key) Or key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE" Or key = "WATCH"
         End Function
 
-        Private Function Matches(expected As String, actual As String, firstType As String, enumArgument As Boolean, arrayElementAssignable As Boolean) As Boolean
+        Private Function Matches(expected As String, actual As String, firstType As String, enumArgument As Boolean, arrayElementAssignable As Boolean, acceptsNothing As Boolean) As Boolean
             If expected = "String" Or expected = "Integer" Or expected = "Boolean" Or expected = "Double" Or expected = "JsonValue" Or expected = "BinaryData" Then
                 Return expected = actual
             End If
@@ -199,7 +203,7 @@ Module CompilerLibrary
                 Return isNumber Or actual = "Duration"
             End If
             If expected = "String?" Or expected = "Integer?" Then
-                Return actual = expected Or actual & "?" = expected
+                Return actual = expected Or actual & "?" = expected Or (acceptsNothing And actual = "Nothing")
             End If
             If expected = "Scalar" Then
                 Return isScalar
@@ -283,6 +287,7 @@ Module CompilerLibrary
                 Me.ParsedSignatures.Add(key, parsed)
             End If
             Dim overloads = Me.ParsedSignatures[key]
+            Dim acceptsNothing = key = "SETENVIRONMENT"
             Dim firstType = ""
             If argumentTypes.Length > 0 Then
                 firstType = argumentTypes[0]
@@ -290,7 +295,7 @@ Module CompilerLibrary
             For Each signature In overloads
                 If signature.Length - 1 = argumentTypes.Length Then
                     Dim index = 0
-                    While index < argumentTypes.Length And Me.Matches(signature[index + 1], argumentTypes[index], firstType, enumArgument, arrayElementAssignable)
+                    While index < argumentTypes.Length And Me.Matches(signature[index + 1], argumentTypes[index], firstType, enumArgument, arrayElementAssignable, acceptsNothing)
                         index = index + 1
                     End While
                     If index = argumentTypes.Length Then
@@ -318,7 +323,7 @@ Module CompilerLibrary
                         Dim expected = signature[index + 1]
                         Dim actual = argumentTypes[index]
                         expectedTypes.Add(expected)
-                        If Not Me.Matches(expected, actual, firstType, enumArgument, arrayElementAssignable) Then
+                        If Not Me.Matches(expected, actual, firstType, enumArgument, arrayElementAssignable, acceptsNothing) Then
                             If matches Then
                                 mismatch = "'" & name & "' expects " & expected & " for argument " & ToStr(index + 1) & ", but received " & actual & "." & ValueOrAdvice(expected, actual)
                             End If

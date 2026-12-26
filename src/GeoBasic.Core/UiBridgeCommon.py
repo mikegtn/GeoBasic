@@ -250,11 +250,15 @@ def share_space(natural, minimum, weights, available):
     return sizes
 
 
+def fixed_wrap_width(control):
+    return control['width'] if control.get('wrap') and not control.get('flexible') else 0
+
+
 class ResponsivePlan:
     """Measure and place the visible children of one container for toolkits with custom layouts.
 
-    A measure callback receives a child's position in ``children`` and an axis (0 across,
-    1 down), and returns the toolkit's minimum and natural size for that widget.
+    A measure callback receives a child's position in ``children``, an axis (0 across,
+    1 down) and the available width for height measurements, or None if unknown.
     """
 
     def __init__(self, control):
@@ -263,10 +267,17 @@ class ResponsivePlan:
         self.grid = control['kind'] == 'Grid'
         self.main = 0 if control['orientation'] == 'Horizontal' else 1
         self.weights = (control.get('columnWeights') or (), control.get('rowWeights') or ())
+        self.wrap = self.main == 0 and control['kind'] in ('Panel', 'StackPanel') and control.get('wrap', False)
+        self.height_depends_on_width = self.wrap or control.get('heightDependsOnWidth', False)
+        self.responsive = control.get('responsive', False)
 
-    def child_extent(self, index, axis, measure):
+    def child_extent(self, index, axis, measure, width=None):
         child = self.children[index]
-        minimum, natural = measure(index, axis)
+        if width is not None:
+            width = self.child_width(index, width)
+        minimum, natural = measure(index, axis, width)
+        if not axis and (fixed := fixed_wrap_width(child)):
+            return max(minimum, fixed), max(minimum, fixed)
         explicit = child['height' if axis else 'width']
         if explicit and not child.get('flexible'):
             # An ordinary element is never smaller than its explicit size.
@@ -277,6 +288,10 @@ class ResponsivePlan:
             # An image has no minimum of its own, but should not vanish in a small window.
             minimum = max(minimum, min(natural, SMALLEST_GROWING_SIZE))
         return minimum, max(minimum, natural)
+
+    def child_width(self, index, available):
+        fixed = fixed_wrap_width(self.children[index])
+        return min(fixed, available) if fixed else available
 
     def spans(self, axis):
         first, span = ('row', 'rowSpan') if axis else ('column', 'columnSpan')
@@ -299,11 +314,19 @@ class ResponsivePlan:
     def track_weight(self, axis, track):
         return self.weights[axis][track] if track < len(self.weights[axis]) else 0
 
-    def extent(self, axis, measure):
+    def extent(self, axis, measure, width=None):
         """Return the container's own minimum and natural size."""
         if not self.children:
             return 0, 0
-        extents = [self.child_extent(index, axis, measure) for index in range(len(self.children))]
+        if self.wrap and not axis:
+            extents = [self.child_extent(index, 0, measure) for index in range(len(self.children))]
+            return max(sizes[0] for sizes in extents), sum(sizes[1] for sizes in extents) + self.spacing * (len(extents) - 1)
+        if self.wrap:
+            width = self.extent(0, measure)[1] if width is None else width
+            rows = list(self.wrapped_rows(width, measure))
+            gaps = self.spacing * max(0, len(rows) - 1)
+            return sum(row[3] for row in rows) + gaps, sum(row[4] for row in rows) + gaps
+        extents = self.extents(axis, measure, width)
         minimum, natural = ([item[part] for item in extents] for part in (0, 1))
         if self.grid:
             minimum, natural = self.tracks(axis, minimum), self.tracks(axis, natural)
@@ -312,8 +335,13 @@ class ResponsivePlan:
         gaps = self.spacing * (len(natural) - 1)
         return sum(minimum) + gaps, max(sum(minimum), sum(natural)) + gaps
 
-    def lengths(self, axis, available, measure):
-        extents = [self.child_extent(index, axis, measure) for index in range(len(self.children))]
+    def extents(self, axis, measure, width):
+        across = self.positions(0, width, measure) if axis and width is not None and self.height_depends_on_width else None
+        return [self.child_extent(index, axis, measure, across[index][1] if across else None)
+                for index in range(len(self.children))]
+
+    def lengths(self, axis, available, measure, width=None):
+        extents = self.extents(axis, measure, width)
         minimum, natural = ([item[part] for item in extents] for part in (0, 1))
         if self.grid:
             minimum, natural = self.tracks(axis, minimum), self.tracks(axis, natural)
@@ -323,13 +351,13 @@ class ResponsivePlan:
             weights = [child.get('grow', 0) for child in self.children]
         return share_space(natural, minimum, weights, available - self.spacing * max(0, len(natural) - 1))
 
-    def positions(self, axis, available, measure):
+    def positions(self, axis, available, measure, width=None):
         """Return each child's offset and length along one axis."""
         if not self.children:
             return []
         if not self.grid and axis != self.main:
             return [(0, available)] * len(self.children)
-        lengths = self.lengths(axis, available, measure)
+        lengths = self.lengths(axis, available, measure, width)
         starts = [sum(lengths[:index]) + self.spacing * index for index in range(len(lengths))]
         if not self.grid:
             return list(zip(starts, lengths))
@@ -338,11 +366,74 @@ class ResponsivePlan:
 
     def place(self, width, height, measure):
         """Yield (position in children, x, y, width, height) within the container."""
-        across, down = self.positions(0, width, measure), self.positions(1, height, measure)
+        if self.wrap:
+            yield from self.place_wrapped(width, height, measure)
+            return
+        across, down = self.positions(0, width, measure), self.positions(1, height, measure, width)
         for index, ((x, cell_width), (y, cell_height)) in enumerate(zip(across, down)):
+            cell_width = self.child_width(index, cell_width)
             fit = self.children[index].get('verticalFit')
             if fit in ('Center', 'Top'):
-                own = min(cell_height, self.child_extent(index, 1, measure)[1])
+                own = min(cell_height, self.child_extent(index, 1, measure, cell_width)[1])
                 y += (cell_height - own) // 2 if fit == 'Center' else 0
                 cell_height = own
             yield index, x, y, cell_width, cell_height
+
+    def wrapped_rows(self, width, measure):
+        extents = [self.child_extent(index, 0, measure) for index in range(len(self.children))]
+        start, used = 0, 0
+        for index, (_, natural) in enumerate(extents):
+            if index > start and used + self.spacing + natural > width:
+                yield self.measure_row(start, extents[start:index], width, measure)
+                start, used = index, 0
+            used += natural + (self.spacing if index > start else 0)
+        if start < len(extents):
+            yield self.measure_row(start, extents[start:], width, measure)
+
+    def measure_row(self, start, extents, width, measure):
+        minimum, natural = zip(*extents)
+        children = self.children[start:start + len(extents)]
+        weights = [child.get('grow', 0) for child in children]
+        available = width - self.spacing * (len(extents) - 1)
+        lengths = [max(0, min(width, length)) for length in share_space(natural, minimum, weights, available)]
+        heights = [self.child_extent(start + index, 1, measure, length) for index, length in enumerate(lengths)]
+        grows = [self.responsive and self.grows_tall(child) for child in children]
+        return start, lengths, heights, max(size[0] for size in heights), max(size[1] for size in heights), grows
+
+    @staticmethod
+    def grows_tall(child):
+        return child['kind'] in ('ListBox', 'DataGrid', 'Canvas') or (child.get('responsive', False)
+               and any(ResponsivePlan.grows_tall(item) for item in child['children'] if item['visible']))
+
+    def place_wrapped(self, width, height, measure):
+        rows = list(self.wrapped_rows(width, measure))
+        natural = [row[4] for row in rows]
+        minimum = [row[3] for row in rows]
+        weights = [max(1, row[4]) if any(row[5]) else 0 for row in rows]
+        heights = share_space(natural, minimum, weights, height - self.spacing * max(0, len(rows) - 1))
+        y = 0
+        for (start, lengths, own_heights, _, _, grows), row_height in zip(rows, heights):
+            x = 0
+            row_height = max(0, min(row_height, height - y))
+            for index, (length, (_, own), fills) in enumerate(zip(lengths, own_heights, grows)):
+                child = start + index
+                yield child, x, y, self.child_width(child, length), row_height if fills else min(own, row_height)
+                x += length + self.spacing
+            y += row_height + self.spacing
+
+
+class WindowResize:
+    """Track positive client allocations and report changes after a first real size."""
+
+    def __init__(self, output):
+        self.output = output
+        self.enabled = False
+        self.size = None
+
+    def observe(self, width, height):
+        if width <= 0 or height <= 0:
+            return
+        size = (width, height)
+        previous, self.size = self.size, size
+        if self.enabled and previous is not None and previous != size:
+            self.output(dict(type='event', kind='Resize', clientWidth=width, clientHeight=height))

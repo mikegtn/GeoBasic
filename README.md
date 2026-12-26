@@ -2,9 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.47.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.47.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the eighth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.49.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.49.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the ninth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-This branch holds version 0.48, which has not been released yet. To use it, [build it from the source](#run-locally). It makes everyday programs shorter. An `If` block can test [several conditions](#conditions-loops-and-constants), a loop can stop early or skip an item, `Const` names a fixed value, and [`$"Platform {number}"`](#text-with-values) puts values inside text. A program can read [the words after its name](#arguments-numbers-and-local-time), set its exit code, format numbers, use secure random values and show local time. [`RunProgram`](#running-other-programs) runs another program and returns its output. The [version notes](docs/language-specification.md#15-version-compatibility) list what to check when moving a program from an earlier version.
+GeoBasic 0.49 adds [wrapping rows and resize events](docs/language-specification.md#wrapping-rows-and-resize-events), a redesigned [Canvas Designer](#canvas-designer), pattern matching, and environment overrides for [child programs](#running-other-programs). It also includes the syntax and library work from 0.48, including [`ElseIf`, loop control and constants](#conditions-loops-and-constants), [text interpolation](#text-with-values), [command-line arguments](#arguments-numbers-and-local-time) and `RunProgram`. Use the [language specification](docs/language-specification.md#15-version-compatibility) for compatibility details and the 0.49 additions. The [ninth-edition GeoBook](docs/GeoBook-0.48.pdf) covers the language through 0.48.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -229,7 +229,7 @@ The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different reposi
 
 The repository has these modules:
 
-- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. It needs GeoBasic 0.47.
+- [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. CloudDrive 1.1.0 requires GeoBasic 0.48 or later and ships with 0.49. An installed copy of CloudDrive 1.0.1 can still run on GeoBasic 0.47.
 - [SharePoint](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules
@@ -709,7 +709,13 @@ End If
 - A name on its own is looked for in `PATH` only. Use a path such as `./tool` for a program in the current folder.
 - Only your program can use `RunProgram`. A module that it imports cannot.
 
-See the [language specification](docs/language-specification.md#running-another-program) for the details, including Windows batch files.
+Use `Async(RunProgram(program, arguments) As ProgramResult, Finished)` to keep handling window events while the child runs, or `Wait` to handle its result before continuing.
+
+From 0.49, the entry program can use `SetEnvironment("REPORT_MODE", "preview")` before launching a child. `Environment` and subsequent `RunProgram` children see the value for this execution. Pass `Nothing` to remove the variable from that environment.
+
+A batch worker can take the path of a JSON request file as one argument, return one JSON response on standard output and log to standard error. Check `ExitCode` before calling `ParseJson(result.Output)`. The child receives end-of-file on standard input, and its output becomes available as one result after it exits.
+
+See the [language specification](docs/language-specification.md#running-another-program) for timeouts, output limits and environment handling.
 
 ## For Each loops
 
@@ -1079,11 +1085,31 @@ From 0.46, add `Responsive="True"` to a window, Panel, StackPanel or Grid to res
 
 Containers inside a responsive window follow its setting. Use `Responsive="False"` on a container, such as a row of buttons, to keep its ordinary layout. The specification lists [which controls grow](docs/language-specification.md#responsive-containers).
 
+With GeoBasic 0.49, add `Wrap="True"` to a horizontal Panel or StackPanel to move controls to the next row when their starting widths exceed the available space. Add `TrackResize="True"` to the Window to receive `Resize` through `NextEvent()`. Read `event.ClientWidth` and `event.ClientHeight` for the allocated dimensions. [Wrapping rows and Resize events](docs/language-specification.md#wrapping-rows-and-resize-events)
+
 Run the [station finder](examples/ui-responsive.bas) from the repository root and resize its window.
 
 ```powershell
 dotnet run --project src/GeoBasic.Cli -- run examples/ui-responsive.bas
 ```
+
+### Canvas Designer
+
+Run the [Canvas Designer](examples/ui-canvas-designer.bas) with a 0.49 compiler and runtime.
+
+```powershell
+geobasic run examples/ui-canvas-designer.bas
+```
+
+Use Tab and the arrow keys to navigate the native controls. Select a container in the layout outline and choose a control in the palette, then use **Add child**. **Add beside** inserts a sibling after the selected control. **Move up**, **Move down** and **Move to parent** change the hierarchy. Choose a property in the inspector and use **Apply property** or **Use default**. **Undo** and **Redo** restore edits. With the canvas focused, Up and Down also move the outline selection.
+
+Drag a visible canvas row near a sibling's top or bottom edge to reorder it. Drop in the centre of an eligible container to move the control inside. A line marks a proposed sibling position, and an outline marks a container or rejected target. The status text explains the proposed move or why it is blocked. Cancel with Escape or release outside the canvas.
+
+**Sample layout** opens a form with a wrapping toolbar, a menu, collection controls and a canvas. **Preview layout** opens a second toolkit window with sample data. Resize either window to see the actual client dimensions. Preview uses the current layout and does not run a separate BASIC program.
+
+**Open XML** accepts supported UIWindow layouts with a Window root, including the earlier designer's fixed grid. When you edit a layout, the designer writes normalised XML and retains explicit UI property settings. Saving a design without changes preserves its original XML. **Export BASIC** can create a companion skeleton or insert missing event stubs at the existing designer marker. It leaves unrelated BASIC files and existing handlers intact.
+
+Pass `--self-test` to check editing, preview bindings and export without opening a graphical window. Pass `--windows-test` to exercise resizing in the Win32 editor and preview.
 
 ### Terminal windows
 
@@ -1116,7 +1142,7 @@ The surface supports lines, rectangles, ellipses, polygons, polylines, text and 
 
 Set `window.Find("drawing").TrackInput = True` to receive `PointerMove`, `RightClick`, `MiddleClick`, `DoubleClick` and focused `KeyDown` events on a raster canvas. Read pointer coordinates from `event.X` and `event.Y`, the mouse button from `event.Button` and the key name from `event.Key`. `event.Shift`, `event.Control` and `event.Alt` report modifiers. In a terminal, use the arrow keys on the focused canvas to move its cursor and Enter to click. [Canvas input example](examples/ui-canvas-input.bas)
 
-Version 0.45 adds `DragStart`, `DragMove`, `Drop`, `DragCancel` and `Scroll` on graphical canvases with input tracking enabled. The designer snaps a dragged control to an empty cell. The map viewer uses fractional scroll deltas to zoom around the pointer. [Canvas designer](examples/ui-canvas-designer.bas) · [Map viewer](examples/map-viewer.bas)
+Version 0.45 adds `DragStart`, `DragMove`, `Drop`, `DragCancel` and `Scroll` on graphical canvases with input tracking enabled. The designer reorders outline rows and moves controls into eligible containers by drag and drop. The map viewer uses fractional scroll deltas to zoom around the pointer. [Canvas designer](examples/ui-canvas-designer.bas) · [Map viewer](examples/map-viewer.bas)
 
 When the pointer rests on a tracked raster, the window receives a `Hover` event. Use its logical coordinates to identify the item under the pointer and call `window.ShowTooltip(event, text)` to display a tooltip.
 
@@ -1351,6 +1377,10 @@ After building the CLI, run the independent Debug Adapter Protocol integration t
 ```powershell
 python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
+
+## Pattern matching
+
+Use `RegexMatch` to find the first regular expression match and read its numbered or named captures. `RegexReplace` rewrites all matches and can reuse their captured text. `GlobMatch` checks a whole string with `*` and `?`. [Runnable example](examples/patterns.bas) · [Pattern matching specification](docs/language-specification.md#pattern-matching)
 
 ## Current language
 

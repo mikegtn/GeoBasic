@@ -15,6 +15,12 @@ public sealed record UiControlSnapshot(long Id, string Kind, string Name, string
     /// <summary>Whether this container and the elements it holds resize with the window.</summary>
     public bool Responsive { get; init; }
 
+    /// <summary>Whether to arrange this horizontal stack in successive rows.</summary>
+    public bool Wrap { get; init; }
+
+    /// <summary>Whether this layout contains a wrapping stack and must measure height at its assigned width.</summary>
+    public bool HeightDependsOnWidth { get; init; }
+
     /// <summary>Whether this container needs the sizing rules below: it is responsive, or holds a container which is.</summary>
     public bool ResponsiveLayout { get; init; }
 
@@ -35,9 +41,12 @@ public sealed record UiControlSnapshot(long Id, string Kind, string Name, string
 }
 
 /// <summary>The complete state supplied to a UI toolkit adapter.</summary>
-public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root);
+public sealed record UiWindowSnapshot(string Title, int Width, int Height, UiControlSnapshot Root)
+{
+    public bool TrackResize { get; init; }
+}
 
-/// <summary>An event from a toolkit. Close events have no element id.</summary>
+/// <summary>An event from a toolkit. Window events have no element id.</summary>
 public sealed record UiBackendEvent(string Kind, long? ElementId = null, string? Text = null, bool? Checked = null,
     int? SelectedIndex = null, long? SelectionRevision = null,
     int? RowIndex = null, int? ColumnIndex = null, long? GridRevision = null,
@@ -47,6 +56,8 @@ public sealed record UiBackendEvent(string Kind, long? ElementId = null, string?
     public double DeltaX { get; init; }
     public double DeltaY { get; init; }
     public long HoverId { get; init; }
+    public int? ClientWidth { get; init; }
+    public int? ClientHeight { get; init; }
 }
 
 /// <summary>Text to show while a particular canvas hover is current.</summary>

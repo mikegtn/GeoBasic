@@ -574,6 +574,32 @@ class TkUiBridgeTest(unittest.TestCase):
         responsive.verify_form(small, self.responsive_bounds(form, 1000, 700), (300, 240))
         responsive.verify_fits(self.responsive_bounds(form, 420, 220), 420, 220)
 
+    def test_wrapping_preserves_widgets_and_reports_client_size(self):
+        self.snapshot = responsive.wrapping()
+        self.bridge.apply(self.snapshot, show=True)
+        self.root.update()
+        self.assertFalse(any(message['kind'] == 'Resize' for message in self.messages))
+        ids = (responsive.WRAP_ENTRY, responsive.WRAP_BUTTON, responsive.WRAP_LAST, responsive.WRAP_FOOTER)
+        entry = self.widget(responsive.WRAP_ENTRY)
+        entry.insert(0, 'unsent draft')
+        wide = self.responsive_bounds(ids, 600, 350)
+        self.messages.clear()
+        narrow = self.responsive_bounds(ids, 400, 350)
+        responsive.verify_wrapping(wide, narrow)
+        self.assertIs(self.widget(responsive.WRAP_ENTRY), entry)
+        self.assertEqual(entry.get(), 'unsent draft')
+        self.assertEqual([item for item in self.messages if item['kind'] == 'Resize'],
+                         [dict(type='event', kind='Resize', clientWidth=400, clientHeight=350)])
+        self.assertEqual(self.responsive_bounds(ids, 600, 350), wide)
+
+    def test_fixed_width_wrapping_uses_its_own_width_in_grid(self):
+        self.snapshot = responsive.fixed_wrapping_grid()
+        self.bridge.apply(self.snapshot, show=True)
+        self.root.update()
+        ids = (responsive.FIXED_ROW, responsive.FIXED_FIRST, responsive.FIXED_SECOND, responsive.FIXED_THIRD,
+               responsive.FIXED_TABLE)
+        responsive.verify_fixed_wrapping(self.responsive_bounds(ids, 600, 350))
+
 
 if __name__ == '__main__':
     unittest.main()

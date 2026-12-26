@@ -14,6 +14,8 @@ def element(ident, kind, **properties):
 
 CAPTION, QUERY, GO, SHELVES, BOOKS, REFRESH, STATUS = 11, 12, 13, 21, 22, 23, 30
 FORM_LABEL, FORM_ENTRY, FORM_BUTTON, FORM_TABLE = 41, 42, 43, 44
+WRAP_ENTRY, WRAP_BUTTON, WRAP_LAST, WRAP_FOOTER = 71, 72, 73, 74
+FIXED_ROW, FIXED_FIRST, FIXED_SECOND, FIXED_THIRD, FIXED_TABLE = 81, 82, 83, 84, 85
 
 
 def container(ident, kind, children, **properties):
@@ -49,6 +51,44 @@ def form(width=700, height=460):
         element(FORM_TABLE, 'DataGrid', columns=['Title'], rows=[['Austerlitz']], row=1, column=1, verticalFit='Fill', **cell),
     ], columnWeights=[0, 160], rowWeights=[0, 180], verticalFit='Fill', grow=180)
     return dict(title='Responsive form', width=width, height=height, root=container(1, 'StackPanel', [grid]))
+
+
+def wrapping(width=600, height=350):
+    row = container(2, 'StackPanel', [
+        element(WRAP_ENTRY, 'TextBox', width=150, flexible=True),
+        element(WRAP_BUTTON, 'Button', width=150, text='Second', flexible=True),
+        element(WRAP_LAST, 'Button', width=150, text='Third', flexible=True),
+    ], orientation='Horizontal', wrap=True, heightDependsOnWidth=True)
+    root = container(1, 'StackPanel', [row, element(WRAP_FOOTER, 'Label', text='After row')],
+                     heightDependsOnWidth=True)
+    return dict(title='Wrapping', width=width, height=height, root=root, trackResize=True)
+
+
+def verify_wrapping(wide, narrow):
+    assert wide[WRAP_ENTRY][1] == wide[WRAP_LAST][1], f'Unnecessary row break: {wide}'
+    assert narrow[WRAP_ENTRY][1] == narrow[WRAP_BUTTON][1], f'Leading children wrapped: {narrow}'
+    assert narrow[WRAP_LAST][0] == narrow[WRAP_ENTRY][0] and narrow[WRAP_LAST][1] > narrow[WRAP_ENTRY][1], narrow
+    assert narrow[WRAP_FOOTER][1] > wide[WRAP_FOOTER][1], f'Later sibling did not move: {wide}, {narrow}'
+
+
+def fixed_wrapping_grid(width=600, height=350):
+    row = element(FIXED_ROW, 'StackPanel', orientation='Horizontal', width=250,
+                  responsiveLayout=True, heightDependsOnWidth=True, wrap=True, verticalFit='Fill',
+                  children=[element(ident, 'Button', width=100, height=25, text=str(index))
+                            for index, ident in enumerate((FIXED_FIRST, FIXED_SECOND, FIXED_THIRD), 1)])
+    table = element(FIXED_TABLE, 'DataGrid', row=1, height=80, columns=['Name'], rows=[['Bath']],
+                    flexible=True, verticalFit='Fill')
+    grid = container(1, 'Grid', [row, table], heightDependsOnWidth=True,
+                     columnWeights=[320], rowWeights=[0, 80])
+    return dict(title='Fixed wrapping row', width=width, height=height, root=grid)
+
+
+def verify_fixed_wrapping(bounds):
+    row = bounds[FIXED_ROW]
+    first, second, third = (bounds[ident] for ident in (FIXED_FIRST, FIXED_SECOND, FIXED_THIRD))
+    assert row[2] == 250, f'Fixed wrapping stack filled its Grid cell: {bounds}'
+    assert first[1] == second[1] and third[1] >= first[1] + first[3] and third[0] == first[0], bounds
+    assert third[3] > 1 and bounds[FIXED_TABLE][1] >= third[1] + third[3], bounds
 
 
 def close(actual, expected, tolerance, message):

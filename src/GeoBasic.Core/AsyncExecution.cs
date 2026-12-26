@@ -94,7 +94,8 @@ public static partial class Interpreter
                 // The receiver and arguments have already been evaluated in the caller's scope.
                 // Each sender has its own interpreter, routine stack and scheduling queue, with
                 // the same linked declarations, reference values and bytecode.
-                var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput, sharedCommand)
+                var worker = new Execution(SnapshotDeclarations(includeMainStatements: false), sharedOutput, sharedInput,
+                    sharedCommand, sharedEnvironment)
                 {
                     workerCancellation = cancellation,
                     nativeLifetime = lifetime

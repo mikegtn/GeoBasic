@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.48 (not yet released)**
+**Language version 0.49 (development)**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -530,7 +530,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads, queries, Watch and StopWatching), ReadLine, SetExitCode and RunProgram raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric, path and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads, queries, Watch and StopWatching), ReadLine, SetExitCode, SetEnvironment and RunProgram raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric, path and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. A running Watch only looks at the file system, so it does not prevent a transaction. Ready asynchronous completion handlers, including those of a Watch, remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -1154,6 +1154,26 @@ Print URLDecode("Bath%20%26%20Wells")  ' Bath & Wells
 
 URLEncode does not make a name safe to use as a path. It leaves `..` unchanged, and decoded text can contain slashes. Check names which come from outside the program.
 
+### Pattern matching
+
+GeoBasic 0.49 provides these routines without an import. They accept receiver-style calls on the input text.
+
+| Routine | Result |
+|---|---|
+| `RegexMatch(text As String, pattern As String [, ignoreCase As Boolean])` | `RegexMatchResult` for the first match anywhere in the text, or `Nothing` |
+| `RegexReplace(text As String, pattern As String, replacement As String [, ignoreCase As Boolean])` | The text with all non-overlapping matches replaced |
+| `GlobMatch(text As String, pattern As String [, ignoreCase As Boolean])` | `Boolean` indicating whether the pattern matches the entire text |
+
+RegexMatch and RegexReplace use .NET regular expressions. Use `.` for one character other than a newline, `*` or `+` to repeat the preceding expression, `[A-Z]` for a character class, and `(?<name>...)` for a named capture. `\A` and `\z` anchor the match to the start and end of the entire input. Matching is case-sensitive by default. Passing True uses culture-invariant case matching. An inline regular expression option can change the case setting for all or part of its pattern.
+
+RegexMatchResult is an immutable reference type. Its read-only Value is the whole match. Index is a zero-based UTF-16 offset, and Length counts UTF-16 code units. GroupCount includes group 0, which is the whole match. `Group(number As Integer)` and `Group(name As String)` return `String?`. An absent or unmatched group returns Nothing, while a participating empty group returns an empty String. Group names are case-sensitive. A repeated group returns its last capture. Explicit group numbers in .NET patterns can leave gaps, so GroupCount counts groups and does not give the highest number. A successful empty match has Length 0 and is distinct from a search that returns Nothing.
+
+`RegexReplace` expands `$0` and `$&` to the whole match, `$1` and other decimal group numbers to their captured text, and `${name}` to a named capture. Braces also delimit group numbers, as in `${1}20`. Use `$$` for a literal dollar sign. An unmatched group contributes an empty string. A reference to an unknown group or an unclosed brace raises a runtime exception. Other dollar sequences are literal. When there is no match, the original text is returned.
+
+`GlobMatch` is a simple wildcard test. `*` matches any number of code units, including zero, and `?` matches one UTF-16 code unit. A backslash escapes the next character. Other characters are literal. Matching does not treat path separators specially. Case-insensitive matching is ordinal. An empty pattern matches only empty text.
+
+The routines permit up to 1,048,576 UTF-16 code units of input and 4,096 for the pattern. RegexReplace permits up to 16,384 in its replacement template and 4,194,304 in its output. Each regex search has a 100 ms evaluation timeout and the replacement loop has a one-second budget. GlobMatch limits the product of the input length plus one and pattern length plus one to 32,000,000. A malformed regex or an exceeded limit raises a runtime exception. The routines operate on in-memory text and may be called within Transaction.
+
 ### Explicit conversion
 
 | Routine | Accepted arguments | Result |
@@ -1355,13 +1375,15 @@ A name on its own is looked for in the directories of the PATH variable, and nev
 
 RunProgram does not use a shell. Each element of the array reaches the program as one argument exactly as written, so a file name with spaces needs no quotation marks, and characters such as `|`, `>` and `*` have no special meaning. For the same reason, commands that belong to a shell, such as `dir` on Windows, are not programs. Windows batch files are refused, because Windows can read their arguments as commands. To run one, or a shell command, run `cmd` on Windows or `sh` on Linux, and never put text from an untrusted source in its arguments. On Windows, `cmd` also sees the quotation marks which the system needs around an argument that contains a space.
 
-The program starts in the current directory with the environment variables of the running program, including any secrets they hold. Its standard input is empty. Its output is not shown on the screen. It is decoded as UTF-8, or on Windows as the code page of the system if it is not valid UTF-8.
+The child starts in the current directory and inherits the host environment with this execution's [environment overrides](#environment-variables) applied. That environment can contain secrets. RunProgram uses the host's PATH to find a bare executable name even when the environment passed to the child contains a different PATH. Its standard input receives end-of-file. Output is returned as UTF-8 text, with the Windows system code page used if the bytes are not valid UTF-8.
 
-The time limit is a positive Duration or a positive number of seconds, and is 60 seconds if it is left out. A program that is still running at the end of that time is stopped, together with the programs it started, and RunProgram raises an exception. The same happens if the program writes more than 64 MB to either output. RunProgram also raises an exception if the program cannot be found or started. An exit code other than 0 is not an exception, so test ExitCode.
+The time limit is a positive Duration or a positive number of seconds, and is 60 seconds if it is left out. RunProgram raises an exception at the deadline, or when either output exceeds 64 MiB. If the child is still running, GeoBasic asks the operating system to stop it and its process tree. A descendant that outlives an exited child can keep an output pipe open until the deadline and can survive it. Have a worker wait for its own subprocesses or let them close their inherited pipes before the worker exits. RunProgram also raises an exception if the program cannot be found or started. An exit code other than 0 is not an exception, so test ExitCode.
 
-RunProgram blocks the calling execution. To continue in the meantime, schedule it with Async, as in `Async(RunProgram("git", words) As ProgramResult, Finished)`. Cancelling that worker stops the program. RunProgram cannot be used within Transaction.
+RunProgram blocks the calling execution. `Wait(RunProgram("git", words) As ProgramResult, Finished)` delivers the result to Finished before the program continues. `Async(RunProgram("git", words) As ProgramResult, Finished)` lets the program continue while the child runs. Cancelling that worker stops the child if it is still running. RunProgram cannot be used within Transaction.
 
 Only a program can use RunProgram. A module that calls it is refused when it is checked or compiled, so importing a module cannot start other programs without the importing program showing it. A module may accept or return a ProgramResult.
+
+For a batch exchange, pass the path of a JSON request file as one array element. Have the child write one UTF-8 JSON response to standard output, diagnostics to standard error, and a nonzero exit code when it fails. Inspect ExitCode and ErrorOutput before parsing Output with ParseJson. Both streams are collected while the child runs so a full pipe cannot stop it. GeoBasic delivers the complete result when the child exits and its pipes close. Async lets the caller keep working during that time and calls its handler on the scheduling execution. This interface has no stream of output events or interactive standard input.
 
 ### Environment variables
 
@@ -1369,8 +1391,9 @@ Only a program can use RunProgram. A module that calls it is refused when it is 
 |---|---|---|
 | Environment | (String) → String? | Value of the named environment variable, or Nothing if it is not set (0.47) |
 | Environment | (String, String) → String | Value of the named environment variable, or the second argument if it is not set (0.47) |
+| SetEnvironment | (String, String?) → Sub | Sets a variable in this GeoBasic execution, or removes it when the value is Nothing (0.49) |
 
-Environment reads the variables of the process running the program, at the time of the call. The compilers record only the call, so a compiled program or linked executable never contains a value that was set while it was compiled. Use it to supply API keys and passwords without writing them in source files.
+Environment first looks for a value set by this execution, then reads the host environment at the time of the call. A variable removed by SetEnvironment stays absent even if it exists on the host. An empty string remains a present value. The compilers record only the calls, so a compiled program or linked executable never contains a value that was set while it was compiled. Use Environment to supply API keys and passwords without writing their values in source files.
 
 ```basic
 Dim key = Environment("TIMETABLE_KEY")
@@ -1383,7 +1406,11 @@ Dim port = ToInt(Environment("TIMETABLE_PORT", "8080"))
 
 The form with one argument returns String?, which must be converted before use as a String. Compare the result with Nothing first, because ToStr converts Nothing to the text `Nothing`, or use [ValueOr](#optional-values). A variable that is set to an empty value returns an empty String in both forms, and the default does not replace it.
 
-Names ignore case on Windows and are case-sensitive on other systems. A name that is empty, or that contains an equals sign or null character, is an error. Error messages never include a variable's value. GeoBasic has no routine for setting a variable. Environment changes nothing and may be called within Transaction. Any module that a program imports can also call it. The [Credentials module](#optional-credentials-module) keeps a secret between runs, and only the program itself can use it.
+Names ignore case on Windows and are case-sensitive on other systems. A name that is empty, or that contains an equals sign or null character, is an error. A value for SetEnvironment cannot contain a null character. Validation errors omit the value.
+
+The entry program can call SetEnvironment outside Transaction. Its Wait and Async workers share the same environment. Each child launched with RunProgram receives a snapshot of the overrides when GeoBasic prepares its launch. Later changes cannot affect that child. The overrides last for the current run, or until an interactive session is reset or closed. GeoBasic preserves the host environment and uses it for its own module and toolkit configuration.
+
+Environment may be called by imported modules and within Transaction. The [Credentials module](#optional-credentials-module) keeps a secret between runs, and only the program itself can use it.
 
 ### HTTP requests
 
@@ -1963,6 +1990,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Title | String (read/write) |
 | Width, Height | Integer (read/write) |
 | Responsive | Boolean (read/write, defaults to False) |
+| TrackResize | Boolean (read/write, defaults to False) |
 | Backend | String (read-only) |
 | IsOpen | Boolean (read-only) |
 | Root | UIElement (read-only) |
@@ -1984,6 +2012,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Width, Height | Integer (read/write) |
 | Row, Column, RowSpan, ColumnSpan, Spacing | Integer (read/write) |
 | Responsive | Boolean (read/write, Panel, StackPanel and Grid) |
+| Wrap | Boolean (read/write, Panel and StackPanel, defaults to False) |
 | Items, Columns | String[] (read/write snapshot) |
 | Data | CsvTable (read/write) |
 | Canvas | UICanvas (read/write, Canvas controls) |
@@ -2028,6 +2057,7 @@ The supported element kinds are Panel, StackPanel, Grid, Label, TextBox, Button,
 | Button, Key | String (read-only) |
 | Shift, Control, Alt | Boolean (read-only) |
 | DeltaX, DeltaY | Double (read-only, scroll events) |
+| ClientWidth, ClientHeight | Integer? (read-only, Resize events) |
 
 The general event kinds are Click, Change, CellEdit, RowInsert, RowDelete and Close. A Click event identifies a button, menu item or primary Canvas click. A Change event identifies an edited text box, check box or selection control and carries the updated text, Boolean value or selection index. Selection events include the selected item text or first cell of the selected grid row. A CellEdit event proposes a change to one cell of an editable DataGrid database binding. RowIndex and ColumnIndex contain its zero-based coordinates, ColumnName contains the projected output name, Text contains the proposed text, OldText contains the displayed previous value and OldValue contains the previous typed DBValue, including SQL NULL. RowInsert describes a new-record proposal, and RowDelete describes a deletion proposal with the captured zero-based RowIndex. ColumnIndex is -1 for non-cell events, ColumnName and OldText are empty and OldValue is Nothing. RowIndex is -1 for events without a specified row. A Close event identifies the window closing and has no target element. Find and NextEvent can return Nothing when no matching element or event exists. NextEvent defaults to a 60-second wait and accepts a Duration or numeric seconds. A zero timeout polls without blocking. Timeout returns Nothing. During a wait the toolkit continues processing its own events on its UI thread. The scheduling execution can dispatch ready Async handlers between polling intervals. The program receives events and runs binding code on its own execution thread. The owning execution disposes its windows at exit.
 
@@ -2093,7 +2123,15 @@ Controls that grow in the same direction share the space in proportion to their 
 
 When the window becomes smaller, the controls that grow give up space first, down to a small usable size. GTK and Qt stop the window from becoming smaller than its contents need. Windows and Tk clip controls which no longer fit. The Terminal backend uses the full terminal width and gives spare rows to lists and tables.
 
-A responsive container inside an ordinary container takes the space its siblings leave. An ordinary container with an explicit Width or Height keeps that size. Resizing the window does not change the Width and Height values that the program reads, move controls between rows or generate an event.
+A responsive container inside an ordinary container takes the space its siblings leave. An ordinary container with an explicit Width or Height keeps that size. The window's Width and Height properties hold the dimensions requested by the program.
+
+#### Wrapping rows and Resize events
+
+From 0.49, set `Wrap="True"` on a horizontal Panel or StackPanel to start another row when the next visible child would exceed the available width. The container considers the children's preferred widths in declaration order and adds Spacing between neighbouring controls and between rows. A child too wide to fit on a row sits on its own. Its available width remains subject to the toolkit's minimum sizes and clipping rules. The width allocated to the stack determines how much height the rows require. Responsive controls can share spare space within their row. Controls keep their names, bindings, focus order and state during reflow. Wrap applies only to the stack itself and has no effect while its Orientation is Vertical. Grid retains its explicit row and column assignments.
+
+Set `TrackResize="True"` on a Window or assign `window.TrackResize = True` to receive Resize events through NextEvent. TrackResize applies independently of Responsive and Wrap. LoadXml and LoadFile keep the window's current setting when the markup omits the attribute. A Resize event has no Target and an empty Name. ClientWidth and ClientHeight contain the actual client dimensions in logical pixels, or columns and rows under Terminal. Both properties are Nothing on other events. Headless has no client area.
+
+The first client allocation, unchanged sizes, and minimised or zero-size allocations do not generate Resize events. User and programmatic changes can both generate an event after the backend applies the new size. Consecutive pending Resize events may be combined into the latest size. Ordinary input events keep their position in the queue.
 
 #### Canvas drawing surfaces
 
@@ -2975,3 +3013,7 @@ Version 0.48 adds the ElseIf clause, the Exit For, Exit While, Continue For and 
 Version 0.48 also adds the Arguments, SetExitCode, RunProgram, RandomInteger, RandomDouble, RandomBytes, FormatNumber, ValueOr, ToTimeZone, FromTimeZone and LocalTimeZone routines, a second argument for Round, and the includeSubdirectories argument for Watch. Existing user-defined routines with these names retain their priority. Compiled programs that call them need version 0.48 or later. `geobasic run` reported an error for words after the program name in earlier versions and now passes them to the program.
 
 Version 0.48 also adds string literals that begin with `$`, which had no meaning in earlier versions. They compile to existing instructions, so compiled programs that use them do not need version 0.48 for that reason alone. ProgramResult becomes the name of a native type. A program that declares a type of its own with that name must rename it before it is compiled with version 0.48.
+
+Version 0.49 adds SetEnvironment with existing native call instructions. Existing user-defined routines with this name retain their priority. Compiled programs that use the new routine need version 0.49 or later.
+
+Version 0.49 adds RegexMatch, RegexReplace and GlobMatch, and reserves RegexMatchResult as a native type name. Rename any user-defined type called RegexMatchResult and recompile it for this runtime. The calls use existing bytecode instructions. Programs that use the additions need GeoBasic 0.49 or later.

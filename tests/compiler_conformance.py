@@ -850,12 +850,26 @@ Print results[0].Output.UCase()
 Print New Report(Of Integer)().Text(python, script)
 Wait(RunProgram(python, script) As ProgramResult, Finished)
 """, ["3 Bath Spa low paper", "4", "True", "BATH SPA", "3 Bath Spa low paper", "Bath Spa"])
+    environment_script = "import os; print(os.getenv('GEOBASIC_PROGRAM_TEST', 'missing'))"
+    environment_setup = (f'Dim python = {quoted(sys.executable)}\nDim script = New String[2]\nscript[0] = "-c"\n'
+                         f'script[1] = {quoted(environment_script)}\n')
+    compare(runtime, compilers, directory, "set-environment-and-run-program", environment_setup + """Sub Finished(result As ProgramResult)
+    Print result.Output.Trim()
+End Sub
+SetEnvironment("GEOBASIC_PROGRAM_TEST", "Bath Spa")
+Print Environment("GEOBASIC_PROGRAM_TEST")
+Wait(RunProgram(python, script) As ProgramResult, Finished)
+SetEnvironment("GEOBASIC_PROGRAM_TEST", Nothing)
+Async(RunProgram(python, script) As ProgramResult, Finished)
+""", ["Bath Spa", "Bath Spa", "missing"])
     compare(runtime, compilers, directory, "run-program-own-name", """Function RunProgram(name As String) As String
     Return "own " & name
 End Function
 Print RunProgram("a")
 """, ["own a"])
     for name, source, diagnostic in [
+        ("set-environment-arity", 'SetEnvironment("key")\n', "'SetEnvironment' expects 2 arguments, but received 1."),
+        ("set-environment-type", 'SetEnvironment("key", 1)\n', "'SetEnvironment' expects String? for argument 2, but received Integer."),
         ("run-program-arity", "Print RunProgram().Output\n", "'RunProgram' expects 1 or 2 or 3 arguments, but received 0."),
         ("run-program-name", "Print RunProgram(4).Output\n", "'RunProgram' expects String for argument 1, but received Integer."),
         ("run-program-arguments", 'Print RunProgram("git", "status").Output\n', "'RunProgram' expects String[] for argument 2, but received String."),
@@ -884,6 +898,11 @@ Print RunProgram("a")
     ]):
         tools.write_text(f"Module ProgramTools\n{body}\nEnd Module\n", encoding="utf-8")
         rejects(runtime, compilers, directory, f"module-run-program-{index}", f"Import ProgramTools\n{use}\n", refused, tools)
+    tools.write_text('Module ProgramTools\nSub Configure()\nSetEnvironment("key", "value")\nEnd Sub\nEnd Module\n',
+                     encoding="utf-8")
+    rejects(runtime, compilers, directory, "module-set-environment", "Import ProgramTools\nProgramTools.Configure()\n",
+            "Only a program can use SetEnvironment, but 'ProgramTools' is a module. Set it in the program before calling the module.",
+            tools)
     tools.write_text("Module ProgramTools\nClass Item\nEnd Class\nFunction Report(result As ProgramResult) As String\n"
                      "Return result.Output\nEnd Function\nEnd Module\n", encoding="utf-8")
     compare(runtime, compilers, directory, "module-reads-program-result", "Import ProgramTools\n" + setup + """Function Shown(text As String) As String
@@ -928,6 +947,30 @@ WriteText(folder.JoinPath("inside").JoinPath("a.txt"), "1")
         ("watch-as-value", 'Print Watch(".", 1)', "Watch is a statement which takes a path and a handler, then optionally"),
     ]:
         same_rejection(runtime, compilers, directory, name, changed + call + "\n", diagnostic)
+
+
+def patterns(runtime, compilers, directory):
+    compare(runtime, compilers, directory, "regular-expressions", r'''Function Platform(found As RegexMatchResult) As String
+    Return ValueOr(found.Group("platform"), "missing")
+End Function
+
+Dim results = New List(Of RegexMatchResult)()
+results.Add("Up PAD:42".RegexMatch("[A-Z]+:(?<platform>[0-9]+)"))
+Dim found = results[0]
+Print Platform(found)
+Print found.Value
+Print found.Index
+Print found.Length
+Print found.GroupCount
+Print ValueOr(found.Group(0), "missing")
+Print RegexMatch("PAD", "[0-9]+") = Nothing
+Print RegexReplace("PAD:42 BRI:5", "([A-Z]+):([0-9]+)", "$2-$1")
+Print GlobMatch("report.TXT", "*.txt", True)
+''', ["42", "PAD:42", "3", "6", "2", "PAD:42", "True", "42-PAD 5-BRI", "True"])
+    rejects(runtime, compilers, directory, "regex-match-constructor",
+            "Dim result = New RegexMatchResult()\n", "cannot be constructed directly")
+    rejects(runtime, compilers, directory, "regex-read-only",
+            'Dim result = RegexMatch("f", "f")\nresult.Index = 1\n', "read-only")
 
 
 def everyday_library(runtime, compilers, directory):
@@ -1191,6 +1234,7 @@ def main():
                         help="run just ElseIf, loop exits, constants and shorthand assignment")
     parser.add_argument("--everyday-library", action="store_true",
                         help="run just arguments, random values, number formats, time zones and ValueOr")
+    parser.add_argument("--patterns", action="store_true", help="run just regular expressions and glob matching")
     args = parser.parse_args()
     executable = args.runtime.resolve()
     runtime = ["dotnet", str(executable)] if executable.suffix == ".dll" else [str(executable)]
@@ -1205,6 +1249,9 @@ def main():
 
         if args.bootstrap_only:
             bootstrap(runtime, compiled_compiler, directory)
+            return
+        if args.patterns:
+            patterns(runtime, compilers, directory)
             return
         if args.everyday_language or args.everyday_library:
             if args.everyday_language:
@@ -1373,6 +1420,7 @@ End Module
         everyday_language(runtime, compilers, directory)
         text_with_values(runtime, compilers, directory)
         everyday_library(runtime, compilers, directory)
+        patterns(runtime, compilers, directory)
         run_program(runtime, compilers, directory)
         watch_subdirectories(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)

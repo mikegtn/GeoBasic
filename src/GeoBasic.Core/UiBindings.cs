@@ -19,7 +19,7 @@ internal static class UiBindings
         {
             "TITLE" or "BACKEND" => "String",
             "WIDTH" or "HEIGHT" => "Integer",
-            "ISOPEN" or "RESPONSIVE" => "Boolean",
+            "ISOPEN" or "RESPONSIVE" or "TRACKRESIZE" => "Boolean",
             "ROOT" => ElementType,
             _ => null
         },
@@ -37,7 +37,7 @@ internal static class UiBindings
             "TARGET" => ElementType,
             "CHECKED" or "SHIFT" or "CONTROL" or "ALT" => "Boolean",
             "SELECTEDINDEX" or "ROWINDEX" or "COLUMNINDEX" => "Integer",
-            "X" or "Y" or "CANVASREVISION" => "Integer?",
+            "X" or "Y" or "CANVASREVISION" or "CLIENTWIDTH" or "CLIENTHEIGHT" => "Integer?",
             "DELTAX" or "DELTAY" => "Double",
             "OLDVALUE" => DatabaseBindings.ValueType,
             _ => null
@@ -47,7 +47,7 @@ internal static class UiBindings
     };
 
     internal static bool IsWritable(string type, string property) =>
-        type == WindowType && property.ToUpperInvariant() is "TITLE" or "WIDTH" or "HEIGHT" or "RESPONSIVE" ||
+        type == WindowType && property.ToUpperInvariant() is "TITLE" or "WIDTH" or "HEIGHT" or "RESPONSIVE" or "TRACKRESIZE" ||
         type == ElementType && BasicUiElement.PropertyType(property) is not null;
 
     internal static bool HasMethod(string type, string name) => type switch

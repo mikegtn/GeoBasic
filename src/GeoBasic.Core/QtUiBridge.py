@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QApplication, QBoxLayout, QChe
                               QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QGridLayout, QHBoxLayout, QLabel, QLayout,
                               QLineEdit, QListWidget, QMenuBar, QSizePolicy, QVBoxLayout,
                               QMessageBox, QPushButton, QTableWidget, QTableWidgetItem, QToolTip, QWidget)
-from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, ResponsivePlan, assemble_secret,
+from UiBridgeCommon import (CanvasGesture, CanvasHover, PIXELS_PER_SCROLL_NOTCH, ResponsivePlan, WindowResize, assemble_secret,
                             canvas_key_name, fit_image, logical_point, secret_paste, token_matches, valid_secret)
 
 
@@ -25,6 +25,11 @@ class Window(QWidget):
     def __init__(self):
         super().__init__()
         self.bridge = None
+
+    def resizeEvent(self, event):
+        super().resizeEvent(event)
+        if self.bridge is not None and not self.bridge.updating:
+            self.bridge.observe_window_size()
 
     def closeEvent(self, event):
         if self.bridge is not None:
@@ -317,9 +322,10 @@ class ResponsiveLayout(QLayout):
 
     def __init__(self):
         super().__init__()
-        self.setContentsMargins(0, 0, 0, 0)
         self.items = []
         self.plan = None
+        self.measured_height = None
+        self.setContentsMargins(0, 0, 0, 0)
 
     def update_plan(self, control, widgets):
         shown = [widget for child, widget in zip(
@@ -332,10 +338,36 @@ class ResponsiveLayout(QLayout):
         self.plan = ResponsivePlan(control)
         self.invalidate()
 
-    def measure_child(self, index, axis):
+    def measure_child(self, index, axis, width=None):
         item = self.items[index]
         minimum, natural = item.minimumSize(), item.sizeHint()
-        return (minimum.height(), natural.height()) if axis else (minimum.width(), natural.width())
+        if not axis:
+            return minimum.width(), natural.width()
+        if width is not None and item.hasHeightForWidth():
+            child_layout = item.widget().layout()
+            measured = child_layout if isinstance(child_layout, ResponsiveLayout) else item
+            return max(0, measured.minimumHeightForWidth(width)), max(0, measured.heightForWidth(width))
+        return minimum.height(), natural.height()
+
+    def hasHeightForWidth(self):
+        return self.plan is not None and self.plan.height_depends_on_width
+
+    def invalidate(self):
+        self.measured_height = None
+        super().invalidate()
+
+    def height_at_width(self, width):
+        if not self.hasHeightForWidth() or len(self.plan.children) != len(self.items):
+            return -1, -1
+        if self.measured_height is None or self.measured_height[0] != width:
+            self.measured_height = (width, self.plan.extent(1, self.measure_child, width))
+        return self.measured_height[1]
+
+    def heightForWidth(self, width):
+        return self.height_at_width(width)[1]
+
+    def minimumHeightForWidth(self, width):
+        return self.height_at_width(width)[0]
 
     def extent(self, part):
         if self.plan is None or len(self.plan.children) != len(self.items):
@@ -379,6 +411,7 @@ class QtBridge:
         self.output = output
         self.nodes = {}
         self.size = None
+        self.resize = WindowResize(output)
         self.updating = False
         self.closing = False
         self.commands = queue.Queue()
@@ -390,6 +423,10 @@ class QtBridge:
     def event(self, kind, ident, **values):
         if not self.updating and not self.closing:
             self.output(dict(type='event', kind=kind, elementId=ident, **values))
+
+    def observe_window_size(self):
+        if not self.closing and self.root.isVisible() and not self.root.isMinimized():
+            self.resize.observe(self.root.width(), self.root.height())
 
     def input_change(self, ident, field, value):
         if not self.updating and not self.closing and ident in self.nodes:
@@ -744,6 +781,10 @@ class QtBridge:
         elif responsive:
             layout.update_plan(control, [self.reconcile(child, widget, enabled, seen, arranged=True)
                                          for child in control['children'] if child['kind'] != 'MenuBar'])
+            policy = widget.sizePolicy()
+            if policy.hasHeightForWidth() != layout.hasHeightForWidth():
+                policy.setHeightForWidth(layout.hasHeightForWidth())
+                widget.setSizePolicy(policy)
         elif layout is not None:
             layout.setSpacing(control.get('spacing', 6))
             descriptions = [child for child in control['children'] if child['kind'] != 'MenuBar']
@@ -790,6 +831,7 @@ class QtBridge:
         widget.deleteLater()
 
     def apply(self, snapshot, show=False):
+        self.resize.enabled = snapshot.get('trackResize', False)
         self.updating = True
         try:
             self.root.setWindowTitle(snapshot['title'])
@@ -813,6 +855,7 @@ class QtBridge:
                 self.root.show()
         finally:
             self.updating = False
+        self.observe_window_size()
 
     def user_close(self):
         if not self.closing:

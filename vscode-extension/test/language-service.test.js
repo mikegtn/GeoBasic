@@ -64,13 +64,13 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 183);
+    assert.equal(builtinList.length, 187);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
-        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment',
-        'Arguments', 'SetExitCode', 'RandomInteger', 'RandomDouble', 'RandomBytes', 'FormatNumber', 'ValueOr', 'ToTimeZone', 'FromTimeZone', 'LocalTimeZone',
+        'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment', 'SetEnvironment',
+        'RegexMatch', 'RegexReplace', 'GlobMatch', 'Arguments', 'SetExitCode', 'RandomInteger', 'RandomDouble', 'RandomBytes', 'FormatNumber', 'ValueOr', 'ToTimeZone', 'FromTimeZone', 'LocalTimeZone',
         'ListDirectories', 'CopyFile', 'CopyDirectory', 'MoveFile', 'MoveDirectory', 'RenameFile', 'RenameDirectory', 'ReplaceFile', 'DeleteFile',
         'DeleteDirectory', 'CreateTempFile', 'CreateTempDirectory', 'DateCreated', 'DateModified', 'Readable', 'Writable', 'JoinPath', 'FileName',
         'FileExtension', 'ParentDirectory', 'CurrentDirectory', 'HomeDirectory', 'DocumentsDirectory', 'AppDataDirectory', 'TempDirectory', 'Watch', 'StopWatching']) {
@@ -79,6 +79,7 @@ test('catalog contains every standard library routine plus all dialect keywords 
     assert.ok(complete('Print ').includes('TryCast'));
     assert.ok(complete('Dim x As ').includes('CsvTable'));
     assert.ok(complete('Dim x As ').includes('HttpResponse'));
+    assert.ok(complete('Dim x As ').includes('RegexMatchResult'));
     assert.ok(complete('Dim x As ').includes('Vehicles'));
 });
 
@@ -369,6 +370,10 @@ test('canvas types, drawing overloads, tooltips and masked secret dialogs expose
     assert.equal(ls.hoverSymbol(source, all, line, 'view.TrackInput').type, 'Boolean');
     assert.equal(ls.hoverSymbol(source, all, line, 'view.Responsive').type, 'Boolean');
     assert.equal(ls.hoverSymbol(source, all, line, 'window.Responsive').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'window.TrackResize').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'view.Wrap').type, 'Boolean');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.ClientWidth').type, 'Integer?');
+    assert.equal(ls.hoverSymbol(source, all, line, 'click.ClientHeight').type, 'Integer?');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Button').type, 'String');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Key').type, 'String');
     assert.equal(ls.hoverSymbol(source, all, line, 'click.Shift').type, 'Boolean');
@@ -1045,6 +1050,27 @@ test('Environment is nullable unless the call supplies a default', () => {
         'Environment(name As String, defaultValue As String) As String'
     ]);
     assert.equal(help.activeSignature, 1);
+    const setting = ls.signatureAt(source, all, 4, 'SetEnvironment("TIMETABLE_PORT", ');
+    assert.deepEqual(setting.signatures.map(ls.labelFor), [
+        'SetEnvironment(name As String, value As String?)'
+    ]);
+});
+
+test('regex and glob completion includes typed capture access', () => {
+    const doc = ls.parseDocument([
+        'Dim found = RegexMatch("AB12", "([0-9]+)")',
+        'Dim group = found.Group(1)',
+        'Print found.Value',
+        'Print GlobMatch("test.txt", "*.txt")'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = names(ls.completionSymbols(doc, all, 3, 'found.'));
+    for (const name of ['Value', 'Index', 'Length', 'GroupCount', 'Group']) assert.ok(complete.includes(name));
+    const group = ls.signatureAt(doc, all, 3, 'found.Group(');
+    assert.deepEqual(group.signatures.map(item => ls.labelFor(item)), [
+        'Group(number As Integer) As String?', 'Group(name As String) As String?'
+    ]);
+    assert.ok(names(ls.completionSymbols(doc, all, 3, 'Print ')).includes('GlobMatch'));
 });
 
 test('ValueOr takes its result type from the kind of value it replaces', () => {
@@ -1757,4 +1783,5 @@ test('RunProgram describes its result and Watch its option for subdirectories', 
     const words = name => patterns.filter(pattern => pattern.name === name).map(pattern => pattern.match).join();
     assert.match(words('storage.type.geobasic'), /\|ProgramResult\|/);
     assert.match(words('support.function.builtin.geobasic'), /\|RunProgram\|/);
+    assert.match(words('support.function.builtin.geobasic'), /\|SetEnvironment\|/);
 });

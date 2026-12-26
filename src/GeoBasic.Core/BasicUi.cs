@@ -30,6 +30,7 @@ internal sealed partial class BasicUiElement
     private bool enabled = true, visible = true, isChecked, trackInput;
     // Unset follows the enclosing container, so one setting covers everything inside it.
     private bool? responsive;
+    private bool wrap;
     private string orientation = "Vertical";
     private int width, height, row, column, rowSpan = 1, columnSpan = 1, spacing = 6, selectedIndex = -1;
     private long selectionRevision;
@@ -73,6 +74,7 @@ internal sealed partial class BasicUiElement
     }
 
     internal bool IsLayoutContainer => Kind is "Panel" or "StackPanel" or "Grid";
+    internal bool IsStackContainer => Kind is "Panel" or "StackPanel";
     private bool IsContainer => IsLayoutContainer || Kind is "MenuBar" or "Menu";
     private bool IsResponsive => IsLayoutContainer && (responsive ?? Parent?.IsResponsive ?? false);
     internal bool IsSelectionControl => Kind is "ListBox" or "ComboBox" or "DataGrid";
@@ -107,6 +109,7 @@ internal sealed partial class BasicUiElement
                 "CANVAS" => Kind == "Canvas" ? canvas : throw new BasicException(span, "Canvas is only valid on a Canvas element."),
                 "TRACKINPUT" => Kind == "Canvas" ? trackInput : throw new BasicException(span, "TrackInput is only valid on a Canvas element."),
                 "RESPONSIVE" => IsLayoutContainer ? IsResponsive : throw new BasicException(span, ResponsiveOwners),
+                "WRAP" => IsStackContainer ? wrap : throw new BasicException(span, WrapOwners),
                 "EDITABLE" => IsEditableGrid,
                 "EDITABLECOLUMNS" => BasicArray.FromValues("String", EditableGridHeadings, span),
                 "FORMDIRTY" => IsFormDirty,
@@ -119,7 +122,7 @@ internal sealed partial class BasicUiElement
     internal static string? PropertyType(string name) => name.ToUpperInvariant() switch
     {
         "TEXT" or "ORIENTATION" => "String",
-        "CHECKED" or "ENABLED" or "VISIBLE" or "TRACKINPUT" or "RESPONSIVE" => "Boolean",
+        "CHECKED" or "ENABLED" or "VISIBLE" or "TRACKINPUT" or "RESPONSIVE" or "WRAP" => "Boolean",
         "WIDTH" or "HEIGHT" or "ROW" or "COLUMN" or "ROWSPAN" or "COLUMNSPAN" or "SPACING" or "SELECTEDINDEX" => "Integer",
         "ITEMS" or "COLUMNS" => "String[]",
         "DATA" => "CsvTable",
@@ -222,6 +225,11 @@ internal sealed partial class BasicUiElement
                     if (responsive == newResponsive) return;
                     responsive = newResponsive;
                     break;
+                case "WRAP" when value is bool newWrap:
+                    if (!IsStackContainer) throw new BasicException(span, WrapOwners);
+                    if (wrap == newWrap) return;
+                    wrap = newWrap;
+                    break;
                 case "SELECTEDINDEX" when value is long newIndex && IsSelectionControl:
                     if (newIndex < -1) throw new BasicException(span, "SelectedIndex must be -1 or non-negative.");
                     int selection = newIndex >= SelectionCount ? -1 : (int)newIndex;
@@ -239,6 +247,7 @@ internal sealed partial class BasicUiElement
     }
 
     private const string ResponsiveOwners = "Responsive is only valid on a window, Panel, StackPanel or Grid.";
+    private const string WrapOwners = "Wrap is only valid on a Panel or StackPanel.";
 
     // A window keeps its setting when markup which does not mention it replaces the root.
     internal void InheritResponsive(BasicUiElement previous) => responsive ??= previous.responsive;
@@ -516,7 +525,7 @@ internal sealed partial class BasicUiElement
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
                 headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
                 EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0,
-                image?.WebUrl, image?.WebHtml, trackInput) { Responsive = IsResponsive };
+                image?.WebUrl, image?.WebHtml, trackInput) { Responsive = IsResponsive, Wrap = wrap && orientation == "Horizontal" };
         }
     }
 }
@@ -525,7 +534,8 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
     int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null,
     DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null, int? x = null, int? y = null, long? canvasRevision = null,
     string button = "", string key = "", bool shift = false, bool control = false, bool alt = false,
-    double deltaX = 0, double deltaY = 0, long hoverId = 0, IUiBackend? hoverBackend = null)
+    double deltaX = 0, double deltaY = 0, long hoverId = 0, IUiBackend? hoverBackend = null,
+    int? clientWidth = null, int? clientHeight = null)
 {
     internal BasicUiElement? Target => target;
     internal long HoverId => hoverId;
@@ -556,6 +566,8 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
         "ALT" => alt,
         "DELTAX" => deltaX,
         "DELTAY" => deltaY,
+        "CLIENTWIDTH" => (long?)clientWidth,
+        "CLIENTHEIGHT" => (long?)clientHeight,
         _ => throw new BasicException(span, $"UIEvent has no property '{name}'.")
     };
 }
@@ -568,6 +580,7 @@ internal sealed partial class BasicUiWindow : IDisposable
     private int disposed;
     private string title;
     private int width = 520, height = 320;
+    private bool trackResize;
     private BasicUiElement root;
 
     public BasicUiWindow(string title, string backend, SourceSpan span)
@@ -599,6 +612,7 @@ internal sealed partial class BasicUiWindow : IDisposable
                 "WIDTH" => (long)width,
                 "HEIGHT" => (long)height,
                 "RESPONSIVE" => root.ReadMember("Responsive", span)!,
+                "TRACKRESIZE" => trackResize,
                 "BACKEND" => requestedBackend,
                 _ => throw new BasicException(span, $"UIWindow has no property '{name}'.")
             };
@@ -616,6 +630,7 @@ internal sealed partial class BasicUiWindow : IDisposable
                 case "WIDTH" when value is long newWidth: width = BasicUiElement.Dimension(newWidth, span, 1); break;
                 case "HEIGHT" when value is long newHeight: height = BasicUiElement.Dimension(newHeight, span, 1); break;
                 case "RESPONSIVE" when value is bool: root.SetMember("Responsive", value, span, refresh: false); break;
+                case "TRACKRESIZE" when value is bool tracking: trackResize = tracking; break;
                 default: throw new BasicException(span, $"Cannot assign UIWindow property '{name}' to that value.");
             }
         }
@@ -634,6 +649,7 @@ internal sealed partial class BasicUiWindow : IDisposable
             title = description.Title ?? title;
             width = description.Width ?? width;
             height = description.Height ?? height;
+            trackResize = description.TrackResize ?? trackResize;
         }
         PushSnapshot(span);
     }
@@ -843,6 +859,15 @@ internal sealed partial class BasicUiWindow : IDisposable
                 Close(span);
                 return new BasicUiEvent("Close", null, string.Empty, false);
             }
+            if (item.Kind.Equals("Resize", StringComparison.OrdinalIgnoreCase))
+            {
+                if ((bool)ReadMember("TrackResize", span) && item.ElementId is null &&
+                    item.ClientWidth is > 0 && item.ClientHeight is > 0)
+                    return new BasicUiEvent("Resize", null, string.Empty, false,
+                        clientWidth: item.ClientWidth, clientHeight: item.ClientHeight);
+                if (watch.Elapsed >= timeout) return null;
+                continue;
+            }
             var target = item.ElementId is long id ? Root.Find(id) : null;
             if (target is not null)
             {
@@ -947,7 +972,8 @@ internal sealed partial class BasicUiWindow : IDisposable
 
     private UiWindowSnapshot Snapshot()
     {
-        lock (BasicUiElement.TreeGate) return new UiWindowSnapshot(title, width, height, UiResponsiveLayout.Resolve(root.Snapshot()));
+        lock (BasicUiElement.TreeGate)
+            return new UiWindowSnapshot(title, width, height, UiResponsiveLayout.Resolve(root.Snapshot())) { TrackResize = trackResize };
     }
 
     internal void PushSnapshot(SourceSpan span)
@@ -970,7 +996,7 @@ internal sealed partial class BasicUiWindow : IDisposable
 internal static class UiMarkup
 {
     internal const int MaxDocumentLength = 1_000_000;
-    internal sealed record Description(BasicUiElement Root, string? Title, int? Width, int? Height);
+    internal sealed record Description(BasicUiElement Root, string? Title, int? Width, int? Height, bool? TrackResize);
 
     internal static Description Parse(string markup, SourceSpan span)
     {
@@ -994,13 +1020,14 @@ internal static class UiMarkup
         {
             var container = new BasicUiElement("StackPanel", string.Empty, span);
             container.Add(ParseElement(node, names, ref count, 1, span), span);
-            return new Description(container, null, null, null);
+            return new Description(container, null, null, null, null);
         }
 
         CheckNamespace(node.Name, span);
         var root = new BasicUiElement("StackPanel", string.Empty, span);
         string? title = null;
         int? width = null, height = null;
+        bool? trackResize = null;
         var attributes = Attributes(node, span);
         foreach (var (name, value) in attributes)
         {
@@ -1010,12 +1037,13 @@ internal static class UiMarkup
                 case "WIDTH": width = BasicUiElement.Dimension(ParseInteger(value, span), span, 1); break;
                 case "HEIGHT": height = BasicUiElement.Dimension(ParseInteger(value, span), span, 1); break;
                 case "RESPONSIVE": root.SetMember("Responsive", ParseBoolean(name, value, span), span, refresh: false); break;
+                case "TRACKRESIZE": trackResize = ParseBoolean(name, value, span); break;
                 default: throw new BasicException(span, $"Invalid Window attribute '{name}'.");
             }
         }
         RequireNoContent(node, span);
         foreach (var child in node.Elements()) root.Add(ParseElement(child, names, ref count, 1, span), span);
-        return new Description(root, title, width, height);
+        return new Description(root, title, width, height, trackResize);
     }
 
     private static BasicUiElement ParseElement(XElement node, HashSet<string> names, ref int count, int depth, SourceSpan span)
