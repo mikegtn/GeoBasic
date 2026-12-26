@@ -46,6 +46,8 @@ Version 0.46 adds the Responsive property, which lets a window or container shar
 
 Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. The Environment routine reads environment variables so that API keys, passwords and settings can stay out of source files. File routines list, search, copy, move, rename, replace and delete files and directories, create temporary ones, and read their dates and access rights in the same way on Windows and Linux. Watch calls a handler when a file or directory changes. The optional Credentials module and the save-credential command keep secrets in the credential store of the operating system.
 
+Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`.
+
 ## 1. Source text
 
 A program is a UTF-8 text file, conventionally using the extension `.bas`. The first line is line 1 and the first character of a line is column 1. CRLF and LF line endings are equivalent. A final newline is optional.
@@ -301,6 +303,46 @@ If, While and For bodies have lexical block scope. A declared For control variab
 
 An assignment resolves its storage target and evaluates its value, then stores it in an accessible variable, field, writable property or array element. `Let` is optional before an assignment. Assignment uses a single equals sign in statement position. In an expression, the same token means equality comparison.
 
+### Shorthand assignment
+
+A shorthand assignment combines an operator with an assignment to the same target (0.48).
+
+```basic
+total += fare
+stock[item] -= 1
+message &= "."
+```
+
+| Statement | Meaning |
+|---|---|
+| `target += value` | `target = target + value` |
+| `target -= value` | `target = target - value` |
+| `target *= value` | `target = target * value` |
+| `target /= value` | `target = target / value` |
+| `target &= value` | `target = target & value` |
+
+The value is a complete expression, so `n *= 2 + 1` multiplies by 3. The type rules are those of the full form. For example, `/=` yields a Double and cannot store its result in an Integer. A call or calculation within the target is evaluated once, before the value. In `items[NextIndex()] += 1`, NextIndex runs once. Reading and then writing a property calls its Get and Set accessors once each, but a property that supplies an object in the middle of a target, such as Current in `queue.Current.Count += 1`, can be read twice.
+
+### Constants
+
+Const gives a name to a fixed value (0.48).
+
+```basic
+Const SecondsPerDay = 24 * 60 * 60
+Const StandardFare As Double = 12
+Const Operator = "Great " & "Western"
+
+Function Days(seconds As Integer) As Double
+    Return seconds / SecondsPerDay
+End Function
+```
+
+A constant is an Integer, Double, String or Boolean. An As clause is optional, and an Integer value converts to a declared Double. The value may use literals, constants declared before it, parentheses and the operators `+ - * / \ Mod & And Or Not`. It is calculated when the program is checked, so a value that overflows or divides by zero is reported before the program runs. A constant cannot be assigned or used as the control variable of a For loop without an As clause.
+
+A constant declared outside every routine and block is visible throughout its source file, including inside routines and classes. Its name must differ from those of the routines, types, imported modules and top-level variables of that file. An importing program reads a module's constant through its qualified name, such as `Units.MetresPerMile`. A constant declared inside a routine or block is visible from its declaration to the end of that block. A parameter, local variable or local constant may shadow a constant of the file.
+
+Compilation replaces each use of a constant with its value. A program compiled against a module therefore keeps the value from when it was compiled.
+
 ## 4. Expressions
 
 Operators in the following table appear from lowest to highest precedence. Binary operators in the same row associate to the left. Parentheses establish explicit grouping.
@@ -345,8 +387,10 @@ Statements normally execute in order.
 ```basic
 If occupied < seats Then
     Print "Seats available"
-Else
+ElseIf occupied = seats Then
     Print "Full"
+Else
+    Print "Standing room only"
 End If
 
 While occupied < seats
@@ -358,9 +402,29 @@ For i As Integer = 1 To 10
 Next i
 ```
 
-If and While require a Boolean condition. The Else block is optional. The condition of a While statement is evaluated before each iteration.
+If and While require a Boolean condition. An If block may have any number of ElseIf clauses, followed by an optional Else block (0.48). Conditions are evaluated in order until one is True. Its block then runs, the later conditions are not evaluated, and execution continues after End If. The Else block runs when every condition is False. `Else If` followed by a condition and Then on the same line is accepted as another way to write ElseIf. The condition of a While statement is evaluated before each iteration.
 
 The For statement requires an Integer loop variable, Integer initial and final bounds, and an optional Integer Step. The start, end and step expressions are evaluated once in the surrounding scope before iteration. The default step is 1. The final bound is inclusive. A negative Step traverses the range in descending order. A zero Step is a runtime error. With an As clause, the loop declares a new variable local to the loop. Without an As clause, a previously declared mutable Integer must be available. The optional name after Next must match the control variable. The control variable is incremented after each iteration, including the last. When the next value exceeds the representable Integer range, the loop terminates with the last representable control value.
+
+### Leaving and continuing loops
+
+`Exit For` and `Exit While` leave a loop at once. `Continue For` and `Continue While` skip the rest of the loop body and start the next iteration (0.48). For includes both For and For Each.
+
+```basic
+For Each service In services
+    If service.Cancelled Then
+        Continue For
+    End If
+    If service.Destination = "Bath Spa" Then
+        Print service.Departure
+        Exit For
+    End If
+Next service
+```
+
+Each statement acts on the innermost enclosing loop of the kind it names, so `Exit For` within a While loop leaves the For loop around it and the While loop as well. After Exit, execution continues with the statement that follows the loop. Continue in a While loop evaluates the condition again. In a For loop it adds the step, and in a For Each loop it moves to the next element. When a For loop without an As clause is left early, its control variable keeps its current value.
+
+A Finally block runs when Exit or Continue leaves its Try or Catch block, and a Transaction left in this way commits, as it does on Return. Exit and Continue cannot transfer control out of a Finally block, but may be used for a loop inside one. Use Return to leave a routine. Exit, Continue, ElseIf and Const remain valid identifiers outside their statement contexts.
 
 ### Select Case
 
@@ -393,7 +457,7 @@ For Each entry As KeyValuePair(Of String,Integer) In platforms
 Next entry
 ```
 
-Arrays and lists are traversed in index order. Dictionaries produce `KeyValuePair(Of K,V)` values in insertion order. This immutable reference type exposes read-only Key and Value properties of its respective declared types and cannot be constructed directly. Its default value is Nothing. The runtime captures a snapshot of the sequence at loop entry, copying record values and retaining object references according to the normal value semantics. Collection mutations do not insert, remove or replace elements in the current iteration sequence. A Return or exception leaves the loop and unwinds its scope under normal structured control-flow rules.
+Arrays and lists are traversed in index order. Dictionaries produce `KeyValuePair(Of K,V)` values in insertion order. This immutable reference type exposes read-only Key and Value properties of its respective declared types and cannot be constructed directly. Its default value is Nothing. The runtime captures a snapshot of the sequence at loop entry, copying record values and retaining object references according to the normal value semantics. Collection mutations do not insert, remove or replace elements in the current iteration sequence. A Return, Exit, Continue or exception unwinds the scope of the loop body under normal structured control-flow rules.
 
 Print evaluates one expression and writes its text representation, followed by a newline. String text is written as-is. Numeric text uses culture-independent formatting. Booleans are printed as True or False. Objects and records are printed using their declared type name, arrays using their element type followed by [], enumerations using their qualified member name and null references as Nothing. DateTime prints its UTC invariant round-trip form; Duration prints its invariant constant form. CsvTable, JsonValue and HttpResponse references print their type names; CsvText and JsonText produce their data representations. An Exception prints its message.
 
@@ -415,11 +479,11 @@ End Try
 
 An Exception is an immutable reference with read-only properties `Message` and `Source` of type String, and `Line` and `Column` of type Integer. The source properties identify the exception's original failing location, using one-based coordinates. `New Exception(message)` constructs an exception with an empty source name and zero coordinates. `Throw message` and `Throw exception` raise an exception with the message at the Throw statement's source location. Raising Nothing produces a runtime exception. A bare `Throw` is permitted inside a Catch block and propagates the same caught exception, retaining its original location. A handler cannot catch errors raised by its own Catch or Finally block. These propagate to an enclosing handler or the program's caller.
 
-On normal completion, Return, or exceptional exit from a Try or Catch block, the associated Finally block executes before control leaves the statement. It also executes after a Catch successfully handles the exception. Return cannot transfer control directly out of a Finally block. A new exception raised during Finally supersedes any pending exception or return. Runtime effects that occurred outside a transaction before an exception remain in effect. A debugger stop or process cancellation can interrupt program execution. Syntax errors, type errors and import or bytecode-validation errors are reported before execution begins.
+On normal completion, Return, Exit, Continue, or exceptional exit from a Try or Catch block, the associated Finally block executes before control leaves the statement. It also executes after a Catch successfully handles the exception. Return, Exit and Continue cannot transfer control directly out of a Finally block. A new exception raised during Finally supersedes any pending exception or return. Runtime effects that occurred outside a transaction before an exception remain in effect. A debugger stop or process cancellation can interrupt program execution. Syntax errors, type errors and import or bytecode-validation errors are reported before execution begins.
 
 ### Transactions
 
-A `Transaction` statement introduces a lexical block whose changes to GeoBasic-managed state and program output commit on successful completion. The executing code reads its provisional changes normally. An exception that escapes the block, including cancellation of its execution, restores state to its value at entry before control passes to the enclosing handler. An exception caught and handled within the block permits the block to complete successfully. A normal Return from the block commits before returning.
+A `Transaction` statement introduces a lexical block whose changes to GeoBasic-managed state and program output commit on successful completion. The executing code reads its provisional changes normally. An exception that escapes the block, including cancellation of its execution, restores state to its value at entry before control passes to the enclosing handler. An exception caught and handled within the block permits the block to complete successfully. A normal Return, Exit or Continue from the block commits before control leaves it.
 
 ```basic
 Dim available = 1
@@ -467,7 +531,7 @@ Announce("Square of five")
 Print Square(5)
 ```
 
-A Sub executes a sequence of statements and has no return value. A Function declares a result type and must return a compatible value on every control-flow path. The prototype can establish definite return from a Return statement or an If whose Then and Else branches both definitely return.
+A Sub executes a sequence of statements and has no return value. A Function declares a result type and must return a compatible value on every control-flow path. The compiler can establish definite return from a Return or Throw statement, or from an If with an Else block, a Select Case with a Case Else, a Try or a Transaction when every path through it definitely returns. A loop does not establish definite return.
 
 Arguments are evaluated before the call and bound to the parameters by value. For class, interface and array references, the copied value is the reference, so the called routine can modify the referenced storage. Records have value-copy semantics, including when passed to routines. Parameter declarations are typed and names must be unique. Calls require the declared argument count and compatible types. Routines can call themselves and other top-level routines, including declarations later in the source file. Class and top-level routine names occupy distinct namespaces from local variables. The prototype supports at most 256 nested routine, constructor or property-accessor bodies. An attempted further call produces a source-located runtime error.
 
@@ -893,7 +957,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.47. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause.
+The following EBNF describes version 0.48. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -903,7 +967,8 @@ module        = { EOL }, "Module", identifier, EOL,
                 { import | EOL }, { declarationUnit | EOL },
                 "End", "Module", EOL ;
 import        = "Import", ( identifier | stringLiteral ), EOL ;
-declarationUnit = class | interface | record | enumeration | routine ;
+declarationUnit = class | interface | record | enumeration | routine | constant, EOL ;
+constant      = "Const", identifier, [ "As", type ], "=", expression ;
 record        = "Type", identifier, EOL, { field | EOL },
                 "End", "Type", EOL ;
 enumeration   = "Enum", identifier, EOL, { enumMember | EOL },
@@ -943,19 +1008,22 @@ qualifiedName = identifier, [ ".", identifier ] ;
 
 block         = { statement | EOL } ;
 statement     = simple, EOL | ifStatement | selectStatement | whileStatement | forStatement | forEachStatement | tryStatement | transactionStatement ;
-simple        = declaration | assignment | print | return | throw | callStatement | asyncStatement | waitStatement ;
+simple        = declaration | constant | assignment | print | return | throw | exit | continue | callStatement | asyncStatement | waitStatement ;
 declaration   = "Dim", identifier, [ "As", type ], [ "=", expression ] ;
-assignment    = [ "Let" ], target, "=", expression ;
+assignment    = [ "Let" ], target, ( "=" | "+=" | "-=" | "*=" | "/=" | "&=" ), expression ;
 target        = identifier | memberExpression | indexExpression ;
 print         = "Print", expression ;
 return        = "Return", [ expression ] ;
 throw         = "Throw", [ expression ] ;
+exit          = "Exit", ( "For" | "While" ) ;
+continue      = "Continue", ( "For" | "While" ) ;
 asyncStatement = "Async", "(", asyncSender, "As", type, ",", asyncHandler, ")" ;
 waitStatement  = "Wait", "(", asyncSender, "As", type, ",", asyncHandler, [ ",", expression ], ")" ;
 asyncSender   = callExpression | qualifiedName | memberExpression ;
 asyncHandler  = qualifiedName | memberExpression ;
 callStatement = callExpression ;
 ifStatement   = "If", expression, "Then", EOL, block,
+                { ( "ElseIf" | "Else", "If" ), expression, "Then", EOL, block },
                 [ "Else", EOL, block ], "End", "If", EOL ;
 selectStatement = "Select", "Case", expression, EOL, { EOL },
                 ( caseClause, { caseClause }, [ caseElse ] | caseElse ),
@@ -2744,3 +2812,5 @@ Version 0.45 adds the Select Case statement, the ShowTooltip method on UIWindow 
 Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel and Grid elements. It defaults to False, so existing windows keep their layout. HttpPost, HttpPut and HttpRequest accept BinaryData bodies, and HttpResponse gains the Data property. Version 0.46 reserves no new keywords or type names and uses existing native member-call bytecode. Earlier compiled programs remain supported. Installing modules from the repository does not change import resolution or the bytecode format, and install-module and update-module continue to accept compiled files.
 
 Version 0.47 adds the URLEncode, URLDecode, Environment, ListDirectories, CopyFile, CopyDirectory, MoveFile, MoveDirectory, RenameFile, RenameDirectory, ReplaceFile, DeleteFile, DeleteDirectory, CreateTempFile, CreateTempDirectory, DateCreated, DateModified, Readable, Writable, JoinPath, FileName, FileExtension, ParentDirectory, CurrentDirectory, HomeDirectory, DocumentsDirectory, AppDataDirectory, TempDirectory, Watch and StopWatching routines, optional arguments for ListFiles, and the Url property and QueryValues method on HttpResponse. It reserves no new keywords or type names, and user-declared routines with the same names retain priority in complete program files. Version 0.47 also adds Credentials to the bundled native module names. A local or already installed module named Credentials still takes precedence, but a module of that name can no longer be installed in the central store. ListFiles with one argument behaves as before. The additions use existing native routine and member-call bytecode, and Watch uses the existing asynchronous call instruction. Earlier compiled programs remain supported. Compiled programs which use the additions need version 0.47 or later to run.
+
+Version 0.48 adds the ElseIf clause, the Exit For, Exit While, Continue For and Continue While statements, the Const declaration and the shorthand assignment operators `+=`, `-=`, `*=`, `/=` and `&=`. ElseIf, Exit, Continue and Const are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. ElseIf clauses, constants and shorthand assignments compile to existing instructions. Exit and Continue use one appended instruction, LeaveLoop. Compiled modules keep their constants in an additional metadata field, present only when the module declares some. The bytecode format is unchanged and earlier compiled programs remain supported. Compiled programs which use Exit or Continue, and compiled modules which use Exit, Continue or Const, need version 0.48 or later.

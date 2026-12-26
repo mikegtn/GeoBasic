@@ -30,6 +30,7 @@ Install the .NET 10 SDK and use the following commands from the project's root. 
 ```powershell
 dotnet build GeoBasic.sln
 dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas
+dotnet run --project src/GeoBasic.Cli -- run examples/everyday-language.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/timetable.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/rolling-stock.bas
 dotnet run --project src/GeoBasic.Cli -- run examples/abstract-fleet.bas
@@ -622,6 +623,27 @@ End Function
 ```
 
 Use `As Class`, `As Structure`, `As New`, or a named type bound when defining a generic parameter. Enclose multiple requirements in braces, for example `Of T As {Class, IProvider(Of String), New}`. Constraints are checked for explicit and inferred type arguments.
+
+## Conditions, loops and constants
+
+From 0.48, an `If` block can test several conditions in turn with `ElseIf`. `Exit For` and `Exit While` leave a loop, and `Continue For` and `Continue While` go to its next pass. `Const` names a fixed value, and `+=`, `-=`, `*=`, `/=` and `&=` update a variable, member or array element:
+
+```basic
+Const MaximumTries = 5
+Dim tries = 0
+While tries < MaximumTries
+    tries += 1
+    If tries = 2 Then
+        Continue While
+    ElseIf tries = 4 Then
+        Exit While
+    Else
+        Print "Try " & ToStr(tries)
+    End If
+End While
+```
+
+`For` in `Exit For` and `Continue For` includes `For Each`. A constant in a module is available to importing programs, for example as `Units.MetresPerMile`. See [everyday-language.bas](examples/everyday-language.bas) for a complete program, and the [language specification](docs/language-specification.md#constants) for the rules.
 
 ## For Each loops
 
@@ -1267,7 +1289,7 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 ## Current language
 
 - Typed declarations, optional inference and numeric, Boolean and String expressions.
-- Assignment, Print, If, Select Case, While, For, Sub and Function.
+- Assignment and shorthand assignment, constants, Print, If with ElseIf, Select Case, While, For, Exit, Continue, Sub and Function.
 - Classes, constructors, typed fields, methods, properties, read-only properties and custom accessors.
 - Single inheritance, protected members, virtual method and property overrides, base constructors and multiple interface contracts.
 - Abstract classes and members, multiple interface inheritance, Cast and TryCast.
