@@ -27,6 +27,7 @@ CASES = (
     "large-artifact",
     "self-compiler",
 )
+BENCHMARK_CASES = CASES + ("wide-imports", "named-module-large")
 MODES = ("reference", "self_hosted")
 
 
@@ -93,6 +94,35 @@ def large_artifact_fixture(directory):
     return source
 
 
+def wide_imports_fixture(directory):
+    sources = []
+    for index in range(24):
+        name = f"FixtureModule{index:02d}"
+        module = directory / f"{name}.bas"
+        module.write_text(
+            f"Module {name}\nFunction Value() As Integer\nReturn {index}\nEnd Function\nEnd Module\n",
+            encoding="utf-8",
+        )
+        sources.append(module)
+    for index in range(1600):
+        (directory / f"Unrelated{index:04d}.txt").touch()
+    entry = directory / "main.bas"
+    entry.write_text(
+        "".join(f"Import {module.stem}\n" for module in sources) + "Print FixtureModule23.Value()\n",
+        encoding="utf-8",
+    )
+    return entry, [entry, *sources], "24 named imports in a directory with 1,600 unrelated files"
+
+
+def named_module_fixture(directory):
+    source = directory / "FixtureModule.bas"
+    with source.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write("Module FixtureModule\nFunction Sum() As Integer\nDim total As Integer = 0\n")
+        stream.write("total = total + 1\n" * 3000)
+        stream.write("Return total\nEnd Function\nEnd Module\n")
+    return source
+
+
 def copy_sources(source, destination):
     destination.mkdir()
     for path in source.glob("*.bas"):
@@ -141,6 +171,9 @@ def prepare_cases(runtime, directory, target_source, selected, timeout):
             continue
 
         fixture.mkdir()
+        if name == "wide-imports":
+            cases[name] = wide_imports_fixture(fixture)
+            continue
         if name in ("generated-medium", "generated-large"):
             statements = 1000 if name == "generated-medium" else 5000
             source = source_fixture(fixture, statements)
@@ -148,6 +181,9 @@ def prepare_cases(runtime, directory, target_source, selected, timeout):
         elif name == "large-artifact":
             source = large_artifact_fixture(fixture)
             description = "35 MiB of string literals, producing bytecode above the old 64 MiB limit"
+        elif name == "named-module-large":
+            source = named_module_fixture(fixture)
+            description = "Named module containing 3,000 arithmetic assignments"
         else:
             source = fixture / f"{name}.bas"
             shutil.copyfile(EXAMPLES / source.name, source)
@@ -212,7 +248,7 @@ def main():
     parser.add_argument("--target-compiler-source", type=Path,
                         help="Fixed source-only directory to compile in the self-compiler case")
     parser.add_argument("--runs", type=int, default=3, help="Timed samples per compiler and case")
-    parser.add_argument("--case", action="append", choices=CASES, help="Select individual benchmark cases")
+    parser.add_argument("--case", action="append", choices=BENCHMARK_CASES, help="Select individual benchmark cases")
     parser.add_argument("--timeout", type=int, default=600, help="Per-process timeout in seconds")
     parser.add_argument("--json", type=Path, help="Write all samples and environment details")
     args = parser.parse_args()
@@ -229,7 +265,7 @@ def main():
     if target_directory is not None and any(target_directory.glob("*.blc")):
         parser.error(f"Fixed target compiler directory contains compiled modules: {target_directory}")
     runtime = ["dotnet", str(executable)] if executable.suffix.lower() == ".dll" else [str(executable)]
-    selected = [name for name in CASES if not args.case or name in args.case]
+    selected = [name for name in BENCHMARK_CASES if name in (args.case or CASES)]
     _, version = invoke([*runtime, "--help"], timeout=args.timeout)
     results = {
         "timestamp_utc": datetime.now(timezone.utc).isoformat(),

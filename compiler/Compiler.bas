@@ -17,13 +17,14 @@ Module Compiler
             Throw "Compiled output must have a .blc extension."
         End If
 
-        Dim sourceText = ReadText(source)
-        Dim rawTree = CompilerFrontend.ParseUnit(sourceText, source)
+        Dim tokens = New CompilerFrontend.Lexer(ReadText(source), source).Scan()
+        Dim rawTree = New CompilerFrontend.Parser(tokens).ParseProgram(source)
         Dim linkedEntry = rawTree
         If rawTree.ModuleName <> "" Then
-            ' Preserve the module's original metadata while linking a separate tree.
-            linkedEntry = CompilerFrontend.ParseUnit(sourceText, source)
+            ' A fresh parser reuses the tokens and builds an independent tree for linking.
+            linkedEntry = New CompilerFrontend.Parser(tokens).ParseProgram(source)
         End If
+        tokens = Nothing
         Dim tree = LinkChecked(linkedEntry, source)
         If rawTree.ModuleName = "" Then
             CompilerBackend.WriteProgram(tree, output)

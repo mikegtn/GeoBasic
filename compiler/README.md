@@ -249,6 +249,25 @@ A three-sample phase profile on the Windows machine measured the following media
 | Instruction encoding | 180 ms | 136 ms |
 | Total internal compilation | 2,160 ms | 1,768 ms |
 
+### Filtered imports and named-module tokens
+
+For ASCII identifier keys, `ListFiles` filters out unrelated filenames before the existing exact comparison and duplicate checks. Other keys and the POSIX path cases where the filename rules differ retain the full scan. When compiling a named module, two parser instances share one token stream and build independent trees for linking and artifact metadata.
+
+Five interleaved fresh-process samples per case compared the changes with `v0.49.0` on Windows x64 using the same released runtime. Times include startup and output writes. Every timed artifact matched the C# reference SHA-256 for its input. The two targeted workloads are opt-in cases for `tests/benchmark_compiler_pair.py`.
+
+| Change | Workload | GeoBasic 0.49 | Modified compiler | Elapsed time change |
+| --- | --- | ---: | ---: | ---: |
+| Filtered lookup only | `wide-imports`, 24 imports and 1,600 unrelated files | 1,038.1 ms | 765.2 ms | -26.3% |
+| Token reuse only | `named-module-large`, 3,000 assignments | 1,740.3 ms | 1,616.1 ms | -7.1% |
+| Combined | `wide-imports` | 1,115.5 ms | 813.7 ms | -27.1% |
+| Combined | `named-module-large` | 1,930.7 ms | 1,761.8 ms | -8.7% |
+| Combined | Procedural example | 742.7 ms | 760.6 ms | +2.4% |
+| Combined | Fixed compiler source | 3,400.7 ms | 3,573.1 ms | +5.1% |
+
+An eight-pair repeat reversed the direction of both control results. The procedural example went from 671.2 to 665.8 ms and the fixed compiler source from 3,466.1 to 3,273.7 ms. These controls showed no repeatable slowdown.
+
+The conformance suite compared artifacts byte for byte and covered case-sensitive import collisions, compiled-module precedence and generic compiled imports. The interactive and embedded compilers each produced byte-identical stages 0, 1 and 2.
+
 ## Language coverage
 
 The compiler supports the following language features.

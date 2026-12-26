@@ -60,9 +60,16 @@ Module CompilerLinker
         Dim compiledMatch = ""
         Dim sourceMatch = ""
         Dim duplicateSource = False
+        Dim pattern = "*"
+        ' For ASCII keys, the native prefix match is a superset of the exact
+        ' NameKey comparisons below. Keep the full scan for other keys and for
+        ' the POSIX root and /: paths, where FileName can treat a backslash as a separator.
+        If Len(directory) > 1 And Left(directory, 2) <> "/:" And InStrNotAny(key, "ABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789", 1) = 0 Then
+            pattern = key & ".*"
+        End If
         Dim paths As String[]
         Try
-            paths = ListFiles(directory)
+            paths = ListFiles(directory, pattern)
         Catch err As Exception
             CompilerSyntax.Fail(declaration.Span, "Cannot locate source module '" & declaration.Target & "': " & err.Message)
         End Try

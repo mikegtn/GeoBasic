@@ -1071,6 +1071,7 @@ Print Arguments()
 def compiled_module_parity(runtime, compilers, directory):
     source = directory / "ParityLibrary.bas"
     source.write_text('''Module ParityLibrary
+    Const Prefix = "Train"
     Interface IBox(Of T)
         ReadOnly Property Value As T
     End Interface
@@ -1087,6 +1088,9 @@ def compiled_module_parity(runtime, compilers, directory):
     End Class
     Function Echo(Of T)(value As T) As T
         Return value
+    End Function
+    Function Describe(Of T)(value As T) As String
+        Return $"{Prefix} {value}"
     End Function
     Function BuildNumber(value As Integer) As IBox(Of Integer)
         Return New Box(Of Integer)(value)
@@ -1115,12 +1119,13 @@ Dim word = New ParityLibrary.Box(Of String)("Bath")
 Print word.Value
 Print ParityLibrary.Echo(Of Integer)(7)
 Print ParityLibrary.Echo("Wells")
+Print ParityLibrary.Describe("Bath")
 '''
     installed = directory / "ParityLibrary.blc"
     for index, module in enumerate(compiled_modules):
         installed.write_bytes(module.read_bytes())
         compare(runtime, compilers, directory, f"compiled-consumer-{index}",
-                consumer, ["4", "Bath", "7", "Wells"])
+                consumer, ["4", "Bath", "7", "Wells", "Train Bath"])
 
     # A digest alone does not make arbitrary compiled instructions safe to import.
     corrupt = bytearray(reference.read_bytes())
@@ -1141,6 +1146,44 @@ Print ParityLibrary.Echo("Wells")
         assert "bytecode" in result.stderr.casefold(), result.stderr
         assert destination.read_bytes() == original
     print("PASS rejects altered compiled module instructions despite valid checksum")
+
+
+def named_import_lookup(runtime, compilers, directory):
+    work = directory / "named-import-fixture"
+    work.mkdir()
+    source = work / "sAmPlE.BAS"
+    sample = 'Module Sample\nFunction Value() As String\nReturn "source"\nEnd Function\nEnd Module\n'
+    source.write_text(sample, encoding="utf-8")
+    (work / "CAFÉ.BaS").write_text('Module Café\nFunction Value() As Integer\nReturn 42\nEnd Function\nEnd Module\n',
+                                  encoding="utf-8")
+    # Ordinal case folding treats a long s as distinct from ASCII S.
+    (work / "ſAMPLE.blc").write_bytes(b"this is not a GeoBasic artifact")
+    consumer = "Import sample\nImport café\nPrint Sample.Value()\nPrint CAFÉ.Value()\n"
+    compare(runtime, compilers, work, "named-import-case", consumer, ["source", "42"])
+
+    duplicate_source = work / "SAMPLE.bas"
+    if duplicate_source.exists():
+        print("SKIP case-only import collisions on a case-insensitive filesystem")
+        return
+
+    duplicate_source.write_bytes(source.read_bytes())
+    rejects(runtime, compilers, work, "named-import-source-collision",
+            consumer, "More than one source file", diagnostic_position=(1, 1))
+    reference_output = work / "reference-collision.blc"
+    invoke(runtime, "compile", work / "named-import-source-collision.bas", reference_output, success=False)
+    assert not reference_output.exists()
+
+    compiled = work / "SaMpLe.BlC"
+    source.write_text(sample.replace('"source"', '"compiled"'), encoding="utf-8")
+    invoke(runtime, "compile", source, compiled)
+    source.write_text(sample, encoding="utf-8")
+    compare(runtime, compilers, work, "named-import-compiled-over-collision", consumer, ["compiled", "42"])
+
+    (work / "SAMPLE.blc").write_bytes(compiled.read_bytes())
+    rejects(runtime, compilers, work, "named-import-compiled-collision",
+            consumer, "More than one compiled file", diagnostic_position=(1, 1))
+    invoke(runtime, "compile", work / "named-import-compiled-collision.bas", reference_output, success=False)
+    assert not reference_output.exists()
 
 
 def store_parity(runtime, compiler, directory):
@@ -1423,6 +1466,7 @@ End Module
         patterns(runtime, compilers, directory)
         run_program(runtime, compilers, directory)
         watch_subdirectories(runtime, compilers, directory)
+        named_import_lookup(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)
         store_parity(runtime, compiled_compiler, directory)
         example_conformance(runtime, compiled_compiler, directory)
