@@ -709,7 +709,13 @@ End If
 - A name on its own is looked for in `PATH` only. Use a path such as `./tool` for a program in the current folder.
 - Only your program can use `RunProgram`. A module that it imports cannot.
 
-See the [language specification](docs/language-specification.md#running-another-program) for the details, including Windows batch files.
+Use `Async(RunProgram(program, arguments) As ProgramResult, Finished)` to keep handling window events while the child runs, or `Wait` to handle its result before continuing.
+
+From 0.49, the entry program can use `SetEnvironment("REPORT_MODE", "preview")` before launching a child. `Environment` and subsequent `RunProgram` children see the value for this execution. Pass `Nothing` to remove the variable from that environment.
+
+A batch worker can take the path of a JSON request file as one argument, return one JSON response on standard output and log to standard error. Check `ExitCode` before calling `ParseJson(result.Output)`. The child receives end-of-file on standard input, and its output becomes available as one result after it exits.
+
+See the [language specification](docs/language-specification.md#running-another-program) for timeouts, output limits and environment handling.
 
 ## For Each loops
 

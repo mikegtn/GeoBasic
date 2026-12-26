@@ -9,6 +9,7 @@ internal static class RunProgramTests
         (nameof(ResultsAndArguments), ResultsAndArguments),
         (nameof(FindingPrograms), FindingPrograms),
         (nameof(TimeLimits), TimeLimits),
+        (nameof(ExitedProgramWithOpenPipes), ExitedProgramWithOpenPipes),
         (nameof(LargeOutput), LargeOutput),
         (nameof(BackgroundPrograms), BackgroundPrograms),
         (nameof(ChildEnvironment), ChildEnvironment),
@@ -63,6 +64,12 @@ internal static class RunProgramTests
             case "parent":
                 using (var child = Process.Start(ChildStart("slow", arguments[1])))
                     child!.WaitForExit();
+                return 0;
+            case "exit-before-child":
+                using (Process.Start(ChildStart("hold-output-open")))
+                    return 0;
+            case "hold-output-open":
+                Thread.Sleep(TimeSpan.FromSeconds(3));
                 return 0;
             default:
                 return 99;
@@ -186,6 +193,12 @@ internal static class RunProgramTests
         foreach (string limit in new[] { "0", "-1", "Seconds(0)", "1e300" })
             Fail(WithChild($"Print RunProgram(runner, child, {limit})", "show"),
                 "RunProgram timeout must be a positive finite Duration or number of seconds");
+    }
+
+    internal static void ExitedProgramWithOpenPipes()
+    {
+        Fail(WithChild("Print RunProgram(runner, child, Seconds(1))", "exit-before-child"),
+            $"'RunProgram' timed out waiting for output from '{Program}' after 1 second. The third argument sets the time limit.");
     }
 
     internal static void LargeOutput()

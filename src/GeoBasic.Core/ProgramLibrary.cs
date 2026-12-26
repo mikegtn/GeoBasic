@@ -73,6 +73,7 @@ internal static class ProgramLibrary
 
         var start = new ProcessStartInfo(Find(name, program, span), given)
         {
+            UseShellExecute = false,
             RedirectStandardInput = true,
             RedirectStandardOutput = true,
             RedirectStandardError = true,
@@ -105,10 +106,14 @@ internal static class ProgramLibrary
         }
         catch (OperationCanceledException) when (!cancellation.IsCancellationRequested)
         {
+            if (tooLong)
+                throw new BasicException(span, $"'{name}' stopped '{program}', because it wrote more than 64 MB. Let it write to a file instead.");
             string seconds = limit.TotalSeconds.ToString("0.###", CultureInfo.InvariantCulture);
-            throw new BasicException(span, tooLong
-                ? $"'{name}' stopped '{program}', because it wrote more than 64 MB. Let it write to a file instead."
-                : $"'{name}' stopped '{program}', which was still running after {seconds} second{(seconds == "1" ? "" : "s")}. The third argument sets the time limit.");
+            string duration = $"{seconds} second{(seconds == "1" ? "" : "s")}";
+            string failure = process.HasExited && !reading.IsCompletedSuccessfully
+                ? $"'{name}' timed out waiting for output from '{program}' after {duration}."
+                : $"'{name}' stopped '{program}', which was still running after {duration}.";
+            throw new BasicException(span, $"{failure} The third argument sets the time limit.");
         }
         finally
         {
