@@ -1,283 +1,159 @@
-' Run with geobasic run examples/ui-canvas-designer.bas.
-' Choose a cell, edit its properties and select Apply.
-' Save XML exports a UIWindow layout and, optionally, a BASIC skeleton.
-' Open XML restores a saved design.
+' Run geobasic run examples/ui-canvas-designer.bas [layout.xml].
+' Use the native outline and labelled controls to edit the layout by keyboard.
+' Run with --self-test to check editing, layout markup and export without a display.
+Import "ui-designer-document.bas"
 
-Class DesignControl
-    Public Kind As String
-    Public Name As String
-    Public Text As String
+Class OutlineEntry
+    Public Item As UiDesignerDocument.Node
+    Public Depth As Integer
+
+    Public Sub New(item As UiDesignerDocument.Node, depth As Integer)
+        Me.Item = item
+        Me.Depth = depth
+    End Sub
 End Class
 
-Class DesignLayout
-    Public Title As String
-    Public Controls As DesignControl[]
-End Class
+Sub CollectOutline(node As UiDesignerDocument.Node, depth As Integer, entries As List(Of OutlineEntry))
+    entries.Add(New OutlineEntry(node, depth))
+    For Each child In node.Children
+        CollectOutline(child, depth + 1, entries)
+    Next child
+End Sub
 
-Function XmlAttribute(value As String) As String
-    Dim escaped = Replace(value, "&", "&amp;")
-    escaped = Replace(escaped, "<", "&lt;")
-    escaped = Replace(escaped, ">", "&gt;")
-    escaped = Replace(escaped, """", "&quot;")
-    escaped = Replace(escaped, CharFromCode(9), "&#9;")
-    escaped = Replace(escaped, CharFromCode(10), "&#10;")
-    Return Replace(escaped, CharFromCode(13), "&#13;")
+Function Outline(root As UiDesignerDocument.Node) As List(Of OutlineEntry)
+    Dim entries = New List(Of OutlineEntry)()
+    CollectOutline(root, 0, entries)
+    Return entries
 End Function
 
-Function LayoutXml(controls As DesignControl[], title As String) As String
-    Dim newline = CharFromCode(10)
-    Dim xml = "<Window Title=""" & XmlAttribute(title) & """ Width=""680"" Height=""340"">" & newline
-    xml = xml & "  <Grid Width=""640"" Height=""288"" Spacing=""0"">" & newline
-    For index As Integer = 0 To controls.Length - 1
-        Dim control = controls[index]
-        Dim position = " Row=""" & ToStr(index \ 4) & """ Column=""" & ToStr(index Mod 4) & """"
-        position = position & " Width=""160"" Height=""48"""
-        If control = Nothing Then
-            ' An empty label reserves the cell on each native backend.
-            xml = xml & "    <Label" & position & " />" & newline
-        Else
-            Dim text = " Text=""" & XmlAttribute(control.Text) & """"
-            Dim name = " Name=""" & XmlAttribute(control.Name) & """"
-            xml = xml & "    <" & control.Kind & name & text & position & " />" & newline
-        End If
-    Next index
-    Return xml & "  </Grid>" & newline & "</Window>" & newline
-End Function
-
-Function LoadLayout(path As String) As DesignLayout
-    Dim window = New UIWindow("Designed UI", "Headless")
-    Try
-        window.LoadFile(path)
-        Dim children = window.Root.Children
-        If children.Length <> 1 Or children[0].Kind <> "Grid" Then
-            Throw "Open a layout with a single designer grid."
-        End If
-        Dim grid = children[0]
-        If window.Width <> 680 Or window.Height <> 340 Or grid.Width <> 640 Or grid.Height <> 288 Or grid.Spacing <> 0 Then
-            Throw "Open a layout with the canvas designer's 4 by 6 grid."
-        End If
-        If grid.Name <> "" Or Not grid.Enabled Or Not grid.Visible Then
-            Throw "Open a layout with an unnamed, visible and enabled designer grid."
-        End If
-
-        Dim layout = New DesignLayout()
-        layout.Title = window.Title
-        layout.Controls = New DesignControl[24]
-        Dim occupied = New Boolean[24]
-        For Each element In grid.Children
-            If element.Kind <> "Label" And element.Kind <> "TextBox" And element.Kind <> "Button" And element.Kind <> "CheckBox" Then
-                Throw "The designer cannot edit a " & element.Kind & " control."
-            End If
-            If element.Row >= 6 Or element.Column >= 4 Or element.RowSpan <> 1 Or element.ColumnSpan <> 1 Then
-                Throw "Each control must occupy one cell inside the 4 by 6 grid."
-            End If
-            If element.Width <> 160 Or element.Height <> 48 Or Not element.Enabled Or Not element.Visible Or element.Checked Then
-                Throw "The designer requires visible, enabled controls with standard cell sizes and unticked check boxes."
-            End If
-            Dim index = element.Row * 4 + element.Column
-            If occupied[index] Then
-                Throw "The layout has more than one control in " & CellDescription(index) & "."
-            End If
-            occupied[index] = True
-
-            ' Empty labels in an export reserve the grid's cells.
-            If element.Kind <> "Label" Or element.Name <> "" Or element.Text <> "" Then
-                If Trim(element.Name) = "" Then
-                    Throw "A control in " & CellDescription(index) & " needs a name."
-                End If
-                Dim control = New DesignControl()
-                control.Kind = element.Kind
-                control.Name = element.Name
-                control.Text = element.Text
-                layout.Controls[index] = control
-            End If
-        Next element
-        Return layout
-    Finally
-        window.Close()
-    End Try
+Function Button(name As String, title As String, width As Integer) As String
+    Return "<Button Name=""" & name & """ Text=""" & title & """ Width=""" & ToStr(width) & """/>"
 End Function
 
 Function EditorXml() As String
-    Dim xml = "<Window Title=""GeoBasic UI designer"" Width=""690"" Height=""515"">"
-    xml = xml & "<StackPanel Spacing=""7"">"
-    xml = xml & "<StackPanel Orientation=""Horizontal"" Spacing=""8"">"
-    xml = xml & "<Label Text=""Window title"" Width=""105""/><TextBox Name=""title"" Text=""Designed UI"" Width=""430""/>"
-    xml = xml & "</StackPanel>"
-    xml = xml & "<Label Text=""Choose a cell and select Apply to place a control. Drag a placed control to move it.""/>"
-    xml = xml & "<Canvas Name=""design"" Height=""288"" TrackInput=""True""/>"
-    xml = xml & "<Grid Spacing=""5"" Height=""60"">"
-    xml = xml & "<Label Text=""Row"" Row=""0"" Column=""0"" Width=""64""/>"
-    xml = xml & "<Label Text=""Column"" Row=""0"" Column=""1"" Width=""64""/>"
-    xml = xml & "<Label Text=""Control type"" Row=""0"" Column=""2"" Width=""110""/>"
-    xml = xml & "<Label Text=""Control name"" Row=""0"" Column=""3"" Width=""150""/>"
-    xml = xml & "<Label Text=""Control text"" Row=""0"" Column=""4"" Width=""220""/>"
-    xml = xml & "<ComboBox Name=""row"" Items=""1|2|3|4|5|6"" Row=""1"" Column=""0"" Width=""64""/>"
-    xml = xml & "<ComboBox Name=""column"" Items=""1|2|3|4"" Row=""1"" Column=""1"" Width=""64""/>"
-    xml = xml & "<ComboBox Name=""kind"" Items=""Label|TextBox|Button|CheckBox"" Row=""1"" Column=""2"" Width=""110""/>"
-    xml = xml & "<TextBox Name=""name"" Row=""1"" Column=""3"" Width=""150""/>"
-    xml = xml & "<TextBox Name=""caption"" Row=""1"" Column=""4"" Width=""220""/>"
-    xml = xml & "</Grid>"
-    xml = xml & "<StackPanel Orientation=""Horizontal"" Spacing=""8"">"
-    xml = xml & "<Button Name=""apply"" Text=""Apply"" Width=""105""/>"
-    xml = xml & "<Button Name=""delete"" Text=""Delete"" Width=""105""/>"
-    xml = xml & "<Button Name=""open"" Text=""Open XML"" Width=""115""/>"
-    xml = xml & "<Button Name=""save"" Text=""Save XML"" Width=""115""/>"
-    xml = xml & "<CheckBox Name=""exportBasic"" Text=""Export BASIC skeleton"" Width=""185""/>"
-    xml = xml & "</StackPanel>"
-    xml = xml & "<Label Name=""status""/>"
+    Dim xml = "<Window Title=""GeoBasic Canvas Designer"" Width=""1040"" Height=""730"" Responsive=""True"" TrackResize=""True"">"
+    xml &= "<StackPanel Spacing=""8"">"
+    xml &= "<StackPanel Name=""fileBar"" Orientation=""Horizontal"" Wrap=""True"" Spacing=""6"">"
+    xml &= Button("new", "New layout", 105) & Button("demo", "Sample layout", 115) & Button("open", "Open XML", 100)
+    xml &= Button("save", "Save XML", 100) & Button("saveAs", "Save XML as", 110) & Button("export", "Export BASIC", 115)
+    xml &= Button("preview", "Preview layout", 125) & Button("undo", "Undo", 75) & Button("redo", "Redo", 75)
+    xml &= "</StackPanel>"
+    xml &= "<Grid Spacing=""12"" Height=""405"">"
+    xml &= "<StackPanel Row=""0"" Column=""0"" Width=""355"" Spacing=""6"">"
+    xml &= "<Label Text=""Layout outline""/><ListBox Name=""outline"" Height=""284""/>"
+    xml &= "<StackPanel Orientation=""Horizontal"" Wrap=""True"" Spacing=""6"">"
+    xml &= Button("up", "Move up", 90) & Button("down", "Move down", 95) & Button("remove", "Delete", 80)
+    xml &= "</StackPanel>"
+    xml &= "</StackPanel>"
+    xml &= "<StackPanel Row=""0"" Column=""1"" Width=""560"" Spacing=""6"">"
+    xml &= "<Label Text=""Control palette""/><ComboBox Name=""kind""/>"
+    xml &= "<StackPanel Orientation=""Horizontal"" Wrap=""True"" Spacing=""6"">"
+    xml &= Button("addChild", "Add child", 110) & Button("addSibling", "Add beside", 115)
+    xml &= "</StackPanel>"
+    xml &= "<Label Text=""Destination parent""/><ComboBox Name=""parents""/>"
+    xml &= "<StackPanel Orientation=""Horizontal"" Wrap=""True"" Spacing=""6"">"
+    xml &= Button("reparent", "Move to parent", 130)
+    xml &= "</StackPanel>"
+    xml &= "<Label Text=""Property""/><ComboBox Name=""properties""/>"
+    xml &= "<Label Name=""valueLabel"" Text=""Property value""/><TextBox Name=""value""/><ComboBox Name=""valueChoice"" Visible=""False""/>"
+    xml &= "<StackPanel Orientation=""Horizontal"" Wrap=""True"" Spacing=""6"">"
+    xml &= Button("apply", "Apply property", 130) & Button("unset", "Use default", 110)
+    xml &= "</StackPanel></StackPanel></Grid>"
+    xml &= "<StackPanel Orientation=""Horizontal"" Wrap=""True"" Spacing=""8"">"
+    xml &= "<CheckBox Name=""overviewOn"" Text=""Show canvas outline"" Checked=""True"" Width=""195""/>"
+    xml &= "<Label Name=""windowSize"" Width=""325"" Text=""Resize the window to see its client size.""/>"
+    xml &= "</StackPanel>"
+    xml &= "<Canvas Name=""overview"" Height=""148"" TrackInput=""True""/>"
+    xml &= "<Label Name=""status"" Text=""Select a parent in the outline, choose a control and use Add child."" Width=""910""/>"
     Return xml & "</StackPanel></Window>"
 End Function
 
-Sub DrawDesign(canvas As UICanvas, controls As DesignControl[], selected As Integer)
-    canvas.Clear("#FFFFFF")
-    For index As Integer = 0 To controls.Length - 1
-        Dim x = (index Mod 4) * 160
-        Dim y = (index \ 4) * 48
-        Dim control = controls[index]
-        canvas.DrawRectangle(x + 1, y + 1, 158, 46, "#EEF2F6", True)
-        If control <> Nothing Then
-            Dim caption = control.Text
-            If caption = "" Then
-                caption = control.Name
-            End If
-            If Len(caption) > 13 Then
-                ' Keep UTF-16 surrogate pairs intact at the preview boundary.
-                Dim boundary = CharCode(Mid(caption, 13, 1))
-                Dim length = 13
-                If boundary >= 55296 And boundary <= 56319 Then
-                    length = 12
-                End If
-                caption = Left(caption, length) & "..."
-            End If
-            canvas.DrawRectangle(x + 3, y + 3, 154, 42, "#FFFFFF", True)
-            canvas.DrawText(control.Kind, x + 10, y + 17, 12, "#315A80")
-            canvas.DrawText(caption, x + 10, y + 36, 15, "#152B40")
-        End If
-        If index = selected Then
-            canvas.DrawRectangle(x + 2, y + 2, 156, 44, "#0049A1", False, 3)
-        End If
-    Next index
-End Sub
-
-Function CanvasCell(event As UIEvent) As Integer
-    If event.X = Nothing Or event.Y = Nothing Then
-        Return -1
-    End If
-    Dim x = ToInt(event.X)
-    Dim y = ToInt(event.Y)
-    If x < 0 Or x >= 640 Or y < 0 Or y >= 288 Then
-        Return -1
-    End If
-    Return (y \ 48) * 4 + (x \ 160)
+Function ExampleLayout() As UiDesignerDocument.Node
+    Dim xml = "<Window Title=""Station enquiry"" Width=""715"" Height=""495"" Responsive=""True"" TrackResize=""True"">"
+    xml &= "<MenuBar><Menu Text=""File""><MenuItem Name=""close"" Text=""Close preview""/></Menu></MenuBar>"
+    xml &= "<StackPanel Spacing=""8""><StackPanel Name=""tools"" Orientation=""Horizontal"" Wrap=""True"" Spacing=""6"">"
+    xml &= "<Button Name=""search"" Text=""Find a station"" Width=""160""/>"
+    xml &= "<Button Name=""departures"" Text=""Show departures"" Width=""170""/>"
+    xml &= "<Button Name=""arrivals"" Text=""Show arrivals"" Width=""145""/>"
+    xml &= "<CheckBox Name=""express"" Text=""Express only"" Width=""145""/>"
+    xml &= "</StackPanel><Grid Spacing=""7""><Label Text=""Station"" Row=""0"" Column=""0""/>"
+    xml &= "<TextBox Name=""station"" Text=""Bath Spa"" Row=""0"" Column=""1""/>"
+    xml &= "<ListBox Name=""routes"" Width=""165"" Height=""120"" Row=""1"" Column=""0""/>"
+    xml &= "<DataGrid Name=""times"" Columns=""Station|Platform"" Width=""400"" Height=""120"" Row=""1"" Column=""1""/>"
+    xml &= "<ComboBox Name=""direction"" Items=""Towards Bristol|Towards London"" Row=""2"" Column=""0""/>"
+    xml &= "<Canvas Name=""map"" Width=""320"" Height=""100"" Row=""2"" Column=""1""/></Grid>"
+    Return UiDesignerDocument.ReadMarkup(xml & "</StackPanel></Window>")
 End Function
 
-Sub DrawMovePreview(canvas As UICanvas, controls As DesignControl[], selected As Integer, destination As Integer)
-    DrawDesign(canvas, controls, selected)
-    If destination >= 0 Then
-        Dim colour = "#18764C"
-        If controls[destination] <> Nothing Then
-            colour = "#A82320"
-        End If
-        canvas.DrawRectangle((destination Mod 4) * 160 + 5, (destination \ 4) * 48 + 5, 150, 38, colour, False, 3)
-    End If
-End Sub
+Class PreviewRow
+    Public Station As String
+    Public Platform As Integer
 
-Function CellDescription(index As Integer) As String
-    Return "row " & ToStr(index \ 4 + 1) & ", column " & ToStr(index Mod 4 + 1)
-End Function
+    Public Sub New(station As String, platform As Integer)
+        Me.Station = station
+        Me.Platform = platform
+    End Sub
+End Class
 
-Sub SelectCell(window As UIWindow, controls As DesignControl[], index As Integer)
-    window.Find("row").SelectedIndex = index \ 4
-    window.Find("column").SelectedIndex = index Mod 4
-    Dim kind = window.Find("kind")
-    Dim control = controls[index]
-    Dim status = window.Find("status")
-    If control = Nothing Then
-        kind.SelectedIndex = 0
-        window.Find("name").Text = "control" & ToStr(index + 1)
-        window.Find("caption").Text = ""
-        status.Text = "Row " & ToStr(index \ 4 + 1) & ", column " & ToStr(index Mod 4 + 1) & " is empty."
-        Return
-    End If
-    Dim kinds = kind.Items
-    For choice As Integer = 0 To kinds.Length - 1
-        If kinds[choice] = control.Kind Then
-            kind.SelectedIndex = choice
-        End If
-    Next choice
-    window.Find("name").Text = control.Name
-    window.Find("caption").Text = control.Text
-    status.Text = "Selected " & control.Name & " in " & CellDescription(index) & "."
-End Sub
+Class PreviewModel
+    Public Rows As List(Of PreviewRow)
+    Public Choices As String[]
+    Public Selection As Integer
 
-Sub ApplyControl(window As UIWindow, controls As DesignControl[], selected As Integer)
-    Dim name = Trim(window.Find("name").Text)
-    If name = "" Then
-        Throw "Enter a control name."
-    End If
-    For index As Integer = 0 To controls.Length - 1
-        If index <> selected And controls[index] <> Nothing Then
-            If UCase(controls[index].Name) = UCase(name) Then
-                Throw "A control already uses the name " & name & "."
+    Public Sub New()
+        Me.Rows = New List(Of PreviewRow)()
+        Me.Rows.Add(New PreviewRow("Bath Spa", 2))
+        Me.Rows.Add(New PreviewRow("Bristol Temple Meads", 5))
+        Me.Choices = Split("Main line|Severn Beach|Weston-super-Mare", "|")
+        Me.Selection = -1
+    End Sub
+End Class
+
+Sub PreparePreview(element As UIElement, model As PreviewModel)
+    Select Case element.Kind
+        Case "Canvas"
+            Dim picture = New UICanvas(420, 140)
+            picture.Clear("#E6EEF4")
+            picture.DrawLine(35, 86, 385, 53, "#224864", 4)
+            picture.DrawEllipse(64, 72, 20, 20, "#276655", True)
+            picture.DrawEllipse(323, 48, 20, 20, "#276655", True)
+            picture.DrawText("Canvas preview", 22, 30, 21, "#172D44")
+            element.Canvas = picture
+        Case "ListBox", "ComboBox"
+            If element.Items.Length = 0 Then
+                element.Bind(model, "Choices", "Items")
+                element.Bind(model, "Selection", "SelectedIndex", True)
             End If
-        End If
-    Next index
-
-    Dim control = New DesignControl()
-    control.Kind = window.Find("kind").SelectedText
-    control.Name = name
-    control.Text = window.Find("caption").Text
-    controls[selected] = control
-    window.Find("name").Text = name
-    window.Find("status").Text = "Placed " & name & " in " & CellDescription(selected) & "."
+        Case "DataGrid"
+            Dim columns = element.Columns
+            If columns.Length = 2 And columns[0] = "Station" And columns[1] = "Platform" Then
+                element.BindRows(model, "Rows")
+            ElseIf columns.Length > 0 Then
+                Dim values = New String[columns.Length]
+                For index As Integer = 0 To columns.Length - 1
+                    values[index] = "Sample " & ToStr(index + 1)
+                Next index
+                element.Data = CsvCreate(columns.Length).CsvAppendRow(values)
+            End If
+    End Select
+    For Each child In element.Children
+        PreparePreview(child, model)
+    Next child
 End Sub
 
-Function HasPendingControl(window As UIWindow, control As DesignControl, index As Integer) As Boolean
-    Dim kind = "Label"
-    Dim name = "control" & ToStr(index + 1)
-    Dim caption = ""
-    If control <> Nothing Then
-        kind = control.Kind
-        name = control.Name
-        caption = control.Text
-    End If
-    Return window.Find("kind").SelectedText <> kind Or window.Find("name").Text <> name Or window.Find("caption").Text <> caption
-End Function
-
-Function MoveControl(window As UIWindow, controls As DesignControl[], source As Integer, destination As Integer, selected As Integer) As Integer
-    Dim status = window.Find("status")
-    If destination < 0 Or controls[source] = Nothing Then
-        status.Text = "Drag cancelled."
-        Return selected
-    End If
-    If source = destination Then
-        status.Text = "Selected " & controls[source].Name & " in " & CellDescription(source) & "."
-        Return selected
-    End If
-    If controls[destination] <> Nothing Then
-        status.Text = "The destination in " & CellDescription(destination) & " is occupied."
-        Return selected
-    End If
-    If selected = destination And HasPendingControl(window, Nothing, selected) Then
-        status.Text = "Apply or discard the draft in " & CellDescription(destination) & " before moving a control there."
-        Return selected
-    End If
-
-    controls[destination] = controls[source]
-    controls[source] = Nothing
-    If selected = source Then
-        selected = destination
-        ' Move the selected cell without reloading its inspector draft.
-        window.Find("row").SelectedIndex = selected \ 4
-        window.Find("column").SelectedIndex = selected Mod 4
-    Else
-        If selected = destination Then
-            SelectCell(window, controls, selected)
-        End If
-    End If
-    status.Text = "Moved " & controls[destination].Name & " to " & CellDescription(destination) & "."
-    Return selected
+Function OpenPreview(root As UiDesignerDocument.Node, backend As String) As UIWindow
+    Dim preview = New UIWindow("Layout preview", backend)
+    Try
+        preview.LoadXml(UiDesignerDocument.Markup(root, 0))
+        preview.TrackResize = True
+        preview.Title = "Preview - " & preview.Title
+        PreparePreview(preview.Root, New PreviewModel())
+        preview.Show()
+        Return preview
+    Catch problem As Exception
+        preview.Close()
+        Throw problem
+    End Try
 End Function
 
 Function BasicString(value As String) As String
@@ -289,26 +165,42 @@ Function BasicString(value As String) As String
     Return quote & escaped & quote
 End Function
 
-Function EventGuard(control As DesignControl, parenthesised As Boolean) As String
+Function EventGuard(control As UiDesignerDocument.Node, parenthesised As Boolean) As String
     Dim kind = "Change"
-    If control.Kind = "Button" Then
-        kind = "Click"
-    End If
-    Dim name = BasicString(control.Name)
+    Select Case control.Kind
+        Case "Button", "MenuItem", "Canvas"
+            kind = "Click"
+        Case "Window"
+            Return "If event.Kind = ""Resize"" Then"
+    End Select
+    Dim name = BasicString(control.Setting("Name", ""))
     If parenthesised Then
         name = "(" & name & ")"
     End If
     Return "If event.Kind = " & BasicString(kind) & " And event.Name = " & name & " Then"
 End Function
 
-Function EventStub(control As DesignControl, newline As String) As String
+Function HasEvent(control As UiDesignerDocument.Node) As Boolean
+    If control.Kind = "Window" Then
+        Return LCase(control.Setting("TrackResize", "False")) = "true"
+    End If
+    Return control.Setting("Name", "") <> "" And InStr("|Button|MenuItem|Canvas|CheckBox|ListBox|ComboBox|DataGrid|TextBox|", "|" & control.Kind & "|") > 0
+End Function
+
+Function EventStub(control As UiDesignerDocument.Node, newline As String) As String
     Dim note = "Use event.Text to handle the new text."
-    If control.Kind = "Button" Then
-        note = "Handle the button click."
-    End If
-    If control.Kind = "CheckBox" Then
-        note = "Use event.Checked to handle the new check box state."
-    End If
+    Select Case control.Kind
+        Case "Button", "MenuItem"
+            note = "Handle the click."
+        Case "Canvas"
+            note = "Use event.X and event.Y for the raster position."
+        Case "CheckBox"
+            note = "Use event.Checked to handle the new check box state."
+        Case "ListBox", "ComboBox", "DataGrid"
+            note = "Use event.SelectedIndex to handle the new selection."
+        Case "Window"
+            note = "Use event.ClientWidth and event.ClientHeight for the actual client size."
+    End Select
     Return "    " & EventGuard(control, True) & newline & "        ' TODO: " & note & newline & "    End If" & newline & newline
 End Function
 
@@ -316,18 +208,19 @@ Function StubMarker() As String
     Return "' GeoBasic designer inserts new event stubs here."
 End Function
 
-Function SkeletonSource(layoutName As String, controls As DesignControl[]) As String
+Function SkeletonSource(layoutName As String, controls As List(Of OutlineEntry)) As String
     Dim newline = CharFromCode(10)
     Dim source = "' Keep the XML beside this program and run GeoBasic from that folder." & newline & newline
     source = source & "Sub HandleEvent(window As UIWindow, event As UIEvent)" & newline
     source = source & "    If event = Nothing Then" & newline
     source = source & "        Return" & newline
     source = source & "    End If" & newline & newline
-    For Each control In controls
-        If control <> Nothing And control.Kind <> "Label" Then
+    For Each entry In controls
+        Dim control = entry.Item
+        If HasEvent(control) Then
             source = source & EventStub(control, newline)
         End If
-    Next control
+    Next entry
     source = source & "    " & StubMarker() & newline & newline
     source = source & "    If event.Kind = ""Close"" Then" & newline
     source = source & "        ' TODO: Handle the window closing." & newline
@@ -371,7 +264,7 @@ Function EventLineKey(line As String) As String
     Return key
 End Function
 
-Function MergeSkeletonSource(source As String, controls As DesignControl[]) As String?
+Function MergeSkeletonSource(source As String, controls As List(Of OutlineEntry)) As String?
     Dim lf = CharFromCode(10)
     Dim cr = CharFromCode(13)
     Dim signature = "subhandleevent(windowasuiwindow,eventasuievent"
@@ -443,13 +336,14 @@ Function MergeSkeletonSource(source As String, controls As DesignControl[]) As S
         newline = closeNewline
     End If
     Dim stubs = ""
-    For Each control In controls
-        If control <> Nothing And control.Kind <> "Label" Then
+    For Each entry In controls
+        Dim control = entry.Item
+        If HasEvent(control) Then
             If Not headers.Contains(EventLineKey(EventGuard(control, True))) And Not headers.Contains(EventLineKey(EventGuard(control, False))) Then
                 stubs = stubs & EventStub(control, newline)
             End If
         End If
-    Next control
+    Next entry
     If stubs = "" Then
         Return source
     End If
@@ -460,7 +354,7 @@ Function MergeSkeletonSource(source As String, controls As DesignControl[]) As S
     Return Left(source, insertAt - 1) & stubs & Mid(source, insertAt, Len(source))
 End Function
 
-Sub SaveSkeleton(window As UIWindow, xmlPath As String, controls As DesignControl[])
+Sub SaveSkeleton(window As UIWindow, xmlPath As String, controls As List(Of OutlineEntry))
     Dim basicPath = xmlPath & ".bas"
     If LCase(Right(xmlPath, 4)) = ".xml" Then
         basicPath = Left(xmlPath, Len(xmlPath) - 4) & ".bas"
@@ -482,176 +376,725 @@ Sub SaveSkeleton(window As UIWindow, xmlPath As String, controls As DesignContro
             If Not BinaryEquals(original, ReadBinary(basicPath)) Then
                 Throw "The BASIC file changed during export. Save XML again to retry."
             End If
-            Dim merged = BinaryUtf8(ToStr(updated))
-            merged.Save(basicPath)
+            UiDesignerDocument.WriteAtomic(basicPath, BinaryUtf8(ToStr(updated)))
             status.Text = "Saved XML and added new BASIC event stubs."
             Return
         End If
 
-        ' Use the host's path separator and keep the generated program portable.
-        Dim samplePath = FullPath("layout.xml")
-        Dim separator = Mid(samplePath, Len(samplePath) - Len("layout.xml"), 1)
-        Dim parts = Split(xmlPath, separator)
-        Dim layoutName = parts[parts.Length - 1]
-        Dim skeleton = BinaryUtf8(SkeletonSource(layoutName, controls))
-        skeleton.Save(basicPath)
+        ' Keep the generated program portable.
+        Dim skeleton = BinaryUtf8(SkeletonSource(FileName(xmlPath), controls))
+        UiDesignerDocument.WriteAtomic(basicPath, skeleton)
         status.Text = "Saved XML and BASIC skeleton."
     Catch problem
         status.Text = "XML saved. BASIC export failed. " & problem.Message
     End Try
 End Sub
 
-Function SaveLayout(window As UIWindow, xml As String, initialPath As String) As String
-    ' Check the markup using the same parser as programs that load the file.
-    Dim validationWindow = New UIWindow("Validate layout", "Headless")
-    Try
-        validationWindow.LoadXml(xml)
-    Finally
-        validationWindow.Close()
-    End Try
+Class DesignerSession
+    Public Window As UIWindow
+    Public Root As UiDesignerDocument.Node
+    Private Selected As UiDesignerDocument.Node
+    Private Entries As List(Of OutlineEntry)
+    Private Parents As List(Of UiDesignerDocument.Node)
+    Private History As List(Of String)
+    Private ForwardHistory As List(Of String)
+    Private Overview As UICanvas
+    Private Preview As UIWindow
+    Private Backend As String
+    Private Path As String
+    Private SavedMarkup As String
+    Private OriginalFile As BinaryData
+    Private CurrentProperty As String
+    Private OverviewStart As Integer
+    Private DragStart As Integer
 
-    Dim path = window.ShowDialog("SaveFile", "Save UI XML", initialPath)
-    If path <> "" Then
-        WriteText(path, xml)
-        window.Find("status").Text = "Saved " & path
-    End If
-    Return path
-End Function
+    Public Sub New(backend As String)
+        Me.Backend = backend
+        Me.Window = New UIWindow("GeoBasic Canvas Designer", backend)
+        Me.Window.LoadXml(EditorXml())
+        Me.Overview = New UICanvas(980, 148)
+        Me.Window.Find("overview").Canvas = Me.Overview
+        Me.Window.Find("kind").Items = UiDesignerDocument.ControlKinds()
+        Me.Window.Find("kind").SelectedIndex = 1
+        Me.ResetDocument(UiDesignerDocument.NewLayout(), "", Nothing)
+    End Sub
 
-Dim designer = New UIWindow("GeoBasic UI designer")
-designer.LoadXml(EditorXml())
-Dim canvas = New UICanvas(640, 288)
-designer.Find("design").Canvas = canvas
-Dim controls = New DesignControl[24]
-Dim selected = 0
-Dim dragSource = -1
-Dim dragDestination = -1
-Dim layoutPath = FullPath("designed-ui.xml")
-Dim savedXml = LayoutXml(controls, designer.Find("title").Text)
-SelectCell(designer, controls, selected)
-DrawDesign(canvas, controls, selected)
+    Public Sub ResetDocument(root As UiDesignerDocument.Node, path As String, original As BinaryData)
+        Me.Root = root
+        Me.Selected = root
+        Me.Path = path
+        Me.SavedMarkup = UiDesignerDocument.Markup(root, 0)
+        Me.OriginalFile = original
+        Me.History = New List(Of String)()
+        Me.ForwardHistory = New List(Of String)()
+        Me.CurrentProperty = ""
+        Me.DragStart = -1
+        Me.DrawOutline()
+    End Sub
 
-Try
-    designer.Show()
-    While designer.IsOpen
-        Dim event = designer.NextEvent()
-        If event <> Nothing And designer.IsOpen Then
-            Dim nextCell = selected
-            If event.Kind = "Change" And (event.Name = "row" Or event.Name = "column") Then
-                Dim row = designer.Find("row").SelectedIndex
-                Dim column = designer.Find("column").SelectedIndex
-                If row >= 0 And column >= 0 Then
-                    nextCell = row * 4 + column
+    Private Sub Status(message As String)
+        Me.Window.Find("status").Text = message
+    End Sub
+
+    Private Sub Remember(before As String)
+        If before = UiDesignerDocument.Markup(Me.Root, 0) Then
+            Return
+        End If
+        Me.History.Add(before)
+        If Me.History.Count > 30 Then
+            Me.History.RemoveAt(0)
+        End If
+        Me.ForwardHistory.Clear()
+    End Sub
+
+    Public Sub RestoreHistory(back As Boolean)
+        Dim fromHistory = Me.History
+        Dim toHistory = Me.ForwardHistory
+        If Not back Then
+            fromHistory = Me.ForwardHistory
+            toHistory = Me.History
+        End If
+        If fromHistory.Count = 0 Then
+            Return
+        End If
+        Dim name = Me.Selected.Setting("Name", "")
+        Dim at = fromHistory.Count - 1
+        Dim root = UiDesignerDocument.ReadMarkup(fromHistory[at])
+        toHistory.Add(UiDesignerDocument.Markup(Me.Root, 0))
+        fromHistory.RemoveAt(at)
+        Me.Root = root
+        Me.Selected = UiDesignerDocument.Find(root, name)
+        If Me.Selected = Nothing Then
+            Me.Selected = root
+        End If
+        Me.DrawOutline()
+        If back Then
+            Me.Status("Undid the last edit.")
+        Else
+            Me.Status("Redid the last edit.")
+        End If
+    End Sub
+
+    Private Sub SelectItem(node As UiDesignerDocument.Node)
+        Me.Selected = node
+        Me.CurrentProperty = ""
+        Me.DrawOutline()
+        Me.Status("Selected " & node.Caption() & ".")
+    End Sub
+
+    Private Sub DrawOutline()
+        Me.Entries = Outline(Me.Root)
+        Dim names = New List(Of String)()
+        Dim destinations = New List(Of String)()
+        Me.Parents = New List(Of UiDesignerDocument.Node)()
+        Dim selectedIndex = 0
+        For index As Integer = 0 To Me.Entries.Count - 1
+            Dim entry = Me.Entries[index]
+            Dim indent = UiDesignerDocument.Indent(entry.Depth)
+            Dim description = entry.Item.Caption()
+            If entry.Depth > 0 Then
+                description = "- " & description
+            End If
+            names.Add(indent & description)
+            If entry.Item = Me.Selected Then
+                selectedIndex = index
+            End If
+            If Me.Selected.Parent <> Nothing And entry.Item <> Me.Selected.Parent And Not UiDesignerDocument.ContainsNode(Me.Selected, entry.Item) And UiDesignerDocument.CanContain(entry.Item, Me.Selected.Kind) Then
+                Me.Parents.Add(entry.Item)
+                destinations.Add(indent & entry.Item.Caption())
+            End If
+        Next index
+
+        Dim outline = Me.Window.Find("outline")
+        outline.Items = names.ToArray()
+        outline.SelectedIndex = selectedIndex
+        Dim parents = Me.Window.Find("parents")
+        parents.Items = destinations.ToArray()
+        parents.SelectedIndex = -1
+        Me.Window.Find("reparent").Enabled = Me.Parents.Count > 0
+        Me.Window.Find("remove").Enabled = Me.Selected.Parent <> Nothing
+        Me.Window.Find("addSibling").Enabled = Me.Selected.Parent <> Nothing
+        Dim canMoveUp = False
+        Dim canMoveDown = False
+        If Me.Selected.Parent <> Nothing Then
+            Dim index = UiDesignerDocument.IndexOfChild(Me.Selected.Parent, Me.Selected)
+            canMoveUp = index > 0
+            canMoveDown = index < Me.Selected.Parent.Children.Count - 1
+        End If
+        Me.Window.Find("up").Enabled = canMoveUp
+        Me.Window.Find("down").Enabled = canMoveDown
+
+        Dim properties = Me.Window.Find("properties")
+        Dim fields = UiDesignerDocument.EditableProperties(Me.Selected)
+        properties.Items = fields
+        Dim field = 0
+        For index As Integer = 0 To fields.Length - 1
+            If fields[index] = Me.CurrentProperty Then
+                field = index
+            End If
+        Next index
+        properties.SelectedIndex = field
+        Me.CurrentProperty = fields[field]
+        Me.ReadProperty()
+        Me.DrawOverview(selectedIndex)
+    End Sub
+
+    Private Sub ReadProperty()
+        Dim key = Me.CurrentProperty
+        Dim kind = UiDesignerDocument.PropertyKind(key)
+        Dim setting = Me.Selected.Setting(key, "")
+        Dim label = key & " (" & LCase(kind) & ")"
+        If Not Me.Selected.Attributes.ContainsKey(key) Then
+            label &= " uses the default"
+        End If
+        If kind = "List" Then
+            label &= ". Separate entries with |."
+        End If
+        Me.Window.Find("valueLabel").Text = label
+        Me.Window.Find("unset").Enabled = Me.Selected.Attributes.ContainsKey(key)
+        Dim choices = Me.Window.Find("valueChoice")
+        Dim field = Me.Window.Find("value")
+        choices.Visible = kind = "Boolean" Or kind = "Orientation"
+        field.Visible = Not choices.Visible
+        If choices.Visible Then
+            Dim values = Split("Use default|True|False", "|")
+            If kind = "Orientation" Then
+                values = Split("Use default|Horizontal|Vertical", "|")
+            End If
+            choices.Items = values
+            choices.SelectedIndex = 0
+            For index As Integer = 1 To values.Length - 1
+                If UCase(setting) = UCase(values[index]) Then
+                    choices.SelectedIndex = index
                 End If
+            Next index
+        Else
+            field.Text = setting
+        End If
+    End Sub
+
+    Private Function DraftValue() As String
+        Dim choices = Me.Window.Find("valueChoice")
+        If choices.Visible Then
+            If choices.SelectedIndex <= 0 Then
+                Return ""
             End If
-            If event.Name = "design" Then
-                Select Case event.Kind
-                    Case "Click"
-                        Dim cell = CanvasCell(event)
-                        If cell >= 0 Then
-                            nextCell = cell
-                        End If
-                    Case "Hover"
-                        Dim cell = CanvasCell(event)
-                        If cell >= 0 And controls[cell] <> Nothing Then
-                            Dim control = controls[cell]
-                            Dim tooltip = control.Name & " (" & control.Kind & ")"
-                            If control.Text <> "" Then
-                                tooltip = tooltip & ". " & control.Text
-                            End If
-                            designer.ShowTooltip(event, tooltip)
-                        End If
-                    Case "DragStart"
-                        Dim cell = CanvasCell(event)
-                        If cell >= 0 And controls[cell] <> Nothing Then
-                            dragSource = cell
-                            dragDestination = -1
-                        End If
-                    Case "DragMove"
-                        If dragSource >= 0 Then
-                            Dim cell = CanvasCell(event)
-                            If cell = dragSource Then
-                                cell = -1
-                            End If
-                            If cell <> dragDestination Then
-                                dragDestination = cell
-                                DrawMovePreview(canvas, controls, selected, cell)
-                                designer.Refresh()
-                            End If
-                        End If
-                    Case "Drop", "DragCancel"
-                        If dragSource >= 0 Then
-                            Dim destination = -1
-                            If event.Kind = "Drop" Then
-                                destination = CanvasCell(event)
-                            End If
-                            selected = MoveControl(designer, controls, dragSource, destination, selected)
-                            nextCell = selected
-                            dragSource = -1
-                            dragDestination = -1
-                            DrawDesign(canvas, controls, selected)
-                            designer.Refresh()
-                        End If
-                End Select
+            Return choices.SelectedText
+        End If
+        Return Me.Window.Find("value").Text
+    End Function
+
+    Private Function HasDraft() As Boolean
+        Dim draft = Me.DraftValue()
+        Dim current = Me.Selected.Setting(Me.CurrentProperty, "")
+        If Me.Window.Find("valueChoice").Visible Then
+            Return LCase(draft) <> LCase(current)
+        End If
+        Return draft <> current
+    End Function
+
+    Public Sub ApplyProperty(unset As Boolean)
+        Dim before = UiDesignerDocument.Markup(Me.Root, 0)
+        Dim key = Me.CurrentProperty
+        Dim present = Me.Selected.Attributes.ContainsKey(key)
+        Dim previous = Me.Selected.Setting(key, "")
+        Try
+            Dim value = Me.DraftValue()
+            If unset Or (Me.Window.Find("valueChoice").Visible And value = "") Then
+                Me.Selected.Attributes.Remove(key)
+            Else
+                Me.Selected.Attributes[key] = UiDesignerDocument.NormalisedSetting(key, value)
             End If
-            If nextCell <> selected Then
-                selected = nextCell
-                SelectCell(designer, controls, selected)
-                DrawDesign(canvas, controls, selected)
-                designer.Refresh()
+            UiDesignerDocument.Validate(UiDesignerDocument.Markup(Me.Root, 0))
+        Catch problem As Exception
+            If present Then
+                Me.Selected.Attributes[key] = previous
+            Else
+                Me.Selected.Attributes.Remove(key)
             End If
-            If event.Kind = "Click" And event.Name <> "design" Then
-                Try
-                    If event.Name = "apply" Then
-                        ApplyControl(designer, controls, selected)
-                        dragSource = -1
-                        dragDestination = -1
-                        DrawDesign(canvas, controls, selected)
+            Throw problem
+        End Try
+        Me.Remember(before)
+        Me.DrawOutline()
+        Me.Status("Applied " & key & " to " & Me.Selected.Caption() & ".")
+    End Sub
+
+    Private Sub ApplyDraft()
+        If Me.HasDraft() Then
+            Me.ApplyProperty(False)
+        End If
+    End Sub
+
+    Private Sub DrawOverview(index As Integer)
+        Dim picture = Me.Overview
+        Dim rows = Max(1, (picture.Height - 10) \ 28)
+        Me.OverviewStart = Max(0, Min(index - rows \ 2, Me.Entries.Count - rows))
+        picture.Clear("#203448")
+        For row As Integer = 0 To rows - 1
+            Dim at = Me.OverviewStart + row
+            If at >= Me.Entries.Count Then
+                Exit For
+            End If
+            Dim entry = Me.Entries[at]
+            Dim y = row * 28 + 4
+            Dim x = Min(24 * entry.Depth + 8, picture.Width \ 2)
+            Dim fill = "#304A60"
+            If at = index Then
+                fill = "#135F89"
+            End If
+            picture.DrawRectangle(x, y, picture.Width - x - 8, 25, fill, True)
+            Dim caption = entry.Item.Caption()
+            Dim limit = Max(5, (picture.Width - x - 28) \ 10)
+            If Len(caption) > limit Then
+                Dim last = CharCode(Mid(caption, limit, 1))
+                If last >= 55296 And last <= 56319 Then
+                    limit -= 1
+                End If
+                caption = Left(caption, limit) & "..."
+            End If
+            picture.DrawText(caption, x + 9, y + 18, 15, "#FFFFFF")
+        Next row
+        Me.Window.Refresh()
+    End Sub
+
+    Public Sub Resize(event As UIEvent)
+        Dim wide = ValueOr(event.ClientWidth, 0)
+        Dim tall = ValueOr(event.ClientHeight, 0)
+        Me.Window.Find("windowSize").Text = "Actual client size " & ToStr(wide) & " Ã— " & ToStr(tall)
+        Dim canvasWidth = Max(220, Min(1600, wide - 28))
+        If Me.Overview.Width <> canvasWidth Then
+            Me.Overview.Resize(canvasWidth, Me.Overview.Height, False)
+            Me.DrawOverview(Me.Window.Find("outline").SelectedIndex)
+        End If
+    End Sub
+
+    Private Function CanvasIndex(event As UIEvent) As Integer
+        Dim y = ValueOr(event.Y, -1) - 4
+        If y < 0 Then
+            Return -1
+        End If
+        Dim index = Me.OverviewStart + y \ 28
+        If index >= Me.Entries.Count Then
+            Return -1
+        End If
+        Return index
+    End Function
+
+    Private Sub CanvasEvent(event As UIEvent)
+        Dim index = Me.CanvasIndex(event)
+        Select Case event.Kind
+            Case "Click"
+                If index >= 0 Then
+                    Dim selected = Me.Entries[index].Item
+                    Me.ApplyDraft()
+                    Me.SelectItem(selected)
+                End If
+            Case "Hover"
+                If index >= 0 Then
+                    Me.Window.ShowTooltip(event, Me.Entries[index].Item.Caption())
+                End If
+            Case "KeyDown"
+                Dim at = Me.Window.Find("outline").SelectedIndex
+                Dim nextIndex = at
+                If event.Key = "Up" Then
+                    nextIndex -= 1
+                End If
+                If event.Key = "Down" Then
+                    nextIndex += 1
+                End If
+                If nextIndex <> at And nextIndex >= 0 And nextIndex < Me.Entries.Count Then
+                    Dim selected = Me.Entries[nextIndex].Item
+                    Me.ApplyDraft()
+                    Me.SelectItem(selected)
+                End If
+            Case "DragStart"
+                Me.DragStart = index
+            Case "DragCancel"
+                Me.DragStart = -1
+            Case "Drop"
+                Dim fromIndex = Me.DragStart
+                Me.DragStart = -1
+                If fromIndex >= 0 And fromIndex < Me.Entries.Count And index >= 0 And fromIndex <> index Then
+                    Dim node = Me.Entries[fromIndex].Item
+                    Dim target = Me.Entries[index].Item
+                    If node.Parent = Nothing Or node.Parent <> target.Parent Then
+                        Throw "Use Move to parent to move a control to another container."
                     End If
-                    If event.Name = "delete" Then
-                        controls[selected] = Nothing
-                        dragSource = -1
-                        dragDestination = -1
-                        SelectCell(designer, controls, selected)
-                        DrawDesign(canvas, controls, selected)
-                    End If
-                    If event.Name = "open" Then
-                        Dim path = designer.ShowDialog("OpenFile", "Open UI XML", layoutPath)
-                        If path <> "" Then
-                            Dim layout = LoadLayout(path)
-                            Dim changed = LayoutXml(controls, designer.Find("title").Text) <> savedXml Or HasPendingControl(designer, controls[selected], selected)
-                            If Not changed Or designer.ShowDialog("Confirm", "Discard unsaved changes?", "Opening a layout will replace your current edits.") = "Yes" Then
-                                controls = layout.Controls
-                                designer.Find("title").Text = layout.Title
-                                layoutPath = path
-                                savedXml = LayoutXml(controls, layout.Title)
-                                selected = 0
-                                dragSource = -1
-                                dragDestination = -1
-                                SelectCell(designer, controls, selected)
-                                DrawDesign(canvas, controls, selected)
-                                designer.Find("status").Text = "Opened " & path
-                            End If
-                        End If
-                    End If
-                    If event.Name = "save" Then
-                        Dim xml = LayoutXml(controls, designer.Find("title").Text)
-                        Dim path = SaveLayout(designer, xml, layoutPath)
-                        If path <> "" Then
-                            layoutPath = path
-                            savedXml = xml
-                            If designer.Find("exportBasic").Checked Then
-                                SaveSkeleton(designer, path, controls)
-                            End If
-                        End If
-                    End If
-                Catch problem
-                    designer.Find("status").Text = problem.Message
-                End Try
-                designer.Refresh()
+                    Me.ApplyDraft()
+                    Dim before = UiDesignerDocument.Markup(Me.Root, 0)
+                    Dim distance = UiDesignerDocument.IndexOfChild(node.Parent, target) - UiDesignerDocument.IndexOfChild(node.Parent, node)
+                    UiDesignerDocument.Move(node, distance)
+                    Me.Remember(before)
+                    Me.SelectItem(node)
+                End If
+        End Select
+    End Sub
+
+    Private Sub EditStructure(action As String)
+        Dim destination As UiDesignerDocument.Node
+        If action = "reparent" Then
+            Dim index = Me.Window.Find("parents").SelectedIndex
+            If index < 0 Or index >= Me.Parents.Count Then
+                Throw "Choose a destination parent from the list first."
+            End If
+            destination = Me.Parents[index]
+        End If
+        Me.ApplyDraft()
+        Dim before = UiDesignerDocument.Markup(Me.Root, 0)
+        Dim nextSelection = Me.Selected
+        Select Case action
+            Case "addChild"
+                nextSelection = UiDesignerDocument.Add(Me.Root, Me.Selected, Me.Window.Find("kind").SelectedText, Me.Selected.Children.Count)
+            Case "addSibling"
+                Dim parent = Me.Selected.Parent
+                If parent = Nothing Then
+                    Throw "Select an element below the window to add a sibling."
+                End If
+                nextSelection = UiDesignerDocument.Add(Me.Root, parent, Me.Window.Find("kind").SelectedText, UiDesignerDocument.IndexOfChild(parent, Me.Selected) + 1)
+            Case "up"
+                UiDesignerDocument.Move(Me.Selected, -1)
+            Case "down"
+                UiDesignerDocument.Move(Me.Selected, 1)
+            Case "reparent"
+                UiDesignerDocument.Reparent(destination, Me.Selected)
+            Case "remove"
+                nextSelection = Me.Selected.Parent
+                UiDesignerDocument.Remove(Me.Selected)
+        End Select
+        Try
+            UiDesignerDocument.Validate(UiDesignerDocument.Markup(Me.Root, 0))
+        Catch problem As Exception
+            Me.Root = UiDesignerDocument.ReadMarkup(before)
+            Me.SelectItem(Me.Root)
+            Throw problem
+        End Try
+        Me.Remember(before)
+        Me.SelectItem(nextSelection)
+    End Sub
+
+    Private Function DiscardAllowed() As Boolean
+        If Not Me.HasDraft() And UiDesignerDocument.Markup(Me.Root, 0) = Me.SavedMarkup Then
+            Return True
+        End If
+        Return Me.Window.ShowDialog("Confirm", "Discard unsaved layout changes?", "Choose No to keep editing the current layout.") = "Yes"
+    End Function
+
+    Public Sub OpenPath(path As String)
+        Dim source = ReadBinary(path)
+        Dim root = UiDesignerDocument.ReadMarkup(ReadText(path))
+        If Not BinaryEquals(ReadBinary(path), source) Then
+            Throw "The XML file changed while it was being read. Open it again."
+        End If
+        Me.ResetDocument(root, FullPath(path), source)
+        Me.Status("Opened " & FileName(path) & ".")
+    End Sub
+
+    Private Sub Save(asNew As Boolean)
+        Me.ApplyDraft()
+        Dim path = Me.Path
+        If path = "" Or asNew Then
+            Dim initial = path
+            If initial = "" Then
+                initial = FullPath("designed-ui.xml")
+            End If
+            path = Me.Window.ShowDialog("SaveFile", "Save GeoBasic UI XML", initial)
+            If path = "" Then
+                Return
+            End If
+            If FileExtension(path) = "" Then
+                path &= ".xml"
+            End If
+            path = FullPath(path)
+        End If
+        Dim xml = UiDesignerDocument.Markup(Me.Root, 0)
+        UiDesignerDocument.Validate(xml)
+        If Me.Path <> "" And path = Me.Path And Me.OriginalFile <> Nothing Then
+            If Not FileExists(path) Or Not BinaryEquals(Me.OriginalFile, ReadBinary(path)) Then
+                Throw "The XML file changed on disk. Open it again or use Save XML as."
             End If
         End If
-    End While
-Finally
-    designer.Close()
-End Try
+        Dim content = BinaryUtf8(xml)
+        If xml = Me.SavedMarkup And Me.OriginalFile <> Nothing Then
+            content = Me.OriginalFile
+        End If
+        UiDesignerDocument.WriteAtomic(path, content)
+        Me.OriginalFile = content
+        Me.Path = path
+        Me.SavedMarkup = xml
+        Me.Status("Saved " & FileName(path) & ".")
+    End Sub
+
+    Private Sub StartPreview()
+        Me.ApplyDraft()
+        Dim nextWindow = OpenPreview(Me.Root, Me.Backend)
+        If Me.Preview <> Nothing Then
+            Me.Preview.Close()
+        End If
+        Me.Preview = nextWindow
+        Me.Status("Preview opened. Resize it to try its layout.")
+    End Sub
+
+    Private Sub PollPreview()
+        If Me.Preview = Nothing Or Not Me.Preview.IsOpen Then
+            Return
+        End If
+        Dim event = Me.Preview.NextEvent(0)
+        If event = Nothing Then
+            Return
+        End If
+        Select Case event.Kind
+            Case "Resize"
+                Dim width = ValueOr(event.ClientWidth, 0)
+                Dim height = ValueOr(event.ClientHeight, 0)
+                Me.Status("Preview client size " & ToStr(width) & " Ã— " & ToStr(height))
+            Case "Click"
+                If event.Name = "close" Then
+                    Me.Preview.Close()
+                End If
+        End Select
+    End Sub
+
+    Public Sub Process(event As UIEvent)
+        If event.Kind = "Resize" Then
+            Me.Resize(event)
+            Return
+        End If
+        If event.Name = "overview" Then
+            Me.CanvasEvent(event)
+            Return
+        End If
+        If event.Kind = "Change" Then
+            Select Case event.Name
+                Case "outline"
+                    Dim index = event.SelectedIndex
+                    If index >= 0 And index < Me.Entries.Count Then
+                        Dim selected = Me.Entries[index].Item
+                        Me.ApplyDraft()
+                        Me.SelectItem(selected)
+                    End If
+                Case "properties"
+                    Dim nextKey = event.Text
+                    If nextKey <> "" And nextKey <> Me.CurrentProperty Then
+                        Me.ApplyDraft()
+                        Dim properties = Me.Window.Find("properties")
+                        Dim fields = properties.Items
+                        For index As Integer = 0 To fields.Length - 1
+                            If fields[index] = nextKey Then
+                                properties.SelectedIndex = index
+                            End If
+                        Next index
+                        Me.CurrentProperty = nextKey
+                        Me.ReadProperty()
+                    End If
+                Case "overviewOn"
+                    Me.Window.Find("overview").Visible = event.Checked
+            End Select
+            Return
+        End If
+        If event.Kind <> "Click" Then
+            Return
+        End If
+        Select Case event.Name
+            Case "apply"
+                Me.ApplyProperty(False)
+            Case "unset"
+                Me.ApplyProperty(True)
+            Case "addChild", "addSibling", "up", "down", "remove", "reparent"
+                Me.EditStructure(event.Name)
+            Case "undo"
+                Me.RestoreHistory(True)
+            Case "redo"
+                Me.RestoreHistory(False)
+            Case "preview"
+                Me.StartPreview()
+            Case "new", "demo"
+                If Me.DiscardAllowed() Then
+                    Dim root = UiDesignerDocument.NewLayout()
+                    If event.Name = "demo" Then
+                        root = ExampleLayout()
+                    End If
+                    Me.ResetDocument(root, "", Nothing)
+                    Me.Status("Opened a new layout.")
+                End If
+            Case "open"
+                Dim path = Me.Window.ShowDialog("OpenFile", "Open GeoBasic UI XML", FullPath("designed-ui.xml"))
+                If path <> "" And Me.DiscardAllowed() Then
+                    Me.OpenPath(path)
+                End If
+            Case "save", "saveAs"
+                Me.Save(event.Name = "saveAs")
+            Case "export"
+                If Me.Path = "" Or Me.HasDraft() Or UiDesignerDocument.Markup(Me.Root, 0) <> Me.SavedMarkup Then
+                    Throw "Save the current XML layout before exporting a BASIC skeleton."
+                End If
+                SaveSkeleton(Me.Window, Me.Path, Outline(Me.Root))
+        End Select
+    End Sub
+
+    Public Sub Run()
+        Try
+            Me.Window.Show()
+            While Me.Window.IsOpen
+                Dim event = Me.Window.NextEvent(0.08)
+                Try
+                    If event <> Nothing And Me.Window.IsOpen Then
+                        Me.Process(event)
+                    End If
+                    Me.PollPreview()
+                Catch problem As Exception
+                    Me.Status(problem.Message)
+                End Try
+            End While
+        Finally
+            If Me.Preview <> Nothing Then
+                Me.Preview.Close()
+            End If
+            Me.Window.Close()
+        End Try
+    End Sub
+End Class
+Sub RequireDesigner(condition As Boolean, message As String)
+    If Not condition Then
+        Throw "Designer test failed. " & message
+    End If
+End Sub
+
+Sub SelfTest()
+    Dim xml = "<?xml version=""1.0""?><!-- retained if saved without edits --><Window Title=""Legacy &amp; Co"" Width=""680"" Height=""340""><Grid Width=""640"" Height=""288"" Spacing=""0""><Label Row=""0"" Column=""0"" Width=""160"" Height=""48"" /><Button Name=""legacy"" Text=""Open &#x1F686;"" Row=""0"" Column=""1"" Width=""160"" Height=""48"" /></Grid></Window>"
+    Dim legacy = UiDesignerDocument.ReadMarkup(xml)
+    RequireDesigner(legacy.Setting("Title", "") = "Legacy & Co", "Read a legacy title with XML entities.")
+    Dim oldGrid = legacy.Children[0]
+    RequireDesigner(oldGrid.Children.Count = 2 And oldGrid.Children[0].Setting("Name", "") = "", "Keep the legacy blank grid cell.")
+    Dim priorButton = UiDesignerDocument.Find(legacy, "legacy")
+    RequireDesigner(priorButton.Setting("Text", "") = "Open 🚆" And priorButton.Setting("Column", "") = "1", "Read legacy text and coordinates.")
+    Dim legacyRoundTrip = UiDesignerDocument.ReadMarkup(UiDesignerDocument.Markup(legacy, 0))
+    RequireDesigner(UiDesignerDocument.Markup(legacyRoundTrip, 0) = UiDesignerDocument.Markup(legacy, 0), "Round-trip the legacy design.")
+
+    Dim root = UiDesignerDocument.NewLayout()
+    Dim panel = UiDesignerDocument.Add(root, root, "StackPanel", 0)
+    panel.Attributes["Orientation"] = "Horizontal"
+    panel.Attributes["Wrap"] = "True"
+    Dim grid = UiDesignerDocument.Add(root, root, "Grid", 1)
+    grid.Attributes["Responsive"] = "False"
+    Dim text = UiDesignerDocument.Add(root, panel, "TextBox", 0)
+    Dim button = UiDesignerDocument.Add(root, panel, "Button", 1)
+    Dim originalName = button.Setting("Name", "")
+    UiDesignerDocument.Move(button, -1)
+    RequireDesigner(panel.Children[0] = button, "Reorder siblings.")
+    UiDesignerDocument.Reparent(grid, button)
+    RequireDesigner(grid.Children.Count = 1 And panel.Children.Count = 1 And button.Setting("Row", "") = "0", "Move a control into a grid.")
+    UiDesignerDocument.Remove(text)
+    RequireDesigner(panel.Children.Count = 0, "Remove a selected child.")
+    Try
+        UiDesignerDocument.Attach(panel, root, 0)
+        Throw "The move should not have succeeded."
+    Catch problem As Exception
+        RequireDesigner(InStr(problem.Message, "ancestors") > 0, "Diagnose a cyclic move.")
+    End Try
+    Dim copy = UiDesignerDocument.ReadMarkup(UiDesignerDocument.Markup(root, 0))
+    RequireDesigner(Not copy.Children[0].Attributes.ContainsKey("Responsive"), "Preserve inherited Responsive.")
+    RequireDesigner(copy.Children[1].Setting("Responsive", "") = "False", "Preserve an explicit Responsive override.")
+    RequireDesigner(UiDesignerDocument.Find(copy, originalName).Parent.Kind = "Grid", "Keep a moved control in its new parent.")
+    Try
+        UiDesignerDocument.ReadMarkup("<Window><Grid Wrap=""True""/></Window>")
+        Throw "Unsupported markup should not have loaded."
+    Catch problem As Exception
+        RequireDesigner(InStr(problem.Message, "Wrap") > 0, "Surface the native XML validator's error.")
+    End Try
+
+    Dim session = New DesignerSession("Headless")
+    Dim preview = OpenPreview(ExampleLayout(), "Headless")
+    Try
+        RequireDesigner(session.Window.TrackResize And session.Window.Find("fileBar").Wrap, "Use wrapping and resize events in the editor.")
+        session.Window.Find("value").Text = "Edited title"
+        session.ApplyProperty(False)
+        RequireDesigner(session.Root.Setting("Title", "") = "Edited title", "Apply the typed inspector's property.")
+        session.RestoreHistory(True)
+        RequireDesigner(session.Root.Setting("Title", "") = "Designed UI", "Undo the inspector edit.")
+        session.RestoreHistory(False)
+        RequireDesigner(session.Root.Setting("Title", "") = "Edited title", "Redo the inspector edit.")
+        RequireDesigner(preview.TrackResize And preview.Find("tools").Wrap, "Use wrapping and resize events in the preview.")
+        RequireDesigner(CsvRows(preview.Find("times").Data) = 2 And preview.Find("routes").Items.Length = 3, "Bind typed preview data.")
+        RequireDesigner(preview.Find("map").Canvas <> Nothing, "Draw into a sample canvas.")
+    Finally
+        preview.Close()
+        session.Window.Close()
+    End Try
+
+    Dim fixture = ExampleLayout()
+    Dim skeleton = SkeletonSource("layout.xml", Outline(fixture))
+    Dim directory = CreateTempDirectory()
+    Dim script = JoinPath(directory, "layout.bas")
+    Try
+        UiDesignerDocument.WriteAtomic(script, BinaryUtf8(skeleton))
+        CheckFile(script)
+        Dim previous = UiDesignerDocument.NewLayout()
+        UiDesignerDocument.Add(previous, previous, "Button", 0)
+        Dim oldSkeleton = SkeletonSource("layout.xml", Outline(previous))
+        oldSkeleton = Replace(oldSkeleton, "' TODO: Handle the click.", "Print ""existing handler""")
+        Dim crlf = CharFromCode(13) & CharFromCode(10)
+        Dim bom = CharFromCode(65279)
+        oldSkeleton = bom & Replace(oldSkeleton, CharFromCode(10), crlf)
+        Dim newButton = UiDesignerDocument.Add(previous, previous, "Button", 1)
+        Dim merged = MergeSkeletonSource(oldSkeleton, Outline(previous)).ValueOr("")
+        RequireDesigner(Left(merged, 1) = bom And InStr(merged, "Print ""existing handler""" & crlf) > 0, "Preserve the user's existing handler, UTF-8 marker and newlines.")
+        RequireDesigner(InStr(merged, newButton.Setting("Name", "")) > 0, "Insert the new event handler.")
+        RequireDesigner(MergeSkeletonSource(merged, Outline(previous)) = merged, "Repeat export without duplicating handlers.")
+        RequireDesigner(MergeSkeletonSource("Print 1", Outline(previous)) = Nothing, "Leave unrelated BASIC source intact.")
+        UiDesignerDocument.WriteAtomic(script, BinaryUtf8(merged))
+        CheckFile(script)
+    Finally
+        If FileExists(script) Then
+            DeleteFile(script)
+        End If
+        DeleteDirectory(directory)
+    End Try
+    Print "PASS designer markup, editing, preview bindings and BASIC export"
+End Sub
+
+Function AwaitResize(window As UIWindow) As UIEvent
+    For attempt As Integer = 1 To 20
+        Dim event = window.NextEvent(0.1)
+        If event <> Nothing And event.Kind = "Resize" Then
+            Return event
+        End If
+    Next attempt
+    Throw "The Win32 window did not report its new client size."
+End Function
+
+Sub WindowsTest()
+    Dim session = New DesignerSession("Windows")
+    Dim preview As UIWindow
+    Try
+        session.Window.Show()
+        session.Window.Width = 865
+        session.Window.Height = 670
+        Dim editorSize = AwaitResize(session.Window)
+        session.Process(editorSize)
+        RequireDesigner(ValueOr(editorSize.ClientWidth, 0) > 0 And ValueOr(editorSize.ClientHeight, 0) > 0, "Read the native editor client size.")
+        RequireDesigner(InStr(session.Window.Find("windowSize").Text, ToStr(editorSize.ClientWidth)) > 0, "Update the editor from the actual resize event.")
+        preview = OpenPreview(ExampleLayout(), "Windows")
+        preview.Width = 465
+        Dim previewSize = AwaitResize(preview)
+        RequireDesigner(ValueOr(previewSize.ClientWidth, 0) > 0 And ValueOr(previewSize.ClientWidth, 0) < 715, "Read the narrower native preview size.")
+    Finally
+        If preview <> Nothing Then
+            preview.Close()
+        End If
+        session.Window.Close()
+    End Try
+    Print "PASS Win32 designer and preview resized"
+End Sub
+
+Dim arguments = Arguments()
+If arguments.Length > 0 And arguments[0] = "--self-test" Then
+    SelfTest()
+ElseIf arguments.Length > 0 And arguments[0] = "--windows-test" Then
+    WindowsTest()
+Else
+    Dim designer = New DesignerSession("Native")
+    If arguments.Length > 0 Then
+        designer.OpenPath(arguments[0])
+    End If
+    designer.Run()
+End If

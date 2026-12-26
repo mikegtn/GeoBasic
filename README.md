@@ -1093,6 +1093,22 @@ Run the [station finder](examples/ui-responsive.bas) from the repository root an
 dotnet run --project src/GeoBasic.Cli -- run examples/ui-responsive.bas
 ```
 
+### Canvas Designer
+
+Run the [Canvas Designer](examples/ui-canvas-designer.bas) with a 0.49 compiler and runtime.
+
+```powershell
+geobasic run examples/ui-canvas-designer.bas
+```
+
+Use Tab and the arrow keys to navigate the native controls. Select a container in the layout outline and choose a control in the palette, then use **Add child**. **Add beside** inserts a sibling after the selected control. **Move up**, **Move down** and **Move to parent** change the hierarchy. Choose a property in the inspector and use **Apply property** or **Use default**. **Undo** and **Redo** restore edits. With the canvas focused, Up and Down also move the outline selection.
+
+**Sample layout** opens a form with a wrapping toolbar, a menu, collection controls and a canvas. **Preview layout** opens a second toolkit window with sample data. Resize either window to see the actual client dimensions. Preview uses the current layout and does not run a separate BASIC program.
+
+**Open XML** accepts supported UIWindow layouts with a Window root, including the earlier designer's fixed grid. When you edit a layout, the designer writes normalised XML and retains explicit UI property settings. Saving a design without changes preserves its original XML. **Export BASIC** can create a companion skeleton or insert missing event stubs at the existing designer marker. It leaves unrelated BASIC files and existing handlers intact.
+
+Pass `--self-test` to check editing, preview bindings and export without opening a graphical window. Pass `--windows-test` to exercise resizing in the Win32 editor and preview.
+
 ### Terminal windows
 
 Select `New UIWindow("Station enquiry", "Terminal")` to draw a window in the current terminal. Use the same XML layout and `NextEvent()` loop as a graphical application. The Terminal backend requires interactive input and output.
