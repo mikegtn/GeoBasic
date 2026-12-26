@@ -24,6 +24,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
@@ -134,7 +135,7 @@ def check_versions(modules, folder, reference):
                              'Otherwise search-updates cannot offer the change.')
 
 
-def inspect(modules, runtime, workspace):
+def inspect(modules, runtime, workspace, jobs):
     """Reads each module's imports and declarations by compiling all sources together."""
     names = {name.casefold(): name for name in modules}
     bundled = {entry['name'].casefold() for entry in json.loads(runtime.run('query-modules', '--json'))['modules']
@@ -143,11 +144,28 @@ def inspect(modules, runtime, workspace):
         if name.casefold() in bundled:
             raise BuildError(f"{name}: this name belongs to a module that is part of GeoBasic.")
         (workspace / f'{name}.bas').write_bytes(module['content'])
-    for name, module in modules.items():
+    # Compile against one immutable source tree. Otherwise a worker could see a sibling's
+    # .blc in preference to its .bas depending on when the sibling finished.
+    compiled = workspace / 'compiled'
+    compiled.mkdir()
+
+    def compile_module(name):
         try:
-            runtime.run('compile', workspace / f'{name}.bas')
+            runtime.run('compile', workspace / f'{name}.bas', compiled / f'{name}.blc')
         except BuildError as error:
             raise BuildError(f'{name}: {str(error).replace(str(workspace) + os.sep, "")}') from error
+
+    if jobs > 1 and len(modules) > 1:
+        with ThreadPoolExecutor(max_workers=min(jobs, len(modules))) as pool:
+            # Read results in catalogue order, including diagnostics.
+            for _ in pool.map(compile_module, modules):
+                pass
+    else:
+        for name in modules:
+            compile_module(name)
+
+    for name in modules:
+        (compiled / f'{name}.blc').replace(workspace / f'{name}.blc')
     for name, module in modules.items():
         # The other compiled modules are alongside, so the runtime can resolve every import.
         symbols = json.loads(runtime.run('symbols', workspace / f'{name}.blc'))
@@ -353,7 +371,9 @@ def check_installation(modules, site, command, store):
                 raise BuildError(f'{name} cannot be installed from the finished website: {error}') from error
 
 
-def build(folder, output, runtimes, reference=None):
+def build(folder, output, runtimes, reference=None, *, jobs=1):
+    if not 1 <= jobs <= 16:
+        raise BuildError('The number of parallel compiler jobs must be between 1 and 16.')
     if output.exists() and any(output.iterdir()):
         raise BuildError(f'The output folder {output} is not empty.')
     modules = read_modules(folder)
@@ -365,7 +385,7 @@ def build(folder, output, runtimes, reference=None):
         language_version = re.match(r'GeoBasic (\S+)', runtime.run('--help')).group(1)
         sources = workspace / 'sources'
         sources.mkdir()
-        inspect(modules, runtime, sources)
+        inspect(modules, runtime, sources, jobs)
         index = catalogue(modules, language_version)
         output.mkdir(parents=True, exist_ok=True)
         write_site(modules, index, output)
@@ -381,9 +401,10 @@ def main():
     parser.add_argument('--output', required=True, type=Path, help='new or empty folder for the website')
     parser.add_argument('--modules', type=Path, default=HERE / 'modules', help='folder of module sources')
     parser.add_argument('--against', metavar='COMMIT', help='published commit, to check that changed modules have a higher version')
+    parser.add_argument('--jobs', type=int, default=1, metavar='N', help='parallel module compilations (1–16, default 1)')
     arguments = parser.parse_args()
     try:
-        index = build(arguments.modules, arguments.output, arguments.geobasic, arguments.against)
+        index = build(arguments.modules, arguments.output, arguments.geobasic, arguments.against, jobs=arguments.jobs)
     except BuildError as error:
         print(f'error: {error}', file=sys.stderr)
         return 1

@@ -75,6 +75,21 @@ class BuildTests(unittest.TestCase):
         self.assertIn('Function Value() As Integer', page)
         self.assertIn(alpha['sha256'], page)
 
+    def test_parallel_site_matches_serial(self):
+        self.add('Alpha', module('Alpha', 'Zebra.Value()', ['Zebra']))
+        self.add('Beta', module('Beta', 'Zebra.Value()', ['Zebra']))
+        self.add('Zebra', module('Zebra'))
+        serial = self.build()
+        serial_folder = self.site
+        parallel_folder = self.root / 'site-parallel'
+
+        self.assertEqual(repository.build(self.modules, parallel_folder, RUNTIMES, jobs=3), serial)
+        files = sorted(path.relative_to(serial_folder) for path in serial_folder.rglob('*') if path.is_file())
+        self.assertEqual(files, sorted(path.relative_to(parallel_folder)
+                                       for path in parallel_folder.rglob('*') if path.is_file()))
+        for path in files:
+            self.assertEqual((serial_folder / path).read_bytes(), (parallel_folder / path).read_bytes())
+
     def test_rejected_modules(self):
         cases = [
             (dict(source=module('Bad', 'Missing()')), r'Bad: Bad\.bas:3:\d+: error: .*Missing'),
