@@ -142,6 +142,63 @@ Module UiDesignerDocument
         parent.Children.Insert(destination, node)
     End Sub
 
+    Function DropShift(source As Node, target As Node, placement As String) As Integer
+        Dim previous = IndexOfChild(source.Parent, source)
+        Dim destination = IndexOfChild(source.Parent, target)
+        If placement = "After" Then
+            destination += 1
+        End If
+        If previous < destination Then
+            destination -= 1
+        End If
+        Return destination - previous
+    End Function
+
+    Function DropProblem(source As Node, target As Node, placement As String) As String
+        If source = Nothing Or source.Parent = Nothing Then
+            Return "The window cannot be dragged."
+        End If
+        If target = Nothing Then
+            Return "Drop onto a visible outline row."
+        End If
+        If source = target Then
+            Return "An element cannot be dropped onto itself."
+        End If
+        If placement = "Inside" Then
+            If ContainsNode(source, target) Then
+                Return "An element cannot be moved into one of its descendants."
+            End If
+            If source.Parent = target Then
+                Return "The element is already inside this parent. Drop near a sibling's edge to reorder it."
+            End If
+            If Not CanContain(target, source.Kind) Then
+                Return target.Kind & " cannot contain " & source.Kind & "."
+            End If
+        ElseIf placement = "Before" Or placement = "After" Then
+            If target.Parent <> source.Parent Then
+                Return "Drop in the centre of an eligible container to move between parents."
+            End If
+            If DropShift(source, target, placement) = 0 Then
+                Return "The element is already in that position."
+            End If
+        Else
+            Return "The drop position is not recognised."
+        End If
+        Return ""
+    End Function
+
+    Sub Drop(source As Node, target As Node, placement As String)
+        Dim problem = DropProblem(source, target, placement)
+        If problem <> "" Then
+            Throw problem
+        End If
+        If placement = "Inside" Then
+            Reparent(target, source)
+        Else
+            Move(source, DropShift(source, target, placement))
+        End If
+    End Sub
+
     Function Find(root As Node, name As String) As Node
         If UCase(root.Setting("Name", "")) = UCase(name) And name <> "" Then
             Return root

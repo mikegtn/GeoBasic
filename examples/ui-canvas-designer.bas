@@ -406,7 +406,10 @@ Class DesignerSession
     Private OriginalFile As BinaryData
     Private CurrentProperty As String
     Private OverviewStart As Integer
-    Private DragStart As Integer
+    Private DragSource As UiDesignerDocument.Node
+    Private DropTarget As UiDesignerDocument.Node
+    Private DropPlacement As String
+    Private DropProblem As String
 
     Public Sub New(backend As String)
         Me.Backend = backend
@@ -428,7 +431,7 @@ Class DesignerSession
         Me.History = New List(Of String)()
         Me.ForwardHistory = New List(Of String)()
         Me.CurrentProperty = ""
-        Me.DragStart = -1
+        Me.ClearDrag()
         Me.DrawOutline()
     End Sub
 
@@ -625,9 +628,13 @@ Class DesignerSession
         End If
     End Sub
 
+    Private Function OverviewRows() As Integer
+        Return Max(1, (Me.Overview.Height - 10) \ 28)
+    End Function
+
     Private Sub DrawOverview(index As Integer)
         Dim picture = Me.Overview
-        Dim rows = Max(1, (picture.Height - 10) \ 28)
+        Dim rows = Me.OverviewRows()
         Me.OverviewStart = Max(0, Min(index - rows \ 2, Me.Entries.Count - rows))
         picture.Clear("#203448")
         For row As Integer = 0 To rows - 1
@@ -643,6 +650,19 @@ Class DesignerSession
                 fill = "#135F89"
             End If
             picture.DrawRectangle(x, y, picture.Width - x - 8, 25, fill, True)
+            If Me.DragSource <> Nothing And entry.Item = Me.DropTarget Then
+                If Me.DropProblem <> "" Then
+                    picture.DrawRectangle(x, y, picture.Width - x - 8, 25, "#FF9B8D", False, 3)
+                ElseIf Me.DropPlacement = "Inside" Then
+                    picture.DrawRectangle(x, y, picture.Width - x - 8, 25, "#83ECC3", False, 3)
+                Else
+                    Dim marker = y
+                    If Me.DropPlacement = "After" Then
+                        marker += 25
+                    End If
+                    picture.DrawLine(x, marker, picture.Width - 8, marker, "#83ECC3", 4)
+                End If
+            End If
             Dim caption = entry.Item.Caption()
             Dim limit = Max(5, (picture.Width - x - 28) \ 10)
             If Len(caption) > limit Then
@@ -663,6 +683,10 @@ Class DesignerSession
         Me.Window.Find("windowSize").Text = "Actual client size " & ToStr(wide) & " Ã— " & ToStr(tall)
         Dim canvasWidth = Max(220, Min(1600, wide - 28))
         If Me.Overview.Width <> canvasWidth Then
+            If Me.DragSource <> Nothing Then
+                Me.ClearDrag()
+                Me.Status("Drag cancelled because the canvas resized.")
+            End If
             Me.Overview.Resize(canvasWidth, Me.Overview.Height, False)
             Me.DrawOverview(Me.Window.Find("outline").SelectedIndex)
         End If
@@ -670,7 +694,7 @@ Class DesignerSession
 
     Private Function CanvasIndex(event As UIEvent) As Integer
         Dim y = ValueOr(event.Y, -1) - 4
-        If y < 0 Then
+        If y < 0 Or y \ 28 >= Me.OverviewRows() Or y Mod 28 >= 25 Then
             Return -1
         End If
         Dim index = Me.OverviewStart + y \ 28
@@ -679,6 +703,80 @@ Class DesignerSession
         End If
         Return index
     End Function
+
+    Private Sub ClearDrag()
+        Me.DragSource = Nothing
+        Me.DropTarget = Nothing
+        Me.DropPlacement = ""
+        Me.DropProblem = ""
+    End Sub
+
+    Private Sub CancelDrag()
+        If Me.DragSource = Nothing Then
+            Return
+        End If
+        Me.ClearDrag()
+        Me.DrawOverview(Me.Window.Find("outline").SelectedIndex)
+        Me.Status("Drag cancelled.")
+    End Sub
+
+    Private Function DropZone(target As UiDesignerDocument.Node, event As UIEvent) As String
+        Dim y = (ValueOr(event.Y, 4) - 4) Mod 28
+        If target.Kind = "Window" Or UiDesignerDocument.IsLayout(target.Kind) Or target.Kind = "Menu" Or target.Kind = "MenuBar" Then
+            If y >= 7 And y < 18 Then
+                Return "Inside"
+            End If
+        End If
+        If y < 13 Then
+            Return "Before"
+        End If
+        Return "After"
+    End Function
+
+    Private Sub PointAtDrop(event As UIEvent, index As Integer)
+        Dim target As UiDesignerDocument.Node
+        Dim placement = ""
+        If index >= 0 Then
+            target = Me.Entries[index].Item
+            placement = Me.DropZone(target, event)
+        End If
+        If target = Me.DropTarget And placement = Me.DropPlacement Then
+            Return
+        End If
+        Me.DropTarget = target
+        Me.DropPlacement = placement
+        Me.DropProblem = UiDesignerDocument.DropProblem(Me.DragSource, target, placement)
+        If Me.DropProblem = "" Then
+            Me.Status("Move " & Me.DragSource.Caption() & " " & LCase(placement) & " " & target.Caption() & ".")
+        Else
+            Me.Status(Me.DropProblem)
+        End If
+        Me.DrawOverview(Me.Window.Find("outline").SelectedIndex)
+    End Sub
+
+    Private Sub FinishDrop(event As UIEvent, index As Integer)
+        Dim source = Me.DragSource
+        If source = Nothing Then
+            Return
+        End If
+        Dim target As UiDesignerDocument.Node
+        Dim placement = ""
+        If index >= 0 Then
+            target = Me.Entries[index].Item
+            placement = Me.DropZone(target, event)
+        End If
+        Me.ClearDrag()
+        Me.DrawOverview(Me.Window.Find("outline").SelectedIndex)
+        Dim problem = UiDesignerDocument.DropProblem(source, target, placement)
+        If problem <> "" Then
+            Me.Status(problem)
+            Return
+        End If
+        Me.ApplyDraft()
+        Dim before = UiDesignerDocument.Markup(Me.Root, 0)
+        UiDesignerDocument.Drop(source, target, placement)
+        Me.CompleteStructure(before, source)
+    End Sub
 
     Private Sub CanvasEvent(event As UIEvent)
         Dim index = Me.CanvasIndex(event)
@@ -694,6 +792,13 @@ Class DesignerSession
                     Me.Window.ShowTooltip(event, Me.Entries[index].Item.Caption())
                 End If
             Case "KeyDown"
+                If event.Key = "Escape" Then
+                    Me.CancelDrag()
+                    Return
+                End If
+                If Me.DragSource <> Nothing Then
+                    Return
+                End If
                 Dim at = Me.Window.Find("outline").SelectedIndex
                 Dim nextIndex = at
                 If event.Key = "Up" Then
@@ -708,25 +813,24 @@ Class DesignerSession
                     Me.SelectItem(selected)
                 End If
             Case "DragStart"
-                Me.DragStart = index
-            Case "DragCancel"
-                Me.DragStart = -1
-            Case "Drop"
-                Dim fromIndex = Me.DragStart
-                Me.DragStart = -1
-                If fromIndex >= 0 And fromIndex < Me.Entries.Count And index >= 0 And fromIndex <> index Then
-                    Dim node = Me.Entries[fromIndex].Item
-                    Dim target = Me.Entries[index].Item
-                    If node.Parent = Nothing Or node.Parent <> target.Parent Then
-                        Throw "Use Move to parent to move a control to another container."
+                Me.ClearDrag()
+                If index >= 0 Then
+                    Dim source = Me.Entries[index].Item
+                    If source.Parent = Nothing Then
+                        Me.Status("The window cannot be dragged.")
+                    Else
+                        Me.DragSource = source
+                        Me.Status("Drop near a sibling's edge to reorder, or in a container's centre to move inside.")
                     End If
-                    Me.ApplyDraft()
-                    Dim before = UiDesignerDocument.Markup(Me.Root, 0)
-                    Dim distance = UiDesignerDocument.IndexOfChild(node.Parent, target) - UiDesignerDocument.IndexOfChild(node.Parent, node)
-                    UiDesignerDocument.Move(node, distance)
-                    Me.Remember(before)
-                    Me.SelectItem(node)
                 End If
+            Case "DragMove"
+                If Me.DragSource <> Nothing Then
+                    Me.PointAtDrop(event, index)
+                End If
+            Case "DragCancel"
+                Me.CancelDrag()
+            Case "Drop"
+                Me.FinishDrop(event, index)
         End Select
     End Sub
 
@@ -761,11 +865,16 @@ Class DesignerSession
                 nextSelection = Me.Selected.Parent
                 UiDesignerDocument.Remove(Me.Selected)
         End Select
+        Me.CompleteStructure(before, nextSelection)
+    End Sub
+
+    Private Sub CompleteStructure(before As String, nextSelection As UiDesignerDocument.Node)
         Try
             UiDesignerDocument.Validate(UiDesignerDocument.Markup(Me.Root, 0))
         Catch problem As Exception
+            Dim index = Me.Window.Find("outline").SelectedIndex
             Me.Root = UiDesignerDocument.ReadMarkup(before)
-            Me.SelectItem(Me.Root)
+            Me.SelectItem(Outline(Me.Root)[Max(0, index)].Item)
             Throw problem
         End Try
         Me.Remember(before)
@@ -863,6 +972,9 @@ Class DesignerSession
             Me.CanvasEvent(event)
             Return
         End If
+        If Me.DragSource <> Nothing And (event.Kind = "Change" Or event.Kind = "Click") Then
+            Me.CancelDrag()
+        End If
         If event.Kind = "Change" Then
             Select Case event.Name
                 Case "outline"
@@ -959,7 +1071,43 @@ Sub RequireDesigner(condition As Boolean, message As String)
     End If
 End Sub
 
+Sub TestOutlineDrop()
+    Dim root = UiDesignerDocument.NewLayout()
+    Dim first = UiDesignerDocument.Add(root, root, "StackPanel", 0)
+    Dim second = UiDesignerDocument.Add(root, root, "Grid", 1)
+    Dim one = UiDesignerDocument.Add(root, first, "Button", 0)
+    Dim two = UiDesignerDocument.Add(root, first, "Button", 1)
+    Dim leaf = UiDesignerDocument.Add(root, second, "Label", 0)
+    Dim baseline = UiDesignerDocument.Markup(root, 0)
+    RequireDesigner(UiDesignerDocument.DropProblem(two, one, "Before") = "", "Allow dropping before a sibling.")
+    RequireDesigner(UiDesignerDocument.DropProblem(one, two, "After") = "", "Allow dropping after a sibling.")
+    RequireDesigner(UiDesignerDocument.DropProblem(one, second, "Inside") = "", "Allow dropping into a suitable parent.")
+    RequireDesigner(UiDesignerDocument.DropProblem(root, second, "Inside") <> "", "Prevent dragging the window.")
+    RequireDesigner(UiDesignerDocument.DropProblem(first, one, "Inside") <> "", "Prevent cyclic drops.")
+    RequireDesigner(UiDesignerDocument.DropProblem(one, one, "Inside") <> "", "Reject self drops.")
+    RequireDesigner(UiDesignerDocument.DropProblem(one, leaf, "Inside") <> "", "Reject dropping into a leaf.")
+    RequireDesigner(UiDesignerDocument.DropProblem(one, leaf, "Before") <> "", "Reject reordering across unlike parents.")
+    RequireDesigner(UiDesignerDocument.DropProblem(one, Nothing, "Inside") <> "", "Reject drops beyond the outline.")
+    RequireDesigner(UiDesignerDocument.Markup(root, 0) = baseline, "Leave the original tree untouched while previewing a drop.")
+    UiDesignerDocument.Drop(two, one, "Before")
+    RequireDesigner(first.Children[0] = two, "Reorder by dropping before a sibling.")
+    UiDesignerDocument.Drop(two, one, "After")
+    RequireDesigner(first.Children[1] = two, "Reorder by dropping after a sibling.")
+    UiDesignerDocument.Drop(two, second, "Inside")
+    RequireDesigner(second.Children[1] = two And first.Children.Count = 1 And two.Setting("Row", "") = "1", "Reparent using the existing grid placement rules.")
+    Dim afterMove = UiDesignerDocument.Markup(root, 0)
+    Try
+        UiDesignerDocument.Drop(second, two, "Inside")
+        Throw "The drop should have been rejected."
+    Catch problem As Exception
+        RequireDesigner(InStr(problem.Message, "descendant") > 0, "Explain why a cyclic drop was rejected.")
+    End Try
+    RequireDesigner(UiDesignerDocument.Markup(root, 0) = afterMove, "Preserve the tree after a rejected drop.")
+    UiDesignerDocument.Validate(afterMove)
+End Sub
+
 Sub SelfTest()
+    TestOutlineDrop()
     Dim xml = "<?xml version=""1.0""?><!-- retained if saved without edits --><Window Title=""Legacy &amp; Co"" Width=""680"" Height=""340""><Grid Width=""640"" Height=""288"" Spacing=""0""><Label Row=""0"" Column=""0"" Width=""160"" Height=""48"" /><Button Name=""legacy"" Text=""Open &#x1F686;"" Row=""0"" Column=""1"" Width=""160"" Height=""48"" /></Grid></Window>"
     Dim legacy = UiDesignerDocument.ReadMarkup(xml)
     RequireDesigner(legacy.Setting("Title", "") = "Legacy & Co", "Read a legacy title with XML entities.")

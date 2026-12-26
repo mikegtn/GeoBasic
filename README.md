@@ -1103,6 +1103,8 @@ geobasic run examples/ui-canvas-designer.bas
 
 Use Tab and the arrow keys to navigate the native controls. Select a container in the layout outline and choose a control in the palette, then use **Add child**. **Add beside** inserts a sibling after the selected control. **Move up**, **Move down** and **Move to parent** change the hierarchy. Choose a property in the inspector and use **Apply property** or **Use default**. **Undo** and **Redo** restore edits. With the canvas focused, Up and Down also move the outline selection.
 
+Drag a visible canvas row near a sibling's top or bottom edge to reorder it. Drop in the centre of an eligible container to move the control inside. A line marks a proposed sibling position, and an outline marks a container or rejected target. The status text explains the proposed move or why it is blocked. Cancel with Escape or release outside the canvas.
+
 **Sample layout** opens a form with a wrapping toolbar, a menu, collection controls and a canvas. **Preview layout** opens a second toolkit window with sample data. Resize either window to see the actual client dimensions. Preview uses the current layout and does not run a separate BASIC program.
 
 **Open XML** accepts supported UIWindow layouts with a Window root, including the earlier designer's fixed grid. When you edit a layout, the designer writes normalised XML and retains explicit UI property settings. Saving a design without changes preserves its original XML. **Export BASIC** can create a companion skeleton or insert missing event stubs at the existing designer marker. It leaves unrelated BASIC files and existing handlers intact.
@@ -1140,7 +1142,7 @@ The surface supports lines, rectangles, ellipses, polygons, polylines, text and 
 
 Set `window.Find("drawing").TrackInput = True` to receive `PointerMove`, `RightClick`, `MiddleClick`, `DoubleClick` and focused `KeyDown` events on a raster canvas. Read pointer coordinates from `event.X` and `event.Y`, the mouse button from `event.Button` and the key name from `event.Key`. `event.Shift`, `event.Control` and `event.Alt` report modifiers. In a terminal, use the arrow keys on the focused canvas to move its cursor and Enter to click. [Canvas input example](examples/ui-canvas-input.bas)
 
-Version 0.45 adds `DragStart`, `DragMove`, `Drop`, `DragCancel` and `Scroll` on graphical canvases with input tracking enabled. The designer snaps a dragged control to an empty cell. The map viewer uses fractional scroll deltas to zoom around the pointer. [Canvas designer](examples/ui-canvas-designer.bas) · [Map viewer](examples/map-viewer.bas)
+Version 0.45 adds `DragStart`, `DragMove`, `Drop`, `DragCancel` and `Scroll` on graphical canvases with input tracking enabled. The designer reorders outline rows and moves controls into eligible containers by drag and drop. The map viewer uses fractional scroll deltas to zoom around the pointer. [Canvas designer](examples/ui-canvas-designer.bas) · [Map viewer](examples/map-viewer.bas)
 
 When the pointer rests on a tracked raster, the window receives a `Hover` event. Use its logical coordinates to identify the item under the pointer and call `window.ShowTooltip(event, text)` to display a tooltip.
 
