@@ -1,15 +1,20 @@
-' Features added in version 0.48: ElseIf, Exit, Continue, Const and shorthand assignment.
+' Features added in version 0.48: ElseIf, Exit, Continue, Const, shorthand assignment,
+' program arguments, exit codes, random values, number formats, time zones and ValueOr.
+'
+' Give a station name to choose another destination:
+'     geobasic run everyday-language.bas "Cardiff Central"
 Const SeatsPerCarriage = 72
 Const PeakSurcharge As Double = 1
-Const Title = "Trains to " & "Bath Spa"
+Const TimeZone = "Europe/" & "London"
 
 Class Service
-    Public Property Departure As String
+    Public Property Departure As DateTime
     Public Property Destination As String
     Public Property Carriages As Integer
     Public Property Booked As Integer
+    Public Property Notice As String?
 
-    Public Sub New(departure As String, destination As String, carriages As Integer, booked As Integer)
+    Public Sub New(departure As DateTime, destination As String, carriages As Integer, booked As Integer)
         Me.Departure = departure
         Me.Destination = destination
         Me.Carriages = carriages
@@ -18,6 +23,11 @@ Class Service
 
     Public Function Seats() As Integer
         Return Me.Carriages * SeatsPerCarriage
+    End Function
+
+    ' Departures are kept in UTC and shown as a clock at the station shows them.
+    Public Function Clock() As String
+        Return Me.Departure.ToTimeZone(TimeZone).FormatDateTime("HH:mm")
     End Function
 End Class
 
@@ -34,37 +44,58 @@ Function Advice(service As Service) As String
     End If
 End Function
 
-Dim services = New List(Of Service)()
-services.Add(New Service("07:30", "Bath Spa", 5, 355))
-services.Add(New Service("07:42", "Cardiff Central", 9, 120))
-services.Add(New Service("08:00", "Bath Spa", 5, 360))
-services.Add(New Service("08:13", "Bath Spa", 2, 90))
-services.Add(New Service("09:30", "Bath Spa", 9, 65))
+Function At(hour As Integer, minute As Integer) As DateTime
+    Return FromTimeZone(MakeDateTime(2026, 7, 1, hour, minute, 0), TimeZone)
+End Function
 
-Print Title
+Dim services = New List(Of Service)()
+services.Add(New Service(At(7, 30), "Bath Spa", 5, 355))
+services.Add(New Service(At(7, 42), "Cardiff Central", 9, 120))
+services.Add(New Service(At(8, 0), "Bath Spa", 5, 360))
+services.Add(New Service(At(8, 13), "Bath Spa", 2, 90))
+services.Add(New Service(At(9, 30), "Bath Spa", 9, 65))
+services[3].Notice = "calls at all stations"
+
+Dim destination = "Bath Spa"
+Dim words = Arguments()
+If words.Length > 0 Then
+    destination = words[0]
+End If
+
+Print "Trains to " & destination
 Dim seatsLeft = 0
 For Each service In services
-    If service.Destination <> "Bath Spa" Then
+    If service.Destination <> destination Then
         Continue For
     End If
-    Print service.Departure & " " & Advice(service)
+    Print service.Clock() & " " & Advice(service) & ", " & service.Notice.ValueOr("fast train")
     seatsLeft += service.Seats() - service.Booked
 Next service
-Print "Seats left: " & ToStr(seatsLeft)
+Print "Seats left: " & seatsLeft.FormatNumber("N0")
 
 ' Book four seats together on the first train that has room for them.
+Dim reference = ""
 For Each service In services
-    If service.Destination = "Bath Spa" And service.Seats() - service.Booked >= 4 Then
+    If service.Destination = destination And service.Seats() - service.Booked >= 4 Then
         service.Booked += 4
         Dim fare = 12.4
-        If service.Departure < "09:00" Then
+        If service.Clock() < "09:00" Then
             fare += PeakSurcharge
         End If
         fare *= 4
-        Print "Booked on the " & service.Departure & " for " & ToStr(fare)
+        reference = ToStr(RandomInteger(100000, 999999))
+        Print "Booked on the " & service.Clock() & " for " & fare.FormatNumber("0.00")
         Exit For
     End If
 Next service
+
+' A script that runs this program can test its exit code.
+If reference = "" Then
+    Print "No seats found"
+    SetExitCode(1)
+Else
+    Print "Digits in the reference: " & ToStr(Len(reference))
+End If
 
 ' Count the tries before a request succeeds, giving up after five.
 Dim tries = 0

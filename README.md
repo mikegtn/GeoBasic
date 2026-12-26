@@ -645,6 +645,39 @@ End While
 
 `For` in `Exit For` and `Continue For` includes `For Each`. A constant in a module is available to importing programs, for example as `Units.MetresPerMile`. See [everyday-language.bas](examples/everyday-language.bas) for a complete program, and the [language specification](docs/language-specification.md#constants) for the rules.
 
+## Arguments, numbers and local time
+
+From 0.48, a program can read the words after its name on the command line, and tell a script or scheduled task how it ended:
+
+```basic
+Dim words = Arguments()
+If words.Length = 0 Then
+    Print "Give the name of a station."
+    SetExitCode(2)
+Else
+    Print "Trains to " & words[0]
+End If
+```
+
+```powershell
+geobasic run timetable.bas "Bath Spa"
+```
+
+More routines cover everyday jobs that needed extra code before:
+
+| To do this | Use |
+| --- | --- |
+| Show a price or a large number | `fare.FormatNumber("0.00")`, `count.FormatNumber("N0")` |
+| Round to decimal places | `Round(fare, 2)` |
+| Pick a random number, or make a key | `RandomInteger(1, 6)`, `RandomDouble()`, `RandomBytes(32)` |
+| Show a UTC time on a local clock, and back | `departure.ToTimeZone("Europe/London")`, `clock.FromTimeZone("Europe/London")` |
+| Find the time zone of the computer | `LocalTimeZone()` |
+| Replace a missing value | `Environment("TIMETABLE_OPERATOR").ValueOr("Great Western")` |
+
+The random routines use the secure generator of the operating system, so they are suitable for passwords and keys. Number formats give the same text on every computer. Time zones include summer time. `ValueOr` accepts a `String?` or an `Integer?`, such as the result of `ArrayLen`. Use `geobasic --version` to see which version is installed.
+
+The [sample program](examples/everyday-language.bas) uses each of them. See the specification for [arguments and exit codes](docs/language-specification.md#program-arguments-and-exit-code), [numbers](docs/language-specification.md#mathematics), [local time](docs/language-specification.md#local-time) and [optional values](docs/language-specification.md#optional-values).
+
 ## For Each loops
 
 Use For Each to iterate an array, List or Dictionary. The loop variable is declared for the duration of the loop, with its type inferred from the collection unless an explicit As clause supplies a compatible type.
@@ -1276,7 +1309,7 @@ code --install-extension vscode-extension/geobasic-0.39.0.vsix
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
-A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path.
+A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path. Its `args` array supplies the words that `Arguments()` returns.
 
 Async and Wait senders appear as individual threads in the debugger. Select a suspended sender in Call Stack to inspect its arguments and local variables, and step through its statements.
 
@@ -1296,7 +1329,8 @@ python tests/debug_adapter_protocol.py --runtime src/GeoBasic.Cli/bin/Release/ne
 - Named modules, qualified references and file-relative imports with dependency checking.
 - Stack bytecode compilation, virtual machine execution and compiled modules.
 - Fixed-length, zero-based typed arrays, Type value records and Enum declarations.
-- Standard library routines for strings, explicit conversions, mathematics, input and files, array utilities, native DateTime/Duration values, file and directory management, access rights and structured CSV/JSON.
+- Program arguments and exit codes.
+- Standard library routines for strings, explicit conversions, mathematics, random values, number formats, time zones, input and files, array utilities, native DateTime/Duration values, file and directory management, access rights and structured CSV/JSON.
 - Receiver-style calls to standard library and visible standalone routines, including short names for array methods.
 - Structured error handling with Try, Catch, Finally, Throw and the immutable Exception type, plus nested Transaction blocks with state rollback and buffered output.
 - Generic classes, interfaces, routines and virtual or abstract generic methods, with type argument inference and type constraints.

@@ -11,10 +11,11 @@ public static partial class Interpreter
         new Execution(ApiType.Include(program), output, input ?? TextReader.Null).Run();
 
     internal static void Execute(ProgramSyntax program, TextWriter output, TextReader? input,
-        BytecodeProgram code)
+        BytecodeProgram? code, BasicCommand? command = null)
     {
-        var execution = new Execution(ApiType.Include(program), output, input ?? TextReader.Null);
-        execution.AddBytecode(code);
+        var execution = new Execution(ApiType.Include(program), output, input ?? TextReader.Null, command);
+        if (code is not null)
+            execution.AddBytecode(code);
         execution.Run();
     }
 
@@ -410,7 +411,8 @@ public static partial class Interpreter
         public object? Value { get; } = value;
     }
 
-    internal sealed partial class Execution(ProgramSyntax program, TextWriter output, TextReader input)
+    internal sealed partial class Execution(ProgramSyntax program, TextWriter output, TextReader input,
+        BasicCommand? command = null)
     {
         private const int MaxRoutineDepth = 256;
         private int routineDepth;
@@ -429,7 +431,10 @@ public static partial class Interpreter
         private readonly Dictionary<string, BytecodeBody> compiledBodies = new(StringComparer.OrdinalIgnoreCase);
         private readonly TextWriter sharedOutput = TextWriter.Synchronized(output);
         private readonly TextReader sharedInput = TextReader.Synchronized(input);
+        private readonly BasicCommand sharedCommand = command ?? new BasicCommand();
         private ExecutionLifetime nativeLifetime = new();
+
+        internal int ExitCode => sharedCommand.ExitCode;
 
         internal void CloseNativeResources() => nativeLifetime.Dispose();
 
@@ -1057,7 +1062,7 @@ public static partial class Interpreter
                 result = null;
             }
             else
-                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation);
+                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation, sharedCommand);
             if (result is BasicInferenceStream stream)
             {
                 TrackInferenceStream(stream);

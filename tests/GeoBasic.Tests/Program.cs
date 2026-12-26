@@ -81,21 +81,22 @@ if (args is ["--everyday-language", .. var groups])
         [nameof(EverydayLanguageTests.ShorthandAssignment)] = EverydayLanguageTests.ShorthandAssignment,
         [nameof(EverydayLanguageTests.EarlierNames)] = EverydayLanguageTests.EarlierNames
     };
-    int failed = 0;
-    foreach (var (name, run) in everyday.Where(group => groups.Length == 0 || groups.Contains(group.Key)))
+    return RunGroups(everyday, groups);
+}
+
+if (args is ["--everyday-library", .. var libraryGroups])
+{
+    var library = new Dictionary<string, Action>
     {
-        try
-        {
-            run();
-            Console.WriteLine($"PASS {name}");
-        }
-        catch (Exception error)
-        {
-            failed++;
-            Console.Error.WriteLine($"FAIL {name}: {error.Message}");
-        }
-    }
-    return failed == 0 ? 0 : 1;
+        [nameof(EverydayLibraryTests.ReadingArguments)] = EverydayLibraryTests.ReadingArguments,
+        [nameof(EverydayLibraryTests.ExitCodes)] = EverydayLibraryTests.ExitCodes,
+        [nameof(EverydayLibraryTests.SessionArguments)] = EverydayLibraryTests.SessionArguments,
+        [nameof(EverydayLibraryTests.RandomValues)] = EverydayLibraryTests.RandomValues,
+        [nameof(EverydayLibraryTests.NumberFormatting)] = EverydayLibraryTests.NumberFormatting,
+        [nameof(EverydayLibraryTests.TimeZones)] = EverydayLibraryTests.TimeZones,
+        [nameof(EverydayLibraryTests.OptionalValues)] = EverydayLibraryTests.OptionalValues
+    };
+    return RunGroups(library, libraryGroups);
 }
 
 if (args is ["--credentials-conformance"])
@@ -1926,6 +1927,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("canvas pointer, button and keyboard input", UiCanvasInputTests.Run),
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
+    ("command line, random values, number formats, time zones and optional values", EverydayLibraryTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),
@@ -2000,4 +2002,24 @@ static void VmStringOperations()
         !VmValue.TryBinary(VmBinaryOperator.Concatenate, left, right, out var combined) ||
         !Equals(combined.ToObject(), "alpha\u00e9alpha\u0301"))
         throw new InvalidOperationException("String VM operations must preserve ordinal comparison and concatenation.");
+}
+
+// Runs the named groups, or all of them. Each one is run even if another fails, so one report shows every failure.
+static int RunGroups(Dictionary<string, Action> groups, string[] names)
+{
+    int failed = 0;
+    foreach (string name in names.Length == 0 ? groups.Keys.ToArray() : names)
+    {
+        try
+        {
+            groups[name]();
+            Console.WriteLine($"PASS {name}");
+        }
+        catch (Exception error)
+        {
+            failed++;
+            Console.Error.WriteLine($"FAIL {name}: {error.Message}");
+        }
+    }
+    return failed == 0 ? 0 : 1;
 }

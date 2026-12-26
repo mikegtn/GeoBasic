@@ -396,7 +396,7 @@ Module CompilerSemantic
 
         Private Sub RequireAssignable(expected As String, actual As String, span As CompilerSyntax.SourceLocation, subject As String)
             If Not Me.IsAssignable(expected, actual) Then
-                CompilerSyntax.Fail(span, subject & " expects " & expected & ", but received " & actual & ".")
+                CompilerSyntax.Fail(span, subject & " expects " & expected & ", but received " & actual & "." & CompilerLibrary.ValueOrAdvice(expected, actual))
             End If
         End Sub
 

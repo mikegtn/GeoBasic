@@ -17,8 +17,8 @@ internal static class StandaloneLinker
         "linux-musl-x64", "linux-musl-arm64", "linux-musl-arm"
     ];
 
-    /// <summary>Runs an embedded program before the normal CLI interprets any arguments.</summary>
-    internal static bool TryRunEmbedded(TextWriter output, TextReader input, out int exitCode)
+    /// <summary>Runs an embedded program, which receives every argument, before the normal CLI interprets any.</summary>
+    internal static bool TryRunEmbedded(string[] args, TextWriter output, TextReader input, out int exitCode)
     {
         exitCode = 0;
         string? process = Environment.ProcessPath;
@@ -50,7 +50,9 @@ internal static class StandaloneLinker
 
         try
         {
-            BasicEngine.RunCompiledProgram(bytecode, process, output, input);
+            var command = new BasicCommand(args);
+            BasicEngine.RunCompiledProgram(bytecode, process, output, input, command);
+            exitCode = command.ExitCode;
         }
         catch (BasicException ex)
         {

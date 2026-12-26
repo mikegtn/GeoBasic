@@ -59,7 +59,7 @@ internal static class FileSystemLibrary
             throw new BasicException(span, $"'{name}' expects {string.Join(" or ", signatures.Select(candidate => candidate.Parameters.Length))} arguments, but received {argumentTypes.Count}.");
         for (int index = 0; index < argumentTypes.Count; index++)
             if (signature.Parameters[index] != argumentTypes[index])
-                throw new BasicException(span, $"'{name}' expects {signature.Parameters[index]} for argument {index + 1}, but received {argumentTypes[index]}.");
+                throw new BasicException(span, $"'{name}' expects {signature.Parameters[index]} for argument {index + 1}, but received {argumentTypes[index]}." + OptionalValues.Advice(signature.Parameters[index], argumentTypes[index]));
         return signature.Result;
     }
 

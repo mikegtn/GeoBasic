@@ -270,8 +270,41 @@
     "parameters": [
       "value As Number"
     ],
+    "overloads": [["value As Number", "places As Integer"]],
     "type": "Double",
-    "description": "Nearest whole number, ties towards the even integer.",
+    "description": "Nearest whole number, or the nearest number with 0 to 15 decimal places. A value halfway between two results goes to the even one.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "FormatNumber",
+    "kind": "routine",
+    "parameters": ["value As Number", "format As String"],
+    "type": "String",
+    "description": "Text for a number in a .NET number format, such as N2 for 1,234.50, 0.00, 000 or P1. The result does not depend on the regional settings of the computer.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "RandomInteger",
+    "kind": "routine",
+    "parameters": ["minimum As Integer", "maximum As Integer"],
+    "type": "Integer",
+    "description": "A random whole number from minimum to maximum, both included. It comes from the secure generator of the operating system.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "RandomDouble",
+    "kind": "routine",
+    "parameters": [],
+    "type": "Double",
+    "description": "A random number from 0 up to, but not including, 1. It comes from the secure generator of the operating system.",
+    "category": "Mathematics"
+  },
+  {
+    "name": "RandomBytes",
+    "kind": "routine",
+    "parameters": ["count As Integer"],
+    "type": "BinaryData",
+    "description": "Random bytes from the secure generator of the operating system, for keys and tokens.",
     "category": "Mathematics"
   },
   {
@@ -379,6 +412,32 @@
     "overloadTypes": ["String"],
     "type": "String?",
     "description": "Reads an environment variable when the program runs. Returns Nothing if it is not set, or a String when a default is supplied.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "ValueOr",
+    "kind": "routine",
+    "parameters": ["value As String?", "defaultValue As String"],
+    "overloads": [["value As Integer?", "defaultValue As Integer"]],
+    "overloadTypes": ["Integer"],
+    "type": "String",
+    "description": "The value, or the default when the value is Nothing.",
+    "category": "Explicit conversion"
+  },
+  {
+    "name": "Arguments",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String[]",
+    "description": "The words after the program name on the command line. The array is empty when there are none.",
+    "category": "Input, files and dates"
+  },
+  {
+    "name": "SetExitCode",
+    "kind": "routine",
+    "parameters": ["code As Integer"],
+    "type": "",
+    "description": "Sets the number from 0 to 255 which the program gives the operating system when it ends. The program keeps running.",
     "category": "Input, files and dates"
   },
   {
@@ -895,6 +954,30 @@
     ],
     "type": "Duration",
     "description": "Invariant constant-format interval parser.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "ToTimeZone",
+    "kind": "routine",
+    "parameters": ["moment As DateTime", "zone As String"],
+    "type": "DateTime",
+    "description": "The date and time which a clock in a time zone, such as Europe/London, shows at a UTC moment.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "FromTimeZone",
+    "kind": "routine",
+    "parameters": ["clock As DateTime", "zone As String"],
+    "type": "DateTime",
+    "description": "The UTC moment at which a clock in a time zone, such as Europe/London, shows a date and time.",
+    "category": "Temporal routines"
+  },
+  {
+    "name": "LocalTimeZone",
+    "kind": "routine",
+    "parameters": [],
+    "type": "String",
+    "description": "The name of the time zone set on the computer, such as Europe/London.",
     "category": "Temporal routines"
   },
   {

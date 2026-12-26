@@ -76,7 +76,7 @@ internal static class Repl
         }
 
         if (interactive)
-            output.WriteLine("GeoBasic 0.48.0 interactive session. Type :help for commands.");
+            output.WriteLine($"GeoBasic {CommandVersion.Text} interactive session. Type :help for commands.");
 
         while (true)
         {
@@ -164,6 +164,6 @@ internal static class Repl
             }
         }
 
-        return !interactive && hadError ? 1 : 0;
+        return !interactive && hadError ? 1 : session.ExitCode;
     }
 }

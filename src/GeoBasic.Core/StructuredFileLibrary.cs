@@ -73,7 +73,7 @@ internal static class StructuredFileLibrary
                 expected == "Double" && actual == "Integer" ||
                 actual == "Nothing" && expected is "String[]" or "CsvTable" or "JsonValue")
                 continue;
-            throw new BasicException(span, $"'{name}' expects {expected} for argument {index + 1}, but received {actual}.");
+            throw new BasicException(span, $"'{name}' expects {expected} for argument {index + 1}, but received {actual}." + OptionalValues.Advice(expected, actual));
         }
         return signature.Result;
     }

@@ -720,7 +720,7 @@ function typeMatches(actual, expected, current, builtin, expectedDoc = current.d
             if (sameName(option, 'Number')) return ['integer', 'double', 'number'].includes(key(actualName));
             if (sameName(option, 'Enum')) return declaredType(actualName, actual.doc, current.all)?.symbol.kind === 'enum';
             if (sameName(option, 'JSON-compatible value')) return jsonCompatibleType(actual, current);
-            return sameName(actualName, option);
+            return sameName(actualName, option) || sameName(`${actualName}?`, option);
         });
     }
     if (sameName(actualName, 'Integer') && (sameName(expected, 'Double') || sameName(expected, 'Integer?'))) return true;
@@ -868,6 +868,15 @@ function inferConstructor(symbol, expressions, current, declarationDocument, vis
     return applyTypeArguments(symbol, bindings, current);
 }
 
+/** The forms of a built-in routine that accept this receiver as their first argument. */
+function receiverForms(routine, receiver, current) {
+    const forms = routineSignatures(routine).filter(form =>
+        typeMatches(receiver.valueType, parameterType(form.parameters[0]), current, true));
+    if (!forms.length) return routine;
+    const [first, ...others] = forms;
+    return others.length ? { ...first, overloads: others.map(form => form.parameters), overloadTypes: others.map(form => form.type) } : first;
+}
+
 function receiverRoutines(receiver, current, blocked) {
     if (!receiver.valueType?.name) return [];
     const available = current.doc.declarations.filter(symbol => symbol.kind === 'routine');
@@ -882,8 +891,9 @@ function receiverRoutines(receiver, current, blocked) {
         }
     }
     const results = [];
-    for (const { name, routine, builtin } of candidates.values()) {
-        if (blocked.has(key(name)) || !routine.parameters.length) continue;
+    for (const { name, routine: candidate, builtin } of candidates.values()) {
+        if (blocked.has(key(name)) || !candidate.parameters.length) continue;
+        const routine = builtin && candidate.overloadTypes ? receiverForms(candidate, receiver, current) : candidate;
         const expected = parameterType(routine.parameters[0]);
         const genericParameters = new Set((routine.typeParameters || []).map(key));
         const genericReceiver = !builtin && hasTypeParameter(expected, genericParameters);
@@ -1502,9 +1512,10 @@ function specializePart(symbol, part, current, visited) {
     }
     if (generic?.startsWith('(')) {
         const args = parseParameters(generic.slice(1, -1));
-        // An overload may return a different type, which its argument count identifies.
-        const type = symbol.overloadTypes?.[symbol.overloads.findIndex(parameters => parameters.length === args.length)];
-        return inferRoutine(type ? { ...symbol, type } : symbol, args, current, visited);
+        // An overload may return a different type. Its arguments identify it.
+        const forms = symbol.overloadTypes ? routineSignatures(symbol).filter(form => form.parameters.length === args.length) : [];
+        const chosen = forms.length > 1 ? selectSignature(forms, { arguments: args, activeParameter: args.length - 1 }, current, visited) : 0;
+        return inferRoutine(forms.length ? { ...symbol, type: forms[chosen].type } : symbol, args, current, visited);
     }
     return symbol;
 }
@@ -1689,8 +1700,8 @@ function routineSignatures(symbol) {
         ({ ...symbol, overloads: undefined, parameters, type: symbol.overloadTypes?.[index - 1] ?? symbol.type }));
 }
 
-function selectSignature(symbols, call, current) {
-    const argumentTypes = call.arguments.map(argument => typeOfExpression(argument, current));
+function selectSignature(symbols, call, current, visited) {
+    const argumentTypes = call.arguments.map(argument => typeOfExpression(argument, current, visited));
     const needed = call.activeParameter + 1;
     const score = symbol => {
         const count = symbol.parameters.length;

@@ -414,6 +414,6 @@ internal static class DatabaseBindings
             throw new BasicException(span, $"'{name}' expects {expected.Length} arguments, but received {arguments.Count}.");
         for (int i = 0; i < expected.Length; i++)
             if (arguments[i] != expected[i])
-                throw new BasicException(span, $"Argument {i + 1} of '{name}' expects {expected[i]}, but received {arguments[i]}.");
+                throw new BasicException(span, $"Argument {i + 1} of '{name}' expects {expected[i]}, but received {arguments[i]}." + OptionalValues.Advice(expected[i], arguments[i]));
     }
 }

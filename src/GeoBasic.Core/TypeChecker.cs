@@ -671,7 +671,7 @@ public static class TypeChecker
         private void RequireAssignable(string expected, string actual, SourceSpan span, string subject)
         {
             if (!IsAssignable(expected, actual))
-                throw new BasicException(span, $"{subject} expects {expected}, but received {actual}.");
+                throw new BasicException(span, $"{subject} expects {expected}, but received {actual}." + OptionalValues.Advice(expected, actual));
         }
 
         private string ReturnType(RoutineDecl routine) =>

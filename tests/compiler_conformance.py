@@ -210,8 +210,9 @@ def language_parity(runtime, compilers, directory):
             "Bath Spa", "Bristol Temple Meads", "Bath Spa: 2", "Bristol Temple Meads: 15", "3", "5",
         ],
         "everyday-language": [
-            "Trains to Bath Spa", "07:30 nearly full", "08:00 full", "08:13 seats available", "09:30 plenty of room",
-            "Seats left: 642", "Booked on the 07:30 for 53.6", "Succeeded after 3 tries",
+            "Trains to Bath Spa", "07:30 nearly full, fast train", "08:00 full, fast train",
+            "08:13 seats available, calls at all stations", "09:30 plenty of room, fast train",
+            "Seats left: 642", "Booked on the 07:30 for 53.60", "Digits in the reference: 6", "Succeeded after 3 tries",
         ],
         "transactions": [
             "Insufficient availability", "3", "0", "Bath Spa reserved",
@@ -453,7 +454,8 @@ def same_rejection(runtime, compilers, directory, name, source, diagnostic):
     """Both compilers must refuse a program at the same place and in the same words."""
     path = directory / f"{name}.bas"
     path.write_text(source, encoding="utf-8")
-    located = re.compile(re.escape(str(path)) + r":(\d+:\d+): (?:error: )?(.+)$", re.MULTILINE)
+    # Windows can give the temporary folder a short name, and the diagnostic its long one.
+    located = re.compile(re.escape(path.name) + r":(\d+:\d+): (?:error: )?(.+)$", re.MULTILINE)
     reference = invoke(runtime, "check", path, success=False).stderr
     expected = located.search(reference)
     assert expected and diagnostic in expected[2], (name, reference)
@@ -749,6 +751,102 @@ Print people[1].Age
         same_rejection(runtime, compilers, directory, name, source, diagnostic)
 
 
+
+def everyday_library(runtime, compilers, directory):
+    """Arguments, exit codes, random values, number formats, time zones and ValueOr, added in 0.48."""
+    compare(runtime, compilers, directory, "command-line", """Function Count(values As String[]) As Integer
+    Return values.Length
+End Function
+Print Count(Arguments())
+Print Arguments().Len
+Dim arguments = Arguments()
+Print arguments.Length
+SetExitCode(0)
+""", ["0", "0", "0"])
+    compare(runtime, compilers, directory, "random-values", """Dim roll = RandomInteger(2, 2)
+Print roll + 1
+Dim part As Double = RandomDouble()
+Print part >= 0 And part < 1
+Dim key = RandomBytes(16)
+Print key.Length
+Print 3.RandomInteger(3)
+""", ["3", "True", "16", "3"])
+    compare(runtime, compilers, directory, "number-formats", """Dim fare = 1234.5
+Print fare.FormatNumber("N2")
+Print FormatNumber(7, "000")
+Print Round(2.71828, 3)
+Print Round(2.5)
+Print fare.Round(0) + 1
+""", ["1,234.50", "007", "2.718", "2", "1235"])
+    compare(runtime, compilers, directory, "time-zones", """Const Zone = "Europe/London"
+Dim clock = MakeDateTime(2026, 7, 1, 8, 30, 0).ToTimeZone(Zone)
+Print FormatDateTime(clock, "HH:mm")
+Print Hour(clock.FromTimeZone(Zone))
+Print Len(LocalTimeZone()) > 0
+""", ["09:30", "8", "True"])
+    compare(runtime, compilers, directory, "value-or", """Sub Sign(key As String, retries As Integer)
+    Print key & ToStr(retries)
+End Sub
+Dim missing As String?
+Dim count As Integer? = 4
+Sign(ValueOr(missing, "none"), count.ValueOr(3))
+Sign(ValueOr("plain", "none"), ValueOr(7, 3))
+Dim values As String[]
+Print ValueOr(ArrayLen(values), 0) + 1
+""", ["none4", "plain7", "1"])
+    compare(runtime, compilers, directory, "own-library-names", """Function ValueOr(value As Integer, other As Integer) As Integer
+    Return value * other
+End Function
+Function Arguments() As String
+    Return "mine"
+End Function
+Dim randomBytes = 2
+Print ValueOr(3, randomBytes)
+Print Arguments()
+""", ["6", "mine"])
+
+    optional = "Dim text As String?\nDim count As Integer?\nDim values As Integer[]\n"
+    text = "Use ValueOr to supply a String when it is Nothing."
+    number = "Use ValueOr to supply an Integer when it is Nothing."
+    for name, source, diagnostic in [
+        ("arguments-arity", "Print Arguments(1).Length\n", "'Arguments' expects 0 arguments, but received 1."),
+        ("arguments-type", "Dim count As Integer = Arguments()\n", "expects Integer, but received String[]."),
+        ("exit-code-arity", "SetExitCode()\n", "'SetExitCode' expects 1 arguments, but received 0."),
+        ("exit-code-type", 'SetExitCode("1")\n', "'SetExitCode' expects Integer for argument 1, but received String."),
+        ("random-integer-type", "Print RandomInteger(1, 6.5)\n", "expects Integer for argument 2, but received Double."),
+        ("random-double-arity", "Print RandomDouble(6)\n", "expects 0 arguments, but received 1."),
+        ("random-bytes-type", 'Print RandomBytes("4").Length\n', "expects Integer for argument 1, but received String."),
+        ("round-arity", "Print Round()\n", "'Round' expects 1 or 2 arguments, but received 0."),
+        ("round-places", "Print Round(1.5, 1.5)\n", "'Round' expects Integer for argument 2, but received Double."),
+        ("round-text", 'Print Round("1.5")\n', "'Round' expects Number for argument 1, but received String."),
+        ("format-number-text", 'Print FormatNumber("1", "N2")\n', "expects Number for argument 1, but received String."),
+        ("format-number-arity", "Print FormatNumber(1)\n", "expects 2 arguments, but received 1."),
+        ("time-zone-text", 'Print ToStr(ToTimeZone("now", "UTC"))\n', "expects DateTime for argument 1, but received String."),
+        ("time-zone-arity", "Print ToStr(UtcNow().FromTimeZone())\n", "expects 2 arguments, but received 1."),
+        ("value-or-nothing", 'Print ValueOr(Nothing, "x")\n',
+         "'ValueOr' expects (String?, String) or (Integer?, Integer), but received (Nothing, String)."),
+        ("value-or-mixed", optional + "Print ValueOr(text, 3)\n", "but received (String?, Integer)."),
+        ("value-or-double", "Print ValueOr(1.5, 2.5)\n", "but received (Double, Double)."),
+        ("value-or-arity", 'Print ValueOr("x")\n', "'ValueOr' expects 2 arguments, but received 1."),
+        ("optional-variable", optional + "Dim key As String = text\n", "expects String, but received String?. " + text),
+        ("optional-assignment", optional + "Dim total = 1\ntotal = count\n", "expects Integer, but received Integer?. " + number),
+        ("optional-argument", optional + "Sub Sign(key As String)\nEnd Sub\nSign(text)\n", text),
+        ("optional-return", optional + "Function Size(sizes As Integer[]) As Integer\n    Return sizes.Len\nEnd Function\n", number),
+        ("optional-loop", optional + "For i As Integer = 1 To ArrayLen(values)\nNext i\n", number),
+        ("optional-double", optional + "Dim size As Double = count\n", number),
+        ("optional-routine", optional + "Print Trim(text)\n",
+         "'Trim' expects String for argument 1, but received String?. " + text),
+        ("optional-number", optional + "Print Sqrt(count)\n", number),
+        ("optional-date", optional + "Print ToStr(Days(count))\n", number),
+        ("optional-file", optional + "Print FileExists(text)\n", text),
+        ("optional-list-index", optional + "Dim names = New List(Of String)()\nPrint names[count]\n", number),
+        ("optional-other-type", optional + "Dim total As Integer = text\n", "expects Integer, but received String?."),
+    ]:
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+    rejects(runtime, compilers, directory, "optional-method-argument",
+            optional + "Dim names = New List(Of String)()\nnames.Add(text)\n", text)
+
+
 def compiled_module_parity(runtime, compilers, directory):
     source = directory / "ParityLibrary.bas"
     source.write_text('''Module ParityLibrary
@@ -913,6 +1011,8 @@ def main():
     parser.add_argument("--bootstrap-only", action="store_true", help="run just the self-bootstrap and stage2 fixture")
     parser.add_argument("--everyday-language", action="store_true",
                         help="run just ElseIf, loop exits, constants and shorthand assignment")
+    parser.add_argument("--everyday-library", action="store_true",
+                        help="run just arguments, random values, number formats, time zones and ValueOr")
     args = parser.parse_args()
     executable = args.runtime.resolve()
     runtime = ["dotnet", str(executable)] if executable.suffix == ".dll" else [str(executable)]
@@ -928,8 +1028,11 @@ def main():
         if args.bootstrap_only:
             bootstrap(runtime, compiled_compiler, directory)
             return
-        if args.everyday_language:
-            everyday_language(runtime, compilers, directory)
+        if args.everyday_language or args.everyday_library:
+            if args.everyday_language:
+                everyday_language(runtime, compilers, directory)
+            if args.everyday_library:
+                everyday_library(runtime, compilers, directory)
             return
 
         compare(runtime, compilers, directory, "empty", "' no statements\n", [])
@@ -1086,6 +1189,8 @@ End Module
         compare(runtime, compilers, directory, "relative-import", 'Import "nested/Relative.bas"\nPrint Relative.MakeName()\n', ["Bath:5"])
         module_rejections(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
+        everyday_language(runtime, compilers, directory)
+        everyday_library(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)
         store_parity(runtime, compiled_compiler, directory)
         example_conformance(runtime, compiled_compiler, directory)

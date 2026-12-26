@@ -43,11 +43,11 @@ public sealed class BasicDebugProgram
 
     public IReadOnlyList<SourceSpan> Locations { get; }
 
-    public void Run(TextWriter output, TextReader? input, IBasicDebugger debugger)
+    public void Run(TextWriter output, TextReader? input, IBasicDebugger debugger, BasicCommand? command = null)
     {
         ArgumentNullException.ThrowIfNull(output);
         ArgumentNullException.ThrowIfNull(debugger);
-        var execution = new Interpreter.Execution(syntax, output, input ?? TextReader.Null);
+        var execution = new Interpreter.Execution(syntax, output, input ?? TextReader.Null, command);
         execution.ConfigureDebugging(debugger, Locations);
         if (code is not null)
             execution.AddBytecode(code);

@@ -46,7 +46,7 @@ Version 0.46 adds the Responsive property, which lets a window or container shar
 
 Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. The Environment routine reads environment variables so that API keys, passwords and settings can stay out of source files. File routines list, search, copy, move, rename, replace and delete files and directories, create temporary ones, and read their dates and access rights in the same way on Windows and Linux. Watch calls a handler when a file or directory changes. The optional Credentials module and the save-credential command keep secrets in the credential store of the operating system.
 
-Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`.
+Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`. Programs can read the arguments given on the command line and set their exit code. The library gains random values, number formats, rounding to decimal places, conversion between UTC and named time zones, and ValueOr, which replaces an optional value that is Nothing. The command line gains `geobasic --version`.
 
 ## 1. Source text
 
@@ -149,9 +149,9 @@ End Function
 
 `ArrayLen(array)` returns an Integer? containing the number of elements in an allocated array. An allocated array of length zero returns 0. An absent array reference returns Nothing, including a variable declared as an array without an allocation. For the same array, `.Len` and `.ArrayLen()` return the same nullable value. The original `.Length`, `Len(array)` and `array.Len()` remain strict Integer operations on allocated arrays.
 
-`Integer?` accepts an Integer or Nothing. It can be assigned to another Integer? variable, printed and compared for equality or inequality with Integer or Nothing. Use `ToInt`, `ToDbl` or `ToBool` to convert an available value explicitly. These conversions raise a runtime error for Nothing. `ToStr` returns the printed representation, including `Nothing`. Ordinary numeric operators still require a non-nullable numeric type.
+`Integer?` accepts an Integer or Nothing. It can be assigned to another Integer? variable, printed and compared for equality or inequality with Integer or Nothing. Use [ValueOr](#optional-values) to obtain an Integer with a default for Nothing (0.48), or `ToInt`, `ToDbl` or `ToBool` to convert an available value explicitly. These conversions raise a runtime error for Nothing. `ToStr` returns the printed representation, including `Nothing`. Ordinary numeric operators still require a non-nullable numeric type.
 
-`String?` accepts String or Nothing. It defaults to Nothing and supports equality and inequality with String and Nothing. The empty String remains distinct from Nothing. Conversion from String to String? is implicit. Assignment to String and ordinary String operations require explicit conversion. `ToStr` returns the text or the printed representation `Nothing`. `ToInt`, `ToDbl` and `ToBool` convert available text and raise an error for Nothing. Both nullable scalar types are excluded by the Structure, Class and New generic constraints.
+`String?` accepts String or Nothing. It defaults to Nothing and supports equality and inequality with String and Nothing. The empty String remains distinct from Nothing. Conversion from String to String? is implicit. Assignment to String and ordinary String operations require explicit conversion. [ValueOr](#optional-values) returns the text or a default (0.48). `ToStr` returns the text or the printed representation `Nothing`. `ToInt`, `ToDbl` and `ToBool` convert available text and raise an error for Nothing. Both nullable scalar types are excluded by the Structure, Class and New generic constraints.
 
 ### Generic declarations and constructed types
 
@@ -510,7 +510,7 @@ Transactions restore variables, class fields and properties backed by language s
 
 Nested transactions establish savepoints. Successful completion of an inner block merges its buffered output into the enclosing block. A failed inner block restores its entry state, so a Catch within the outer block can handle the exception and continue. Only successful completion of the outermost transaction publishes its buffered Print output in execution order. Output is formatted when Print executes. An external writer failure during publication is reported as a post-commit delivery failure. The language state has already committed at that point.
 
-External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads, queries, Watch and StopWatching), and ReadLine raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric, path and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
+External I/O is restricted to enlisted database operations described in the database section. HTTP requests, MCP connections, discovery and tool calls, all general-purpose file and directory operations (including reads, queries, Watch and StopWatching), ReadLine and SetExitCode raise a runtime exception if invoked within a transaction, including through a user routine, property or receiver-style call. Pure in-memory CSV, JSON, string, numeric, path and authentication operations remain available, including the Math module. Native API configuration changes and HTTP or MCP operations through API are excluded, together with Inference network calls, conversation mutations and stream reads and closure. Existing immutable response and descriptor values can be inspected. Native UI creation, mutation, refresh, dialogs and event consumption are excluded. Bound data-model objects can be updated transactionally and the window refreshed after successful completion. DataGrid.ProposeEdit, ProposeInsert and ProposeDelete read the existing committed UI snapshot. CommitEdit, InsertRecord, DeleteRecord and CommitForm write to the enlisted database. These methods may be called within a Transaction and publish no changes to the native toolkit. Spreadsheet connections can enlist using their private workbook model and savepoints; only the outer database commit publishes workbook changes.
 
 Transactions require isolation from active Async and Wait workers in the execution, including a timed-out sender that has yet to finish. Async and Wait cannot start within a transaction. A running Watch only looks at the file system, so it does not prevent a transaction. Ready asynchronous completion handlers, including those of a Watch, remain queued until the transaction has finished. This guarantees in-memory rollback within the execution. Enlisted database changes also follow the transaction boundary. Persistence of GeoBasic in-memory state across process failure and coordination across multiple database connections are outside the scope of this version.
 
@@ -1134,6 +1134,23 @@ URLEncode does not make a name safe to use as a path. It leaves `..` unchanged, 
 
 ToInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. ToDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. ToInt and ToDbl convert Boolean False to 0 and True to 1. ToBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. ToStr produces culture-independent number text, True or False, the original string, the qualified enum member, an ISO UTC date/time string or an invariant constant duration string. Unsupported conversions and out-of-range values are errors.
 
+### Optional values
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| ValueOr | (String?, String) → String | The text, or the second argument if it is Nothing (0.48) |
+| ValueOr | (Integer?, Integer) → Integer | The number, or the second argument if it is Nothing (0.48) |
+
+ValueOr turns a String? or Integer? into a String or Integer that is always available. The first argument may also be a plain String or Integer. An empty String and zero are values, so the default does not replace them.
+
+```basic
+Dim operator = Environment("TIMETABLE_OPERATOR").ValueOr("Great Western")
+Dim platforms As Integer[]
+Print ValueOr(ArrayLen(platforms), 0)
+```
+
+Both arguments are calculated before the call, including a default that is not used. When a String? or Integer? is given where a String or number is needed, the compiler's message recommends ValueOr.
+
 ### Mathematics
 
 Number in this table denotes Integer or Double.
@@ -1144,9 +1161,36 @@ Number in this table denotes Integer or Double.
 | Min, Max | (Number, Number) → Number | Smaller or larger value respectively |
 | Sqrt | (Number) → Double | Square root of a non-negative value |
 | Round | (Number) → Double | Nearest whole number, ties towards the even integer |
+| Round | (Number, Integer) → Double | Nearest number with 0 to 15 decimal places, ties towards the even digit (0.48) |
 | Floor, Ceiling | (Number) → Double | Round down or up to a whole number |
+| FormatNumber | (Number, String) → String | Text for a number in the given format (0.48) |
+| RandomInteger | (Integer, Integer) → Integer | Random whole number from the first argument to the second, both included (0.48) |
+| RandomDouble | () → Double | Random number from 0 up to, but not including, 1 (0.48) |
+| RandomBytes | (Integer) → BinaryData | The given number of random bytes, up to 268,435,456 (0.48) |
 
 Min and Max return Integer when both operands are Integer and Double otherwise. Integer absolute-value overflow and square roots of negative values or NaN produce errors.
+
+FormatNumber accepts the standard and custom numeric formats of .NET. The result is the same on every computer, whatever its regional settings:
+
+| Call | Result |
+|---|---|
+| `FormatNumber(1234.5, "N2")` | `1,234.50` |
+| `FormatNumber(1234.5, "0.00")` | `1234.50` |
+| `FormatNumber(7, "000")` | `007` |
+| `FormatNumber(0.256, "P1")` | `25.6 %` |
+| `FormatNumber(255, "X")` | `FF` |
+
+A format that does not suit the number, such as `X` for a Double, is an error. FormatNumber rounds a digit that is exactly halfway away from zero, and Round moves it to the even digit, so `FormatNumber(2.5, "0")` returns `3` and `Round(2.5)` returns 2. Use Round for a value in a calculation and FormatNumber for text. A Double holds most decimal fractions approximately, so a value which looks halfway may be slightly above or below.
+
+```basic
+Dim dice = RandomInteger(1, 6)
+Dim fare = 48.7625
+Print Round(fare, 2)
+Print "Fare: " & fare.FormatNumber("0.00")
+Dim key = RandomBytes(32)
+```
+
+The random routines use the secure generator of the operating system, so their values are suitable for passwords, keys and tokens. Every whole number in the range of RandomInteger is equally likely. There is no seed, and a sequence cannot be repeated. A minimum greater than the maximum is an error. The random routines may be called within Transaction, and a rollback does not return a value for reuse.
 
 ### Optional Math module
 
@@ -1230,6 +1274,29 @@ ReadLine excludes the line terminator and reports an error at end of input. When
 
 CheckFile(path) checks a source or compiled file and resolves its imports using the normal compiler rules. CompileFile(sourcePath, outputPath) compiles a .bas program or named module to the specified .blc file using the same compiler as the CLI. Both routines have no return value. Neither runs the target program, and compilation replaces an existing output only after successful encoding. Compiler diagnostics raised by either routine retain the original source file, line and column in the caught Exception. I/O errors are reported as language exceptions at the call site. Both routines perform file operations and are excluded from Transaction blocks.
 
+### Program arguments and exit code
+
+| Routine | Signature | Behaviour |
+|---|---|---|
+| Arguments | () → String[] | The words that follow the program name on the command line (0.48) |
+| SetExitCode | (Integer) → Sub | Sets the exit code, from 0 to 255, for when the program ends (0.48) |
+
+```basic
+Dim words = Arguments()
+If words.Length = 0 Then
+    Print "Give the name of a timetable file."
+    SetExitCode(2)
+Else
+    For Each line In ReadLines(words[0])
+        Print line
+    Next line
+End If
+```
+
+For `geobasic run report.bas "march timetable.csv" --quiet`, Arguments returns `march timetable.csv` and `--quiet`. Everything after the program name belongs to the program, including words that begin with a hyphen. The terminal removes the quotation marks and may expand patterns such as `*.csv` before the program starts. A [standalone executable](#standalone-executables) receives all of its arguments. Without arguments, and in an interactive session, the array is empty. Each call returns a new array. Any module that a program imports can read the arguments. Other users of the computer may be able to see them while the program runs, so do not pass a secret in this way.
+
+SetExitCode does not stop the program. The last call decides the code, which another program or a scheduled task can test. By custom, 0 means success. A program that never calls SetExitCode ends with 0. An error that no Catch handles ends the program with 1, whatever code was set. A value outside the range is an error. SetExitCode cannot be used within Transaction, because the code cannot be rolled back. In an interactive session, the code applies when the session ends.
+
 ### Environment variables
 
 | Routine | Signature | Behaviour |
@@ -1248,7 +1315,7 @@ Dim authorization = HttpBearerAuth(ToStr(key))
 Dim port = ToInt(Environment("TIMETABLE_PORT", "8080"))
 ```
 
-The form with one argument returns String?, which must be converted before use as a String. Compare the result with Nothing first, because ToStr converts Nothing to the text `Nothing`. A variable that is set to an empty value returns an empty String in both forms, and the default does not replace it.
+The form with one argument returns String?, which must be converted before use as a String. Compare the result with Nothing first, because ToStr converts Nothing to the text `Nothing`, or use [ValueOr](#optional-values). A variable that is set to an empty value returns an empty String in both forms, and the default does not replace it.
 
 Names ignore case on Windows and are case-sensitive on other systems. A name that is empty, or that contains an equals sign or null character, is an error. Error messages never include a variable's value. GeoBasic has no routine for setting a variable. Environment changes nothing and may be called within Transaction. Any module that a program imports can also call it. The [Credentials module](#optional-credentials-module) keeps a secret between runs, and only the program itself can use it.
 
@@ -1495,6 +1562,9 @@ DateTime and Duration are built-in immutable value types. They can appear in dec
 | AddMonths, AddYears | (DateTime, Integer) → DateTime | Calendar arithmetic |
 | Days, Hours, Minutes, Seconds | (Number) → Duration | Creates a signed elapsed interval |
 | TotalDays, TotalHours, TotalMinutes, TotalSeconds | (Duration) → Double | Converts elapsed interval to total units |
+| ToTimeZone | (DateTime, String) → DateTime | The date and time shown by a clock in the named time zone at a UTC moment (0.48) |
+| FromTimeZone | (DateTime, String) → DateTime | The UTC moment at which a clock in the named time zone shows a date and time (0.48) |
+| LocalTimeZone | () → String | Name of the time zone set on the computer (0.48) |
 | ParseDuration | (String) → Duration | Invariant constant-format interval parser |
 | FormatDuration | (Duration, String) → String | Invariant standard or custom duration format |
 
@@ -1510,6 +1580,24 @@ Print TotalMinutes(elapsed)
 ```
 
 Today and Now continue to return formatted date/time Strings as documented in the previous table.
+
+#### Local time
+
+A DateTime does not record a time zone. ToTimeZone returns the date and time that a clock in the zone shows, ready for Hour, DayOfWeek or FormatDateTime, and FromTimeZone does the reverse. Summer time is included in both directions:
+
+```basic
+Dim departure = ParseDateTime("2026-07-01T07:30:00Z")
+Dim clock = departure.ToTimeZone("Europe/London")
+Print FormatDateTime(clock, "HH:mm")
+Print FormatDateTime(departure.ToTimeZone(LocalTimeZone()), "yyyy-MM-dd HH:mm")
+Dim moment = FromTimeZone(MakeDateTime(2026, 12, 1, 9, 0, 0), "America/New_York")
+```
+
+The first line printed is `08:30`, and moment is 14:00 in UTC. Keep, compare and subtract moments in UTC, and convert them for display. The difference between two clock readings is wrong when the clocks change between them. A clock reading converted to text with ToStr ends in +00:00 although it is not in UTC, so use FormatDateTime.
+
+Zones have the names of the IANA time zone database, such as `Europe/London`, `Asia/Tokyo` and `UTC`. An unknown name is an error. The operating system supplies the rules, so a computer without recent updates may lack a recent change. Some small Linux installations have no time zone data. Install the `tzdata` package there.
+
+When clocks go back, one hour happens twice, and FromTimeZone returns the first of the two moments. When clocks go forward, one hour is skipped, and FromTimeZone raises an error for a time within it.
 
 ### Additional file operations
 
@@ -2613,7 +2701,7 @@ PostgreSQL recovers a failed statement using an internal savepoint so a caught, 
 
 The interpreter performs lexical analysis, parsing and static semantic checking on the complete source before executing any statements. A lexical, syntactic or type error terminates the attempt before program output or other user operations occur. Runtime failures terminate execution at the failing operation. A diagnostic reports the relevant line and column and a human-readable message.
 
-The CLI provides separate checking, execution, compilation and disassembly commands, as well as an interactive mode. Both run the same static checks. Successful execution returns status 0. A language error returns status 1. Command usage and file-access errors return status 2.
+The CLI provides separate checking, execution, compilation and disassembly commands, as well as an interactive mode. Both run the same static checks. Successful execution returns status 0, or the code given to [SetExitCode](#program-arguments-and-exit-code). A language error returns status 1. Command usage and file-access errors return status 2. `geobasic --version` prints the name and version of the command, such as `GeoBasic 0.48.0`.
 
 ## 12. Interactive execution
 
@@ -2663,7 +2751,10 @@ geobasic compile example.bas example.blc
 geobasic check example.blc
 geobasic disassemble example.blc
 geobasic run example.blc
+geobasic run example.blc "Bath Spa" 4
 ```
+
+The run command passes the words after the file name to the program, which reads them with [Arguments](#program-arguments-and-exit-code) (0.48).
 
 The compile command accepts a .bas source file and an optional .blc output path. If no output path is supplied, it replaces the source filename extension with .blc. Compilation performs the same complete dependency and static semantic checks used by source execution. The source file remains available for ordinary interpreted execution. A successful compilation publishes the new output atomically.
 
@@ -2683,7 +2774,7 @@ Compiled modules and source modules can coexist in a dependency graph and call e
 
 ### Standalone executables
 
-`geobasic link <program.blc> [output] [--rid RID] [--template PATH]` validates a compiled program and embeds the versioned bytecode payload in a matching self-contained GeoBasic native launcher. The launcher retains the embedded program and its complete linked dependency graph within one file, and executes it directly on process startup. Standard input, output and error streams have their ordinary meaning. A program ending normally returns exit status zero, and an unhandled language error returns a nonzero status. Compiled module artifacts are rejected.
+`geobasic link <program.blc> [output] [--rid RID] [--template PATH]` validates a compiled program and embeds the versioned bytecode payload in a matching self-contained GeoBasic native launcher. The launcher retains the embedded program and its complete linked dependency graph within one file, and executes it directly on process startup. Standard input, output and error streams have their ordinary meaning. The program receives all of its command-line arguments (0.48). A program ending normally returns exit status zero or the code given to SetExitCode, and an unhandled language error returns a nonzero status. Compiled module artifacts are rejected.
 
 The current linker supports Windows PE and Linux ELF launcher templates. The selected native binary determines the target platform and architecture. The linker validates the payload format and integrity before publishing the executable, and the embedded program is verified again during execution. External data files and platform toolkit installations remain external resources. The linked program may be deployed through platform installers without requiring a separate GeoBasic installation.
 
@@ -2725,7 +2816,7 @@ The runtime exposes source positions and suspended program state through a Debug
 
 Breakpoints identify an executable source line. The debugger suspends before executing the corresponding statement. Step-in can enter a called routine, method, constructor or property accessor. Step-over executes a statement and its nested calls before suspending at the next statement in the current or a calling frame. Step-out resumes execution until control returns to a calling frame. Loop iterations can be suspended individually. The debugger presents the call stack and variables visible in each frame, including parameters and the current object in instance members.
 
-Suspended values can be inspected, including array and list elements, dictionary key/value entries, For Each variables and specialised generic call frames, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Each Async sender has its own debugger thread, with breakpoints, stepping, call stack and local-variable inspection. Threads can be suspended independently, so a shared object may continue to change while one execution is paused. Completion handlers run on the thread that scheduled their sender. Program input can be provided through launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
+Suspended values can be inspected, including array and list elements, dictionary key/value entries, For Each variables and specialised generic call frames, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Each Async sender has its own debugger thread, with breakpoints, stepping, call stack and local-variable inspection. Threads can be suspended independently, so a shared object may continue to change while one execution is paused. Completion handlers run on the thread that scheduled their sender. Program input and program arguments can be provided through the `input` and `args` launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
 
 ## 15. Version compatibility
 
@@ -2814,3 +2905,5 @@ Version 0.46 adds the Responsive property to UIWindow and to Panel, StackPanel a
 Version 0.47 adds the URLEncode, URLDecode, Environment, ListDirectories, CopyFile, CopyDirectory, MoveFile, MoveDirectory, RenameFile, RenameDirectory, ReplaceFile, DeleteFile, DeleteDirectory, CreateTempFile, CreateTempDirectory, DateCreated, DateModified, Readable, Writable, JoinPath, FileName, FileExtension, ParentDirectory, CurrentDirectory, HomeDirectory, DocumentsDirectory, AppDataDirectory, TempDirectory, Watch and StopWatching routines, optional arguments for ListFiles, and the Url property and QueryValues method on HttpResponse. It reserves no new keywords or type names, and user-declared routines with the same names retain priority in complete program files. Version 0.47 also adds Credentials to the bundled native module names. A local or already installed module named Credentials still takes precedence, but a module of that name can no longer be installed in the central store. ListFiles with one argument behaves as before. The additions use existing native routine and member-call bytecode, and Watch uses the existing asynchronous call instruction. Earlier compiled programs remain supported. Compiled programs which use the additions need version 0.47 or later to run.
 
 Version 0.48 adds the ElseIf clause, the Exit For, Exit While, Continue For and Continue While statements, the Const declaration and the shorthand assignment operators `+=`, `-=`, `*=`, `/=` and `&=`. ElseIf, Exit, Continue and Const are recognised only in their statement contexts and remain valid identifiers elsewhere, so no words are newly reserved. ElseIf clauses, constants and shorthand assignments compile to existing instructions. Exit and Continue use one appended instruction, LeaveLoop. Compiled modules keep their constants in an additional metadata field, present only when the module declares some. The bytecode format is unchanged and earlier compiled programs remain supported. Compiled programs which use Exit or Continue, and compiled modules which use Exit, Continue or Const, need version 0.48 or later.
+
+Version 0.48 also adds the Arguments, SetExitCode, RandomInteger, RandomDouble, RandomBytes, FormatNumber, ValueOr, ToTimeZone, FromTimeZone and LocalTimeZone routines, and a second argument for Round. Existing user-defined routines with these names retain their priority. Compiled programs that call them need version 0.48 or later. `geobasic run` reported an error for words after the program name in earlier versions and now passes them to the program.

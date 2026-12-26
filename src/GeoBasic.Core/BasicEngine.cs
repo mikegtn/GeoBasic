@@ -11,14 +11,16 @@ public static class BasicEngine
 
     public static void Run(string source, TextWriter output) => Run(source, output, null);
 
-    public static void Run(string source, TextWriter output, TextReader? input)
+    /// <param name="command">Supplies the program's arguments and receives its exit code.</param>
+    public static void Run(string source, TextWriter output, TextReader? input, BasicCommand? command = null)
     {
-        Execute(LoadProgram(Parser.Parse(source), null), output, input);
+        Execute(LoadProgram(Parser.Parse(source), null), output, input, command);
     }
 
-    public static void RunFile(string path, TextWriter output, TextReader? input = null)
+    /// <param name="command">Supplies the program's arguments and receives its exit code.</param>
+    public static void RunFile(string path, TextWriter output, TextReader? input = null, BasicCommand? command = null)
     {
-        Execute(LoadFile(path), output, input);
+        Execute(LoadFile(path), output, input, command);
     }
 
     /// <summary>Validates a fully linked compiled program held in memory.</summary>
@@ -26,8 +28,9 @@ public static class BasicEngine
         LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName);
 
     /// <summary>Executes a fully linked compiled program directly from memory.</summary>
-    public static void RunCompiledProgram(byte[] bytecode, string sourceName, TextWriter output, TextReader? input = null) =>
-        Execute(LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName), output, input);
+    public static void RunCompiledProgram(byte[] bytecode, string sourceName, TextWriter output, TextReader? input = null,
+        BasicCommand? command = null) =>
+        Execute(LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName), output, input, command);
 
     public static BasicDebugProgram PrepareDebugFile(string path)
     {
@@ -138,13 +141,8 @@ public static class BasicEngine
         return values.Count == 0 ? "" : " " + string.Join(" ", values);
     }
 
-    private static void Execute(LoadedProgram program, TextWriter output, TextReader? input)
-    {
-        if (program.Code is null)
-            Interpreter.Execute(program.Syntax, output, input);
-        else
-            Interpreter.Execute(program.Syntax, output, input, program.Code);
-    }
+    private static void Execute(LoadedProgram program, TextWriter output, TextReader? input, BasicCommand? command = null) =>
+        Interpreter.Execute(program.Syntax, output, input, program.Code, command);
 
     private static LoadedProgram LoadFile(string path)
     {

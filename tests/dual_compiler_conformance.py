@@ -8,6 +8,14 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+COMMAND_PROGRAM = """Dim given = Arguments()
+Print given.Length
+For Each value In given
+    Print "[" & value & "]"
+Next value
+SetExitCode(given.Length)
+"""
+
 
 def run(executable, *args, cwd, environment, stdin="", expected_code=0):
     result = subprocess.run(
@@ -44,7 +52,30 @@ def main():
         assert self_help[0].startswith("GeoBasic ") and self_help[0] == reference_help[0]
         assert "Compiler: GeoBasic (self-hosted)" in self_help, self_help
         assert "Compiler: C# (reference)" in reference_help, reference_help
-        print("Both compiler identities verified")
+        for executable in (self_hosted, reference):
+            assert run(executable, "--version", **kwargs).stdout.splitlines() == [self_help[0]]
+        print("Both compiler identities and versions verified")
+
+        command_source = working / "command.bas"
+        command_source.write_text(COMMAND_PROGRAM, encoding="utf-8")
+        given = ["Bath Spa", "", "--help", "-", "é"]
+        reply = ["5", *(f"[{value}]" for value in given)]
+        for executable, name in ((self_hosted, "command-self"), (reference, "command-reference")):
+            artifact = working / (name + ".blc")
+            linked = working / (name + suffix)
+            run(executable, "compile", command_source, artifact, **kwargs)
+            run(executable, "link", artifact, linked, **kwargs)
+            for command in ((executable, "run", command_source), (executable, "run", artifact), (linked,)):
+                assert run(*command, *given, expected_code=5, **kwargs).stdout.splitlines() == reply, command
+                assert run(*command, **kwargs).stdout.splitlines() == ["0"], command
+            typed = run(executable, "run", "-", *given, stdin=COMMAND_PROGRAM, expected_code=5, **kwargs)
+            assert typed.stdout.splitlines() == reply
+            # An error that the program does not catch replaces the code it set.
+            run(executable, "run", "-", stdin='SetExitCode(9)\nThrow "failed"\n', expected_code=1, **kwargs)
+            run(executable, "check", command_source, "extra", expected_code=2, **kwargs)
+            run(executable, "repl", stdin="SetExitCode(Arguments().Length + 4)\n:quit\n", expected_code=4, **kwargs)
+        assert (working / "command-self.blc").read_bytes() == (working / "command-reference.blc").read_bytes()
+        print("Arguments and exit codes verified from source, bytecode, standard input and standalone programs")
 
         module_source = working / "FixtureShared.bas"
         module_source.write_text("""Module FixtureShared

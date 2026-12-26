@@ -111,6 +111,10 @@ jobs:
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --map-conformance
       - name: Verify central compiled module installation and dependency validation
         run: dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --distribution-conformance
+      - name: Verify the everyday language and library
+        run: |
+          dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --everyday-language
+          dotnet run --project tests/GeoBasic.Tests -c Release --no-build -- --everyday-library
       - name: Publish both self-contained Linux compiler commands
         shell: pwsh
         run: ./scripts/Publish-Standalone.ps1 -Runtime linux-x64 -OutputDirectory (Join-Path $env:RUNNER_TEMP 'geobasic-native') -ArtifactsDirectory (Join-Path $env:RUNNER_TEMP 'geobasic-native-build')

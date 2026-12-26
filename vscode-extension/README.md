@@ -17,7 +17,7 @@ The default runtime is the included `runtime/geobasic.dll`, launched with `dotne
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 172 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 182 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Snippets for common declarations and control structures, including `Select Case` (type `selectcase`), `If` with `ElseIf` (type `ifelse`) and `Const` (type `const`).
@@ -214,7 +214,7 @@ Both source programs and compiled bytecode are supported, including imported mod
 
 Use the **All Exceptions** and **Uncaught Exceptions** checkboxes in the Breakpoints section to pause at runtime errors and explicit Throw statements. The debugger shows the exception details and the call stack at the throw point, before the handler or cleanup block runs. Breakpoints on Try, Catch and Finally headers and ordinary statements work in source and compiled code.
 
-Program output appears in the Debug Console. Programs using `ReadLine()` can receive predetermined input through the optional `input` array (one string per line) or `inputFile` path. Use the regular Run command for interactive terminal input.
+Program output appears in the Debug Console. Programs using `ReadLine()` can receive predetermined input through the optional `input` array (one string per line) or `inputFile` path. Use the regular Run command for interactive terminal input. Words listed in the optional `args` array, such as `"args": ["Bath Spa", "4"]`, are returned by `Arguments()` (GeoBasic 0.48 or later).
 
 Watch expressions are limited to visible stored variables, fields and constant array indices, such as `train.Destination` or `scores[0]`. Arbitrary expression execution and changes to program variables are outside the initial debugger's scope.
 
