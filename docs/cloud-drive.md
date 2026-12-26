@@ -10,14 +10,20 @@ chooses the backend by name. It needs GeoBasic 0.47 or later.
 | `iCloud` | The iCloud Drive folder on this computer | The folder's path |
 | `Folder` | Any other folder, such as one that Google Drive keeps up to date | The folder's path |
 
-Version 1.0.0 has been tested with a real Dropbox account and with iCloud for Windows. In Dropbox, it created, listed,
-read, replaced and deleted files and folders, copied a 6 MiB file in both directions, and resumed a saved sign-in.
-With iCloud for Windows, it did the same work on files and folders in a real iCloud Drive, and the files reached
-iCloud.com. iCloud can undo a deletion that is made too soon: see [Set up iCloud Drive](#set-up-icloud-drive).
+**Version 1.0.0 cannot read files from a personal OneDrive.** `Read`, `ReadText` and `Download` stop with "It is a folder,
+or a file that cannot be downloaded." Version 1.0.1 corrects this. To get it, run `geobasic update-module CloudDrive`.
+
+The module has been tested with real accounts on all three services. On each one, it created, listed, read, replaced and
+deleted files and folders, and copied a 6 MiB file in both directions:
+
+- **OneDrive:** version 1.0.1 with a personal account, using a token from Graph Explorer.
+- **Dropbox:** version 1.0.0, which also resumed a saved sign-in. Version 1.0.1 does not change this backend.
+- **iCloud Drive:** version 1.0.0 with iCloud for Windows. The files reached iCloud.com. iCloud can undo a deletion that is
+  made too soon: see [Set up iCloud Drive](#set-up-icloud-drive).
 
 These have not been tested:
 
-- A real OneDrive account. OneDrive has been tested only against an imitation of the service.
+- Signing in to OneDrive with `SignIn`, and a work or school account.
 - Renewing a Dropbox sign-in that expires while a program runs.
 - Recovering a file from Recently Deleted on iCloud.com after the module has deleted it.
 
@@ -147,8 +153,17 @@ Microsoft [no longer registers applications](https://learn.microsoft.com/en-us/a
 for a personal account by itself. You need a directory, which comes with a Microsoft 365 organisation or an Azure
 subscription. The registered application can then sign in personal accounts.
 
-For a quick trial without registering anything, sign in to
-[Graph Explorer](https://developer.microsoft.com/graph/graph-explorer), copy its access token and pass it to `UseToken`.
+For a quick trial without registering anything, take a token from
+[Graph Explorer](https://developer.microsoft.com/graph/graph-explorer) and pass it to `UseToken`:
+
+1. Sign in, and enter the query `https://graph.microsoft.com/v1.0/me/drive/root/children`.
+2. Under **Modify permissions**, consent to `Files.Read`, or to `Files.ReadWrite` for writing.
+3. Press **F12** to open the browser's developer tools, and choose the **Network** tab. Then select **Run query**.
+4. Select the `children` request and copy the value of its `Authorization` header, without the word `Bearer`.
+
+In a test with a personal account, OneDrive refused the token from Graph Explorer's own **Access token** tab with a 403
+error, even after consent to `Files.Read`. The cause is not known. Anyone who has a token can use the drive until it
+expires, so do not save it in a program or share it.
 
 An organisation can require an administrator to approve the application, or block this kind of sign-in. If the application
 is for one organisation only, say which:

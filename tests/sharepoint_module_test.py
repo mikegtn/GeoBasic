@@ -33,7 +33,7 @@ def failure(status, code, message, **headers):
 
 
 class Service:
-    """Holds the files, list and sign-in state. Each rule here is one that Microsoft documents."""
+    """Holds the files, list and sign-in state. Each rule here is one that Microsoft documents, unless it says otherwise."""
 
     def __init__(self):
         self.files = {'Reports': None, 'Reports/Budget £.txt': 'Café'.encode('utf-8'), 'Reports/Empty.bin': b''}
@@ -121,6 +121,17 @@ class Service:
                  'size': len(content or b'')}
         return {**entry, 'folder': {}} if content is None else {**entry, 'file': {}}
 
+    def selected(self, entry, query):
+        """Limits an item to the members that $select names.
+
+        Microsoft documents $select=id,@microsoft.graph.downloadUrl, but a real personal OneDrive left the address out of the
+        answer on 26 December 2026. It gave the address when the request had no $select.
+        """
+        if '$select' not in query:
+            return entry
+        names = query['$select'].split(',')
+        return {name: value for name, value in entry.items() if name in names and name != '@microsoft.graph.downloadUrl'}
+
     def drive(self, method, path, query, headers, body):
         match = re.fullmatch(r'/drives/([^/]+)/root(?::/([^:]+))?(?::?/(children|content|createUploadSession))?', path)
         drive, name, action = match.group(1), unquote(match.group(2) or ''), match.group(3)
@@ -147,7 +158,7 @@ class Service:
         if action == 'children':
             names = [item for item in self.files if item.rpartition('/')[0] == name]
             start = int(query.get('$skiptoken', 0))
-            page = {'value': [self.item(item) for item in names[start:start + 1]]}
+            page = {'value': [self.selected(self.item(item), query) for item in names[start:start + 1]]}
             if start + 1 < len(names):
                 page['@odata.nextLink'] = self.next_link or f'{self.address}/v1.0{path}?$skiptoken={start + 1}'
             raise Reply(200, page)
@@ -156,7 +167,9 @@ class Service:
                 del self.files[item]
             raise Reply(204)
         entry = self.item(name)
-        raise Reply(200, entry if 'folder' in entry else {**entry, '@microsoft.graph.downloadUrl': self.address + '/download/' + match.group(2)})
+        if 'file' in entry:
+            entry['@microsoft.graph.downloadUrl'] = self.address + '/download/' + match.group(2)
+        raise Reply(200, self.selected(entry, query))
 
     def download(self, method, path, headers, body):
         content = self.files[unquote(path.removeprefix('/download/'))]
