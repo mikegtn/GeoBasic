@@ -65,18 +65,39 @@ Module CompilerSemantic
         Return Left(name, separator)
     End Function
 
+    ' Whether an Exit or Continue can reach an enclosing loop. Finally must complete, so it hides outer loops.
+    Enum LoopReach
+        None
+        Open
+        Closed
+    End Enum
+
     Class Scope
         Private ParentScope As Scope
         Private Variables As Dictionary(Of String, String)
         Private ReadOnlyNames As Dictionary(Of String, Boolean)
         Public InCatch As Boolean
         Public InFinally As Boolean
+        Public ForLoop As LoopReach
+        Public WhileLoop As LoopReach
 
         Public Sub New(parent As Scope)
             Me.ParentScope = parent
             If parent <> Nothing Then
                 Me.InCatch = parent.InCatch
                 Me.InFinally = parent.InFinally
+                Me.ForLoop = parent.ForLoop
+                Me.WhileLoop = parent.WhileLoop
+            End If
+        End Sub
+
+        Public Sub EnterFinally()
+            Me.InFinally = True
+            If Me.ForLoop = LoopReach.Open Then
+                Me.ForLoop = LoopReach.Closed
+            End If
+            If Me.WhileLoop = LoopReach.Open Then
+                Me.WhileLoop = LoopReach.Closed
             End If
         End Sub
 
@@ -1049,6 +1070,7 @@ Module CompilerSemantic
                 Me.RequireAssignable("Integer", Me.CheckValue(node.StepValue, locals), node.StepValue.Span, "For step")
             End If
             Dim bodyScope = New Scope(locals)
+            bodyScope.ForLoop = LoopReach.Open
             If node.DeclaredType <> "" Then
                 Me.RequireAssignable("Integer", Me.CanonicalType(node.DeclaredType, node.Span), node.Span, "For variable")
                 bodyScope.Declare(node.Name, "Integer", node.Span)
@@ -1087,6 +1109,7 @@ Module CompilerSemantic
             End If
             node.ValueType = variableType
             Dim bodyScope = New Scope(locals)
+            bodyScope.ForLoop = LoopReach.Open
             bodyScope.Declare(node.Name, variableType, node.Span)
             Me.CheckStatements(node.Body, bodyScope, returnType)
         End Sub
@@ -1108,7 +1131,7 @@ Module CompilerSemantic
             Dim cleanupExits = False
             If node.FinallySpan <> Nothing Then
                 Dim cleanup = New Scope(locals)
-                cleanup.InFinally = True
+                cleanup.EnterFinally()
                 cleanupExits = Me.CheckStatements(node.FinallyBody, cleanup, returnType)
             End If
             Return cleanupExits Or (bodyExits And handlerExits)
@@ -1283,7 +1306,9 @@ Module CompilerSemantic
             End If
             If node.Kind = "WhileStmt" Then
                 Me.RequireAssignable("Boolean", Me.CheckValue(node.Value, locals), node.Value.Span, "Condition")
-                Me.CheckStatements(node.Body, New Scope(locals), returnType)
+                Dim bodyScope = New Scope(locals)
+                bodyScope.WhileLoop = LoopReach.Open
+                Me.CheckStatements(node.Body, bodyScope, returnType)
                 Return False
             End If
             If node.Kind = "ForStmt" Then
@@ -1317,9 +1342,35 @@ Module CompilerSemantic
                 End If
                 Return True
             End If
+            ' Neither can complete normally, and both occur only within a loop, whose own result is unaffected.
+            If node.Kind = "ExitStmt" Then
+                Me.CheckLoopControl("Exit", node, locals)
+                Return True
+            End If
+            If node.Kind = "ContinueStmt" Then
+                Me.CheckLoopControl("Continue", node, locals)
+                Return True
+            End If
             CompilerSyntax.Fail(node.Span, "Unsupported statement: " & node.Kind)
             Return False
         End Function
+
+        Private Sub CheckLoopControl(word As String, node As CompilerSyntax.Statement, locals As Scope)
+            Dim reach = LoopReach.None
+            If node.Name = "For" Then
+                reach = locals.ForLoop
+            ElseIf node.Name = "While" Then
+                reach = locals.WhileLoop
+            Else
+                CompilerSyntax.Fail(node.Span, "Unknown loop '" & node.Name & "'.")
+            End If
+            If reach = LoopReach.Closed Then
+                CompilerSyntax.Fail(node.Span, word & " " & node.Name & " is not permitted to leave a Finally block.")
+            End If
+            If reach = LoopReach.None Then
+                CompilerSyntax.Fail(node.Span, word & " " & node.Name & " is only permitted inside a " & node.Name & " loop.")
+            End If
+        End Sub
 
         Private Function CheckValue(node As CompilerSyntax.Expression, locals As Scope) As String
             Dim valueType = Me.CheckExpression(node, locals)

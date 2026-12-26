@@ -449,14 +449,15 @@ def same_rejection(runtime, compilers, directory, name, source, diagnostic):
     """Both compilers must refuse a program at the same place and in the same words."""
     path = directory / f"{name}.bas"
     path.write_text(source, encoding="utf-8")
+    located = re.compile(re.escape(str(path)) + r":(\d+:\d+): (?:error: )?(.+)$", re.MULTILINE)
     reference = invoke(runtime, "check", path, success=False).stderr
-    expected = re.search(r"^.+?:([1-9]\d*:[1-9]\d*): error: (.+)$", reference, re.MULTILINE)
+    expected = located.search(reference)
     assert expected and diagnostic in expected[2], (name, reference)
     for index, compiler in enumerate(compilers):
         destination = directory / f"{name}-{index}.blc"
         actual = compile_with(runtime, compiler, path, destination, success=False).stderr
-        found = re.search(r"\.bas:([1-9]\d*:[1-9]\d*): (.+)$", actual, re.MULTILINE)
-        assert found and (found[1], found[2]) == (expected[1], expected[2]), (name, actual, reference)
+        found = located.search(actual)
+        assert found and found.groups() == expected.groups(), (name, actual, reference)
         assert not destination.exists(), (name, "failed compile created bytecode")
     print(f"PASS both compilers reject {name} alike")
 
@@ -662,7 +663,7 @@ Class Shelf
     Public Calls As Integer
     Public Property Level As Integer
     Public Sub New()
-        Me.Items = New Integer[4]
+        Me.Items = New Integer[20]
     End Sub
     Public Function NextIndex() As Integer
         Me.Calls += 1
@@ -697,12 +698,12 @@ shelf.Items[shelf.NextIndex() + 0] += 1
 shelf.Self().Items[shelf.NextIndex()] -= 2
 shelf.Self().Level += 1
 Print shelf.Items[0]
-Print shelf.Items[1]
+Print shelf.Items[1] + shelf.Items[12]
 Print shelf.Calls
 Dim people = New Person[2]
 people[2 - 1].Age += 31
 Print people[1].Age
-""", ["40", "4.5", "abc", "7", "1", "22", "31"])
+""", ["40", "4.5", "abc", "7", "-1", "22", "31"])
 
     for name, source, diagnostic in (
         ("late-else-if", "If True Then\nPrint 1\nElse\nPrint 2\nElseIf True Then\nPrint 3\nEnd If\n", "Else must be the final clause"),
@@ -717,6 +718,7 @@ Print people[1].Age
         ("constant-shorthand", "Const Rate = 1\nRate += 2\n", "Cannot assign to constant 'Rate'"),
         ("constant-counter", "Const Rate = 1\nFor Rate = 1 To 2\nNext Rate\n", "Cannot assign to constant 'Rate'"),
         ("module-constant-assigned", "Import FixtureUnits\nFixtureUnits.Name = \"x\"\n", "Cannot assign to constant 'FixtureUnits.Name'"),
+        ("module-constant-called", "Import FixtureUnits\nFixtureUnits.Name()\n", "Only a routine or method can be called"),
         ("constant-twice", "Const Rate = 1\nConst rate = 2\n", "'rate' is already declared"),
         ("constant-variable", "Dim rate = 2\nConst Rate = 1\n", "'rate' is already declared"),
         ("constant-routine", "Const Total = 1\nSub Total()\nEnd Sub\n", "'Total' is already declared"),

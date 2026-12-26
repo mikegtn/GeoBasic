@@ -125,6 +125,77 @@ Module CompilerLinker
         End Sub
     End Class
 
+    ' Names declared by the statements around an expression, which hide those of the file.
+    Class LocalNames
+        Private Visible As List(Of String)
+        Private DeclaredHere As List(Of String)
+        ' The names that mean a constant. Nothing when there are none.
+        Private Values As Dictionary(Of String, CompilerSyntax.Expression)
+
+        Public Sub New()
+            Me.Visible = New List(Of String)()
+            Me.DeclaredHere = New List(Of String)()
+        End Sub
+
+        Public Function Contains(key As String) As Boolean
+            Return Me.Visible.Contains(key)
+        End Function
+
+        Public Function IsDeclaredHere(key As String) As Boolean
+            Return Me.DeclaredHere.Contains(key)
+        End Function
+
+        Public Function HasConstants() As Boolean
+            Return Me.Values <> Nothing
+        End Function
+
+        Public Function HasConstant(key As String) As Boolean
+            Return Me.Values <> Nothing And Me.Values.ContainsKey(key)
+        End Function
+
+        Public Function Constant(key As String) As CompilerSyntax.Expression
+            Return Me.Values[key]
+        End Function
+
+        Private Sub AddKey(key As String)
+            If Not Me.Visible.Contains(key) Then
+                Me.Visible.Add(key)
+            End If
+            Me.DeclaredHere.Add(key)
+        End Sub
+
+        Public Sub Add(name As String)
+            Dim key = CompilerSyntax.NameKey(name)
+            Me.AddKey(key)
+            If Me.HasConstant(key) Then
+                Me.Values.Remove(key)
+            End If
+        End Sub
+
+        Public Sub AddConstant(name As String, value As CompilerSyntax.Expression)
+            Dim key = CompilerSyntax.NameKey(name)
+            Me.AddKey(key)
+            If Me.Values = Nothing Then
+                Me.Values = New Dictionary(Of String, CompilerSyntax.Expression)()
+            End If
+            Me.Values[key] = value
+        End Sub
+
+        Public Function Child() As LocalNames
+            Dim result = New LocalNames()
+            For Each key In Me.Visible
+                result.Visible.Add(key)
+            Next key
+            If Me.Values <> Nothing Then
+                result.Values = New Dictionary(Of String, CompilerSyntax.Expression)()
+                For Each pair In Me.Values
+                    result.Values.Add(pair.Key, pair.Value)
+                Next pair
+            End If
+            Return result
+        End Function
+    End Class
+
     Class Linker
         Private Units As List(Of SourceUnit)
         Private ByPath As Dictionary(Of String, SourceUnit)
@@ -237,8 +308,10 @@ Module CompilerLinker
             Me.LoadImports(entry)
             Me.Units.Add(entry)
             Dim result = New CompilerSyntax.ProgramTree(sourcePath)
+            ' A module follows the modules that it imports, so their constants are known by then.
+            Dim constants = New Dictionary(Of String, CompilerSyntax.Expression)()
             For Each unit In Me.Units
-                Dim rewriter = New UnitLinker(unit, Me.ByName, Me.Builtins)
+                Dim rewriter = New UnitLinker(unit, Me.ByName, Me.Builtins, constants)
                 rewriter.Rewrite()
                 For Each declaration In unit.Tree.Classes
                     result.Classes.Add(declaration)
@@ -280,11 +353,14 @@ Module CompilerLinker
         Private LocalEnums As Dictionary(Of String, Boolean)
         Private ActiveTypes As List(Of String)
         Private RewrittenTypes As Dictionary(Of String, String)
+        ' Values by qualified name, shared by every unit of the program.
+        Private Constants As Dictionary(Of String, CompilerSyntax.Expression)
 
-        Public Sub New(unit As SourceUnit, knownModules As Dictionary(Of String, SourceUnit), builtins As CompilerLibrary.Catalog)
+        Public Sub New(unit As SourceUnit, knownModules As Dictionary(Of String, SourceUnit), builtins As CompilerLibrary.Catalog, constants As Dictionary(Of String, CompilerSyntax.Expression))
             Me.Unit = unit
             Me.KnownModules = knownModules
             Me.Builtins = builtins
+            Me.Constants = constants
             Me.LocalRoutines = New Dictionary(Of String, Boolean)()
             Me.LocalEnums = New Dictionary(Of String, Boolean)()
             Me.ActiveTypes = New List(Of String)()
@@ -377,20 +453,13 @@ Module CompilerLinker
             Return Me.Qualify(name)
         End Function
 
-        Private Function ChildScope(locals As List(Of String)) As List(Of String)
+        Private Function CopyNames(names As List(Of String)) As List(Of String)
             Dim copy = New List(Of String)()
-            For Each name In locals
+            For Each name In names
                 copy.Add(name)
             Next name
             Return copy
         End Function
-
-        Private Sub AddLocal(locals As List(Of String), name As String)
-            Dim key = CompilerSyntax.NameKey(name)
-            If Not locals.Contains(key) Then
-                locals.Add(key)
-            End If
-        End Sub
 
         Private Sub AddTypeParameters(parameters As List(Of String), span As CompilerSyntax.SourceLocation)
             If parameters = Nothing Then
@@ -449,14 +518,14 @@ Module CompilerLinker
                     Dim prop = member.PropertyMember
                     prop.TypeName = Me.RewriteType(prop.TypeName, prop.Span)
                     If prop.Getter <> Nothing Then
-                        Dim locals = New List(Of String)()
-                        Me.AddLocal(locals, "Me")
+                        Dim locals = New LocalNames()
+                        locals.Add("Me")
                         Me.RewriteStatements(prop.Getter, locals)
                     End If
                     If prop.Setter <> Nothing Then
-                        Dim locals = New List(Of String)()
-                        Me.AddLocal(locals, "Me")
-                        Me.AddLocal(locals, "Value")
+                        Dim locals = New LocalNames()
+                        locals.Add("Me")
+                        locals.Add("Value")
                         Me.RewriteStatements(prop.Setter, locals)
                     End If
                 End If
@@ -464,9 +533,14 @@ Module CompilerLinker
         End Sub
 
         Public Sub Rewrite()
+            Dim topLevel = New LocalNames()
+            For Each declaration In Me.Unit.Tree.Constants
+                Me.DeclareConstant(declaration, topLevel)
+            Next declaration
+            Me.RejectVariablesNamedAsConstants(Me.Unit.Tree.Statements)
             For Each declaration In Me.Unit.Tree.Classes
                 Dim prior = Me.ActiveTypes
-                Me.ActiveTypes = Me.ChildScope(prior)
+                Me.ActiveTypes = Me.CopyNames(prior)
                 Me.AddTypeParameters(declaration.TypeParameters, declaration.Span)
                 declaration.Name = Me.DeclareType(declaration.Name, declaration.Span)
                 declaration.BaseTypeName = Me.RewriteType(declaration.BaseTypeName, declaration.Span)
@@ -488,7 +562,7 @@ Module CompilerLinker
             Next declaration
             For Each declaration In Me.Unit.Tree.Interfaces
                 Dim prior = Me.ActiveTypes
-                Me.ActiveTypes = Me.ChildScope(prior)
+                Me.ActiveTypes = Me.CopyNames(prior)
                 Me.AddTypeParameters(declaration.TypeParameters, declaration.Span)
                 declaration.Name = Me.DeclareType(declaration.Name, declaration.Span)
                 declaration.TypeConstraints = Me.RewriteConstraints(declaration.TypeConstraints, declaration.Span)
@@ -501,22 +575,22 @@ Module CompilerLinker
             For Each routine In Me.Unit.Tree.Routines
                 Me.RewriteRoutine(routine, False)
             Next routine
-            Me.RewriteStatements(Me.Unit.Tree.Statements, New List(Of String)())
+            Me.RewriteStatements(Me.Unit.Tree.Statements, topLevel)
         End Sub
 
         Private Sub RewriteRoutine(routine As CompilerSyntax.Routine, isMember As Boolean)
             Dim prior = Me.ActiveTypes
-            Me.ActiveTypes = Me.ChildScope(prior)
+            Me.ActiveTypes = Me.CopyNames(prior)
             Me.AddTypeParameters(routine.TypeParameters, routine.Span)
             routine.TypeConstraints = Me.RewriteConstraints(routine.TypeConstraints, routine.Span)
-            Dim locals = New List(Of String)()
+            Dim locals = New LocalNames()
             If isMember Then
-                Me.AddLocal(locals, "Me")
+                locals.Add("Me")
             Else
                 routine.Name = Me.Qualify(routine.Name)
             End If
             For Each parameter In routine.Parameters
-                Me.AddLocal(locals, parameter.Name)
+                locals.Add(parameter.Name)
                 parameter.TypeName = Me.RewriteType(parameter.TypeName, parameter.Span)
             Next parameter
             routine.ReturnType = Me.RewriteType(routine.ReturnType, routine.Span)
@@ -526,16 +600,259 @@ Module CompilerLinker
             Me.ActiveTypes = prior
         End Sub
 
-        Private Sub RewriteStatements(statements As List(Of CompilerSyntax.Statement), locals As List(Of String))
+        Private Sub RewriteStatements(statements As List(Of CompilerSyntax.Statement), locals As LocalNames)
+            Dim index = 0
+            While index < statements.Count
+                Dim statement = statements[index]
+                If statement.Kind = "ConstStmt" Then
+                    Me.RequireNewConstant(statement, locals.IsDeclaredHere(CompilerSyntax.NameKey(statement.Name)))
+                    locals.AddConstant(statement.Name, Me.ConstantValue(statement, locals))
+                    statements.RemoveAt(index)
+                Else
+                    Me.RewriteStatement(statement, locals)
+                    ' As in the checker, the initializer cannot access the variable being declared.
+                    If statement.Kind = "DimStmt" Then
+                        Dim key = CompilerSyntax.NameKey(statement.Name)
+                        If locals.HasConstant(key) And locals.IsDeclaredHere(key) Then
+                            Me.AlreadyDeclared(statement.Name, statement.Span)
+                        End If
+                        locals.Add(statement.Name)
+                    End If
+                    index += 1
+                End If
+            End While
+        End Sub
+
+        Private Sub AlreadyDeclared(name As String, span As CompilerSyntax.SourceLocation)
+            CompilerSyntax.Fail(span, "'" & name & "' is already declared in this scope.")
+        End Sub
+
+        Private Sub RequireNewConstant(declaration As CompilerSyntax.Statement, isDeclared As Boolean)
+            If isDeclared Then
+                Me.AlreadyDeclared(declaration.Name, declaration.Span)
+            End If
+        End Sub
+
+        Private Sub DeclareConstant(declaration As CompilerSyntax.Statement, topLevel As LocalNames)
+            Dim key = CompilerSyntax.NameKey(declaration.Name)
+            Dim qualified = CompilerSyntax.NameKey(Me.Qualify(declaration.Name))
+            Dim isDeclared = Me.Constants.ContainsKey(qualified) Or Me.LocalRoutines.ContainsKey(key) Or Me.LocalEnums.ContainsKey(key) Or Me.Unit.VisibleModules.ContainsKey(key)
+            For Each item In Me.Unit.Tree.Classes
+                isDeclared = isDeclared Or CompilerSyntax.NameKey(item.Name) = key
+            Next item
+            For Each item In Me.Unit.Tree.Records
+                isDeclared = isDeclared Or CompilerSyntax.NameKey(item.Name) = key
+            Next item
+            For Each item In Me.Unit.Tree.Interfaces
+                isDeclared = isDeclared Or CompilerSyntax.NameKey(item.Name) = key
+            Next item
+            Me.RequireNewConstant(declaration, isDeclared)
+            Me.Constants.Add(qualified, Me.ConstantValue(declaration, topLevel))
+        End Sub
+
+        ' A constant and a variable of the program itself share one scope, whichever is written first.
+        Private Sub RejectVariablesNamedAsConstants(statements As List(Of CompilerSyntax.Statement))
             For Each statement In statements
-                Me.RewriteStatement(statement, locals)
-                If statement.Kind = "DimStmt" Then
-                    Me.AddLocal(locals, statement.Name)
+                If statement.Kind = "DimStmt" And Me.Constants.ContainsKey(CompilerSyntax.NameKey(Me.Qualify(statement.Name))) Then
+                    Me.AlreadyDeclared(statement.Name, statement.Span)
                 End If
             Next statement
         End Sub
 
-        Private Sub RewriteStatement(statement As CompilerSyntax.Statement, locals As List(Of String))
+        ' Replace a name that means a constant here with its value. Any other name is left alone.
+        Private Function UseConstant(expression As CompilerSyntax.Expression, locals As LocalNames) As Boolean
+            If Me.Constants.Count = 0 And Not locals.HasConstants() Then
+                Return False
+            End If
+            Dim key = CompilerSyntax.NameKey(expression.Text)
+            If locals.HasConstant(key) Then
+                CompilerSyntax.CopyLiteral(locals.Constant(key), expression)
+                Return True
+            End If
+            If locals.Contains(key) Then
+                Return False
+            End If
+            Dim qualified = CompilerSyntax.NameKey(Me.Qualify(expression.Text))
+            If Not Me.Constants.ContainsKey(qualified) Then
+                Return False
+            End If
+            CompilerSyntax.CopyLiteral(Me.Constants[qualified], expression)
+            Return True
+        End Function
+
+        Private Function ConstantValue(declaration As CompilerSyntax.Statement, locals As LocalNames) As CompilerSyntax.Expression
+            Me.RewriteExpression(declaration.Value, locals)
+            Dim result = Me.Calculate(declaration.Value)
+            If declaration.DeclaredType <> "" Then
+                Dim expected = ""
+                For Each candidate In Split("Integer,Double,String,Boolean", ",")
+                    If CompilerSyntax.NameKey(candidate) = CompilerSyntax.NameKey(declaration.DeclaredType) Then
+                        expected = candidate
+                    End If
+                Next candidate
+                If expected = "" Then
+                    Me.InvalidConstantType(declaration.Span)
+                End If
+                If expected = "Double" And result.ValueType = "Integer" Then
+                    result.DoubleValue = result.IntegerValue
+                    result.ValueType = "Double"
+                ElseIf expected <> result.ValueType Then
+                    CompilerSyntax.Fail(declaration.Value.Span, "Constant '" & declaration.Name & "' expects " & expected & ", but received " & result.ValueType & ".")
+                End If
+            End If
+            Return result
+        End Function
+
+        Private Sub InvalidConstantType(span As CompilerSyntax.SourceLocation)
+            CompilerSyntax.Fail(span, "A constant must be an Integer, Double, String or Boolean.")
+        End Sub
+
+        ' Constants are calculated here, before type checking, so this applies the operator rules itself.
+        Private Function Calculate(node As CompilerSyntax.Expression) As CompilerSyntax.Expression
+            Dim result = New CompilerSyntax.Expression("LiteralExpr", node.Span)
+            If node.Kind = "LiteralExpr" Then
+                If node.ValueType = "Nothing" Then
+                    Me.InvalidConstantType(node.Span)
+                End If
+                CompilerSyntax.CopyLiteral(node, result)
+            ElseIf node.Kind = "UnaryExpr" Then
+                Dim operand = Me.Calculate(node.Left)
+                Dim isNumber = operand.ValueType = "Integer" Or operand.ValueType = "Double"
+                If (node.Text = "NOT" And operand.ValueType <> "Boolean") Or (node.Text <> "NOT" And Not isNumber) Then
+                    CompilerSyntax.Fail(node.Span, "Operator '" & node.Text & "' does not accept " & operand.ValueType & ".")
+                End If
+                CompilerSyntax.CopyLiteral(operand, result)
+                If node.Text = "NOT" Then
+                    result.BooleanValue = Not operand.BooleanValue
+                ElseIf node.Text = "-" Then
+                    result.DoubleValue = -operand.DoubleValue
+                    Try
+                        result.IntegerValue = -operand.IntegerValue
+                    Catch err
+                        Me.CannotCalculate(node.Span)
+                    End Try
+                End If
+            ElseIf node.Kind = "BinaryExpr" And InStr("|AND|OR|&|+|-|*|/|\|MOD|", "|" & node.Text & "|") > 0 Then
+                Me.CalculateBinary(node.Text, Me.Calculate(node.Left), Me.Calculate(node.Right), result)
+            Else
+                CompilerSyntax.Fail(node.Span, "A constant's value can use only literals, constants declared before it and the operators + - * / \ Mod & And Or Not.")
+            End If
+            Return result
+        End Function
+
+        Private Sub CannotCalculate(span As CompilerSyntax.SourceLocation)
+            CompilerSyntax.Fail(span, "The value of this constant cannot be calculated, because it divides by zero or is out of range.")
+        End Sub
+
+        Private Sub CalculateBinary(op As String, first As CompilerSyntax.Expression, second As CompilerSyntax.Expression, result As CompilerSyntax.Expression)
+            Dim integers = first.ValueType = "Integer" And second.ValueType = "Integer"
+            If op = "AND" Or op = "OR" Then
+                Me.RequireOperands(op, first, second, "Boolean", result.Span)
+                result.ValueType = "Boolean"
+                If op = "AND" Then
+                    result.BooleanValue = first.BooleanValue And second.BooleanValue
+                Else
+                    result.BooleanValue = first.BooleanValue Or second.BooleanValue
+                End If
+                Return
+            End If
+            If op = "&" Then
+                Me.RequireOperands(op, first, second, "String", result.Span)
+                result.ValueType = "String"
+                result.Text = first.Text & second.Text
+                Return
+            End If
+            If op = "\" Or op = "MOD" Then
+                Me.RequireOperands(op, first, second, "Integer", result.Span)
+            ElseIf Not integers Then
+                Me.RequireNumbers(op, first, second, result.Span)
+            End If
+
+            result.ValueType = "Double"
+            If integers And op <> "/" Then
+                result.ValueType = "Integer"
+            End If
+            Try
+                If result.ValueType = "Integer" Then
+                    result.IntegerValue = Me.CalculateInteger(op, first.IntegerValue, second.IntegerValue)
+                Else
+                    result.DoubleValue = Me.CalculateDouble(op, Me.AsDouble(first), Me.AsDouble(second))
+                End If
+            Catch err
+                Me.CannotCalculate(result.Span)
+            End Try
+            ' Compiled programs store only finite numbers. Only for those is the difference zero.
+            If Not (result.DoubleValue - result.DoubleValue = 0.0) Then
+                Me.CannotCalculate(result.Span)
+            End If
+        End Sub
+
+        Private Sub RequireOperands(op As String, first As CompilerSyntax.Expression, second As CompilerSyntax.Expression, expected As String, span As CompilerSyntax.SourceLocation)
+            If first.ValueType <> expected Or second.ValueType <> expected Then
+                Me.RejectOperands(op, first, second, span)
+            End If
+        End Sub
+
+        Private Sub RequireNumbers(op As String, first As CompilerSyntax.Expression, second As CompilerSyntax.Expression, span As CompilerSyntax.SourceLocation)
+            If InStr("|Integer|Double|", "|" & first.ValueType & "|") = 0 Or InStr("|Integer|Double|", "|" & second.ValueType & "|") = 0 Then
+                Me.RejectOperands(op, first, second, span)
+            End If
+        End Sub
+
+        Private Sub RejectOperands(op As String, first As CompilerSyntax.Expression, second As CompilerSyntax.Expression, span As CompilerSyntax.SourceLocation)
+            CompilerSyntax.Fail(span, "Operator '" & op & "' does not accept " & first.ValueType & " and " & second.ValueType & ".")
+        End Sub
+
+        Private Function AsDouble(literal As CompilerSyntax.Expression) As Double
+            If literal.ValueType = "Integer" Then
+                Return literal.IntegerValue
+            End If
+            Return literal.DoubleValue
+        End Function
+
+        Private Function CalculateInteger(op As String, first As Integer, second As Integer) As Integer
+            If op = "+" Then
+                Return first + second
+            ElseIf op = "-" Then
+                Return first - second
+            ElseIf op = "*" Then
+                Return first * second
+            ElseIf op = "\" Then
+                Return first \ second
+            Else
+                Return first Mod second
+            End If
+        End Function
+
+        Private Function CalculateDouble(op As String, first As Double, second As Double) As Double
+            If op = "+" Then
+                Return first + second
+            ElseIf op = "-" Then
+                Return first - second
+            ElseIf op = "*" Then
+                Return first * second
+            Else
+                Return first / second
+            End If
+        End Function
+
+        ' A target is a name, member or element, so only a constant becomes a literal.
+        Private Sub RewriteTarget(target As CompilerSyntax.Expression, locals As LocalNames)
+            Dim name = target.Text
+            If target.Kind = "MemberExpr" And target.Left.Kind = "NameExpr" Then
+                name = target.Left.Text & "." & name
+            End If
+            Me.RewriteExpression(target, locals)
+            If target.Kind = "LiteralExpr" Then
+                Me.AssignedConstant(name, target.Span)
+            End If
+        End Sub
+
+        Private Sub AssignedConstant(name As String, span As CompilerSyntax.SourceLocation)
+            CompilerSyntax.Fail(span, "Cannot assign to constant '" & name & "'.")
+        End Sub
+
+        Private Sub RewriteStatement(statement As CompilerSyntax.Statement, locals As LocalNames)
             If statement.DeclaredType <> "" Then
                 statement.DeclaredType = Me.RewriteType(statement.DeclaredType, statement.Span)
             End If
@@ -555,14 +872,20 @@ Module CompilerLinker
                 End If
                 Return
             End If
+            If statement.Kind = "AssignStmt" Then
+                Me.RewriteTarget(statement.Target, locals)
+            ElseIf statement.Kind = "ForStmt" And statement.DeclaredType = "" Then
+                Dim counter = New CompilerSyntax.Expression("NameExpr", statement.Span)
+                counter.Text = statement.Name
+                If Me.UseConstant(counter, locals) Then
+                    Me.AssignedConstant(statement.Name, statement.Span)
+                End If
+            End If
             If statement.Value <> Nothing Then
                 Me.RewriteExpression(statement.Value, locals)
                 If statement.Kind = "ExprStmt" Then
                     Me.RewriteWatchHandler(statement.Value, locals)
                 End If
-            End If
-            If statement.Target <> Nothing Then
-                Me.RewriteExpression(statement.Target, locals)
             End If
             If statement.Limit <> Nothing Then
                 Me.RewriteExpression(statement.Limit, locals)
@@ -571,35 +894,44 @@ Module CompilerLinker
                 Me.RewriteExpression(statement.StepValue, locals)
             End If
             If statement.Body <> Nothing Then
-                Dim scope = Me.ChildScope(locals)
+                Dim scope = locals.Child()
                 If statement.Kind = "ForEachStmt" Or (statement.Kind = "ForStmt" And statement.DeclaredType <> "") Then
-                    Me.AddLocal(scope, statement.Name)
+                    scope.Add(statement.Name)
                 End If
                 Me.RewriteStatements(statement.Body, scope)
             End If
             If statement.ElseBody <> Nothing Then
-                Me.RewriteStatements(statement.ElseBody, Me.ChildScope(locals))
+                Me.RewriteStatements(statement.ElseBody, locals.Child())
             End If
             If statement.CatchBody <> Nothing Then
-                Dim scope = Me.ChildScope(locals)
+                Dim scope = locals.Child()
                 If statement.CatchName <> "" Then
-                    Me.AddLocal(scope, statement.CatchName)
+                    scope.Add(statement.CatchName)
                 End If
                 Me.RewriteStatements(statement.CatchBody, scope)
             End If
             If statement.FinallyBody <> Nothing Then
-                Me.RewriteStatements(statement.FinallyBody, Me.ChildScope(locals))
+                Me.RewriteStatements(statement.FinallyBody, locals.Child())
             End If
         End Sub
 
-        Private Sub RewriteMember(expression As CompilerSyntax.Expression, locals As List(Of String))
+        Private Sub RewriteMember(expression As CompilerSyntax.Expression, locals As LocalNames)
             Dim receiver = expression.Left
             If receiver.Kind = "NameExpr" Then
+                If Me.UseConstant(receiver, locals) Then
+                    Return
+                End If
                 Dim key = CompilerSyntax.NameKey(receiver.Text)
                 If locals.Contains(key) Then
                     Return
                 End If
                 If Me.Unit.VisibleModules.ContainsKey(key) Then
+                    Dim qualified = key & "." & CompilerSyntax.NameKey(expression.Text)
+                    If Me.Constants.ContainsKey(qualified) Then
+                        CompilerSyntax.CopyLiteral(Me.Constants[qualified], expression)
+                        expression.Left = Nothing
+                        Return
+                    End If
                     expression.Kind = "NameExpr"
                     expression.Text = receiver.Text & "." & expression.Text
                     expression.Left = Nothing
@@ -618,7 +950,7 @@ Module CompilerLinker
 
         ' A handler given to Watch is written as an argument, but names a routine in this unit.
         ' An argument that is not a local value has no other meaning within a module.
-        Private Sub RewriteWatchHandler(callNode As CompilerSyntax.Expression, locals As List(Of String))
+        Private Sub RewriteWatchHandler(callNode As CompilerSyntax.Expression, locals As LocalNames)
             If callNode.Kind <> "CallExpr" Then
                 Return
             End If
@@ -639,7 +971,7 @@ Module CompilerLinker
             End If
         End Sub
 
-        Private Sub RewriteCallee(callee As CompilerSyntax.Expression, locals As List(Of String))
+        Private Sub RewriteCallee(callee As CompilerSyntax.Expression, locals As LocalNames)
             If callee.Kind = "MemberExpr" And callee.Left.Kind = "NameExpr" Then
                 Dim qualifier = CompilerSyntax.NameKey(callee.Left.Text)
                 If Not locals.Contains(qualifier) And Me.KnownModules.ContainsKey(qualifier) And Me.KnownModules[qualifier].Bundled Then
@@ -658,15 +990,25 @@ Module CompilerLinker
                 End If
                 Return
             End If
-            Me.RewriteExpression(callee, locals)
+            ' A routine can have the name of a local constant, as it can have that of a variable.
+            If callee.Kind <> "NameExpr" Then
+                Me.RewriteExpression(callee, locals)
+                If callee.Kind = "LiteralExpr" Then
+                    CompilerSyntax.Fail(callee.Span, "Only a routine or method can be called.")
+                End If
+            End If
         End Sub
 
-        Private Sub RewriteExpression(expression As CompilerSyntax.Expression, locals As List(Of String))
+        Private Sub RewriteExpression(expression As CompilerSyntax.Expression, locals As LocalNames)
             If expression = Nothing Then
                 Return
             End If
             If expression.Kind = "MemberExpr" Then
                 Me.RewriteMember(expression, locals)
+                Return
+            End If
+            If expression.Kind = "NameExpr" Then
+                Me.UseConstant(expression, locals)
                 Return
             End If
             ' A compiled module can name a native routine without an import that the linker would see.

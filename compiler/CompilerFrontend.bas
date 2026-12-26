@@ -36,6 +36,10 @@ Module CompilerFrontend
         Return InStr(words, "|" & key & "|") > 0
     End Function
 
+    Function IsShorthandOperator(key As String) As Boolean
+        Return InStr("|+=|-=|*=|/=|&=|", "|" & key & "|") > 0
+    End Function
+
     Class ScanCursor
         Public Position As Integer
         Public Line As Integer
@@ -190,12 +194,10 @@ Module CompilerFrontend
                                             errorMessage = "Unexpected character '" & character & "'."
                                         Else
                                             position = start + 1
-                                            If character = "<" Or character = ">" Then
-                                                Dim following = Mid(source, position, 1)
-                                                If following = "=" Or (character = "<" And following = ">") Then
-                                                    value = character & following
-                                                    position = position + 1
-                                                End If
+                                            Dim following = Mid(source, position, 1)
+                                            If (following = "=" And InStr("<>+-*/&", character) > 0) Or (character = "<" And following = ">") Then
+                                                value = character & following
+                                                position = position + 1
                                             End If
                                         End If
                                     End If
@@ -282,6 +284,11 @@ Module CompilerFrontend
         End If
         Return 0
     End Function
+    ' More clauses than this are tested one after another, not nested in the syntax tree.
+    Function InlineClauseLimit() As Integer
+        Return 32
+    End Function
+
     Class Parser
         Private Tokens As List(Of Token)
         Private Position As Integer
@@ -503,30 +510,24 @@ Module CompilerFrontend
                 Dim key = Me.CurrentToken.Key
                 If key = "SUB" Or key = "FUNCTION" Then
                     tree.Routines.Add(Me.ParseRoutine(0, False, False))
+                ElseIf key = "CLASS" Or key = "ABSTRACT" Then
+                    tree.Classes.Add(Me.ParseClass())
+                ElseIf key = "ENUM" Then
+                    tree.Enums.Add(Me.ParseEnum())
+                ElseIf key = "TYPE" Then
+                    tree.Records.Add(Me.ParseRecord())
+                ElseIf key = "INTERFACE" Then
+                    tree.Interfaces.Add(Me.ParseInterface())
+                ElseIf Me.AtConstant() Then
+                    tree.Constants.Add(Me.ParseConstant())
                 Else
-                    If key = "CLASS" Or key = "ABSTRACT" Then
-                        tree.Classes.Add(Me.ParseClass())
-                    Else
-                        If key = "ENUM" Then
-                            tree.Enums.Add(Me.ParseEnum())
-                        Else
-                            If key = "TYPE" Then
-                                tree.Records.Add(Me.ParseRecord())
-                            Else
-                                If key = "INTERFACE" Then
-                                    tree.Interfaces.Add(Me.ParseInterface())
-                                Else
-                                    If key = "IMPORT" Or key = "MODULE" Then
-                                        Me.Diagnose("Module and Import declarations must precede other declarations and statements.")
-                                    End If
-                                    If tree.ModuleName <> "" Then
-                                        Me.Diagnose("A module may contain declarations but no executable top-level statements.")
-                                    End If
-                                    tree.Statements.Add(Me.ParseStatement())
-                                End If
-                            End If
-                        End If
+                    If key = "IMPORT" Or key = "MODULE" Then
+                        Me.Diagnose("Module and Import declarations must precede other declarations and statements.")
                     End If
+                    If tree.ModuleName <> "" Then
+                        Me.Diagnose("A module may contain declarations but no executable top-level statements.")
+                    End If
+                    tree.Statements.Add(Me.ParseStatement())
                 End If
             End While
             If tree.ModuleName <> "" Then
@@ -820,6 +821,9 @@ Module CompilerFrontend
             If allowElse And key = "ELSE" Then
                 Return True
             End If
+            If keywordKey = "IF" And Me.AtElseIf() Then
+                Return True
+            End If
             If keywordKey = "NEXT" Then
                 Return key = "NEXT"
             End If
@@ -943,18 +947,7 @@ Module CompilerFrontend
             End If
             If key = "IF" Then
                 Me.Advance()
-                Dim conditional = New CompilerSyntax.Statement("IfStmt", head.Span)
-                conditional.Value = Me.ParseExpression(1)
-                Me.Expect("Then")
-                Me.EndLine()
-                conditional.Body = Me.ParseBlock("If", True)
-                conditional.ElseBody = New List(Of CompilerSyntax.Statement)()
-                If Me.Match("Else") Then
-                    Me.EndLine()
-                    conditional.ElseBody = Me.ParseBlock("If", False)
-                End If
-                Me.CloseBlock("If")
-                Return conditional
+                Return Me.ParseIf(head)
             End If
             If Me.AtPair("Select", "Case") Then
                 Me.Advance()
@@ -1005,20 +998,34 @@ Module CompilerFrontend
                 Return loop
             End If
 
+            If Me.AtConstant() Then
+                Return Me.ParseConstant()
+            End If
+            If Me.AtLoopControl("EXIT") Then
+                Return Me.ParseLoopControl("Exit")
+            End If
+            If Me.AtLoopControl("CONTINUE") Then
+                Return Me.ParseLoopControl("Continue")
+            End If
+            If Me.AtElseIf() Then
+                Me.Diagnose("ElseIf must follow the Then part of an If block.")
+            End If
+
             Dim explicitLet = key = "LET"
             If explicitLet Then
                 Me.Advance()
             End If
             Dim target = Me.ParsePostfix()
             If Me.Match("=") Then
-                If target.Kind <> "NameExpr" And target.Kind <> "MemberExpr" And target.Kind <> "IndexExpr" Then
-                    CompilerSyntax.Fail(target.Span, "Expected a variable, member or array element as the assignment target.")
-                End If
+                Me.RequireTarget(target)
                 Dim assignment = New CompilerSyntax.Statement("AssignStmt", head.Span)
                 assignment.Target = target
                 assignment.Value = Me.ParseExpression(1)
                 Me.EndLine()
                 Return assignment
+            End If
+            If IsShorthandOperator(Me.CurrentToken.Key) Then
+                Return Me.ParseShorthandAssignment(head, target)
             End If
             If explicitLet Or target.Kind <> "CallExpr" Then
                 CompilerSyntax.Fail(head.Span, "Expected an assignment or a routine call.")
@@ -1027,6 +1034,205 @@ Module CompilerFrontend
             callStatement.Value = target
             Me.EndLine()
             Return callStatement
+        End Function
+
+        Private Sub RequireTarget(target As CompilerSyntax.Expression)
+            If target.Kind <> "NameExpr" And target.Kind <> "MemberExpr" And target.Kind <> "IndexExpr" Then
+                CompilerSyntax.Fail(target.Span, "Expected a variable, member or array element as the assignment target.")
+            End If
+        End Sub
+
+        ' Lower to an ordinary assignment. A call or calculation within the target
+        ' is stored first, so that it happens once although the target is read and written.
+        Private Function ParseShorthandAssignment(head As Token, target As CompilerSyntax.Expression) As CompilerSyntax.Statement
+            Me.RequireTarget(target)
+            Dim operation = Me.Take()
+            Dim updated = New CompilerSyntax.Expression("BinaryExpr", operation.Span)
+            updated.Text = Left(operation.Key, 1)
+            updated.Right = Me.ParseExpression(1)
+            Me.EndLine()
+
+            Dim body = New List(Of CompilerSyntax.Statement)()
+            Dim assignment = New CompilerSyntax.Statement("AssignStmt", head.Span)
+            assignment.Target = Me.HoldTarget(target, body, head.Span)
+            ' Linking rewrites a tree in place, so the two uses must not share nodes.
+            updated.Left = Me.CopyTarget(assignment.Target)
+            assignment.Value = updated
+            If body.Count = 0 Then
+                Return assignment
+            End If
+            body.Add(assignment)
+            Return Me.AlwaysRun(body, head.Span)
+        End Function
+
+        Private Function HoldTarget(part As CompilerSyntax.Expression, body As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+            If part.Kind = "NameExpr" Or part.Kind = "BaseExpr" Then
+                Return part
+            End If
+            If part.Kind = "MemberExpr" Or part.Kind = "IndexExpr" Then
+                part.Left = Me.HoldTarget(part.Left, body, span)
+                If part.Kind = "IndexExpr" And part.Right.Kind <> "NameExpr" And part.Right.Kind <> "LiteralExpr" Then
+                    part.Right = Me.HoldValue(part.Right, body, span)
+                End If
+                Return part
+            End If
+            Return Me.HoldValue(part, body, span)
+        End Function
+
+        Private Function HoldValue(value As CompilerSyntax.Expression, body As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+            Dim temporary = New CompilerSyntax.Statement("DimStmt", value.Span)
+            temporary.Name = "$update_" & ToStr(span.Line) & "_" & ToStr(span.Column) & "_" & ToStr(body.Count)
+            temporary.Value = value
+            body.Add(temporary)
+            Return Me.LocalReference(temporary.Name, value.Span)
+        End Function
+
+        Private Function CopyTarget(node As CompilerSyntax.Expression) As CompilerSyntax.Expression
+            If node = Nothing Then
+                Return Nothing
+            End If
+            Dim result = New CompilerSyntax.Expression(node.Kind, node.Span)
+            CompilerSyntax.CopyLiteral(node, result)
+            result.Left = Me.CopyTarget(node.Left)
+            result.Right = Me.CopyTarget(node.Right)
+            Return result
+        End Function
+
+        ' The words Const, Exit, Continue and ElseIf are not reserved. They were ordinary names
+        ' before 0.48, so each is recognised only where a name could not begin a statement.
+        Private Function AtConstant() As Boolean
+            Return Me.CurrentToken.Key = "CONST" And Me.Tokens[Me.Position + 1].Kind = "Word"
+        End Function
+
+        Private Function ParseConstant() As CompilerSyntax.Statement
+            Dim result = New CompilerSyntax.Statement("ConstStmt", Me.Take().Span)
+            result.Name = Me.Identifier().Text
+            If Me.Match("As") Then
+                result.DeclaredType = Me.ParseTypeName()
+            End If
+            If Not Me.Match("=") Then
+                CompilerSyntax.Fail(result.Span, "A Const declaration requires a value.")
+            End If
+            result.Value = Me.ParseExpression(1)
+            Me.EndLine()
+            Return result
+        End Function
+
+        Private Function AtLoopControl(key As String) As Boolean
+            If Me.CurrentToken.Key <> key Then
+                Return False
+            End If
+            Dim following = Me.Tokens[Me.Position + 1].Kind
+            Return following = "Word" Or following = "NewLine" Or following = "End"
+        End Function
+
+        Private Function ParseLoopControl(word As String) As CompilerSyntax.Statement
+            Dim result = New CompilerSyntax.Statement(word & "Stmt", Me.Take().Span)
+            If Me.Match("For") Then
+                result.Name = "For"
+            ElseIf Me.Match("While") Then
+                result.Name = "While"
+            Else
+                CompilerSyntax.Fail(result.Span, "Expected " & word & " For or " & word & " While. Use Return to leave a routine.")
+            End If
+            Me.EndLine()
+            Return result
+        End Function
+
+        Private Function AtElseIf() As Boolean
+            If Me.CurrentToken.Key <> "ELSEIF" Then
+                Return False
+            End If
+            Dim index = Me.Position + 1
+            Dim following = Me.Tokens[index]
+            If InStr("|(|=|.|[|", "|" & following.Key & "|") = 0 And Not IsShorthandOperator(following.Key) Then
+                Return following.Kind <> "NewLine" And following.Kind <> "End"
+            End If
+            ' Only a condition can be followed by Then, which is a reserved word.
+            While following.Kind <> "NewLine" And following.Kind <> "End"
+                If following.Key = "THEN" Then
+                    Return True
+                End If
+                index += 1
+                following = Me.Tokens[index]
+            End While
+            Return False
+        End Function
+
+        Private Function ParseIf(head As Token) As CompilerSyntax.Statement
+            Dim clauses = New List(Of CompilerSyntax.Statement)()
+            Dim fallback = New List(Of CompilerSyntax.Statement)()
+            Dim clauseSpan = head.Span
+            Dim more = True
+            While more
+                Dim clause = New CompilerSyntax.Statement("IfStmt", clauseSpan)
+                clause.Value = Me.ParseExpression(1)
+                Me.Expect("Then")
+                Me.EndLine()
+                clause.Body = Me.ParseBlock("If", True)
+                clauses.Add(clause)
+
+                clauseSpan = Me.CurrentToken.Span
+                If Me.AtElseIf() Then
+                    Me.Advance()
+                ElseIf Me.AtPair("Else", "If") Then
+                    Me.Advance()
+                    Me.Advance()
+                Else
+                    more = False
+                End If
+            End While
+            If Me.Match("Else") Then
+                Me.EndLine()
+                fallback = Me.ParseBlock("If", False)
+                If Me.AtElseIf() Then
+                    Me.Diagnose("Else must be the final clause in an If block, so ElseIf cannot follow it.")
+                End If
+            End If
+            Me.CloseBlock("If")
+
+            If clauses.Count <= InlineClauseLimit() Then
+                Return Me.NestClauses(clauses, fallback)[0]
+            End If
+            Dim body = New List(Of CompilerSyntax.Statement)()
+            Dim indexName = "$if_" & ToStr(head.Span.Line) & "_" & ToStr(head.Span.Column) & "_case"
+            Me.AddFlatClauses(body, clauses, fallback, indexName, head.Span)
+            Return Me.ClauseScope(body, "Invalid If dispatch.", head.Span)
+        End Function
+
+        Private Function NestClauses(clauses As List(Of CompilerSyntax.Statement), fallback As List(Of CompilerSyntax.Statement)) As List(Of CompilerSyntax.Statement)
+            For index As Integer = clauses.Count - 1 To 0 Step -1
+                Dim clause = clauses[index]
+                clause.ElseBody = fallback
+                fallback = New List(Of CompilerSyntax.Statement)()
+                fallback.Add(clause)
+            Next index
+            Return fallback
+        End Function
+
+        ' A scope of its own for the statements that replace one statement of the program.
+        Private Function AlwaysRun(body As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation) As CompilerSyntax.Statement
+            Dim always = New CompilerSyntax.Expression("LiteralExpr", span)
+            always.ValueType = "Boolean"
+            always.BooleanValue = True
+            Dim result = New CompilerSyntax.Statement("IfStmt", span)
+            result.Value = always
+            result.Body = body
+            result.ElseBody = New List(Of CompilerSyntax.Statement)()
+            Return result
+        End Function
+
+        ' The scope always executes. The unreachable throw lets the existing return analysis
+        ' determine whether every real path through the clauses returns.
+        Private Function ClauseScope(body As List(Of CompilerSyntax.Statement), message As String, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Statement
+            Dim result = Me.AlwaysRun(body, span)
+            Dim unreachable = New CompilerSyntax.Statement("ThrowStmt", span)
+            Dim reason = New CompilerSyntax.Expression("LiteralExpr", span)
+            reason.ValueType = "String"
+            reason.Text = message
+            unreachable.Value = reason
+            result.ElseBody.Add(unreachable)
+            Return result
         End Function
 
         Private Function ParseSelectCase(head As Token) As CompilerSyntax.Statement
@@ -1041,17 +1247,11 @@ Module CompilerFrontend
             End If
 
             ' Give each selection a private scope while retaining the existing bytecode forms.
-            Dim selection = New CompilerSyntax.Statement("IfStmt", head.Span)
-            Dim always = New CompilerSyntax.Expression("LiteralExpr", head.Span)
-            always.ValueType = "Boolean"
-            always.BooleanValue = True
-            selection.Value = always
-            selection.Body = New List(Of CompilerSyntax.Statement)()
-            selection.ElseBody = New List(Of CompilerSyntax.Statement)()
+            Dim body = New List(Of CompilerSyntax.Statement)()
             Dim local = New CompilerSyntax.Statement("DimStmt", head.Span)
             local.Name = "$select_" & ToStr(head.Span.Line) & "_" & ToStr(head.Span.Column)
             local.Value = selector
-            selection.Body.Add(local)
+            body.Add(local)
 
             Dim cases = New List(Of CompilerSyntax.Statement)()
             Dim fallback = New List(Of CompilerSyntax.Statement)()
@@ -1079,28 +1279,14 @@ Module CompilerFrontend
             End While
             Me.CloseBlock("Select")
 
-            If cases.Count > 32 Then
-                Me.LowerLargeSelectCase(selection.Body, cases, fallback, local.Name & "_case", head.Span)
+            If cases.Count > InlineClauseLimit() Then
+                Me.AddFlatClauses(body, cases, fallback, local.Name & "_case", head.Span)
             Else
-                For index As Integer = cases.Count - 1 To 0 Step -1
-                    Dim conditional = cases[index]
-                    conditional.ElseBody = fallback
-                    fallback = New List(Of CompilerSyntax.Statement)()
-                    fallback.Add(conditional)
-                Next index
-                For Each statement In fallback
-                    selection.Body.Add(statement)
+                For Each statement In Me.NestClauses(cases, fallback)
+                    body.Add(statement)
                 Next statement
             End If
-
-            ' The unreachable branch preserves the original definite-return analysis.
-            Dim unreachable = New CompilerSyntax.Statement("ThrowStmt", head.Span)
-            Dim reason = New CompilerSyntax.Expression("LiteralExpr", head.Span)
-            reason.ValueType = "String"
-            reason.Text = "Invalid Select Case dispatch."
-            unreachable.Value = reason
-            selection.ElseBody.Add(unreachable)
-            Return selection
+            Return Me.ClauseScope(body, "Invalid Select Case dispatch.", head.Span)
         End Function
 
         Private Function CombineSelectMatches(matches As List(Of CompilerSyntax.Expression), first As Integer, limit As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
@@ -1115,22 +1301,23 @@ Module CompilerFrontend
             Return either
         End Function
 
-        Private Sub LowerLargeSelectCase(body As List(Of CompilerSyntax.Statement), cases As List(Of CompilerSyntax.Statement), fallback As List(Of CompilerSyntax.Statement), indexName As String, span As CompilerSyntax.SourceLocation)
+        ' A long list of clauses must not create an arbitrarily deep metadata tree.
+        ' Find the first matching clause lazily, then dispatch using a balanced tree.
+        Private Sub AddFlatClauses(body As List(Of CompilerSyntax.Statement), clauses As List(Of CompilerSyntax.Statement), fallback As List(Of CompilerSyntax.Statement), indexName As String, span As CompilerSyntax.SourceLocation)
             Dim selected = New CompilerSyntax.Statement("DimStmt", span)
             selected.Name = indexName
-            selected.Value = Me.SelectIndexValue(-1, span)
+            selected.Value = Me.ClauseIndexValue(-1, span)
             body.Add(selected)
 
-            ' Keep the tests flat and evaluate alternatives only until a case matches.
-            For index As Integer = 0 To cases.Count - 1
-                Dim clause = cases[index]
+            For index As Integer = 0 To clauses.Count - 1
+                Dim clause = clauses[index]
                 Dim guard = New CompilerSyntax.Expression("BinaryExpr", clause.Span)
                 guard.Text = "AND"
-                guard.Left = Me.CompareSelectIndex(indexName, "=", -1, clause.Span)
+                guard.Left = Me.CompareClauseIndex(indexName, "=", -1, clause.Span)
                 guard.Right = clause.Value
                 Dim assignment = New CompilerSyntax.Statement("AssignStmt", clause.Span)
-                assignment.Target = Me.SelectLocal(indexName, clause.Span)
-                assignment.Value = Me.SelectIndexValue(index, clause.Span)
+                assignment.Target = Me.LocalReference(indexName, clause.Span)
+                assignment.Value = Me.ClauseIndexValue(index, clause.Span)
                 Dim test = New CompilerSyntax.Statement("IfStmt", clause.Span)
                 test.Value = guard
                 test.Body = New List(Of CompilerSyntax.Statement)()
@@ -1140,41 +1327,41 @@ Module CompilerFrontend
             Next index
 
             Dim dispatch = New CompilerSyntax.Statement("IfStmt", span)
-            dispatch.Value = Me.CompareSelectIndex(indexName, ">=", 0, span)
-            dispatch.Body = Me.DispatchSelectCase(cases, 0, cases.Count, indexName, span)
+            dispatch.Value = Me.CompareClauseIndex(indexName, ">=", 0, span)
+            dispatch.Body = Me.DispatchClauses(clauses, 0, clauses.Count, indexName, span)
             dispatch.ElseBody = fallback
             body.Add(dispatch)
         End Sub
 
-        Private Function DispatchSelectCase(cases As List(Of CompilerSyntax.Statement), first As Integer, limit As Integer, indexName As String, span As CompilerSyntax.SourceLocation) As List(Of CompilerSyntax.Statement)
+        Private Function DispatchClauses(clauses As List(Of CompilerSyntax.Statement), first As Integer, limit As Integer, indexName As String, span As CompilerSyntax.SourceLocation) As List(Of CompilerSyntax.Statement)
             If limit - first = 1 Then
-                Return cases[first].Body
+                Return clauses[first].Body
             End If
             Dim middle = (first + limit) \ 2
             Dim conditional = New CompilerSyntax.Statement("IfStmt", span)
-            conditional.Value = Me.CompareSelectIndex(indexName, "<", middle, span)
-            conditional.Body = Me.DispatchSelectCase(cases, first, middle, indexName, span)
-            conditional.ElseBody = Me.DispatchSelectCase(cases, middle, limit, indexName, span)
+            conditional.Value = Me.CompareClauseIndex(indexName, "<", middle, span)
+            conditional.Body = Me.DispatchClauses(clauses, first, middle, indexName, span)
+            conditional.ElseBody = Me.DispatchClauses(clauses, middle, limit, indexName, span)
             Dim body = New List(Of CompilerSyntax.Statement)()
             body.Add(conditional)
             Return body
         End Function
 
-        Private Function CompareSelectIndex(name As String, operator As String, value As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+        Private Function CompareClauseIndex(name As String, operator As String, value As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
             Dim comparison = New CompilerSyntax.Expression("BinaryExpr", span)
             comparison.Text = operator
-            comparison.Left = Me.SelectLocal(name, span)
-            comparison.Right = Me.SelectIndexValue(value, span)
+            comparison.Left = Me.LocalReference(name, span)
+            comparison.Right = Me.ClauseIndexValue(value, span)
             Return comparison
         End Function
 
-        Private Function SelectLocal(name As String, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+        Private Function LocalReference(name As String, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
             Dim reference = New CompilerSyntax.Expression("NameExpr", span)
             reference.Text = name
             Return reference
         End Function
 
-        Private Function SelectIndexValue(value As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+        Private Function ClauseIndexValue(value As Integer, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
             Dim literal = New CompilerSyntax.Expression("LiteralExpr", span)
             literal.ValueType = "Integer"
             literal.IntegerValue = value
@@ -1185,7 +1372,7 @@ Module CompilerFrontend
             Dim value = Me.ParseExpression(1)
             Dim comparison = New CompilerSyntax.Expression("BinaryExpr", value.Span)
             comparison.Text = "="
-            comparison.Left = Me.SelectLocal(selectorName, value.Span)
+            comparison.Left = Me.LocalReference(selectorName, value.Span)
             comparison.Right = value
             Return comparison
         End Function

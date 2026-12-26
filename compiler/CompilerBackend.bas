@@ -58,6 +58,7 @@ Module CompilerBackend
         WaitStartMethod = 52
         TransactionEnter = 53
         EndTransaction = 54
+        LeaveLoop = 55
     End Enum
 
     Class Instruction
@@ -92,11 +93,26 @@ Module CompilerBackend
         End Sub
     End Class
 
+    ' The Exit and Continue statements of one loop, whose targets are known when the loop is complete.
+    Class LoopExits
+        Public Kind As String
+        Public Exits As List(Of Instruction)
+        Public Continues As List(Of Instruction)
+
+        Public Sub New(kind As String)
+            Me.Kind = kind
+            Me.Exits = New List(Of Instruction)()
+            Me.Continues = New List(Of Instruction)()
+        End Sub
+    End Class
+
     Class BodyEmitter
         Public Instructions As List(Of Instruction)
+        Private Loops As List(Of LoopExits)
 
         Public Sub New()
             Me.Instructions = New List(Of Instruction)()
+            Me.Loops = New List(Of LoopExits)()
         End Sub
 
         Private Function Emit(code As InstructionCode, span As CompilerSyntax.SourceLocation) As Instruction
@@ -414,14 +430,41 @@ Module CompilerBackend
             Me.PatchJump(endJump)
         End Sub
 
+        Private Sub PatchJumps(items As List(Of Instruction))
+            For Each item In items
+                Me.PatchJump(item)
+            Next item
+        End Sub
+
+        ' Continue goes to the instruction after the body, which begins the next pass as
+        ' if the body had finished. The caller patches the exits when it knows their address.
+        Private Function EmitLoopBody(kind As String, node As CompilerSyntax.Statement) As LoopExits
+            Dim current = New LoopExits(kind)
+            Me.Loops.Add(current)
+            Me.ScopedBlock(node.Body, node.Span)
+            Me.Loops.RemoveAt(Me.Loops.Count - 1)
+            Me.PatchJumps(current.Continues)
+            Return current
+        End Function
+
+        ' The checker has confirmed that there is an enclosing loop of this kind.
+        Private Function EnclosingLoop(kind As String) As LoopExits
+            Dim index = Me.Loops.Count - 1
+            While Me.Loops[index].Kind <> kind
+                index -= 1
+            End While
+            Return Me.Loops[index]
+        End Function
+
         Private Sub EmitWhile(node As CompilerSyntax.Statement)
             Dim test = Me.Instructions.Count
             Me.EmitExpression(node.Value)
             Dim endJump = Me.Emit(InstructionCode.JumpIfFalse, node.Value.Span)
-            Me.ScopedBlock(node.Body, node.Span)
+            Dim current = Me.EmitLoopBody("While", node)
             Dim repeatJump = Me.Emit(InstructionCode.Jump, node.Span)
             repeatJump.Operand = test
             Me.PatchJump(endJump)
+            Me.PatchJumps(current.Exits)
         End Sub
 
         Private Sub EmitFor(node As CompilerSyntax.Statement)
@@ -438,10 +481,11 @@ Module CompilerBackend
             start.TypeName = NullableName(node.DeclaredType)
             Dim testAddress = Me.Instructions.Count
             Dim test = Me.Emit(InstructionCode.ForTest, node.Span)
-            Me.ScopedBlock(node.Body, node.Span)
+            Dim current = Me.EmitLoopBody("For", node)
             Dim nextItem = Me.Emit(InstructionCode.ForNext, node.Span)
             nextItem.Operand = testAddress
             Me.PatchJump(test)
+            Me.PatchJumps(current.Exits)
             Me.Emit(InstructionCode.ForEnd, node.Span)
         End Sub
 
@@ -452,10 +496,11 @@ Module CompilerBackend
             start.TypeName = NullableName(node.ValueType)
             Dim testAddress = Me.Instructions.Count
             Dim test = Me.Emit(InstructionCode.ForEachTest, node.Span)
-            Me.ScopedBlock(node.Body, node.Span)
+            Dim current = Me.EmitLoopBody("For", node)
             Dim nextItem = Me.Emit(InstructionCode.ForEachNext, node.Span)
             nextItem.Operand = testAddress
             Me.PatchJump(test)
+            Me.PatchJumps(current.Exits)
             Me.Emit(InstructionCode.ForEachEnd, node.Span)
         End Sub
 
@@ -563,6 +608,14 @@ Module CompilerBackend
                     Me.EmitExpression(node.Value)
                 End If
                 Me.Emit(InstructionCode.ReturnValue, node.Span)
+                Return
+            End If
+            If node.Kind = "ExitStmt" Then
+                Me.EnclosingLoop(node.Name).Exits.Add(Me.Emit(InstructionCode.LeaveLoop, node.Span))
+                Return
+            End If
+            If node.Kind = "ContinueStmt" Then
+                Me.EnclosingLoop(node.Name).Continues.Add(Me.Emit(InstructionCode.LeaveLoop, node.Span))
                 Return
             End If
             CompilerSyntax.Fail(node.Span, "Unsupported statement: " & node.Kind)
@@ -836,8 +889,18 @@ Module CompilerBackend
             End If
             Return result & suffix
         End If
+        If kind = "ExitStmt" Or kind = "ContinueStmt" Then
+            Return prefix & ",""Loop"":" & Quote(node.Name, quoted) & suffix
+        End If
+        If kind = "ConstStmt" Then
+            Return prefix & "," & ConstantFields(node, quoted) & "}"
+        End If
         CompilerSyntax.Fail(node.Span, "Unsupported statement: " & node.Kind)
         Return ""
+    End Function
+
+    Function ConstantFields(node As CompilerSyntax.Statement, quoted As MetadataStrings) As String
+        Return """Name"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted) & ",""Value"":" & ExpressionJson(node.Value, quoted) & ",""Span"":" & SpanJson(node.Span, quoted)
     End Function
 
     Function RoutineJson(routine As CompilerSyntax.Routine, quoted As MetadataStrings) As String
@@ -939,6 +1002,14 @@ Module CompilerBackend
         For Each declaration In tree.Imports
             imports.Add("{""Target"":" & Quote(declaration.Target, quoted) & ",""IsPath"":" & BooleanJson(declaration.IsPath) & ",""Span"":" & SpanJson(declaration.Span, quoted) & "}")
         Next declaration
+        Dim constants = ""
+        If tree.Constants.Count > 0 Then
+            Dim items = New List(Of String)()
+            For Each declaration In tree.Constants
+                items.Add("{" & ConstantFields(declaration, quoted) & "}")
+            Next declaration
+            constants = ",""Constants"":[" & Join(items.ToArray(), ",") & "]"
+        End If
         ' Assemble complete sections once instead of repeatedly copying the tree JSON.
         Dim parts = New String[17]
         parts[0] = "{""Classes"":["
@@ -956,7 +1027,7 @@ Module CompilerBackend
         parts[12] = "],""ModuleName"":" & NullableNameJson(tree.ModuleName, quoted)
         parts[13] = ",""Imports"":["
         parts[14] = Join(imports.ToArray(), ",")
-        parts[15] = "],""Span"":" & SpanJson(tree.Span, quoted)
+        parts[15] = "]" & constants & ",""Span"":" & SpanJson(tree.Span, quoted)
         parts[16] = "}"
         Return Join(parts, "")
     End Function
