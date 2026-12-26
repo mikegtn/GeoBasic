@@ -132,10 +132,16 @@ internal static class RunProgramTests
         // A name on its own is never taken from the current directory, where any download could have that name.
         string extension = OperatingSystem.IsWindows() ? ".exe" : "";
         string local = Path.Combine(Directory.GetCurrentDirectory(), "geobasic-local-program" + extension);
-        string system = OperatingSystem.IsWindows() ? Path.Combine(Environment.SystemDirectory, "whoami.exe") : "/bin/echo";
         try
         {
-            File.Copy(system, local, true);
+            if (OperatingSystem.IsWindows())
+                File.Copy(Path.Combine(Environment.SystemDirectory, "whoami.exe"), local, true);
+            else
+            {
+                // A copy of a system program is no use here. On some systems they are all one file, which goes by its name.
+                File.WriteAllText(local, "#!/bin/sh\nexit 0\n");
+                File.SetUnixFileMode(local, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+            }
             CheckProgram("Print RunProgram(\"./geobasic-local-program\").ExitCode", "0");
             Fail("Print RunProgram(\"geobasic-local-program\")", "cannot find the program 'geobasic-local-program'");
         }
