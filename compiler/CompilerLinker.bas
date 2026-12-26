@@ -485,16 +485,12 @@ Module CompilerLinker
                     Dim marker = CompilerSyntax.NameKey(requirement)
                     If marker = "CLASS" Then
                         requirements.Add("Class")
+                    ElseIf marker = "STRUCTURE" Then
+                        requirements.Add("Structure")
+                    ElseIf marker = "NEW" Then
+                        requirements.Add("New")
                     Else
-                        If marker = "STRUCTURE" Then
-                            requirements.Add("Structure")
-                        Else
-                            If marker = "NEW" Then
-                                requirements.Add("New")
-                            Else
-                                requirements.Add(Me.RewriteType(requirement, span))
-                            End If
-                        End If
+                        requirements.Add(Me.RewriteType(requirement, span))
                     End If
                 Next requirement
                 rewritten.Add(pair.Key, requirements)
@@ -511,23 +507,21 @@ Module CompilerLinker
         Private Sub RewriteMemberDeclaration(member As CompilerSyntax.ClassMember)
             If member.Field <> Nothing Then
                 member.Field.TypeName = Me.RewriteType(member.Field.TypeName, member.Field.Span)
+            ElseIf member.Method <> Nothing Then
+                Me.RewriteRoutine(member.Method, True)
             Else
-                If member.Method <> Nothing Then
-                    Me.RewriteRoutine(member.Method, True)
-                Else
-                    Dim prop = member.PropertyMember
-                    prop.TypeName = Me.RewriteType(prop.TypeName, prop.Span)
-                    If prop.Getter <> Nothing Then
-                        Dim locals = New LocalNames()
-                        locals.Add("Me")
-                        Me.RewriteStatements(prop.Getter, locals)
-                    End If
-                    If prop.Setter <> Nothing Then
-                        Dim locals = New LocalNames()
-                        locals.Add("Me")
-                        locals.Add("Value")
-                        Me.RewriteStatements(prop.Setter, locals)
-                    End If
+                Dim prop = member.PropertyMember
+                prop.TypeName = Me.RewriteType(prop.TypeName, prop.Span)
+                If prop.Getter <> Nothing Then
+                    Dim locals = New LocalNames()
+                    locals.Add("Me")
+                    Me.RewriteStatements(prop.Getter, locals)
+                End If
+                If prop.Setter <> Nothing Then
+                    Dim locals = New LocalNames()
+                    locals.Add("Me")
+                    locals.Add("Value")
+                    Me.RewriteStatements(prop.Setter, locals)
                 End If
             End If
         End Sub

@@ -96,122 +96,112 @@ Module CompilerFrontend
                     End If
                     line = line + 1
                     column = 1
+                ElseIf character = "'" Then
+                    position = InStrAny(source, lineDelimiters, position)
+                    If position = 0 Then
+                        position = sourceLength + 1
+                    End If
+                    column = column + position - start
+                ElseIf CharIsWhitespace(character) Then
+                    position = position + 1
+                    column = column + 1
                 Else
-                    If character = "'" Then
-                        position = InStrAny(source, lineDelimiters, position)
+                    Dim kind = "Symbol"
+                    Dim value = character
+                    If character = "_" Or CharIsLetter(character) Then
+                        kind = "Word"
+                        position = InStrNotAny(source, wordCharacters, start + 1)
                         If position = 0 Then
                             position = sourceLength + 1
-                        End If
-                        column = column + position - start
-                    Else
-                        If CharIsWhitespace(character) Then
-                            position = position + 1
-                            column = column + 1
-                        Else
-                            Dim kind = "Symbol"
-                            Dim value = character
-                            If character = "_" Or CharIsLetter(character) Then
-                                kind = "Word"
-                                position = InStrNotAny(source, wordCharacters, start + 1)
-                                If position = 0 Then
-                                    position = sourceLength + 1
+                        ElseIf CharCode(Mid(source, position, 1)) >= 128 Then
+                            Dim continuing = True
+                            While position <= sourceLength And continuing
+                                Dim part = Mid(source, position, 1)
+                                If part = "_" Or CharIsLetter(part) Or CharIsDigit(part) Then
+                                    position = position + 1
                                 Else
-                                    If CharCode(Mid(source, position, 1)) >= 128 Then
-                                        Dim continuing = True
-                                        While position <= sourceLength And continuing
-                                            Dim part = Mid(source, position, 1)
-                                            If part = "_" Or CharIsLetter(part) Or CharIsDigit(part) Then
-                                                position = position + 1
-                                            Else
-                                                continuing = False
-                                            End If
-                                        End While
-                                    End If
+                                    continuing = False
                                 End If
-                                value = Mid(source, start, position - start)
-                            Else
-                                Dim numberStart = character >= "0" And character <= "9"
-                                If character = "." Then
-                                    Dim nextCharacter = Mid(source, start + 1, 1)
-                                    numberStart = nextCharacter >= "0" And nextCharacter <= "9"
-                                End If
-                                If numberStart Then
-                                    kind = "Number"
-                                    position = InStrNotAny(source, digits, start)
+                            End While
+                        End If
+                        value = Mid(source, start, position - start)
+                    Else
+                        Dim numberStart = character >= "0" And character <= "9"
+                        If character = "." Then
+                            Dim nextCharacter = Mid(source, start + 1, 1)
+                            numberStart = nextCharacter >= "0" And nextCharacter <= "9"
+                        End If
+                        If numberStart Then
+                            kind = "Number"
+                            position = InStrNotAny(source, digits, start)
+                            If position = 0 Then
+                                position = sourceLength + 1
+                            End If
+                            If Mid(source, position, 1) = "." Then
+                                Dim fractional = Mid(source, position + 1, 1)
+                                If fractional >= "0" And fractional <= "9" Then
+                                    position = InStrNotAny(source, digits, position + 1)
                                     If position = 0 Then
                                         position = sourceLength + 1
                                     End If
-                                    If Mid(source, position, 1) = "." Then
-                                        Dim fractional = Mid(source, position + 1, 1)
-                                        If fractional >= "0" And fractional <= "9" Then
-                                            position = InStrNotAny(source, digits, position + 1)
-                                            If position = 0 Then
-                                                position = sourceLength + 1
-                                            End If
-                                        End If
-                                    End If
-                                    Dim suffix = Mid(source, position, 1)
-                                    If suffix = "e" Or suffix = "E" Then
-                                        position = position + 1
-                                        Dim sign = Mid(source, position, 1)
-                                        If sign = "+" Or sign = "-" Then
-                                            position = position + 1
-                                        End If
-                                        Dim exponent = Mid(source, position, 1)
-                                        If exponent >= "0" And exponent <= "9" Then
-                                            position = InStrNotAny(source, digits, position)
-                                            If position = 0 Then
-                                                position = sourceLength + 1
-                                            End If
-                                        Else
-                                            errorMessage = "Expected decimal digits in the exponent."
-                                        End If
-                                    End If
-                                    If errorMessage = "" Then
-                                        value = Mid(source, start, position - start)
+                                End If
+                            End If
+                            Dim suffix = Mid(source, position, 1)
+                            If suffix = "e" Or suffix = "E" Then
+                                position = position + 1
+                                Dim sign = Mid(source, position, 1)
+                                If sign = "+" Or sign = "-" Then
+                                    position = position + 1
+                                End If
+                                Dim exponent = Mid(source, position, 1)
+                                If exponent >= "0" And exponent <= "9" Then
+                                    position = InStrNotAny(source, digits, position)
+                                    If position = 0 Then
+                                        position = sourceLength + 1
                                     End If
                                 Else
-                                    If character = """" Then
-                                        kind = "String"
-                                        Dim contentStart = start + 1
-                                        Dim closing = InStrAny(source, stringDelimiters, contentStart)
-                                        Dim escaped = False
-                                        While closing > 0 And Mid(source, closing, 1) = """" And Mid(source, closing + 1, 1) = """"
-                                            escaped = True
-                                            closing = InStrAny(source, stringDelimiters, closing + 2)
-                                        End While
-                                        If closing = 0 Or Mid(source, closing, 1) <> """" Then
-                                            errorMessage = "Unterminated string literal."
-                                        Else
-                                            value = Mid(source, contentStart, closing - contentStart)
-                                            If escaped Then
-                                                value = Replace(value, """" & """", """")
-                                            End If
-                                            position = closing + 1
-                                        End If
-                                    Else
-                                        If InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
-                                            errorMessage = "Unexpected character '" & character & "'."
-                                        Else
-                                            position = start + 1
-                                            Dim following = Mid(source, position, 1)
-                                            If (following = "=" And InStr("<>+-*/&", character) > 0) Or (character = "<" And following = ">") Then
-                                                value = character & following
-                                                position = position + 1
-                                            End If
-                                        End If
-                                    End If
+                                    errorMessage = "Expected decimal digits in the exponent."
                                 End If
                             End If
                             If errorMessage = "" Then
-                                kinds[count] = kind
-                                values[count] = value
-                                lines[count] = line
-                                columns[count] = column
-                                count = count + 1
-                                column = column + position - start
+                                value = Mid(source, start, position - start)
+                            End If
+                        ElseIf character = """" Then
+                            kind = "String"
+                            Dim contentStart = start + 1
+                            Dim closing = InStrAny(source, stringDelimiters, contentStart)
+                            Dim escaped = False
+                            While closing > 0 And Mid(source, closing, 1) = """" And Mid(source, closing + 1, 1) = """"
+                                escaped = True
+                                closing = InStrAny(source, stringDelimiters, closing + 2)
+                            End While
+                            If closing = 0 Or Mid(source, closing, 1) <> """" Then
+                                errorMessage = "Unterminated string literal."
+                            Else
+                                value = Mid(source, contentStart, closing - contentStart)
+                                If escaped Then
+                                    value = Replace(value, """" & """", """")
+                                End If
+                                position = closing + 1
+                            End If
+                        ElseIf InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
+                            errorMessage = "Unexpected character '" & character & "'."
+                        Else
+                            position = start + 1
+                            Dim following = Mid(source, position, 1)
+                            If (following = "=" And InStr("<>+-*/&", character) > 0) Or (character = "<" And following = ">") Then
+                                value = character & following
+                                position = position + 1
                             End If
                         End If
+                    End If
+                    If errorMessage = "" Then
+                        kinds[count] = kind
+                        values[count] = value
+                        lines[count] = line
+                        columns[count] = column
+                        count = count + 1
+                        column = column + position - start
                     End If
                 End If
             End If
@@ -627,28 +617,20 @@ Module CompilerFrontend
             Dim access As Integer
             If Me.Match("Public") Then
                 access = 0
+            ElseIf Me.Match("Private") Then
+                access = 1
+            ElseIf Me.Match("Protected") Then
+                access = 2
             Else
-                If Me.Match("Private") Then
-                    access = 1
-                Else
-                    If Me.Match("Protected") Then
-                        access = 2
-                    Else
-                        Me.Diagnose("Expected Public, Protected or Private class member.")
-                    End If
-                End If
+                Me.Diagnose("Expected Public, Protected or Private class member.")
             End If
             Dim virtualKind As Integer
             If Me.Match("Overridable") Then
                 virtualKind = 1
-            Else
-                If Me.Match("Overrides") Then
-                    virtualKind = 2
-                Else
-                    If Me.Match("Abstract") Then
-                        virtualKind = 3
-                    End If
-                End If
+            ElseIf Me.Match("Overrides") Then
+                virtualKind = 2
+            ElseIf Me.Match("Abstract") Then
+                virtualKind = 3
             End If
             Dim signatureOnly = virtualKind = 3
             Dim member = New CompilerSyntax.ClassMember()
@@ -699,21 +681,19 @@ Module CompilerFrontend
                         Me.EndLine()
                         result.Getter = Me.ParseBlock("Get", False)
                         Me.CloseBlock("Get")
-                    Else
-                        If Me.At("Set") Then
-                            If readOnlyMember Then
-                                Me.Diagnose("A read-only property cannot have a Set accessor.")
-                            End If
-                            If result.Setter <> Nothing Then
-                                Me.Diagnose("A property can have only one Set accessor.")
-                            End If
-                            Me.Expect("Set")
-                            Me.EndLine()
-                            result.Setter = Me.ParseBlock("Set", False)
-                            Me.CloseBlock("Set")
-                        Else
-                            Me.Diagnose("Expected Get, Set or End Property.")
+                    ElseIf Me.At("Set") Then
+                        If readOnlyMember Then
+                            Me.Diagnose("A read-only property cannot have a Set accessor.")
                         End If
+                        If result.Setter <> Nothing Then
+                            Me.Diagnose("A property can have only one Set accessor.")
+                        End If
+                        Me.Expect("Set")
+                        Me.EndLine()
+                        result.Setter = Me.ParseBlock("Set", False)
+                        Me.CloseBlock("Set")
+                    Else
+                        Me.Diagnose("Expected Get, Set or End Property.")
                     End If
                 End While
                 If result.Getter = Nothing Then
@@ -757,14 +737,12 @@ Module CompilerFrontend
                     Catch err
                         CompilerSyntax.Fail(literal.Span, "Enum values must be signed 64-bit integer literals.")
                     End Try
-                Else
-                    If result.Members.Count > 0 Then
-                        Try
-                            number = result.Members[result.Members.Count - 1].Value + 1
-                        Catch err
-                            CompilerSyntax.Fail(name.Span, "Implicit enum value overflows the Integer range.")
-                        End Try
-                    End If
+                ElseIf result.Members.Count > 0 Then
+                    Try
+                        number = result.Members[result.Members.Count - 1].Value + 1
+                    Catch err
+                        CompilerSyntax.Fail(name.Span, "Implicit enum value overflows the Integer range.")
+                    End Try
                 End If
                 Me.EndLine()
                 result.Members.Add(New CompilerSyntax.EnumMember(name.Text, number, name.Span))
@@ -1485,28 +1463,24 @@ Module CompilerFrontend
                     member.Text = name.Text
                     member.Left = result
                     result = member
-                Else
-                    If key = "(" Then
-                        Dim invocation = New CompilerSyntax.Expression("CallExpr", result.Span)
-                        invocation.Text = result.Text
-                        invocation.Left = result
-                        If Me.AtPair("(", "Of") Then
-                            invocation.TypeArguments = Me.ParseTypeArguments()
-                        End If
-                        invocation.Arguments = Me.ParseArguments()
-                        result = invocation
-                    Else
-                        If key = "[" Then
-                            Dim bracket = Me.Take()
-                            Dim indexed = New CompilerSyntax.Expression("IndexExpr", bracket.Span)
-                            indexed.Left = result
-                            indexed.Right = Me.ParseExpression(1)
-                            Me.Expect("]")
-                            result = indexed
-                        Else
-                            Return result
-                        End If
+                ElseIf key = "(" Then
+                    Dim invocation = New CompilerSyntax.Expression("CallExpr", result.Span)
+                    invocation.Text = result.Text
+                    invocation.Left = result
+                    If Me.AtPair("(", "Of") Then
+                        invocation.TypeArguments = Me.ParseTypeArguments()
                     End If
+                    invocation.Arguments = Me.ParseArguments()
+                    result = invocation
+                ElseIf key = "[" Then
+                    Dim bracket = Me.Take()
+                    Dim indexed = New CompilerSyntax.Expression("IndexExpr", bracket.Span)
+                    indexed.Left = result
+                    indexed.Right = Me.ParseExpression(1)
+                    Me.Expect("]")
+                    result = indexed
+                Else
+                    Return result
                 End If
             End While
             Return result

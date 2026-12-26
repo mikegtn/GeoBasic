@@ -319,32 +319,26 @@ Module CompilerBackend
             Dim callee = node.Left
             If callee = Nothing Then
                 preparedCall.RoutineName = node.Text
-            Else
-                If node.BoundRoutine <> "" Then
-                    preparedCall.RoutineName = node.BoundRoutine
-                    preparedCall.ForceBuiltin = node.ForceBuiltin
-                    If callee.Kind = "MemberExpr" Then
-                        Me.EmitExpression(callee.Left)
-                        preparedCall.ArgumentCount = preparedCall.ArgumentCount + 1
-                    End If
-                Else
-                    If callee.Kind = "NameExpr" Or callee.Kind = "BuiltinNameExpr" Then
-                        preparedCall.RoutineName = callee.Text
-                        preparedCall.ForceBuiltin = callee.Kind = "BuiltinNameExpr"
-                    Else
-                        If callee.Kind = "MemberExpr" Then
-                            Me.RawReceiver(callee.Left)
-                            Dim prepared = Me.Emit(InstructionCode.PrepareMethod, callee.Span)
-                            prepared.Text = callee.Text
-                            If node.BoundMethodName <> "" Then
-                                prepared.Text = node.BoundMethodName
-                            End If
-                            prepared.Flag = callee.Left.Kind = "BaseExpr"
-                        Else
-                            CompilerSyntax.Fail(callee.Span, "Unsupported call target: " & callee.Kind)
-                        End If
-                    End If
+            ElseIf node.BoundRoutine <> "" Then
+                preparedCall.RoutineName = node.BoundRoutine
+                preparedCall.ForceBuiltin = node.ForceBuiltin
+                If callee.Kind = "MemberExpr" Then
+                    Me.EmitExpression(callee.Left)
+                    preparedCall.ArgumentCount = preparedCall.ArgumentCount + 1
                 End If
+            ElseIf callee.Kind = "NameExpr" Or callee.Kind = "BuiltinNameExpr" Then
+                preparedCall.RoutineName = callee.Text
+                preparedCall.ForceBuiltin = callee.Kind = "BuiltinNameExpr"
+            ElseIf callee.Kind = "MemberExpr" Then
+                Me.RawReceiver(callee.Left)
+                Dim prepared = Me.Emit(InstructionCode.PrepareMethod, callee.Span)
+                prepared.Text = callee.Text
+                If node.BoundMethodName <> "" Then
+                    prepared.Text = node.BoundMethodName
+                End If
+                prepared.Flag = callee.Left.Kind = "BaseExpr"
+            Else
+                CompilerSyntax.Fail(callee.Span, "Unsupported call target: " & callee.Kind)
             End If
             For Each argument In node.Arguments
                 Me.EmitExpression(argument)
@@ -406,12 +400,10 @@ Module CompilerBackend
                 Else
                     code = InstructionCode.WaitStartRoutine
                 End If
+            ElseIf callDetails.RoutineName = Nothing Then
+                code = InstructionCode.AsyncStartMethod
             Else
-                If callDetails.RoutineName = Nothing Then
-                    code = InstructionCode.AsyncStartMethod
-                Else
-                    code = InstructionCode.AsyncStartRoutine
-                End If
+                code = InstructionCode.AsyncStartRoutine
             End If
             Dim scheduled = Me.Emit(code, sender.Span)
             scheduled.Text = callDetails.RoutineName
@@ -934,14 +926,12 @@ Module CompilerBackend
             If member.Field <> Nothing Then
                 kind = "FieldDecl"
                 item = FieldJson(member.Field, quoted)
+            ElseIf member.PropertyMember <> Nothing Then
+                kind = "PropertyDecl"
+                item = PropertyJson(member.PropertyMember, quoted)
             Else
-                If member.PropertyMember <> Nothing Then
-                    kind = "PropertyDecl"
-                    item = PropertyJson(member.PropertyMember, quoted)
-                Else
-                    kind = "RoutineDecl"
-                    item = RoutineJson(member.Method, quoted)
-                End If
+                kind = "RoutineDecl"
+                item = RoutineJson(member.Method, quoted)
             End If
             members.Add("{""$kind"":" & Quote(kind, quoted) & "," & Mid(item, 2, Len(item) - 1))
         Next member
@@ -1109,17 +1099,15 @@ Module CompilerBackend
                         End If
                         bodies.Add(CreateBody(key, routine.Body, routine.Span, first))
                     End If
-                Else
-                    If member.PropertyMember <> Nothing Then
-                        Dim prop = member.PropertyMember
-                        Dim name = declaration.Name & "." & prop.Name
-                        If prop.VirtualKind <> 3 And IncludeBody("getter:" & name, moduleName) Then
-                            If prop.Getter <> Nothing Then
-                                bodies.Add(CreateBody("getter:" & name, prop.Getter, prop.Span, 0))
-                            End If
-                            If prop.Setter <> Nothing Then
-                                bodies.Add(CreateBody("setter:" & name, prop.Setter, prop.Span, 0))
-                            End If
+                ElseIf member.PropertyMember <> Nothing Then
+                    Dim prop = member.PropertyMember
+                    Dim name = declaration.Name & "." & prop.Name
+                    If prop.VirtualKind <> 3 And IncludeBody("getter:" & name, moduleName) Then
+                        If prop.Getter <> Nothing Then
+                            bodies.Add(CreateBody("getter:" & name, prop.Getter, prop.Span, 0))
+                        End If
+                        If prop.Setter <> Nothing Then
+                            bodies.Add(CreateBody("setter:" & name, prop.Setter, prop.Span, 0))
                         End If
                     End If
                 End If
