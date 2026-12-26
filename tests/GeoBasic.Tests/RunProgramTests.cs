@@ -260,7 +260,8 @@ internal static class RunProgramTests
         if (!OperatingSystem.IsWindows())
             return;
         // Programs that ignore UTF-8 write in the code page of the console or of Windows.
-        CheckProgram("Print RunProgram(\"cmd\", Split(\"/c|echo|£5 café\", \"|\")).Output.Trim()", "£5 café");
+        // Echo shows its text as cmd receives it, with quotation marks if there is a space, so this has none.
+        CheckProgram("Print RunProgram(\"cmd\", Split(\"/c echo £5-café\", \" \")).Output.Trim()", "£5-café");
 
         string batch = Path.Combine(Path.GetTempPath(), $"geobasic-{Guid.NewGuid():N}.cmd");
         try
