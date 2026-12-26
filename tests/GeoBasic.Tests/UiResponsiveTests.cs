@@ -220,6 +220,12 @@ internal static class UiResponsiveTests
         Require(grid["third"].Y == grid["first"].Y + 35 && grid["third"].Height == 25 &&
             grid["below"].Y == grid["third"].Y + 35,
             "A responsive Grid must measure an ordinary wrapping stack at its fixed width before laying out the next row.");
+
+        var terminal = TerminalUiLayout.Build(Parse(fixedWidthGrid).Root, 75, null, 0, 0, 0, 20);
+        int Line(string name) => terminal.Stops.Single(stop => stop.Control.Name == name).Line;
+        Require(Line("second") == Line("first") && Line("third") == Line("first") + 2 &&
+            Line("below") > Line("third"),
+            "A fixed-width wrapping stack in a terminal Grid must wrap at its own width and move the row below it.");
     }
 
     private static UiWindowSnapshot Parse(string markup)

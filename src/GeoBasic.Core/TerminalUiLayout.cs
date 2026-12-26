@@ -21,6 +21,8 @@ internal static class TerminalUiLayout
     private static View Build(UiControlSnapshot node, int width, bool enabled, Cursor cursor, int height = 0)
     {
         if (!node.Visible) return new([], []);
+        if (node.Wrap && !node.Responsive && node.Width > 0)
+            width = Math.Min(width, Math.Max(1, node.Width / 8));
         enabled &= node.Enabled;
         var children = node.Children.Where(child => child.Visible).ToArray();
         switch (node.Kind)
