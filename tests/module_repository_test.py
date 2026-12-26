@@ -90,6 +90,21 @@ class BuildTests(unittest.TestCase):
         for path in files:
             self.assertEqual((serial_folder / path).read_bytes(), (parallel_folder / path).read_bytes())
 
+        # Keep the input paths identical while comparing the intermediate compiled modules.
+        sources = self.root / 'sources'
+        sources.mkdir()
+        runtime = repository.Runtime(RUNTIMES[0], self.root / 'inspect-store')
+        binaries = []
+        for jobs in (1, 3):
+            modules = repository.read_modules(self.modules)
+            repository.inspect(modules, runtime, sources, jobs)
+            compiled = [sources / f'{name}.blc' for name in modules]
+            binaries.append([file.read_bytes() for file in compiled])
+            for file in compiled:
+                file.unlink()
+            (sources / 'compiled').rmdir()
+        self.assertEqual(binaries[0], binaries[1])
+
     def test_rejected_modules(self):
         cases = [
             (dict(source=module('Bad', 'Missing()')), r'Bad: Bad\.bas:3:\d+: error: .*Missing'),
