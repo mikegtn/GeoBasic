@@ -60,6 +60,7 @@ internal static class StandardLibrary
         ["CheckFile"] = new("Void", "String"),
         ["CompileFile"] = new("Void", "String", "String"),
         ["Environment"] = new("String?", "String"),
+        ["SetEnvironment"] = new("Void", "String", "String?"),
         // CheckValueOr accepts an Integer? as well.
         ["ValueOr"] = new("String", "String?", "String"),
         ["Arguments"] = new("String[]"),
@@ -78,7 +79,7 @@ internal static class StandardLibrary
     {
         string operation = name.ToUpperInvariant();
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
-            "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" or "SETEXITCODE" ||
+            "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" or "SETEXITCODE" or "SETENVIRONMENT" ||
             ProgramLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsExternalOperation(operation) || FileSystemLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
@@ -145,6 +146,7 @@ internal static class StandardLibrary
                 ScalarOrEnum => IsScalar(actual) || isEnum(actual),
                 TextConvertible => IsScalar(actual) || isEnum(actual) || actual is "DateTime" or "Duration",
                 StringOrArray => actual == "String" || actual.EndsWith("[]", StringComparison.Ordinal),
+                "String?" => actual is "String" or "String?" or "Nothing",
                 _ => expected == actual
             };
             if (!matches)
@@ -160,7 +162,8 @@ internal static class StandardLibrary
     private static bool IsScalar(string type) => IsNumeric(type) || type is "Boolean" or "String" or "Integer?" or "String?";
 
     internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span,
-        TextReader input, CancellationToken cancellationToken = default, BasicCommand? command = null)
+        TextReader input, CancellationToken cancellationToken = default, BasicCommand? command = null,
+        ProgramEnvironment? environment = null)
     {
         try
         {
@@ -177,7 +180,7 @@ internal static class StandardLibrary
             if (BinaryLibrary.IsBuiltIn(name))
                 return BinaryLibrary.Invoke(name, arguments, span);
             if (ProgramLibrary.IsBuiltIn(name))
-                return ProgramLibrary.Invoke(name, arguments, span, cancellationToken);
+                return ProgramLibrary.Invoke(name, arguments, span, cancellationToken, environment);
             if (OptionalLibraryModules.IsMathRoutine(name))
                 return MathLibrary.Invoke(name, arguments, span, cancellationToken);
             if (OptionalLibraryModules.IsInferenceRoutine(name))
@@ -234,8 +237,9 @@ internal static class StandardLibrary
                 "MODULEFILE" => ModuleStore.Resolve(Text(arguments[0]), span, null) ?? "",
                 "CHECKFILE" => CheckFile(Text(arguments[0])),
                 "COMPILEFILE" => CompileFile(Text(arguments[0]), Text(arguments[1])),
-                "ENVIRONMENT" => EnvironmentValue(Text(arguments[0]), span) ??
+                "ENVIRONMENT" => (environment ?? new ProgramEnvironment()).Read(Text(arguments[0]), span) ??
                     (arguments.Count == 2 ? Text(arguments[1]) : null),
+                "SETENVIRONMENT" => (environment ?? new ProgramEnvironment()).Set(Text(arguments[0]), arguments[1] as string, span),
                 "ARGUMENTS" => (command ?? new BasicCommand()).ReadArguments(span),
                 "SETEXITCODE" => (command ?? new BasicCommand()).SetExitCode((long)arguments[0]!, span),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
@@ -514,14 +518,6 @@ internal static class StandardLibrary
         byte[] encoded = Utf8.GetBytes(text);
         File.WriteAllBytes(path, encoded);
         return null;
-    }
-
-    // A program reads the environment of the process running it. The compilers record only the call.
-    private static string? EnvironmentValue(string variable, SourceSpan span)
-    {
-        if (variable.Length == 0 || variable.AsSpan().IndexOfAny('=', '\0') >= 0)
-            throw new BasicException(span, "Environment requires a variable name that is not empty and contains no equals sign or null character.");
-        return Environment.GetEnvironmentVariable(variable);
     }
 
     private static object? CheckFile(string path)

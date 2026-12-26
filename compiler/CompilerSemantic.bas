@@ -2001,6 +2001,8 @@ Module CompilerSemantic
             Dim key = CompilerSyntax.NameKey(name)
             If key = "RUNPROGRAM" And Me.CurrentModulePrefix <> "" Then
                 CompilerSyntax.Fail(node.Span, "Only a program can use RunProgram, but '" & Left(Me.CurrentModulePrefix, Len(Me.CurrentModulePrefix) - 1) & "' is a module. Call it in the program and pass the result to the module.")
+            ElseIf key = "SETENVIRONMENT" And Me.CurrentModulePrefix <> "" Then
+                CompilerSyntax.Fail(node.Span, "Only a program can use SetEnvironment, but '" & Left(Me.CurrentModulePrefix, Len(Me.CurrentModulePrefix) - 1) & "' is a module. Set it in the program before calling the module.")
             End If
             Dim argumentTypes = Me.ArgumentTypes(node, locals, receiver)
             If key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE" Then

@@ -11,6 +11,8 @@ internal static class RunProgramTests
         (nameof(TimeLimits), TimeLimits),
         (nameof(LargeOutput), LargeOutput),
         (nameof(BackgroundPrograms), BackgroundPrograms),
+        (nameof(ChildEnvironment), ChildEnvironment),
+        (nameof(EnvironmentLifetime), EnvironmentLifetime),
         (nameof(ResultType), ResultType),
         (nameof(ProgramsOnly), ProgramsOnly),
         (nameof(WindowsPrograms), WindowsPrograms)
@@ -38,6 +40,9 @@ internal static class RunProgramTests
                 return 3;
             case "read":
                 Console.Write($"[{Console.In.ReadToEnd()}]");
+                return 0;
+            case "environment":
+                Console.Write(Environment.GetEnvironmentVariable(arguments[1]) is { } value ? $"[{value}]" : "missing");
                 return 0;
             case "folder":
                 Console.Write(Path.GetFileName(Directory.GetCurrentDirectory()));
@@ -211,6 +216,67 @@ internal static class RunProgramTests
         Thread.Sleep(2500);
         if (File.Exists(late))
             throw new InvalidOperationException("A program went on after its wait ended.");
+    }
+
+    internal static void ChildEnvironment()
+    {
+        const string variable = "GEOBASIC_PROGRAM_ENVIRONMENT_TEST";
+        const string renamedVariable = "geobasic_program_environment_test";
+        const string program = """
+            Sub Finished(result As ProgramResult)
+                Print result.Output
+            End Sub
+
+            SetEnvironment("GEOBASIC_PROGRAM_ENVIRONMENT_TEST", "report settings")
+            Print Environment("GEOBASIC_PROGRAM_ENVIRONMENT_TEST", "fallback")
+            Print Environment("geobasic_program_environment_test", "case-sensitive")
+            Wait(RunProgram(runner, child) As ProgramResult, Finished)
+
+            Dim empty As String? = ""
+            SetEnvironment("GEOBASIC_PROGRAM_ENVIRONMENT_TEST", empty)
+            Async(RunProgram(runner, child) As ProgramResult, Finished)
+            """;
+        string alternate = OperatingSystem.IsWindows() ? "report settings" : "case-sensitive";
+        CheckProgram(WithChild(program, "environment", variable), $"report settings\n{alternate}\n[report settings]\n[]");
+
+        // Mask a host variable, but still resolve a bare executable using the host's search path.
+        string executable = OperatingSystem.IsWindows() ? "whoami" : "true";
+        CheckProgram(WithChild($"""
+            SetEnvironment("PATH", Nothing)
+            Print Environment("PATH", "missing")
+            Print RunProgram(runner, child).Output
+            Print RunProgram("{executable}").ExitCode
+            """, "environment", "PATH"), "missing\nmissing\n0");
+        if (Environment.GetEnvironmentVariable(variable) is not null || Environment.GetEnvironmentVariable(renamedVariable) is not null)
+            throw new InvalidOperationException("A GeoBasic run changed the test host environment.");
+
+        Reject("SetEnvironment(\"name\")", "'SetEnvironment' expects 2 arguments, but received 1.");
+        Reject("SetEnvironment(\"name\", 1)", "'SetEnvironment' expects String? for argument 2, but received Integer.");
+        Fail("SetEnvironment(\"\", \"value\")", "SetEnvironment requires a variable name");
+        Fail("SetEnvironment(\"no=equal\", \"value\")", "SetEnvironment requires a variable name");
+        Fail("SetEnvironment(\"name\", \"value\" & CharFromCode(0))", "SetEnvironment requires a value without a null character.");
+        Fail("Transaction\n    SetEnvironment(\"name\", \"value\")\nEnd Transaction", "SetEnvironment");
+        InModule("Sub Configure()\n    SetEnvironment(\"name\", \"value\")\nEnd Sub", "Tools.Configure()", null,
+            "Only a program can use SetEnvironment, but 'Tools' is a module. Set it in the program before calling the module.");
+    }
+
+    internal static void EnvironmentLifetime()
+    {
+        var command = new BasicCommand();
+        const string value = "Environment(\"GEOBASIC_ENVIRONMENT_LIFETIME_TEST\", \"absent\")";
+        const string set = "SetEnvironment(\"GEOBASIC_ENVIRONMENT_LIFETIME_TEST\", \"session\")";
+        BasicEngine.Run(set, TextWriter.Null, null, command);
+        using var subsequent = new StringWriter();
+        BasicEngine.Run("Print " + value, subsequent, null, command);
+        CheckOutput(subsequent, "absent");
+
+        using var output = new StringWriter();
+        using var session = new BasicSession(output);
+        session.Submit(set);
+        session.Submit("Print " + value);
+        session.Reset();
+        session.Submit("Print " + value);
+        CheckOutput(output, "session\nabsent");
     }
 
     internal static void ResultType()

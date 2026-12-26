@@ -82,6 +82,7 @@ Module CompilerLibrary
             Me.Register("JSONSET", "JsonValue|NullableJson|String|NullableJson")
             Me.Register("JSONAPPEND", "JsonValue|NullableJson|NullableJson")
             Me.Register("ENVIRONMENT", "String?|String;String|String|String")
+            Me.Register("SETENVIRONMENT", "Void|String|String?")
             Me.Register("VALUEOR", "String|String?|String;Integer|Integer?|Integer")
             Me.Register("ARGUMENTS", "String[]")
             Me.Register("SETEXITCODE", "Void|Integer")

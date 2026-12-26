@@ -412,7 +412,7 @@ public static partial class Interpreter
     }
 
     internal sealed partial class Execution(ProgramSyntax program, TextWriter output, TextReader input,
-        BasicCommand? command = null)
+        BasicCommand? command = null, ProgramEnvironment? environment = null)
     {
         private const int MaxRoutineDepth = 256;
         private int routineDepth;
@@ -432,6 +432,7 @@ public static partial class Interpreter
         private readonly TextWriter sharedOutput = TextWriter.Synchronized(output);
         private readonly TextReader sharedInput = TextReader.Synchronized(input);
         private readonly BasicCommand sharedCommand = command ?? new BasicCommand();
+        private readonly ProgramEnvironment sharedEnvironment = environment ?? new ProgramEnvironment();
         private ExecutionLifetime nativeLifetime = new();
 
         internal int ExitCode => sharedCommand.ExitCode;
@@ -1062,7 +1063,7 @@ public static partial class Interpreter
                 result = null;
             }
             else
-                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation, sharedCommand);
+                result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation, sharedCommand, sharedEnvironment);
             if (result is BasicInferenceStream stream)
             {
                 TrackInferenceStream(stream);

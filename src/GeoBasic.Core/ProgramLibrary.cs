@@ -45,12 +45,19 @@ internal static class ProgramLibrary
     /// <summary>A program decides what runs on the computer. A module that it imports cannot.</summary>
     internal static void RequireProgram(string name, string modulePrefix, SourceSpan span)
     {
-        if (modulePrefix.Length > 0 && IsBuiltIn(name))
-            throw new BasicException(span, $"Only a program can use RunProgram, but '{modulePrefix.TrimEnd('.')}' is a module. " +
+        if (modulePrefix.Length == 0)
+            return;
+        string module = modulePrefix.TrimEnd('.');
+        if (IsBuiltIn(name))
+            throw new BasicException(span, $"Only a program can use RunProgram, but '{module}' is a module. " +
                 "Call it in the program and pass the result to the module.");
+        if (name.Equals("SetEnvironment", StringComparison.OrdinalIgnoreCase))
+            throw new BasicException(span, $"Only a program can use SetEnvironment, but '{module}' is a module. " +
+                "Set it in the program before calling the module.");
     }
 
-    internal static object Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, CancellationToken cancellation)
+    internal static object Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span,
+        CancellationToken cancellation, ProgramEnvironment? environment)
     {
         string program = (string)arguments[0]!;
         string[] given = [];
@@ -72,6 +79,8 @@ internal static class ProgramLibrary
             // Share the console, which GeoBasic has set to UTF-8. Without one, Windows would open a new window.
             CreateNoWindow = OperatingSystem.IsWindows() && GetConsoleOutputCP() == 0
         };
+        environment?.ApplyTo(start);
+        cancellation.ThrowIfCancellationRequested();
         using var process = new Process { StartInfo = start };
         try
         {
