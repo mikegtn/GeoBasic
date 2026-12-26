@@ -20,6 +20,9 @@ internal sealed class BytecodeExecutionPlan
     internal int MemberSlotCount { get; }
     internal int SlotCount { get; }
     internal NativeLoopRegion?[]? NativeLoops { get; }
+    /// <summary>Open scopes and loops before each instruction, kept only for a body that leaves a loop early.</summary>
+    internal BlockDepth[]? Depths { get; }
+    internal readonly record struct BlockDepth(int Scopes, int Loops, int Collections);
 
     private BytecodeExecutionPlan(BytecodeBody body)
     {
@@ -87,6 +90,8 @@ internal sealed class BytecodeExecutionPlan
             }
         }
         SlotCount = names.Count;
+        if (Instructions.Any(instruction => instruction.Code == OpCode.LeaveLoop))
+            Depths = MeasureDepths();
         var nativeLoops = NativeLoopCatalog.Get(body);
         if (nativeLoops.Count > 0)
         {
@@ -94,5 +99,26 @@ internal sealed class BytecodeExecutionPlan
             foreach (var loop in nativeLoops)
                 NativeLoops[loop.Start] = loop;
         }
+    }
+
+    // Blocks are properly nested in the instruction order, whatever branches execute them.
+    private BlockDepth[] MeasureDepths()
+    {
+        var depths = new BlockDepth[Instructions.Length + 1];
+        for (int i = 0; i < Instructions.Length; i++)
+        {
+            var depth = depths[i];
+            depths[i + 1] = Instructions[i].Code switch
+            {
+                OpCode.EnterScope when !EmptyScopes[i] => depth with { Scopes = depth.Scopes + 1 },
+                OpCode.ExitScope when !EmptyScopes[i] => depth with { Scopes = depth.Scopes - 1 },
+                OpCode.ForStart => depth with { Scopes = depth.Scopes + 1, Loops = depth.Loops + 1 },
+                OpCode.ForEnd => depth with { Scopes = depth.Scopes - 1, Loops = depth.Loops - 1 },
+                OpCode.ForEachStart => depth with { Scopes = depth.Scopes + 1, Collections = depth.Collections + 1 },
+                OpCode.ForEachEnd => depth with { Scopes = depth.Scopes - 1, Collections = depth.Collections - 1 },
+                _ => depth
+            };
+        }
+        return depths;
     }
 }

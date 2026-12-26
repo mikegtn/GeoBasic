@@ -125,7 +125,7 @@ public static class BasicEngine
             case OpCode.Jump or OpCode.JumpIfTrue or OpCode.JumpIfFalse or OpCode.ForTest or OpCode.ForNext:
             case OpCode.CallRoutine or OpCode.CallMethod or OpCode.NewObject or OpCode.PackArguments:
             case OpCode.AsyncStartRoutine or OpCode.AsyncStartMethod or OpCode.WaitStartRoutine or OpCode.WaitStartMethod:
-            case OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart or OpCode.TransactionEnter:
+            case OpCode.TryEnter or OpCode.CatchStart or OpCode.FinallyStart or OpCode.TransactionEnter or OpCode.LeaveLoop:
             case OpCode.ForEachTest or OpCode.ForEachNext:
             case OpCode.ReadMember:
                 values.Add(instruction.Operand.ToString(System.Globalization.CultureInfo.InvariantCulture));
@@ -178,6 +178,8 @@ public static class BasicEngine
             artifact.Syntax.Interfaces.Any(item => item.TypeParameters is not null || item.Members.OfType<RoutineDecl>().Any(routine => routine.TypeParameters is not null)) ||
             artifact.Syntax.Routines.Any(item => item.TypeParameters is not null))
             throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved generic templates.");
+        if (artifact.Syntax.Constants is not null)
+            throw new BasicException(artifact.Syntax.Span, "Compiled program metadata contains unresolved constants.");
         var linked = ApiType.Include(artifact.Syntax);
         TypeChecker.Check(linked);
         return new LoadedProgram(linked, BytecodeCompiler.Verify(linked, artifact.Code));

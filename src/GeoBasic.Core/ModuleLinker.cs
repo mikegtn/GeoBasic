@@ -18,14 +18,20 @@ internal static class ModuleLinker
         ApiType.Name
     };
 
+    /// <param name="constants">Values by qualified name. A session passes those of its earlier
+    /// submissions, and this adds the ones declared by the new units.</param>
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,
-        IEnumerable<string> existingVariables, IEnumerable<string>? existingEnums = null)
+        IEnumerable<string> existingVariables, IEnumerable<string>? existingEnums = null,
+        Dictionary<string, LiteralExpr>? constants = null)
     {
         var modules = knownModules.ToHashSet(Names);
+        constants ??= new Dictionary<string, LiteralExpr>(Names);
+        // A module follows the modules that it imports, so their constants are known by then.
         var units = result.NewModules
-            .Select(unit => new UnitLinker(unit, modules, result.BundledModules).Rewrite([], []))
+            .Select(unit => new UnitLinker(unit, modules, result.BundledModules, constants).Rewrite([], []))
             .ToList();
-        var entry = new UnitLinker(result.Entry, modules, result.BundledModules).Rewrite(existingVariables, existingEnums ?? []);
+        var entry = new UnitLinker(result.Entry, modules, result.BundledModules, constants)
+            .Rewrite(existingVariables, existingEnums ?? []);
         units.Add(entry);
 
         return new ProgramSyntax(
@@ -40,7 +46,34 @@ internal static class ModuleLinker
         };
     }
 
-    private sealed class UnitLinker(SourceUnit unit, HashSet<string> knownModules, IReadOnlySet<string> bundledModules)
+    /// <summary>Names declared by the statements around an expression, which hide those of the file.</summary>
+    private sealed class LocalNames(IEnumerable<string> declared)
+    {
+        // A null value marks a variable.
+        private readonly Dictionary<string, LiteralExpr?> visible = declared.Distinct(Names).ToDictionary(name => name, _ => (LiteralExpr?)null, Names);
+        private readonly HashSet<string> sameScope = declared.ToHashSet(Names);
+
+        public bool Contains(string name) => visible.ContainsKey(name);
+        public LiteralExpr? Constant(string name) => visible.GetValueOrDefault(name);
+        public bool IsDeclaredHere(string name) => sameScope.Contains(name);
+
+        public void Add(string name, LiteralExpr? constant = null)
+        {
+            visible[name] = constant;
+            sameScope.Add(name);
+        }
+
+        public LocalNames Child()
+        {
+            var child = new LocalNames([]);
+            foreach (var (name, constant) in visible)
+                child.visible.Add(name, constant);
+            return child;
+        }
+    }
+
+    private sealed class UnitLinker(SourceUnit unit, HashSet<string> knownModules, IReadOnlySet<string> bundledModules,
+        Dictionary<string, LiteralExpr> constants)
     {
         private readonly HashSet<string> visibleModules = unit.Imports.ToHashSet(Names);
         private readonly HashSet<string> routines = unit.Syntax.Routines.Select(routine => routine.Name).ToHashSet(Names);
@@ -56,10 +89,14 @@ internal static class ModuleLinker
             enums.UnionWith(existingEnums);
 
             var syntax = unit.Syntax;
+            var topLevel = new LocalNames(existingVariables);
+            foreach (var constant in syntax.Constants ?? [])
+                DeclareConstant(constant, topLevel);
+            RejectVariablesNamedAsConstants(syntax.Statements);
             return new ProgramSyntax(
                 syntax.Classes.Select(RewriteClass).ToArray(),
                 syntax.Routines.Select(routine => RewriteRoutine(routine, isMember: false)).ToArray(),
-                RewriteStatements(syntax.Statements, existingVariables.ToHashSet(Names)),
+                RewriteStatements(syntax.Statements, topLevel),
                 syntax.Span)
             {
                 Records = syntax.Records.Select(RewriteRecord).ToArray(),
@@ -207,15 +244,15 @@ internal static class ModuleLinker
         private PropertyDecl RewriteProperty(PropertyDecl property) => property with
         {
             TypeName = TypeName(property.TypeName, property.Span),
-            Getter = property.Getter is null ? null : RewriteStatements(property.Getter, new HashSet<string>(Names) { "Me" }),
-            Setter = property.Setter is null ? null : RewriteStatements(property.Setter, new HashSet<string>(Names) { "Me", "Value" })
+            Getter = property.Getter is null ? null : RewriteStatements(property.Getter, new LocalNames(["Me"])),
+            Setter = property.Setter is null ? null : RewriteStatements(property.Setter, new LocalNames(["Me", "Value"]))
         };
 
         private RoutineDecl RewriteRoutine(RoutineDecl routine, bool isMember)
         {
             if (isMember && routine.TypeParameters is not null && Names.Equals(routine.Name, "New"))
                 throw new BasicException(routine.Span, "A constructor cannot declare generic type parameters.");
-            var locals = routine.Parameters.Select(parameter => parameter.Name).ToHashSet(Names);
+            var locals = new LocalNames(routine.Parameters.Select(parameter => parameter.Name));
             if (isMember)
                 locals.Add("Me");
 
@@ -230,24 +267,34 @@ internal static class ModuleLinker
             });
         }
 
-        private static HashSet<string> ChildScope(HashSet<string> locals) => new(locals, Names);
+        private static LocalNames ChildScope(LocalNames locals) => locals.Child();
 
-        private IReadOnlyList<Stmt> RewriteStatements(IReadOnlyList<Stmt> statements, HashSet<string> locals)
+        private IReadOnlyList<Stmt> RewriteStatements(IReadOnlyList<Stmt> statements, LocalNames locals)
         {
             var rewritten = new List<Stmt>(statements.Count);
             foreach (var statement in statements)
             {
+                if (statement is ConstStmt constant)
+                {
+                    RequireNewConstant(constant, locals.IsDeclaredHere(constant.Name));
+                    locals.Add(constant.Name, ConstantValue(constant, locals));
+                    continue;
+                }
                 rewritten.Add(RewriteStatement(statement, locals));
 
                 // As in the checker, the initializer cannot access the variable being declared.
                 if (statement is DimStmt declaration)
+                {
+                    if (locals.IsDeclaredHere(declaration.Name) && locals.Constant(declaration.Name) is not null)
+                        throw AlreadyDeclared(declaration.Name, declaration.Span);
                     locals.Add(declaration.Name);
+                }
             }
 
             return rewritten;
         }
 
-        private Stmt RewriteStatement(Stmt statement, HashSet<string> locals) => statement switch
+        private Stmt RewriteStatement(Stmt statement, LocalNames locals) => statement switch
         {
             DimStmt declaration => declaration with
             {
@@ -256,7 +303,7 @@ internal static class ModuleLinker
             },
             AssignStmt assignment => assignment with
             {
-                Target = RewriteExpression(assignment.Target, locals),
+                Target = RewriteTarget(assignment.Target, locals),
                 Value = RewriteExpression(assignment.Value, locals)
             },
             PrintStmt print => print with { Value = RewriteExpression(print.Value, locals) },
@@ -285,10 +332,11 @@ internal static class ModuleLinker
             ThrowStmt thrown => thrown with { Value = OptionalExpression(thrown.Value, locals) },
             TryStmt attempt => RewriteTry(attempt, locals),
             TransactionStmt transaction => transaction with { Body = RewriteStatements(transaction.Body, ChildScope(locals)) },
+            ExitStmt or ContinueStmt => statement,
             _ => throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.")
         };
 
-        private TryStmt RewriteTry(TryStmt attempt, HashSet<string> locals)
+        private TryStmt RewriteTry(TryStmt attempt, LocalNames locals)
         {
             var body = RewriteStatements(attempt.Body, ChildScope(locals));
             CatchClause? handler = null;
@@ -305,8 +353,141 @@ internal static class ModuleLinker
             return attempt with { Body = body, Catch = handler, Finally = cleanup };
         }
 
-        private ForStmt RewriteFor(ForStmt loop, HashSet<string> locals)
+        private static BasicException AlreadyDeclared(string name, SourceSpan span) =>
+            new(span, $"'{name}' is already declared in this scope.");
+
+        private static void RequireNewConstant(ConstStmt constant, bool isDeclared)
         {
+            if (isDeclared)
+                throw AlreadyDeclared(constant.Name, constant.Span);
+        }
+
+        private void DeclareConstant(ConstStmt constant, LocalNames topLevel)
+        {
+            var syntax = unit.Syntax;
+            string name = Qualify(constant.Name);
+            RequireNewConstant(constant, constants.ContainsKey(name) || topLevel.Contains(constant.Name) ||
+                routines.Contains(constant.Name) || enums.Contains(constant.Name) || visibleModules.Contains(constant.Name) ||
+                syntax.Classes.Any(type => Names.Equals(type.Name, constant.Name)) ||
+                syntax.Records.Any(type => Names.Equals(type.Name, constant.Name)) ||
+                syntax.Interfaces.Any(type => Names.Equals(type.Name, constant.Name)));
+            constants.Add(name, ConstantValue(constant, topLevel));
+        }
+
+        // A constant and a variable of the program itself share one scope, whichever is written first.
+        private void RejectVariablesNamedAsConstants(IReadOnlyList<Stmt> statements)
+        {
+            foreach (var declaration in statements.OfType<DimStmt>())
+                if (constants.ContainsKey(Qualify(declaration.Name)))
+                    throw AlreadyDeclared(declaration.Name, declaration.Span);
+        }
+
+        // The value of a name that means a constant here, or null for any other name.
+        private LiteralExpr? FindConstant(string name, SourceSpan span, LocalNames locals)
+        {
+            var value = locals.Contains(name) ? locals.Constant(name) : constants.GetValueOrDefault(Qualify(name));
+            return value is null ? null : value with { Span = span };
+        }
+
+        private LiteralExpr ConstantValue(ConstStmt declaration, LocalNames locals)
+        {
+            object value = Calculate(RewriteExpression(declaration.Value, locals));
+            string type = ConstantType(value, declaration.Value.Span);
+            if (declaration.TypeName is { } expected)
+            {
+                string? supported = new[] { "Integer", "Double", "String", "Boolean" }.FirstOrDefault(name => Names.Equals(name, expected));
+                if (supported is null)
+                    throw InvalidConstantType(declaration.Span);
+                if (supported == "Double" && value is long integer)
+                    value = (double)integer;
+                else if (supported != type)
+                    throw new BasicException(declaration.Value.Span, $"Constant '{declaration.Name}' expects {supported}, but received {type}.");
+            }
+            return new LiteralExpr(value, declaration.Span);
+        }
+
+        private static BasicException InvalidConstantType(SourceSpan span) =>
+            new(span, "A constant must be an Integer, Double, String or Boolean.");
+
+        private static string ConstantType(object? value, SourceSpan span) => value switch
+        {
+            long => "Integer",
+            double => "Double",
+            string => "String",
+            bool => "Boolean",
+            _ => throw InvalidConstantType(span)
+        };
+
+        // Constants are calculated here, before type checking, so this applies the operator rules itself.
+        private static object Calculate(Expr expression)
+        {
+            try
+            {
+                switch (expression)
+                {
+                    case LiteralExpr literal:
+                        ConstantType(literal.Value, literal.Span);
+                        return literal.Value!;
+                    case UnaryExpr unary:
+                    {
+                        object operand = Calculate(unary.Operand);
+                        if (unary.Operator == "NOT" ? operand is not bool : operand is not (long or double))
+                            throw new BasicException(unary.Span,
+                                $"Operator '{unary.Operator}' does not accept {ConstantType(operand, unary.Span)}.");
+                        return Interpreter.Execution.ApplyUnary(unary.Operator, operand, unary.Span);
+                    }
+                    case BinaryExpr { Operator: "AND" or "OR" or "&" or "+" or "-" or "*" or "/" or "\\" or "MOD" } binary:
+                    {
+                        object left = Calculate(binary.Left);
+                        object right = Calculate(binary.Right);
+                        bool accepted = binary.Operator switch
+                        {
+                            "AND" or "OR" => left is bool && right is bool,
+                            "&" => left is string && right is string,
+                            "\\" or "MOD" => left is long && right is long,
+                            _ => left is long or double && right is long or double
+                        };
+                        if (!accepted)
+                            throw new BasicException(binary.Span, $"Operator '{binary.Operator}' does not accept " +
+                                $"{ConstantType(left, binary.Span)} and {ConstantType(right, binary.Span)}.");
+                        object result = binary.Operator switch
+                        {
+                            "AND" => (bool)left && (bool)right,
+                            "OR" => (bool)left || (bool)right,
+                            _ => Interpreter.Execution.ApplyBinary(binary.Operator, left, right, binary.Span)
+                        };
+                        // Compiled programs store only finite numbers.
+                        return result is double number && !double.IsFinite(number) ? throw new OverflowException() : result;
+                    }
+                    default:
+                        throw new BasicException(expression.Span, "A constant's value can use only literals, " +
+                            "constants declared before it and the operators + - * / \\ Mod & And Or Not.");
+                }
+            }
+            catch (Exception error) when (error is OverflowException or DivideByZeroException)
+            {
+                throw new BasicException(expression.Span,
+                    "The value of this constant cannot be calculated, because it divides by zero or is out of range.");
+            }
+        }
+
+        private Expr RewriteTarget(Expr target, LocalNames locals)
+        {
+            var rewritten = RewriteExpression(target, locals);
+            // A target is a name, member or element, so only a constant becomes a literal.
+            if (rewritten is not LiteralExpr)
+                return rewritten;
+            string name = target is MemberExpr { Receiver: NameExpr module } member ? $"{module.Name}.{member.Name}" : ((NameExpr)target).Name;
+            throw AssignedConstant(name, target.Span);
+        }
+
+        private static BasicException AssignedConstant(string name, SourceSpan span) =>
+            new(span, $"Cannot assign to constant '{name}'.");
+
+        private ForStmt RewriteFor(ForStmt loop, LocalNames locals)
+        {
+            if (loop.TypeName is null && FindConstant(loop.Variable, loop.Span, locals) is not null)
+                throw AssignedConstant(loop.Variable, loop.Span);
             var bodyLocals = ChildScope(locals);
             if (loop.TypeName is not null)
                 bodyLocals.Add(loop.Variable);
@@ -321,7 +502,7 @@ internal static class ModuleLinker
             };
         }
 
-        private ForEachStmt RewriteForEach(ForEachStmt loop, HashSet<string> locals)
+        private ForEachStmt RewriteForEach(ForEachStmt loop, LocalNames locals)
         {
             var bodyLocals = ChildScope(locals);
             bodyLocals.Add(loop.Variable);
@@ -333,15 +514,16 @@ internal static class ModuleLinker
             };
         }
 
-        private Expr? OptionalExpression(Expr? expression, HashSet<string> locals) =>
+        private Expr? OptionalExpression(Expr? expression, LocalNames locals) =>
             expression is null ? null : RewriteExpression(expression, locals);
 
-        private Expr RewriteExpression(Expr expression, HashSet<string> locals) => expression switch
+        private Expr RewriteExpression(Expr expression, LocalNames locals) => expression switch
         {
             // A compiled module can name a native routine without an import that the loader would see.
             BuiltinNameExpr builtin when Module is not null && OptionalLibraryModules.IsCredentialRoutine(builtin.Name) =>
                 throw new BasicException(builtin.Span, $"Only a program can use Credentials, but '{Module}' is a module."),
-            LiteralExpr or NameExpr or BaseExpr or BuiltinNameExpr => expression,
+            NameExpr name => FindConstant(name.Name, name.Span, locals) ?? expression,
+            LiteralExpr or BaseExpr or BuiltinNameExpr => expression,
             MemberExpr member => RewriteMemberAccess(member, locals),
             IndexExpr index => index with
             {
@@ -380,7 +562,7 @@ internal static class ModuleLinker
 
         // A handler given to Watch is written as an argument, but names a routine in this unit.
         // An argument that is not a local value has no other meaning within a module.
-        private Expr RewriteWatchHandler(Expr expression, HashSet<string> locals)
+        private Expr RewriteWatchHandler(Expr expression, LocalNames locals)
         {
             if (expression is not CallExpr call)
                 return expression;
@@ -400,12 +582,12 @@ internal static class ModuleLinker
             };
         }
 
-        private Expr RewriteAsyncReference(Expr reference, HashSet<string> locals) =>
+        private Expr RewriteAsyncReference(Expr reference, LocalNames locals) =>
             reference is NameExpr name
                 ? name with { Name = Qualify(name.Name) }
                 : RewriteExpression(reference, locals);
 
-        private Expr RewriteCallee(Expr callee, HashSet<string> locals)
+        private Expr RewriteCallee(Expr callee, LocalNames locals)
         {
             if (callee is MemberExpr member && member.Receiver is NameExpr receiver && !locals.Contains(receiver.Name) &&
                 bundledModules.Contains(receiver.Name))
@@ -424,15 +606,23 @@ internal static class ModuleLinker
                 return name with { Name = Qualify(name.Name) };
             }
 
-            return RewriteExpression(callee, locals);
+            // A routine can have the name of a local constant, as it can have that of a variable.
+            return callee is NameExpr ? callee : RewriteExpression(callee, locals);
         }
 
-        private Expr RewriteMemberAccess(MemberExpr member, HashSet<string> locals)
+        private Expr RewriteMemberAccess(MemberExpr member, LocalNames locals)
         {
+            if (member.Receiver is NameExpr name && FindConstant(name.Name, name.Span, locals) is { } constant)
+                return member with { Receiver = constant };
             if (member.Receiver is NameExpr receiver && !locals.Contains(receiver.Name))
             {
                 if (visibleModules.Contains(receiver.Name))
-                    return new NameExpr($"{receiver.Name}.{member.Name}", member.Span);
+                {
+                    string qualified = $"{receiver.Name}.{member.Name}";
+                    return constants.TryGetValue(qualified, out var value)
+                        ? value with { Span = member.Span }
+                        : new NameExpr(qualified, member.Span);
+                }
 
                 if (enums.Contains(receiver.Name))
                     return member with { Receiver = receiver with { Name = Qualify(receiver.Name) } };

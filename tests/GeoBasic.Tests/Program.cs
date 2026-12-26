@@ -66,6 +66,38 @@ if (args is ["--select-case-conformance"])
     return 0;
 }
 
+// Names one group, such as ElseIfClauses, to run it alone.
+if (args is ["--everyday-language", .. var groups])
+{
+    var everyday = new Dictionary<string, Action>
+    {
+        [nameof(EverydayLanguageTests.ElseIfClauses)] = EverydayLanguageTests.ElseIfClauses,
+        [nameof(EverydayLanguageTests.LoopExits)] = EverydayLanguageTests.LoopExits,
+        [nameof(EverydayLanguageTests.LoopExitsThroughProtectedBlocks)] = EverydayLanguageTests.LoopExitsThroughProtectedBlocks,
+        [nameof(EverydayLanguageTests.NativeLoopExits)] = EverydayLanguageTests.NativeLoopExits,
+        [nameof(EverydayLanguageTests.Constants)] = EverydayLanguageTests.Constants,
+        [nameof(EverydayLanguageTests.ModuleConstants)] = EverydayLanguageTests.ModuleConstants,
+        [nameof(EverydayLanguageTests.SessionConstants)] = EverydayLanguageTests.SessionConstants,
+        [nameof(EverydayLanguageTests.ShorthandAssignment)] = EverydayLanguageTests.ShorthandAssignment,
+        [nameof(EverydayLanguageTests.EarlierNames)] = EverydayLanguageTests.EarlierNames
+    };
+    int failed = 0;
+    foreach (var (name, run) in everyday.Where(group => groups.Length == 0 || groups.Contains(group.Key)))
+    {
+        try
+        {
+            run();
+            Console.WriteLine($"PASS {name}");
+        }
+        catch (Exception error)
+        {
+            failed++;
+            Console.Error.WriteLine($"FAIL {name}: {error.Message}");
+        }
+    }
+    return failed == 0 ? 0 : 1;
+}
+
 if (args is ["--credentials-conformance"])
 {
     CredentialTests.Run();
@@ -1893,6 +1925,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("canvas controls, coordinates, secret dialogs and input masks", UiCanvasSecretTests.Run),
     ("canvas pointer, button and keyboard input", UiCanvasInputTests.Run),
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
+    ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),

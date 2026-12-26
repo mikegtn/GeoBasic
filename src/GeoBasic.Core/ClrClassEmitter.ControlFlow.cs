@@ -4,6 +4,16 @@ namespace GeoBasic.Core;
 
 internal sealed partial class ClrClassEmitter
 {
+    // Next starts the following pass of the loop and Exit is the first instruction after it.
+    private readonly Stack<(string Kind, Label Next, Label Exit)> loops = new();
+
+    private void EmitLoopBody(string kind, IReadOnlyList<Stmt> body, Label next, Label exit)
+    {
+        loops.Push((kind, next, exit));
+        EmitScoped(body);
+        loops.Pop();
+    }
+
     private void EmitIf(IfStmt conditional)
     {
         Require(EmitExpression(conditional.Condition), typeof(bool));
@@ -24,7 +34,7 @@ internal sealed partial class ClrClassEmitter
         il.MarkLabel(test);
         Require(EmitExpression(loop.Condition), typeof(bool));
         il.Emit(OpCodes.Brfalse, done);
-        EmitScoped(loop.Body);
+        EmitLoopBody("While", loop.Body, test, done);
         il.Emit(OpCodes.Br, test);
         il.MarkLabel(done);
     }
@@ -65,6 +75,7 @@ internal sealed partial class ClrClassEmitter
         il.Emit(OpCodes.Stloc, variable);
 
         var test = il.DefineLabel();
+        var next = il.DefineLabel();
         var done = il.DefineLabel();
         if (constantStep == 1L)
             EmitGuardedFor(loop, variable, end, test, done);
@@ -74,7 +85,8 @@ internal sealed partial class ClrClassEmitter
             il.Emit(OpCodes.Ldloc, variable);
             il.Emit(OpCodes.Ldloc, end);
             il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
-            EmitScoped(loop.Body);
+            EmitLoopBody("For", loop.Body, next, done);
+            il.MarkLabel(next);
             il.Emit(OpCodes.Ldloc, variable);
             il.Emit(OpCodes.Ldc_I8, constant > 0 ? long.MaxValue - constant : long.MinValue - constant);
             il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
@@ -97,7 +109,8 @@ internal sealed partial class ClrClassEmitter
             il.Emit(OpCodes.Ldloc, end);
             il.Emit(OpCodes.Blt, done);
             il.MarkLabel(body);
-            EmitScoped(loop.Body);
+            EmitLoopBody("For", loop.Body, next, done);
+            il.MarkLabel(next);
 
             il.Emit(OpCodes.Ldloc, step);
             il.Emit(OpCodes.Ldc_I8, 0L);
@@ -155,6 +168,7 @@ internal sealed partial class ClrClassEmitter
         var variable = Declare(loop.Variable, plan.ResolveType(loop.InferredType ?? loop.TypeName
             ?? throw new ClrClassUnsupportedException()));
         var test = il.DefineLabel();
+        var next = il.DefineLabel();
         var done = il.DefineLabel();
         il.MarkLabel(test);
         il.Emit(OpCodes.Ldloc, index);
@@ -167,7 +181,8 @@ internal sealed partial class ClrClassEmitter
         il.Emit(OpCodes.Ldelem, elementType);
         ConvertValue(elementType, variable.LocalType);
         il.Emit(OpCodes.Stloc, variable);
-        EmitScoped(loop.Body);
+        EmitLoopBody("For", loop.Body, next, done);
+        il.MarkLabel(next);
         il.Emit(OpCodes.Ldloc, index);
         il.Emit(OpCodes.Ldc_I4_1);
         il.Emit(OpCodes.Add);

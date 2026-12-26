@@ -141,10 +141,17 @@ public static class TypeChecker
         public Dictionary<string, EnumMemberDecl> Members { get; } = new(Names);
     }
 
+    // Whether an Exit or Continue can reach an enclosing loop. Finally must complete, so it hides outer loops.
+    private enum LoopReach { None, Open, Closed }
+
     private sealed record Context(Scope Scope, ClassInfo? Class, string? ReturnType, string ModulePrefix = "",
-        bool InCatch = false, bool InFinally = false)
+        bool InCatch = false, bool InFinally = false, LoopReach ForLoop = LoopReach.None, LoopReach WhileLoop = LoopReach.None)
     {
         public Context Child() => this with { Scope = new Scope(Scope) };
+
+        public Context FinallyChild() => Child() with { InFinally = true, ForLoop = Close(ForLoop), WhileLoop = Close(WhileLoop) };
+
+        private static LoopReach Close(LoopReach loop) => loop == LoopReach.None ? LoopReach.None : LoopReach.Closed;
     }
 
     private sealed class Checker(ProgramSyntax program, GenericSpecializer? specializer = null)
@@ -824,7 +831,7 @@ public static class TypeChecker
                     // Keep transient lexical type information for preparing verified
                     // native regions without executing their enclosing declarations.
                     NativeLoopCatalog.RememberTypes(loop, context.Scope.VisibleTypes());
-                    CheckStatements(loop.Body, context.Child());
+                    CheckStatements(loop.Body, context.Child() with { WhileLoop = LoopReach.Open });
                     return false;
                 case ForStmt loop:
                     CheckFor(loop, context);
@@ -842,9 +849,32 @@ public static class TypeChecker
                     return CheckTry(attempt, context);
                 case TransactionStmt transaction:
                     return CheckStatements(transaction.Body, context.Child());
+                // Neither can complete normally, and both occur only within a loop, whose own result is unaffected.
+                case ExitStmt exit:
+                    CheckLoopControl("Exit", exit.Loop, exit.Span, context);
+                    return true;
+                case ContinueStmt next:
+                    CheckLoopControl("Continue", next.Loop, next.Span, context);
+                    return true;
+                case ConstStmt constant:
+                    throw new BasicException(constant.Span, "Compiled program metadata contains an unresolved constant.");
                 default:
                     throw new InvalidOperationException($"Unhandled statement {statement.GetType().Name}.");
             }
+        }
+
+        private static void CheckLoopControl(string word, string loop, SourceSpan span, Context context)
+        {
+            var reach = loop switch
+            {
+                "For" => context.ForLoop,
+                "While" => context.WhileLoop,
+                _ => throw new BasicException(span, $"Unknown loop '{loop}'.")
+            };
+            if (reach == LoopReach.Closed)
+                throw new BasicException(span, $"{word} {loop} is not permitted to leave a Finally block.");
+            if (reach == LoopReach.None)
+                throw new BasicException(span, $"{word} {loop} is only permitted inside a {loop} loop.");
         }
 
         private void CheckAsync(AsyncStmt async, Context context)
@@ -986,7 +1016,7 @@ public static class TypeChecker
                 handlerExits = CheckStatements(handler.Body, catchContext);
             }
             bool cleanupExits = attempt.Finally is { } cleanup &&
-                CheckStatements(cleanup.Body, context.Child() with { InFinally = true });
+                CheckStatements(cleanup.Body, context.FinallyChild());
             return cleanupExits || bodyExits && handlerExits;
         }
 
@@ -1047,7 +1077,7 @@ public static class TypeChecker
             if (loop.Step is not null)
                 RequireAssignable(IntegerType, CheckValue(loop.Step, context), loop.Step.Span, "For step");
 
-            var body = context.Child();
+            var body = context.Child() with { ForLoop = LoopReach.Open };
             if (loop.TypeName is not null)
             {
                 RequireAssignable(IntegerType, ResolveType(loop.TypeName, loop.Span), loop.Span, "For variable");
@@ -1079,7 +1109,7 @@ public static class TypeChecker
             string type = loop.TypeName is null ? elementType : ResolveType(loop.TypeName, loop.Span);
             RequireAssignable(type, elementType, loop.Span, "For Each variable");
             loop.InferredType = type;
-            var body = context.Child();
+            var body = context.Child() with { ForLoop = LoopReach.Open };
             body.Scope.Declare(loop.Variable, type, loop.Span);
             CheckStatements(loop.Body, body);
         }

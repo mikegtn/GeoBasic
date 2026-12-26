@@ -119,7 +119,7 @@ internal static class Lexer
             {
                 position++;
                 char next = Peek(source, position);
-                if ((current == '<' && next is '=' or '>') || (current == '>' && next == '='))
+                if (current == '<' && next is '=' or '>' || current is '>' or '+' or '-' or '*' or '/' or '&' && next == '=')
                     position++;
                 tokens.Add(new Token(TokenKind.Symbol, source[start..position], span));
             }

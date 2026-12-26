@@ -56,7 +56,7 @@ public static partial class Interpreter
                 activeExceptionHandlers > 0, GetDebugFrames);
         }
 
-        private void ExecuteTry(TryStmt handling, Scope scope)
+        private LoopSignal ExecuteTry(TryStmt handling, Scope scope)
         {
             bool cancelled = false;
             try
@@ -64,11 +64,12 @@ public static partial class Interpreter
                 var tryScope = new Scope(scope);
                 if (handling.Catch is { } catcher)
                 {
+                    var signal = LoopSignal.None;
                     BasicException? caught = null;
                     EnterExceptionHandler();
                     try
                     {
-                        ExecuteBlock(handling.Body, tryScope);
+                        signal = ExecuteBlock(handling.Body, tryScope);
                     }
                     catch (BasicException error)
                     {
@@ -79,11 +80,9 @@ public static partial class Interpreter
                         LeaveExceptionHandler();
                     }
 
-                    if (caught is not null)
-                        ExecuteCatch(catcher, caught, scope);
+                    return caught is null ? signal : ExecuteCatch(catcher, caught, scope);
                 }
-                else
-                    ExecuteBlock(handling.Body, tryScope);
+                return ExecuteBlock(handling.Body, tryScope);
             }
             catch (OperationCanceledException)
             {
@@ -102,7 +101,7 @@ public static partial class Interpreter
             }
         }
 
-        private void ExecuteCatch(CatchClause catcher, BasicException error, Scope scope)
+        private LoopSignal ExecuteCatch(CatchClause catcher, BasicException error, Scope scope)
         {
             var catchScope = new Scope(scope);
             if (catcher.Variable is { } variable)
@@ -112,7 +111,7 @@ public static partial class Interpreter
             {
                 DebugPoint(catcher.Span, catchScope);
                 AsyncStatementBoundary();
-                ExecuteBlock(catcher.Body, catchScope);
+                return ExecuteBlock(catcher.Body, catchScope);
             }
             finally
             {
