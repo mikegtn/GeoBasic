@@ -70,7 +70,7 @@ internal static class StandardLibrary
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name) ||
         CollectionLibrary.IsBuiltIn(name) || DateTimeLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsBuiltIn(name) || FileSystemLibrary.IsBuiltIn(name) ||
-        HttpLibrary.IsBuiltIn(name) || BinaryLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name) || OptionalLibraryModules.IsRoutine(name);
+        HttpLibrary.IsBuiltIn(name) || BinaryLibrary.IsBuiltIn(name) || ProgramLibrary.IsBuiltIn(name) || IsTypedJsonBuiltin(name) || OptionalLibraryModules.IsRoutine(name);
 
     // Resolve a user-declared routine before consulting this classification.
     // Format conversions, authentication helpers and in-memory JSON/CSV remain ordinary values.
@@ -79,7 +79,7 @@ internal static class StandardLibrary
         string operation = name.ToUpperInvariant();
         return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
             "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" or "SETEXITCODE" ||
-            StructuredFileLibrary.IsExternalOperation(operation) || FileSystemLibrary.IsExternalOperation(operation) ||
+            ProgramLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsExternalOperation(operation) || FileSystemLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
             (OptionalLibraryModules.IsInferenceRoutine(name) && InferenceLibrary.IsExternalOperation(name)) ||
             (OptionalLibraryModules.IsMapRoutine(name) && MapLibrary.IsExternalOperation(name)) ||
@@ -108,6 +108,8 @@ internal static class StandardLibrary
             return HttpLibrary.CheckCall(name, argumentTypes, span);
         if (BinaryLibrary.IsBuiltIn(name))
             return BinaryLibrary.CheckCall(name, argumentTypes, span);
+        if (ProgramLibrary.IsBuiltIn(name))
+            return ProgramLibrary.CheckCall(name, argumentTypes, span);
         if (OptionalLibraryModules.IsMathRoutine(name))
             return MathLibrary.CheckCall(name, argumentTypes, span);
         if (OptionalLibraryModules.IsInferenceRoutine(name))
@@ -174,6 +176,8 @@ internal static class StandardLibrary
                 return HttpLibrary.Invoke(name, arguments, span, cancellationToken);
             if (BinaryLibrary.IsBuiltIn(name))
                 return BinaryLibrary.Invoke(name, arguments, span);
+            if (ProgramLibrary.IsBuiltIn(name))
+                return ProgramLibrary.Invoke(name, arguments, span, cancellationToken);
             if (OptionalLibraryModules.IsMathRoutine(name))
                 return MathLibrary.Invoke(name, arguments, span, cancellationToken);
             if (OptionalLibraryModules.IsInferenceRoutine(name))

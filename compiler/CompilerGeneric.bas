@@ -178,7 +178,7 @@ Module CompilerGeneric
             Me.Methods = New List(Of MethodTemplate)()
             Me.MethodTemplates = New Dictionary(Of String,MethodTemplate)()
             Me.MethodRequests = New List(Of MethodRequest)()
-            For Each builtin In Split("Integer|Double|Boolean|String|String?|DateTime|Duration|Integer?|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|List|Dictionary|KeyValuePair|API|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
+            For Each builtin In Split("Integer|Double|Boolean|String|String?|DateTime|Duration|Integer?|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|BinaryData|List|Dictionary|KeyValuePair|API|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
                 Me.TypeNames.Add(CompilerSyntax.NameKey(builtin), builtin)
             Next builtin
             For Each item In tree.Classes

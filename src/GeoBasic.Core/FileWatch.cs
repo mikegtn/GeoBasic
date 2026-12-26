@@ -2,7 +2,7 @@ using System.Diagnostics;
 
 namespace GeoBasic.Core;
 
-/// <summary>Compares a file, or the entries of a directory, with how they last looked and queues each path that changed.</summary>
+/// <summary>Compares a file, or the entries of a directory or a directory tree, with how they last looked and queues each path that changed.</summary>
 internal sealed class FileWatch
 {
     private static readonly TimeSpan Interval = TimeSpan.FromMilliseconds(200);
@@ -11,6 +11,7 @@ internal sealed class FileWatch
     private readonly record struct Entry(bool IsDirectory, long Length, DateTime Modified);
 
     private readonly bool isDirectory;
+    private readonly bool includeSubdirectories;
     private readonly TimeSpan? timeout;
     private readonly CancellationTokenSource stop;
     private readonly Dictionary<string, TimeSpan> unsettled = new(StringComparer.Ordinal);
@@ -23,16 +24,17 @@ internal sealed class FileWatch
     /// <summary>Completes when the timeout has passed, or the watch has been stopped or has failed.</summary>
     internal Task<object?> Completion { get; }
 
-    internal FileWatch(string path, TimeSpan? timeout, CancellationToken cancellation)
+    internal FileWatch(string path, bool includeSubdirectories, TimeSpan? timeout, CancellationToken cancellation)
     {
         Path = FullPath(path);
         isDirectory = Directory.Exists(Path);
         // A file may not exist yet, but a mistyped directory would otherwise be watched for ever.
         if (!isDirectory && !Directory.Exists(System.IO.Path.GetDirectoryName(Path)))
             throw new DirectoryNotFoundException($"Could not find a file or directory to watch at '{Path}'.");
+        this.includeSubdirectories = includeSubdirectories;
         this.timeout = timeout;
         // Look now, so that changes made as soon as Watch returns are noticed.
-        reported = Look() ?? throw new IOException($"'{Path}' cannot be read.");
+        reported = Look([], cancellation) ?? throw new IOException($"'{Path}' cannot be read.");
         stop = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
         Completion = Task.Run(RunAsync);
     }
@@ -77,7 +79,7 @@ internal sealed class FileWatch
 
                 var started = clock.Elapsed;
                 // Keep the last view when the location cannot be reached for a moment.
-                var current = Look() ?? previous;
+                var current = Look(previous, stop.Token) ?? previous;
                 Compare(previous, current, started, last);
                 previous = current;
                 // Leave a large or slow directory alone for most of the time.
@@ -117,20 +119,16 @@ internal sealed class FileWatch
             entries.TryGetValue(path, out var entry) ? entry : null;
     }
 
-    private Dictionary<string, Entry>? Look()
+    private Dictionary<string, Entry>? Look(Dictionary<string, Entry> previous, CancellationToken cancellation)
     {
         var entries = new Dictionary<string, Entry>(StringComparer.Ordinal);
+        var subdirectories = new Queue<string>();
         try
         {
-            if (!isDirectory)
-            {
+            if (isDirectory)
+                AddContents(Path);
+            else
                 Add(Directory.Exists(Path) ? new DirectoryInfo(Path) : new FileInfo(Path));
-                return entries;
-            }
-            foreach (var entry in new DirectoryInfo(Path).EnumerateFileSystemInfos("*",
-                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }))
-                Add(entry);
-            return entries;
         }
         catch (DirectoryNotFoundException)
         {
@@ -139,6 +137,40 @@ internal sealed class FileWatch
         catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             return null;
+        }
+
+        while (subdirectories.TryDequeue(out var directory))
+        {
+            cancellation.ThrowIfCancellationRequested();
+            try
+            {
+                AddContents(directory);
+            }
+            catch (DirectoryNotFoundException)
+            {
+                // It has just been deleted or moved.
+            }
+            catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+            {
+                // Its contents look as they did before, so one that cannot be read does not hold back the others.
+                string inside = directory + System.IO.Path.DirectorySeparatorChar;
+                foreach (var (path, entry) in previous)
+                    if (path.StartsWith(inside, StringComparison.Ordinal))
+                        entries.TryAdd(path, entry);
+            }
+        }
+        return entries;
+
+        void AddContents(string directory)
+        {
+            foreach (var entry in new DirectoryInfo(directory).EnumerateFileSystemInfos("*",
+                new EnumerationOptions { AttributesToSkip = 0, IgnoreInaccessible = false }))
+            {
+                Add(entry);
+                // Following a link could lead back to a directory that contains it.
+                if (includeSubdirectories && entry is DirectoryInfo && !FileSystemLibrary.IsLink(entry.FullName, entry.Attributes))
+                    subdirectories.Enqueue(entry.FullName);
+            }
         }
 
         void Add(FileSystemInfo entry)

@@ -895,7 +895,7 @@ public static class TypeChecker
             }
         }
 
-        // Watch(path, handler[, timeout]) and path.Watch(handler[, timeout]) schedule their handler
+        // Watch(path, handler[, timeout][, includeSubdirectories]) and the same from a path schedule their handler
         // as Async does, but deliver a path to it for every change. A user's own Watch takes precedence.
         private AsyncStmt? BindWatch(CallExpr call, Context context)
         {
@@ -923,13 +923,15 @@ public static class TypeChecker
             RejectGenericArguments(call);
             if (context.ModulePrefix.Length == 0)
                 UsedBuiltins.Add(callee);
-            if (options.Length is not (1 or 2))
-                throw new BasicException(call.Span, "Watch expects a path, a handler and an optional timeout.");
+            if (options.Length is < 1 or > 3)
+                throw new BasicException(call.Span, "Watch expects a path and a handler, then optionally a timeout and True to include subdirectories.");
 
             RequireAssignable(StringType, CheckValue(path, context), path.Span, "Watch path");
             CheckAsyncHandler(options[0], StringType, "Watch", context);
-            if (options.Length == 2)
+            if (options.Length > 1 && (options.Length == 3 || CheckValue(options[1], context) != BooleanType))
                 CheckTimeout(options[1], "Watch", context);
+            if (options.Length == 3)
+                RequireAssignable(BooleanType, CheckValue(options[2], context), options[2].Span, "Watch includeSubdirectories");
             var sender = new CallExpr(new BuiltinNameExpr("Watch", call.Callee.Span), [path, .. options.Skip(1)], call.Span);
             return new AsyncStmt(sender, StringType, options[0], call.Span) { BoundSender = sender };
         }
@@ -1501,6 +1503,7 @@ public static class TypeChecker
             switch (call.Callee)
             {
                 case BuiltinNameExpr builtin:
+                    ProgramLibrary.RequireProgram(builtin.Name, context.ModulePrefix, call.Span);
                     var builtinArguments = call.Arguments.Select(argument => CheckValue(argument, context)).ToArray();
                     if (StandardLibrary.IsTypedJsonBuiltin(builtin.Name))
                         return CheckTypedJsonCall(call, builtin.Name, builtinArguments);
@@ -1841,6 +1844,7 @@ public static class TypeChecker
                     return null;
             }
 
+            ProgramLibrary.RequireProgram(builtinName, context.ModulePrefix, call.Span);
             if (context.ModulePrefix.Length == 0)
                 UsedBuiltins.Add(member.Name);
             var types = new[] { receiverType }.Concat(call.Arguments.Select(argument => CheckValue(argument, context))).ToArray();
@@ -1877,6 +1881,8 @@ public static class TypeChecker
                 RequireAssignable(StringType, CheckValue(creation.Arguments[1], context), creation.Arguments[1].Span, "BinaryData MIME type");
                 return McpBindings.BinaryType;
             }
+            if (NameIs(creation.TypeName, McpBindings.ProgramResultType))
+                throw new BasicException(creation.Span, "ProgramResult cannot be constructed directly; it is returned by RunProgram.");
             if (McpBindings.IsType(creation.TypeName))
                 throw new BasicException(creation.Span, $"{creation.TypeName} cannot be constructed directly; it is produced by MCP server discovery.");
             if (InferenceBindings.IsType(creation.TypeName))

@@ -6,6 +6,9 @@ if (args is ["--tk-bridge-fixture", var mode])
     return 0;
 }
 
+if (args is ["--child-program", .. var childArguments])
+    return RunProgramTests.Child(childArguments);
+
 if (args is ["--native-win32"])
 {
     Win32UiBackendTests.NativeFixture();
@@ -97,6 +100,8 @@ if (args is ["--everyday-library", .. var libraryGroups])
         [nameof(EverydayLibraryTests.TimeZones)] = EverydayLibraryTests.TimeZones,
         [nameof(EverydayLibraryTests.OptionalValues)] = EverydayLibraryTests.OptionalValues
     };
+    foreach (var (name, run) in RunProgramTests.Groups)
+        library[name] = run;
     return RunGroups(library, libraryGroups);
 }
 
@@ -1929,6 +1934,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
     ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
     ("command line, random values, number formats, time zones and optional values", EverydayLibraryTests.Run),
+    ("running other programs", RunProgramTests.Run),
     ("Map module source, compiled programs and compiled imports", MapLanguageTests.Run),
     ("Map geometry, projections and rendering", MapGeometryTests.Run),
     ("Map tiled basemaps and caching", MapTilesTests.Run),

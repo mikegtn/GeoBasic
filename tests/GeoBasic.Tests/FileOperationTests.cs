@@ -481,6 +481,43 @@ internal static class FileOperationTests
             WriteText(root & "/later.txt", "arrived")
             """, "arrived\n2");
 
+        // Entries inside subdirectories are only watched on request. Those of a subdirectory that arrives are reported too.
+        const string tree = """
+            Sub Changed(path As String)
+                Print path.ParentDirectory().FileName() & "/" & path.FileName() & " " & ToStr(path.FileExists())
+            End Sub
+            Sub Edit(root As String)
+                WriteText(root & "/old/deep/changed.txt", "22")
+                CreateDirectory(root & "/top")
+                CreateDirectory(root & "/top/new")
+                WriteText(root & "/top/new/created.txt", "1")
+                DeleteFile(root & "/old/deleted.txt")
+            End Sub
+            CreateDirectory(root & "/old/deep")
+            WriteText(root & "/old/deep/changed.txt", "1")
+            WriteText(root & "/old/deleted.txt", "1")
+
+            """;
+        const string everything = "deep/changed.txt True\nold/deleted.txt False\n{0}/top False\ntop/new False\nnew/created.txt True";
+        foreach (string options in new[] { "0.5, True", "Seconds(0.5), 1 = 1" })
+            InDirectory(root => Require(Run(root, tree + $"root.Watch(Changed, {options})\nEdit(root)") ==
+                string.Format(everything, Path.GetFileName(root)), options));
+        foreach (string options in new[] { "0.5", "0.5, False" })
+            InDirectory(root => Require(Run(root, tree + $"Watch(root, Changed, {options})\nEdit(root)") ==
+                $"{Path.GetFileName(root)}/top False", options));
+        // Without a timeout, the option takes its place.
+        InDirectory(root => Require(Run(root, tree.Replace("    Print path", "    StopWatching(path.ParentDirectory().ParentDirectory().ParentDirectory())\n    Print path") +
+            "Watch(root, Changed, True)\nWriteText(root & \"/old/deep/changed.txt\", \"22\")") == "deep/changed.txt True", "no timeout"));
+        // A link to a directory is an entry like any other. Following one could go round in a circle.
+        if (!OperatingSystem.IsWindows())
+            InDirectory(root =>
+            {
+                var inside = Directory.CreateDirectory(Path.Combine(root, "inside"));
+                Directory.CreateSymbolicLink(Path.Combine(inside.FullName, "round"), root);
+                Require(Run(root, "Sub Changed(path As String)\nPrint path.FileName()\nEnd Sub\nroot.Watch(Changed, 0.5, True)\n" +
+                    "WriteText(root & \"/inside/a.txt\", \"1\")") == "a.txt", "link");
+            });
+
         // It ends quietly when nothing happens, and a failing handler ends it at once.
         Check("""
             Sub Changed(path As String)
@@ -557,7 +594,8 @@ internal static class FileOperationTests
         foreach (var call in new[]
         {
             "Watch(\"a\")", "\"a\".Watch()", "Watch()", "Watch(\"a\", Missing)", "Watch(\"a\", Number)", "Watch(\"a\", NoPath)",
-            "Watch(1, Changed)", "Watch(\"a\", Changed, \"1\")", "Watch(\"a\", Changed, 1, 2)", "Print Watch(\"a\", 1)",
+            "Watch(1, Changed)", "Watch(\"a\", Changed, \"1\")", "Watch(\"a\", Changed, 1, 2)", "Watch(\"a\", Changed, True, 1)",
+            "Watch(\"a\", Changed, True, True)", "Watch(\"a\", Changed, 1, True, True)", "Print Watch(\"a\", 1)",
             "Watch(\"a\", \"Changed\")", "Watch(\"a\", Changed(\"b\"))", "Dim x = \"a\".Watch(1)", "Watch(Of String)(\"a\", Changed)"
         })
             ExpectError(() => BasicEngine.Check("""

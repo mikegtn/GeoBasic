@@ -53,9 +53,10 @@ Module CompilerSemantic
         Return definition & "(Of " & Join(arguments, ",") & ")"
     End Function
 
+    ' The type arguments of a specialised class can name another module.
     Function ModulePrefix(name As String) As String
-        Dim separator = InStr(name, ".")
-        If separator = 0 Then
+        Dim separator = InStrAny(name, ".(", 1)
+        If separator = 0 Or Mid(name, separator, 1) = "(" Then
             Return ""
         End If
         Return Left(name, separator)
@@ -238,7 +239,7 @@ Module CompilerSemantic
             Me.ClassMembers = New Dictionary(Of String, Dictionary(Of String, ResolvedMember))()
             Me.ParsedTypeArguments = New Dictionary(Of String, String[])()
             Me.ParsedCollectionSignatures = New Dictionary(Of String, String[])()
-            For Each primitive In Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
+            For Each primitive In Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
                 Me.PrimitiveTypes.Add(CompilerSyntax.NameKey(primitive), primitive)
                 Me.ResolvedTypes.Add(primitive, primitive)
             Next primitive
@@ -327,7 +328,7 @@ Module CompilerSemantic
             End If
             If actual = "Nothing" Then
                 Dim definition = TypeDefinition(expected)
-                Dim nativeReferences = "|CsvTable|JsonValue|Exception|HttpResponse|BinaryData|Integer?|String?|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|"
+                Dim nativeReferences = "|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|BinaryData|Integer?|String?|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|"
                 Return Me.Classes.ContainsKey(CompilerSyntax.NameKey(expected)) Or Me.Interfaces.ContainsKey(CompilerSyntax.NameKey(expected)) Or IsArrayType(expected) Or InStr(nativeReferences, "|" & expected & "|") > 0 Or definition = "List" Or definition = "Dictionary" Or definition = "KeyValuePair"
             End If
             Dim actualKey = CompilerSyntax.NameKey(actual)
@@ -1214,8 +1215,8 @@ Module CompilerSemantic
                 CompilerSyntax.Fail(node.Span, "Explicit generic arguments require a generic routine or method.")
             End If
             Dim count = node.Arguments.Count - first
-            If count <> 1 And count <> 2 Then
-                CompilerSyntax.Fail(node.Span, "Watch expects a path, a handler and an optional timeout.")
+            If count < 1 Or count > 3 Then
+                CompilerSyntax.Fail(node.Span, "Watch expects a path and a handler, then optionally a timeout and True to include subdirectories.")
             End If
             Dim sender = New CompilerSyntax.Expression("CallExpr", node.Span)
             sender.Left = New CompilerSyntax.Expression("BuiltinNameExpr", callee.Span)
@@ -1228,10 +1229,17 @@ Module CompilerSemantic
             result.DeclaredType = "String"
             result.Target = node.Arguments[first]
             Me.CheckAsyncHandler(result.Target, "String", "Watch", locals)
-            If count = 2 Then
+            If count > 1 Then
                 Dim timeout = node.Arguments[first + 1]
-                Me.CheckTimeout(timeout, "Watch", locals)
+                If count = 3 Or Me.CheckValue(timeout, locals) <> "Boolean" Then
+                    Me.CheckTimeout(timeout, "Watch", locals)
+                End If
                 sender.Arguments.Add(timeout)
+            End If
+            If count = 3 Then
+                Dim includeSubdirectories = node.Arguments[first + 2]
+                Me.RequireAssignable("Boolean", Me.CheckValue(includeSubdirectories, locals), includeSubdirectories.Span, "Watch includeSubdirectories")
+                sender.Arguments.Add(includeSubdirectories)
             End If
             result.Value = sender
             result.BoundSender = sender
@@ -1990,8 +1998,11 @@ Module CompilerSemantic
         End Sub
 
         Private Function CheckBuiltinCall(node As CompilerSyntax.Expression, name As String, locals As Scope, receiver As CompilerSyntax.Expression) As String
-            Dim argumentTypes = Me.ArgumentTypes(node, locals, receiver)
             Dim key = CompilerSyntax.NameKey(name)
+            If key = "RUNPROGRAM" And Me.CurrentModulePrefix <> "" Then
+                CompilerSyntax.Fail(node.Span, "Only a program can use RunProgram, but '" & Left(Me.CurrentModulePrefix, Len(Me.CurrentModulePrefix) - 1) & "' is a module. Call it in the program and pass the result to the module.")
+            End If
+            Dim argumentTypes = Me.ArgumentTypes(node, locals, receiver)
             If key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE" Then
                 If argumentTypes.Length <> 1 Then
                     CompilerSyntax.Fail(node.Span, name & " expects one argument.")
