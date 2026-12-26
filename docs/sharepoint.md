@@ -83,7 +83,9 @@ Dim secret = Credentials.Read("SharePoint")
 If secret = Nothing Then
     Throw "Save the client secret first: geobasic save-credential SharePoint"
 End If
-site.SignInAsApplication(ToStr(secret))
+
+Dim client = New SharePoint.Client("contoso.onmicrosoft.com", "11111111-2222-3333-4444-555555555555")
+client.SignInAsApplication(ToStr(secret))
 ```
 
 ## Files and folders
