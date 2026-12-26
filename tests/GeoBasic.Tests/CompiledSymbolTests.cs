@@ -25,6 +25,9 @@ internal static class CompiledSymbolTests
             File.WriteAllText(vehicles, """
                 Module Vehicles
                     Import "Contracts.blc"
+                    Const Seating = 36 * 2
+                    Const Fare As Double = Seating / 16
+                    Const Greeting = "Say ""hi"" now"
                     Type Details
                         Seats As Integer
                     End Type
@@ -77,6 +80,13 @@ internal static class CompiledSymbolTests
             Equal(make.GetProperty("type").GetString(), "Vehicle");
             Equal(make.GetProperty("parameters")[0].GetString(), "name As String");
 
+            var fare = Named(declarations, "Fare");
+            Equal(fare.GetProperty("kind").GetString(), "constant");
+            Equal(fare.GetProperty("type").GetString(), "Double");
+            Equal(fare.GetProperty("value").GetString(), "4.5");
+            Equal(Named(declarations, "Seating").GetProperty("type").GetString(), "Integer");
+            Equal(Named(declarations, "Greeting").GetProperty("value").GetString(), "\"Say \"\"hi\"\" now\"");
+
             var details = Named(declarations, "Details");
             Equal(details.GetProperty("kind").GetString(), "type");
             Equal(Named(details.GetProperty("members"), "Seats").GetProperty("type").GetString(), "Integer");
@@ -92,7 +102,7 @@ internal static class CompiledSymbolTests
             Equal(train.GetProperty("bases")[0].GetString(), "Vehicle");
             Equal(Named(train.GetProperty("members"), "New").GetProperty("parameters")[0].GetString(), "name As String");
             Equal(Named(train.GetProperty("members"), "info").GetProperty("access").GetString(), "private");
-            Equal(train.GetProperty("line").GetInt32(), 21);
+            Equal(train.GetProperty("line").GetInt32(), 24);
         }
         finally
         {

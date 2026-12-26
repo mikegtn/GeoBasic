@@ -81,8 +81,9 @@ public static class BasicEngine
                 "Symbol extraction requires a compiled module, not a program.");
 
         // Resolve dependencies and verify instructions and types without executing the module.
-        LoadProgram(artifact.Syntax, fullPath, artifact.Code);
-        CompiledModuleSymbols.Write(artifact.Syntax, fullPath, output);
+        var constants = new Dictionary<string, LiteralExpr>(StringComparer.OrdinalIgnoreCase);
+        LoadProgram(artifact.Syntax, fullPath, artifact.Code, constants: constants);
+        CompiledModuleSymbols.Write(artifact.Syntax, constants, fullPath, output);
     }
 
     public static void DisassembleFile(string path, TextWriter output)
@@ -194,11 +195,11 @@ public static class BasicEngine
     }
 
     private static LoadedProgram LoadProgram(ProgramSyntax program, string? filePath, BytecodeProgram? code = null,
-        ModuleLoader? loader = null)
+        ModuleLoader? loader = null, Dictionary<string, LiteralExpr>? constants = null)
     {
         loader ??= new ModuleLoader();
         var result = loader.Load(program, filePath, new HashSet<string>(StringComparer.OrdinalIgnoreCase), code);
-        var linked = GenericSpecializer.Expand(ModuleLinker.Link(result, loader.ModuleNames, []));
+        var linked = GenericSpecializer.Expand(ModuleLinker.Link(result, loader.ModuleNames, [], constants: constants));
         TypeChecker.Check(linked);
         return new LoadedProgram(linked, VerifyCompiledModules(linked, result.NewModules));
     }

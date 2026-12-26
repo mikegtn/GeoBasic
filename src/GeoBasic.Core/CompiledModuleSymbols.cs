@@ -12,13 +12,15 @@ internal static class CompiledModuleSymbols
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull
     };
 
-    public static void Write(ProgramSyntax module, string path, TextWriter output)
+    /// <param name="constants">The values that linking calculated, by qualified name.</param>
+    public static void Write(ProgramSyntax module, IReadOnlyDictionary<string, LiteralExpr> constants, string path, TextWriter output)
     {
         var declarations = module.Classes.Select(Class)
             .Concat(module.Interfaces.Select(Interface))
             .Concat(module.Records.Select(Record))
             .Concat(module.Enums.Select(Enumeration))
             .Concat(module.Routines.Select(Routine))
+            .Concat((module.Constants ?? []).Select(constant => Constant(constant, constants[$"{module.ModuleName}.{constant.Name}"].Value)))
             .OrderBy(symbol => symbol.Line)
             .ToArray();
         var imports = module.Imports.Select(import => import.IsPath
@@ -74,6 +76,22 @@ internal static class CompiledModuleSymbols
             }).ToArray(),
             Bases = []
         };
+
+    private static Symbol Constant(ConstStmt declaration, object? value)
+    {
+        var (type, text) = value switch
+        {
+            long number => ("Integer", number.ToString(CultureInfo.InvariantCulture)),
+            double number => ("Double", number.ToString("R", CultureInfo.InvariantCulture)),
+            bool truth => ("Boolean", truth ? "True" : "False"),
+            _ => ("String", $"\"{((string)value!).Replace("\"", "\"\"")}\"")
+        };
+        return new Symbol(declaration.Name, "constant", type, Line(declaration))
+        {
+            Value = text,
+            Description = $"Constant with the value {text}."
+        };
+    }
 
     private static Symbol Member(MemberDecl declaration) => declaration switch
     {
