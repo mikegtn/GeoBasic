@@ -7,7 +7,7 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.39.0.vsix
+code --install-extension .\geobasic-0.40.0.vsix
 ```
 
 The default runtime is the included `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted GeoBasic compiler for source checking and compilation. The extension also includes `runtime/geobasic-cs.dll`, which uses the reference C# compiler. To select the reference compiler, or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an ARM64 machine, use the native ARM64 .NET runtime for native execution. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
