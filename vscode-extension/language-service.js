@@ -137,9 +137,68 @@ const nativeApiDocument = {
     declarations: [{ name: 'API', kind: 'class', members: apiMembers(), bases: [], typeParameters: [], description: types.API }]
 };
 
+// Find the text and the comment in a line. The text $"Platform {number}" holds an expression, which is
+// code and can hold more text. A text or an expression that is not closed goes on to the end of the line.
+function textRanges(line, index = 0, inExpression = false) {
+    const ranges = [];
+    while (index < line.length && !(inExpression && line[index] === '}')) {
+        const hasExpressions = line.startsWith('$"', index);
+        const range = { start: index, end: line.length, closed: false, expressions: [] };
+        if (line[index] === "'") {
+            ranges.push(range);
+            index = line.length;
+        } else if (hasExpressions || line[index] === '"') {
+            ranges.push(range);
+            index += hasExpressions ? 2 : 1;
+            while (index < line.length && !range.closed) {
+                const mark = line[index] === '"' || hasExpressions && '{}'.includes(line[index]);
+                if (mark && line[index + 1] === line[index]) index += 2;
+                else if (line[index] === '"') {
+                    range.end = ++index;
+                    range.closed = true;
+                } else if (mark && line[index] === '{') {
+                    const inner = textRanges(line, index + 1, true);
+                    range.expressions.push({ start: index + 1, end: inner.end, closed: inner.end < line.length, ranges: inner.ranges });
+                    index = inner.end + 1;
+                } else index++;
+            }
+        } else index++;
+    }
+    return { ranges, end: Math.min(index, line.length) };
+}
+
+function endsInText(line) {
+    const isOpen = ranges => {
+        const last = ranges.at(-1);
+        if (!last || last.closed) return false;
+        const expression = last.expressions.at(-1);
+        return !expression || expression.closed || isOpen(expression.ranges);
+    };
+    return isOpen(textRanges(line).ranges);
+}
+
+function blankText(line, keepMarks) {
+    const code = line.split('');
+    const blank = ranges => {
+        for (const { start, end, closed, expressions } of ranges) {
+            code.fill(' ', start, end);
+            if (keepMarks && closed) {
+                code[start] = code[end - 1] = '"';
+                continue;
+            }
+            for (const expression of expressions) {
+                for (let index = expression.start; index < expression.end; index++) code[index] = line[index];
+                blank(expression.ranges);
+            }
+        }
+    };
+    blank(textRanges(line).ranges);
+    return code.join('');
+}
+
 // Blank strings and comments while preserving column offsets.
 function codeLine(line) {
-    return line.replace(/"(?:[^"]|"")*(?:"|$)|'.*$/g, match => ' '.repeat(match.length));
+    return blankText(line, false);
 }
 
 function cleanCode(source) {
@@ -149,12 +208,7 @@ function cleanCode(source) {
 // Preserve the delimiters of string literals for receiver recognition while
 // masking quote escapes, commas and parentheses inside their text.
 function expressionCode(line) {
-    return line.replace(/"(?:[^"]|"")*(?:"|$)|'.*$/g, match => {
-        if (match.startsWith('"') && match.endsWith('"') && match.length > 1) {
-            return '"' + ' '.repeat(match.length - 2) + '"';
-        }
-        return ' '.repeat(match.length);
-    });
+    return blankText(line, true);
 }
 
 function newSymbol(name, kind, type, line, extra = {}) {
@@ -1560,6 +1614,9 @@ function resolveChain(parts, current, visited = new Set(), constructFirst = fals
 }
 
 function expressionAt(line, column) {
+    for (const { start, end } of textRanges(line).ranges.flatMap(range => range.expressions)) {
+        if (column >= start && column <= end) return expressionAt(line.slice(start, end), column - start);
+    }
     const code = expressionCode(line);
     for (const match of codeLine(line).matchAll(/(?<![\p{L}\p{N}_])(?:Integer|String)\s*\?/giu)) {
         if (column >= match.index && column <= match.index + match[0].length) return cleanType(match[0]);
@@ -1818,4 +1875,4 @@ function parseDiagnostics(text) {
     });
 }
 
-module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, routineSignatures, callAt, labelFor, codeLine, cleanCode, parseDiagnostics, namedImportFile, bundledModule, expressionAt, library };
+module.exports = { parseDocument, completionSymbols, hoverSymbol, signatureAt, routineSignatures, callAt, labelFor, codeLine, cleanCode, endsInText, parseDiagnostics, namedImportFile, bundledModule, expressionAt, library };

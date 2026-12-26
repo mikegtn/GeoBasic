@@ -79,6 +79,7 @@ if (args is ["--everyday-language", .. var groups])
         [nameof(EverydayLanguageTests.ModuleConstants)] = EverydayLanguageTests.ModuleConstants,
         [nameof(EverydayLanguageTests.SessionConstants)] = EverydayLanguageTests.SessionConstants,
         [nameof(EverydayLanguageTests.ShorthandAssignment)] = EverydayLanguageTests.ShorthandAssignment,
+        [nameof(EverydayLanguageTests.TextWithValues)] = EverydayLanguageTests.TextWithValues,
         [nameof(EverydayLanguageTests.EarlierNames)] = EverydayLanguageTests.EarlierNames
     };
     return RunGroups(everyday, groups);

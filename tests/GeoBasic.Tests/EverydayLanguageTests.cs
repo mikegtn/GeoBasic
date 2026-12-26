@@ -13,6 +13,7 @@ internal static class EverydayLanguageTests
         ModuleConstants();
         SessionConstants();
         ShorthandAssignment();
+        TextWithValues();
         EarlierNames();
     }
 
@@ -641,6 +642,87 @@ internal static class EverydayLanguageTests
         Reject("missing += 1", "missing", 1);
         Reject("Print 1\n1 += 1", "assignment target", 2);
         Reject("Sub S()\nEnd Sub\nS() += 1", "assignment target", 3);
+    }
+
+    internal static void TextWithValues()
+    {
+        CheckProgram("""
+            Enum Status
+                Late
+            End Enum
+            Function Name(index As Integer) As String
+                Return $"train {index}"
+            End Function
+            Class Service
+                Public Seats As Integer
+                Public Function Shown(extra As Integer) As String
+                    Return $"{Me.Seats}+{extra}={Me.Seats + extra}"
+                End Function
+            End Class
+            Dim number = 4
+            Dim fare = 12.5
+            Dim missing As String?
+            Dim stations = New Dictionary(Of String, Integer)()
+            stations["Bath Spa"] = 2
+            Dim service = New Service()
+            service.Seats = 72
+            Print $"Platform {number}"
+            Print $"{number}"
+            Print $""
+            Print $"no values" & "!"
+            Print Len($"{number}{number}")
+            Print $"Fare {fare}, {fare > 10}, {Status.Late}, {missing}"
+            Print $"He said ""{ Name(number + 1) }"" {{{number}}} {{}}"
+            Print $"Bath Spa has {stations["Bath Spa"]} platforms"
+            Print $"outer {$"inner {ToStr(number) & "}"}"} end"
+            Print $"{fare.FormatNumber("0.00")}" & $"{MakeDate(2026, 7, 1).FormatDateTime("yyyy")}"
+            Print service.Shown(3)
+            Print $"🚂 {"café"}: {number * 2}".UCase()
+            Print "a" & $"{number}" = "a4"
+            """, "Platform 4\n4\n\nno values!\n2\nFare 12.5, True, Status.Late, Nothing\n" +
+                "He said \"train 5\" {4} {}\nBath Spa has 2 platforms\nouter inner 4} end\n12.502026\n72+3=75\n🚂 CAFÉ: 8\nTrue");
+
+        // A routine named ToStr belongs to the program, and does not change the text.
+        CheckProgram("""
+            Function ToStr(value As Integer) As String
+                Return "mine"
+            End Function
+            Print $"{4}" & ToStr(4)
+            """, "4mine");
+        // Text without values is a literal, so a constant can hold it.
+        CheckProgram("""
+            Const Braces = $"{{}}"
+            Print Braces
+            """, "{}");
+
+        Reject("Dim number = 4\nPrint $\"Platform {number\"", "Unterminated string literal.", 2);
+        Reject("Print $\"Platform {4", "Unterminated string literal.", 1);
+        Reject("Print $\"Platform {4 ' comment }\"\nPrint 1", "Unterminated string literal.", 1);
+        Reject("Print $\"Platform", "Unterminated string literal.", 1);
+        Reject("Print $\"Platform }\"", "Write }} to show a } in text that begins with $.", 1);
+        Reject("Print $\"Platform {}\"", "Expected an expression between { and }.", 1);
+        Reject("Print $\"Platform {4 5}\"", "Expected } after the expression, but received '5'.", 1);
+        Reject("Print $\"{4.5:0.00}\"", "Unexpected character ':'. Use a routine such as FormatNumber to format a value.", 1);
+        Reject("Print $\"Platform {unknown}\"", "unknown", 1);
+        Reject("Print $\"Platform {New List(Of String)()}\"", "'ToStr' expects", 1);
+        Reject("Print $4", "Unexpected character '$'.", 1);
+        Reject("Const Number = 4\nConst Text = $\"{Number}\"", "Constant", 2);
+        // The position is that of the value, and that of the $ when the text does not end.
+        ExpectColumn("Print $\"ab {1 + \"x\"}\"", 15);
+        ExpectColumn("Print $\"ab {New List(Of String)()}\"", 13);
+        ExpectColumn("Print 1 & $\"ab {4 & \"c\"", 11);
+    }
+
+    private static void ExpectColumn(string source, int column)
+    {
+        try { BasicEngine.Check(source); }
+        catch (BasicException error)
+        {
+            if (error.Span.Column != column)
+                throw new InvalidOperationException($"Expected column {column}, but received {error.Span.Column}: {error.Message}");
+            return;
+        }
+        throw new InvalidOperationException($"Expected an error in: {source}");
     }
 
     internal static void EarlierNames()

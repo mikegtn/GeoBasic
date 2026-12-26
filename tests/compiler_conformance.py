@@ -752,6 +752,72 @@ Print people[1].Age
 
 
 
+def text_with_values(runtime, compilers, directory):
+    """Text such as $"Platform {number}", added in 0.48."""
+    compare(runtime, compilers, directory, "text-with-values", """Enum Status
+    Late
+End Enum
+Function Name(index As Integer) As String
+    Return $"train {index}"
+End Function
+Class Box(Of T)
+    Public Item As T
+    Public Function Shown(extra As Integer) As String
+        Return $"{Me.Item}+{extra}"
+    End Function
+End Class
+Dim number = 4
+Dim missing As String?
+Dim stations = New Dictionary(Of String, Integer)()
+stations["Bath Spa"] = 2
+Dim box = New Box(Of String)()
+box.Item = "a"
+Print $"Platform {number}"
+Print $"{number}"
+Print $"no values" & "!"
+Print $"Fare {12.5}, {number > 10}, {Status.Late}, {missing}"
+Print $"He said ""{ Name(number + 1) }"" {{{number}}} {{}}"
+Print $"Bath Spa has {stations["Bath Spa"]} platforms"
+Print $"outer {$"inner {ToStr(number) & "}"}"} end"
+Print $"{number.FormatNumber("000")}" & $"{MakeDate(2026, 7, 1).FormatDateTime("yyyy")}"
+Print box.Shown(3)
+Print $"🚂 {"café"}: {number * 2}".UCase()\t' an "ordinary" {comment}
+Print "a" & $"{number}" = "a4"
+""", ["Platform 4", "4", "no values!", "Fare 12.5, False, Status.Late, Nothing", 'He said "train 5" {4} {}',
+        "Bath Spa has 2 platforms", "outer inner 4} end", "0042026", "a+3", "🚂 CAFÉ: 8", "True"])
+    compare(runtime, compilers, directory, "text-own-names", """Function ToStr(value As Integer) As String
+    Return "mine"
+End Function
+Const Braces = $"{{}}"
+Print $"{4}" & ToStr(4) & Braces
+""", ["4mine{}"])
+    # The pieces of one text must survive the end of a batch of 512 tokens.
+    for shift in range(4):
+        lines = "Print 1\n" * 168 + "Print " + "1 + " * shift + "2\n"
+        compare(runtime, compilers, directory, f"text-lexer-batch-{shift}",
+                lines + 'Print $"a{1}b{"c" & $"d{2}e"}f"\n', ["1"] * 168 + [str(shift + 2), "a1bcd2ef"])
+    for name, source, diagnostic in [
+        ("text-unterminated", 'Dim number = 4\nPrint $"Platform {number"', "Unterminated string literal."),
+        ("text-unterminated-expression", 'Print 1 & $"Platform {4\nPrint 1\n', "Unterminated string literal."),
+        ("text-unterminated-comment", "Print $\"Platform {4 ' comment }\"\nPrint 1\n", "Unterminated string literal."),
+        ("text-unterminated-start", 'Print 1 & $"Platform\n', "Unterminated string literal."),
+        ("text-unterminated-end", 'Print 1 & $"Platform {4} and\n', "Unterminated string literal."),
+        ("text-unterminated-inner", 'Print $"Platform {4 & $"b {5"}\n', "Unterminated string literal."),
+        ("text-closing-brace", 'Print $"Platform {4} ""a}"\n', "Write }} to show a } in text that begins with $."),
+        ("text-first-closing-brace", 'Print $"Plat""form}"\n', "Write }} to show a } in text that begins with $."),
+        ("text-empty-expression", 'Print $"Platform {}"\n', "Expected an expression between { and }."),
+        ("text-two-expressions", 'Print $"Platform {4 5}"\n', "Expected } after the expression, but received '5'."),
+        ("text-format", 'Print $"{4.5:0.00}"\n', "Unexpected character ':'. Use a routine such as FormatNumber"),
+        ("text-unknown", 'Print $"Platform {unknown}"\n', "unknown"),
+        ("text-operator", 'Print $"ab {1 + "x"}"\n', "Operator '+' does not accept Integer and String."),
+        ("text-dollar", "Print $4\n", "Unexpected character '$'."),
+        ("text-constant", 'Const Name = $"Platform {4}"\n', "constant"),
+    ]:
+        same_rejection(runtime, compilers, directory, name, source, diagnostic)
+    rejects(runtime, compilers, directory, "text-list", 'Print $"ab {New List(Of String)()}"\n', "'ToStr' expects",
+            diagnostic_position=(1, 13))
+
+
 def everyday_library(runtime, compilers, directory):
     """Arguments, exit codes, random values, number formats, time zones and ValueOr, added in 0.48."""
     compare(runtime, compilers, directory, "command-line", """Function Count(values As String[]) As Integer
@@ -1031,6 +1097,7 @@ def main():
         if args.everyday_language or args.everyday_library:
             if args.everyday_language:
                 everyday_language(runtime, compilers, directory)
+                text_with_values(runtime, compilers, directory)
             if args.everyday_library:
                 everyday_library(runtime, compilers, directory)
             return
@@ -1190,6 +1257,7 @@ End Module
         module_rejections(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
         everyday_language(runtime, compilers, directory)
+        text_with_values(runtime, compilers, directory)
         everyday_library(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)
         store_parity(runtime, compiled_compiler, directory)

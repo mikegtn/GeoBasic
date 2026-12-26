@@ -45,13 +45,65 @@ Module CompilerFrontend
         Public Line As Integer
         Public Column As Integer
         Public ErrorMessage As String
+        ' The column of the $ of each text whose expression is being read. An expression can hold another such text.
+        Public OpenTexts As List(Of Integer)
 
         Public Sub New(position As Integer, line As Integer, column As Integer)
             Me.Position = position
             Me.Line = line
             Me.Column = column
+            Me.OpenTexts = New List(Of Integer)()
         End Sub
+
+        Public Function InText() As Boolean
+            Return Me.OpenTexts.Count > 0
+        End Function
+
+        Public Function TextColumn() As Integer
+            Return Me.OpenTexts[Me.OpenTexts.Count - 1]
+        End Function
     End Class
+
+    ' A piece of $"Platform {number} to {place}.": "Platform ", " to " or ".".
+    Class TextPiece
+        Public Value As String
+        Public HasExpression As Boolean
+        ' The position after the piece, or that of a } on its own. It is 0 if the text does not end.
+        Public Position As Integer
+        Public IsValid As Boolean
+    End Class
+
+    ' Read text up to the { of an expression or the closing quotation mark, and pass it.
+    ' Each of ", { and } is written twice to show it once.
+    Function ScanText(source As String, start As Integer) As TextPiece
+        Dim piece = New TextPiece()
+        Dim delimiters = """{}" & CharFromCode(13) & CharFromCode(10)
+        Dim closing = InStrAny(source, delimiters, start)
+        Dim escaped = False
+        While closing > 0 And InStr("""{}", Mid(source, closing, 1)) > 0 And Mid(source, closing, 1) = Mid(source, closing + 1, 1)
+            escaped = True
+            closing = InStrAny(source, delimiters, closing + 2)
+        End While
+        If closing = 0 Or InStr("""{}", Mid(source, closing, 1)) = 0 Then
+            Return piece
+        End If
+        piece.Position = closing
+        If Mid(source, closing, 1) = "}" Then
+            Return piece
+        End If
+        piece.Position = closing + 1
+        piece.IsValid = True
+        piece.HasExpression = Mid(source, closing, 1) = "{"
+        piece.Value = Mid(source, start, closing - start)
+        If escaped Then
+            piece.Value = Replace(Replace(Replace(piece.Value, """" & """", """"), "{{", "{"), "}}", "}")
+        End If
+        Return piece
+    End Function
+
+    Function UnterminatedString() As String
+        Return "Unterminated string literal."
+    End Function
 
     ' Scan a bounded batch into typed buffers before creating syntax objects.
     ' Keep the cursor local in the hot loop and retain UTF-16 source locations.
@@ -84,7 +136,10 @@ Module CompilerFrontend
             End If
             If position <= sourceLength Then
                 Dim start = position
-                If character = cr Or character = lf Then
+                If (character = cr Or character = lf) And cursor.InText() Then
+                    errorMessage = UnterminatedString()
+                    column = cursor.TextColumn()
+                ElseIf character = cr Or character = lf Then
                     kinds[count] = "NewLine"
                     values[count] = lf
                     lines[count] = line
@@ -176,7 +231,7 @@ Module CompilerFrontend
                                 closing = InStrAny(source, stringDelimiters, closing + 2)
                             End While
                             If closing = 0 Or Mid(source, closing, 1) <> """" Then
-                                errorMessage = "Unterminated string literal."
+                                errorMessage = UnterminatedString()
                             Else
                                 value = Mid(source, contentStart, closing - contentStart)
                                 If escaped Then
@@ -184,8 +239,40 @@ Module CompilerFrontend
                                 End If
                                 position = closing + 1
                             End If
+                        ElseIf (character = "$" And Mid(source, start + 1, 1) = """") Or (character = "}" And cursor.InText()) Then
+                            Dim opening = character = "$"
+                            If opening Then
+                                cursor.OpenTexts.Add(column)
+                                position = start + 1
+                            End If
+                            Dim piece = ScanText(source, position + 1)
+                            If piece.IsValid Then
+                                value = piece.Value
+                                position = piece.Position
+                                If piece.HasExpression Then
+                                    kind = "TextMiddle"
+                                    If opening Then
+                                        kind = "TextStart"
+                                    End If
+                                Else
+                                    kind = "TextEnd"
+                                    If opening Then
+                                        kind = "String"
+                                    End If
+                                    cursor.OpenTexts.RemoveAt(cursor.OpenTexts.Count - 1)
+                                End If
+                            ElseIf piece.Position = 0 Then
+                                errorMessage = UnterminatedString()
+                                column = cursor.TextColumn()
+                            Else
+                                errorMessage = "Write }} to show a } in text that begins with $."
+                                column = column + piece.Position - start
+                            End If
                         ElseIf InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
                             errorMessage = "Unexpected character '" & character & "'."
+                            If character = ":" And cursor.InText() Then
+                                errorMessage = errorMessage & " Use a routine such as FormatNumber to format a value."
+                            End If
                         Else
                             position = start + 1
                             Dim following = Mid(source, position, 1)
@@ -245,6 +332,9 @@ Module CompilerFrontend
                     tokens.Add(New Token(kinds[index], values[index], New CompilerSyntax.SourceLocation(Me.SourceName, lines[index], columns[index])))
                 Next index
             End While
+            If cursor.InText() Then
+                CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.TextColumn()), UnterminatedString())
+            End If
             Me.Position = cursor.Position
             Me.Line = cursor.Line
             Me.Column = cursor.Column
@@ -274,6 +364,24 @@ Module CompilerFrontend
         End If
         Return 0
     End Function
+    Function TextLiteral(token As Token) As CompilerSyntax.Expression
+        Dim literal = New CompilerSyntax.Expression("LiteralExpr", token.Span)
+        literal.ValueType = "String"
+        literal.Text = token.Text
+        Return literal
+    End Function
+
+    Function JoinText(text As CompilerSyntax.Expression, part As CompilerSyntax.Expression, span As CompilerSyntax.SourceLocation) As CompilerSyntax.Expression
+        If text = Nothing Then
+            Return part
+        End If
+        Dim joined = New CompilerSyntax.Expression("BinaryExpr", span)
+        joined.Text = "&"
+        joined.Left = text
+        joined.Right = part
+        Return joined
+    End Function
+
     ' More clauses than this are tested one after another, not nested in the syntax tree.
     Function InlineClauseLimit() As Integer
         Return 32
@@ -1486,6 +1594,40 @@ Module CompilerFrontend
             Return result
         End Function
 
+        ' $"Platform {number}" means "Platform " & ToStr(number), with the ToStr of the library.
+        Private Function ParseText() As CompilerSyntax.Expression
+            Dim piece = Me.Take()
+            Dim opening = piece.Span
+            Dim text As CompilerSyntax.Expression
+            If piece.Text <> "" Then
+                text = TextLiteral(piece)
+            End If
+            While piece.Kind <> "TextEnd"
+                Dim invocation = New CompilerSyntax.Expression("CallExpr", Me.CurrentToken.Span)
+                If Me.AtTextPiece() Then
+                    Me.Diagnose("Expected an expression between { and }.")
+                End If
+                invocation.Left = New CompilerSyntax.Expression("BuiltinNameExpr", invocation.Span)
+                invocation.Left.Text = "ToStr"
+                invocation.Text = "ToStr"
+                invocation.Arguments = New List(Of CompilerSyntax.Expression)()
+                invocation.Arguments.Add(Me.ParseExpression(1))
+                text = JoinText(text, invocation, opening)
+                If Not Me.AtTextPiece() Then
+                    Me.Diagnose("Expected } after the expression, but received '" & Me.CurrentToken.Text & "'.")
+                End If
+                piece = Me.Take()
+                If piece.Text <> "" Then
+                    text = JoinText(text, TextLiteral(piece), opening)
+                End If
+            End While
+            Return text
+        End Function
+
+        Private Function AtTextPiece() As Boolean
+            Return Me.CurrentToken.Kind = "TextMiddle" Or Me.CurrentToken.Kind = "TextEnd"
+        End Function
+
         Private Function ParsePrimary() As CompilerSyntax.Expression
             Dim currentToken = Me.CurrentToken
             Dim key = currentToken.Key
@@ -1494,11 +1636,10 @@ Module CompilerFrontend
                 Return Me.ParseNumber(currentToken)
             End If
             If currentToken.Kind = "String" Then
-                Dim ignored = Me.Take()
-                Dim literal = New CompilerSyntax.Expression("LiteralExpr", currentToken.Span)
-                literal.ValueType = "String"
-                literal.Text = currentToken.Text
-                Return literal
+                Return TextLiteral(Me.Take())
+            End If
+            If currentToken.Kind = "TextStart" Then
+                Return Me.ParseText()
             End If
             If key = "TRUE" Or key = "FALSE" Then
                 Dim ignored = Me.Take()

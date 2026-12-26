@@ -8,6 +8,38 @@
       "match": "'.*$"
     },
     {
+      "name": "string.quoted.double.interpolated.geobasic",
+      "begin": "\\$\"",
+      "end": "\"|$",
+      "patterns": [
+        {
+          "name": "constant.character.escape.geobasic",
+          "match": "\"\"|\\{\\{|\\}\\}"
+        },
+        {
+          "name": "meta.embedded.expression.geobasic",
+          "begin": "\\{",
+          "end": "\\}|$",
+          "beginCaptures": {
+            "0": {
+              "name": "punctuation.section.embedded.geobasic"
+            }
+          },
+          "endCaptures": {
+            "0": {
+              "name": "punctuation.section.embedded.geobasic"
+            }
+          },
+          "patterns": [
+            {
+              "include": "$self"
+            }
+          ]
+        }
+      ],
+      "applyEndPatternLast": true
+    },
+    {
       "name": "string.quoted.double.geobasic",
       "begin": "\"",
       "end": "\"|$",

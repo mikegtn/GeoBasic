@@ -15,17 +15,6 @@ function workingDirectory(document) {
     return path.dirname(document.uri.fsPath);
 }
 
-function inNonCode(line, column) {
-    let inString = false;
-    for (let index = 0; index < column; index++) {
-        if (line[index] === "'" && !inString) return true;
-        if (line[index] !== '"') continue;
-        if (inString && line[index + 1] === '"' && index + 1 < column) index++;
-        else inString = !inString;
-    }
-    return inString;
-}
-
 async function activeSource() {
     const document = vscode.window.activeTextEditor?.document;
     if (!document || document.languageId !== 'geobasic' || document.uri.scheme !== 'file') {
@@ -229,7 +218,7 @@ function activate(context) {
         vscode.languages.registerCompletionItemProvider(selector, {
             async provideCompletionItems(document, position) {
                 const before = document.lineAt(position.line).text.slice(0, position.character);
-                if (inNonCode(before, before.length)) return [];
+                if (ls.endsInText(before)) return [];
                 const { current, all } = await project(document);
                 const installed = /^\s*Import\s+[\p{L}\p{N}_]*$/iu.test(before)
                     ? await installedModuleNames(document) : [];
@@ -245,7 +234,7 @@ function activate(context) {
         vscode.languages.registerHoverProvider(selector, {
             async provideHover(document, position) {
                 const line = document.lineAt(position.line).text;
-                if (inNonCode(line, position.character)) return;
+                if (ls.endsInText(line.slice(0, position.character))) return;
                 const expression = ls.expressionAt(line, position.character);
                 if (!expression) return;
                 const { current, all } = await project(document);
@@ -256,7 +245,7 @@ function activate(context) {
         vscode.languages.registerSignatureHelpProvider(selector, {
             async provideSignatureHelp(document, position) {
                 const line = document.lineAt(position.line).text;
-                if (inNonCode(line, position.character)) return;
+                if (ls.endsInText(line.slice(0, position.character))) return;
                 const { current, all } = await project(document);
                 const call = ls.signatureAt(current, all, position.line, line.slice(0, position.character));
                 if (!call) return;

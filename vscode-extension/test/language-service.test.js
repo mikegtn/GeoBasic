@@ -1659,3 +1659,68 @@ test('access rights are read with one argument and changed with two', () => {
     const help = ls.signatureAt(doc, [doc], 2, 'path.Writable(');
     assert.deepEqual(help.signatures.map(ls.labelFor), ['Writable() As Boolean', 'Writable(allowed As Boolean)']);
 });
+
+test('expressions inside text that begins with $ have help and completion', () => {
+    const line = 'Print $"Platform {number.ToStr()} ""to"" {{no}} {stations["Bath, (Spa"]} {$"a {Name(2)}"}." & number';
+    const at = word => line.indexOf(word);
+    // The expressions keep their columns, and everything around them is blank.
+    const code = ls.codeLine(line);
+    assert.equal(code.length, line.length);
+    assert.equal(code.trim().replace(/\s+/g, ' '), 'Print number.ToStr() stations[ ] Name(2) & number');
+    for (const word of ['number.', 'stations', 'Name']) assert.equal(code.indexOf(word), at(word), word);
+    assert.equal(ls.codeLine('Print $"a {1 } b" \' it\'s').trimEnd(), 'Print      1');
+    assert.equal(ls.codeLine('Print $"a \'b\' {4}"').trimEnd(), 'Print          4');
+    assert.equal(ls.codeLine('Print $"a {4 \' "}"').trimEnd(), 'Print      4');
+    for (const [start, inText] of [['Print $"Pl', true], ['Print $"Pl {', false], ['Print $"Pl {number', false], ['Print $"Pl {number}', true],
+        ['Print $"Pl {number}"', false], ['Print $"Pl {{number', true], ['Print $"Pl {stations["Ba', true], ['Print $"Pl {4 \' no', true],
+        ['Print "Pl {number', true], ['Print "Pl"', false], ['Print 4 \' "no"', true], ['', false]])
+        assert.equal(ls.endsInText(start), inText, start);
+
+    assert.equal(ls.expressionAt(line, at('number.') + 2), 'number');
+    assert.equal(ls.expressionAt(line, at('stations') + 1), 'stations');
+    assert.equal(ls.expressionAt(line, at('Name') + 1), 'Name(2)');
+    for (const word of ['Platform', 'to""', 'no}', 'Bath', 'a {'])
+        assert.equal(ls.expressionAt(line, at(word) + 1), undefined, word);
+
+    const doc = ls.parseDocument([
+        'Function Name(index As Integer) As String',
+        '    Return $"train {index}"',
+        'End Function',
+        'Dim number = 4',
+        'Dim label = $"Platform {number}, (track {number})"',
+        'Const Braces = $"{{}}"',
+        'Dim missing As String?',
+        'Print label'
+    ].join('\n'), entryPath);
+    const all = [doc];
+    const complete = before => names(ls.completionSymbols(doc, all, 7, before));
+    assert.equal(ls.hoverSymbol(doc, all, 7, 'label').type, 'String');
+    assert.equal(ls.hoverSymbol(doc, all, 7, 'Braces').type, 'String');
+    assert.ok(complete('Print $"Platform {').includes('number'));
+    assert.ok(complete('Print $"Platform {number.').includes('ToStr'));
+    assert.ok(!complete('Print $"Platform {number.').includes('UCase'));
+    assert.ok(complete('Print $"Platform {number}".').includes('UCase'));
+    assert.ok(complete('Print $"Platform {number}, {$"{number}".').includes('UCase'));
+    const inside = ls.signatureAt(doc, all, 7, 'Print $"Platform {number}, {Name(');
+    assert.equal(ls.labelFor(inside.symbol), 'Name(index As Integer) As String');
+    const after = ls.signatureAt(doc, all, 7, 'Print Replace($"{number}, (a", ');
+    assert.equal(after.symbol.name, 'Replace');
+    assert.equal(after.activeParameter, 1);
+    assert.equal(ls.callAt('Print Replace($"{number}, (a", ').arguments.length, 2);
+});
+
+test('text that begins with $ highlights its expressions as code', () => {
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const text = patterns.find(pattern => pattern.name === 'string.quoted.double.interpolated.geobasic');
+    // The rule for a comment stays first and that for an ordinary text cannot take the opening mark.
+    assert.ok(patterns.indexOf(text) < patterns.findIndex(pattern => pattern.name === 'string.quoted.double.geobasic'));
+    assert.ok(new RegExp('^' + text.begin).test('$"Platform'));
+    assert.ok(!new RegExp('^' + text.begin).test('"Platform'));
+    const [escape, expression] = text.patterns;
+    for (const doubled of ['""', '{{', '}}']) assert.equal(new RegExp(escape.match).exec(doubled)[0], doubled);
+    assert.equal(escape.name, 'constant.character.escape.geobasic');
+    assert.equal(expression.begin, '\\{');
+    // VS Code treats meta.embedded as code, so brackets close themselves there.
+    assert.match(expression.name, /^meta\.embedded\./);
+    assert.deepEqual(expression.patterns, [{ include: '$self' }]);
+});
