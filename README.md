@@ -2,11 +2,11 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.49.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.49.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the Visual Studio Code extension, the ninth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.50.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.50.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the tenth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
-The [upcoming GeoBasic 0.50.0 release](docs/0.50-release-notes.md) focuses on compiler performance. The self-hosted compiler can lex and parse eligible source imports in parallel, with cooperative cancellation in native worker routines.
+[GeoBasic 0.50](docs/0.50-release-notes.md) improves compiler performance. The self-hosted compiler can lex and parse eligible source imports in parallel, with cooperative cancellation in native worker routines.
 
-GeoBasic 0.49 adds [wrapping rows and resize events](docs/language-specification.md#wrapping-rows-and-resize-events), a redesigned [Canvas Designer](#canvas-designer), pattern matching, and environment overrides for [child programs](#running-other-programs). It also includes the syntax and library work from 0.48, including [`ElseIf`, loop control and constants](#conditions-loops-and-constants), [text interpolation](#text-with-values), [command-line arguments](#arguments-numbers-and-local-time) and `RunProgram`. Use the [language specification](docs/language-specification.md#15-version-compatibility) for compatibility details and the 0.49 additions. The [ninth-edition GeoBook](docs/GeoBook-0.48.pdf) covers the language through 0.48.
+GeoBasic 0.49 added [wrapping rows and resize events](docs/language-specification.md#wrapping-rows-and-resize-events), a redesigned [Canvas Designer](#canvas-designer), pattern matching, and environment overrides for [child programs](#running-other-programs). It also incorporated the syntax and library work from 0.48, including [`ElseIf`, loop control and constants](#conditions-loops-and-constants), [text interpolation](#text-with-values), [command-line arguments](#arguments-numbers-and-local-time) and `RunProgram`. See the [language specification](docs/language-specification.md#15-version-compatibility) for version compatibility.
 
 The [self-hosted compiler written in GeoBasic](compiler/README.md) can compile its own source, source modules and compiled module imports into the existing portable bytecode format. Both compilers support inheritance, interfaces, properties, value types, user-defined generics, asynchronous calls, transactions and native library contracts.
 
@@ -83,7 +83,7 @@ Run the graphical compiler from this checkout using the current runtime.
 dotnet run --project src/GeoBasic.Cli -- run examples/compiler-gui.bas
 ```
 
-With an installed or portable runtime, download `compiler-gui.bas` from the release and run `geobasic run compiler-gui.bas`.
+With an installed or portable runtime, download [compiler-gui.bas](examples/compiler-gui.bas) and run `geobasic run compiler-gui.bas`.
 
 Choose a `.bas` source file and optionally specify a `.blc` destination. An empty destination uses the source filename with a `.blc` extension. **Check source** validates syntax, types and imports. **Compile to bytecode** creates the compiled program or module after checking it. Compiler errors appear in the output panel with their source locations, and an existing bytecode destination requires confirmation before compilation.
 
@@ -251,7 +251,7 @@ The per-user store is `%LOCALAPPDATA%\GeoBasic\modules` on Windows and `$XDG_DAT
 
 ## Windows MSIX installer
 
-Windows x64 and Arm64 packages target Windows 11, install a self-contained executable for the selected architecture, and register the `geobasic.exe` command alias. Native optional libraries are available immediately through named imports. A scoped AppData exemption keeps the module store available to the installed CLI and VS Code, including across package upgrades. Portable Linux launchers can also be built for x64 and Arm64.
+Windows x64 and Arm64 packages target Windows 11 and register both the `geobasic.exe` and `geobasic-cs.exe` command aliases. Native optional libraries are available immediately through named imports. A scoped AppData exemption keeps the module store available to the installed CLI and VS Code, including across package upgrades. Portable Linux packages are available for x64 and Arm64.
 
 The locally signed sideload package requires trust in its public signing certificate. See the [installer documentation](installer/README.md) for package creation, certificate trust and installation.
 
@@ -1409,7 +1409,7 @@ Use `RegexMatch` to find the first regular expression match and read its numbere
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.48](docs/GeoBook-0.48.pdf) is the ninth edition of the language handbook, covering the language through version 0.48. [Appendix A](docs/GeoBook-0.48-Appendix-A.pdf) is also available separately as a technical reference. Previous editions for [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+[The GeoBook 0.50](docs/GeoBook-0.50.pdf) is the tenth edition of the language handbook. It covers the 0.49 language additions and the 0.50 compiler and runtime changes. [Appendix A](docs/GeoBook-0.50-Appendix-A.pdf) is available separately as a technical reference. Previous editions for [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 
