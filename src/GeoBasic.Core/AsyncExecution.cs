@@ -22,7 +22,7 @@ public static partial class Interpreter
 
         private CancellationToken ActiveCancellation => waitCancellation ?? workerCancellation;
 
-        private void CheckAsyncCancellation() => ActiveCancellation.ThrowIfCancellationRequested();
+        internal void CheckAsyncCancellation() => ActiveCancellation.ThrowIfCancellationRequested();
 
         private bool IsStatementStart(SourceSpan span)
         {

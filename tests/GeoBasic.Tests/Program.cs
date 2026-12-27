@@ -1819,6 +1819,8 @@ var integrationTests = new (string Name, Action Run)[]
     ("bytecode receiver error evaluation order", BytecodeTests.EvaluationOrder),
     ("named compiled module preference and quoted exact imports", BytecodeTests.ImportPreference),
     ("bytecode instruction listing and mismatch validation", BytecodeTests.InstructionValidation),
+    ("bytecode tagged literals retain their values and compatible shapes", BytecodeTests.TaggedLiteralMetadata),
+    ("bytecode short instruction strings preserve exact decoding", BytecodeTests.ShortInstructionStrings),
     ("bytecode repeated Unicode source names and malformed UTF-8", BytecodeTests.InstructionSourceNames),
     ("bytecode exception region validation", BytecodeTests.ExceptionRegionValidation),
     ("bytecode Async instruction validation", BytecodeTests.AsyncInstructionValidation),

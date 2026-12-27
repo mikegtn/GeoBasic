@@ -644,24 +644,48 @@ Module CompilerBackend
         Return value
     End Function
 
-    ' Metadata is JSON. The discriminator is the first property of each expression
-    ' and statement, and numeric literals retain their lexical type. The general
-    ' JSON library escapes strings and formats numeric values.
-    Class MetadataStrings
+    ' Fix the BLBC metadata property order, literal tags and JSON representations.
+    ' Buffer short fragments so enclosing nodes never recopy a child's text.
+    Class MetadataWriter
         Public Quotes As Dictionary(Of String, String)
         Public LastSourceName As String?
         Public LastSourceSuffix As String
+        Private Pending As String[]
+        Private Used As Integer
+        Private Chunks As List(Of String)
 
         Public Sub New()
             Me.Quotes = New Dictionary(Of String, String)()
+            Me.Pending = New String[512]
+            Me.Chunks = New List(Of String)()
         End Sub
+
+        Public Sub Append(text As String)
+            Me.Pending[Me.Used] = text
+            Me.Used += 1
+            If Me.Used = Me.Pending.Length Then
+                Me.Chunks.Add(Join(Me.Pending, ""))
+                Me.Pending = New String[512]
+                Me.Used = 0
+            End If
+        End Sub
+
+        Public Function Finish() As String
+            If Me.Chunks.Count = 0 Then
+                Return Join(Me.Pending, "")
+            End If
+            If Me.Used > 0 Then
+                Me.Chunks.Add(Join(Me.Pending, ""))
+            End If
+            Return Join(Me.Chunks.ToArray(), "")
+        End Function
     End Class
 
-    Function Quote(value As String, quoted As MetadataStrings) As String
+    Function Quote(value As String, writer As MetadataWriter) As String
         ' Kinds, paths and identifiers recur throughout a syntax tree. Cache their
         ' exact JSON representation for this document, bounding memory retained
         ' for unusually large or distinct source strings.
-        Dim quotes = quoted.Quotes
+        Dim quotes = writer.Quotes
         If Len(value) <= 2048 Then
             If quotes.ContainsKey(value) Then
                 Return quotes[value]
@@ -682,29 +706,25 @@ Module CompilerBackend
         Return "false"
     End Function
 
-    Function NullableNameJson(value As String, quoted As MetadataStrings) As String
+    Function NullableNameJson(value As String, writer As MetadataWriter) As String
         If value = "" Then
             Return "null"
         End If
-        Return Quote(value, quoted)
+        Return Quote(value, writer)
     End Function
 
-    Function SpanJson(span As CompilerSyntax.SourceLocation, quoted As MetadataStrings) As String
+    Function SpanJson(span As CompilerSyntax.SourceLocation, writer As MetadataWriter) As String
         ' Consecutive syntax nodes commonly come from the same source file.
         ' Reuse the complete source-name field, with its original JSON escaping.
         Dim sourceName = span.SourceName
-        If quoted.LastSourceName <> sourceName Then
-            quoted.LastSourceName = sourceName
-            quoted.LastSourceSuffix = ",""SourceName"":" & Quote(sourceName, quoted) & "}"
+        If writer.LastSourceName <> sourceName Then
+            writer.LastSourceName = sourceName
+            writer.LastSourceSuffix = ",""SourceName"":" & Quote(sourceName, writer) & "}"
         End If
-        Return "{""Line"":" & ToStr(span.Line) & ",""Column"":" & ToStr(span.Column) & quoted.LastSourceSuffix
+        Return "{""Line"":" & ToStr(span.Line) & ",""Column"":" & ToStr(span.Column) & writer.LastSourceSuffix
     End Function
 
-    Function NameJson(name As String, span As CompilerSyntax.SourceLocation, quoted As MetadataStrings) As String
-        Return "{""$kind"":""NameExpr"",""Name"":" & Quote(name, quoted) & ",""Span"":" & SpanJson(span, quoted) & "}"
-    End Function
-
-    Function LiteralJson(node As CompilerSyntax.Expression, quoted As MetadataStrings) As String
+    Function LiteralJson(node As CompilerSyntax.Expression, writer As MetadataWriter) As String
         Dim valueType = node.ValueType
         If valueType = "Nothing" Then
             Return "null"
@@ -719,312 +739,395 @@ Module CompilerBackend
             Return "{""type"":""Boolean"",""value"":" & BooleanJson(node.BooleanValue) & "}"
         End If
         If valueType = "String" Then
-            Return "{""type"":""String"",""value"":" & Quote(node.Text, quoted) & "}"
+            Return "{""type"":""String"",""value"":" & Quote(node.Text, writer) & "}"
         End If
         CompilerSyntax.Fail(node.Span, "Unsupported literal type: " & node.ValueType)
         Return ""
     End Function
 
-    Function ExpressionsJson(nodes As List(Of CompilerSyntax.Expression), quoted As MetadataStrings) As String
-        Dim items = New String[nodes.Count]
+    Sub WriteName(name As String, span As CompilerSyntax.SourceLocation, writer As MetadataWriter)
+        writer.Append("{""$kind"":""NameExpr"",""Name"":" & Quote(name, writer) & ",""Span"":" & SpanJson(span, writer) & "}")
+    End Sub
+
+    Sub WriteExpressions(nodes As List(Of CompilerSyntax.Expression), writer As MetadataWriter)
+        writer.Append("[")
         For index As Integer = 0 To nodes.Count - 1
-            items[index] = ExpressionJson(nodes[index], quoted)
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteExpression(nodes[index], writer)
         Next index
-        Return "[" & Join(items, ",") & "]"
-    End Function
+        writer.Append("]")
+    End Sub
 
-    Function NamesJson(names As List(Of String), quoted As MetadataStrings) As String
-        Dim items = New String[names.Count]
-        For index As Integer = 0 To names.Count - 1
-            items[index] = Quote(names[index], quoted)
-        Next index
-        Return "[" & Join(items, ",") & "]"
-    End Function
-
-    Function TemplateFields(parameters As List(Of String), constraints As Dictionary(Of String, List(Of String)), quoted As MetadataStrings) As String
-        Dim result = ""
-        If parameters <> Nothing Then
-            result = ",""TypeParameters"":" & NamesJson(parameters, quoted)
-        End If
-        If constraints <> Nothing Then
-            Dim items = New List(Of String)()
-            For Each name In constraints.Keys()
-                items.Add(Quote(name, quoted) & ":" & NamesJson(constraints[name], quoted))
-            Next name
-            result = result & ",""TypeConstraints"":{" & Join(items.ToArray(), ",") & "}"
-        End If
-        Return result
-    End Function
-
-    Function ExpressionJson(node As CompilerSyntax.Expression, quoted As MetadataStrings) As String
+    Sub WriteExpression(node As CompilerSyntax.Expression, writer As MetadataWriter)
         If node = Nothing Then
-            Return "null"
+            writer.Append("null")
+            Return
         End If
         Dim kind = node.Kind
         If kind = "NameExpr" Then
-            Return NameJson(node.Text, node.Span, quoted)
+            WriteName(node.Text, node.Span, writer)
+            Return
         End If
         ' The supported syntax discriminator values below are fixed ASCII names.
         Dim prefix = "{""$kind"":""" & kind & """"
-        Dim suffix = ",""Span"":" & SpanJson(node.Span, quoted) & "}"
         If kind = "BuiltinNameExpr" Then
-            Return prefix & ",""Name"":" & Quote(node.Text, quoted) & suffix
-        End If
-        If kind = "BaseExpr" Then
-            Return prefix & suffix
-        End If
-        If kind = "LiteralExpr" Then
-            Return prefix & ",""Value"":" & LiteralJson(node, quoted) & suffix
-        End If
-        If kind = "UnaryExpr" Then
-            Return prefix & ",""Operator"":" & Quote(UCase(node.Text), quoted) & ",""Operand"":" & ExpressionJson(node.Left, quoted) & suffix
-        End If
-        If kind = "BinaryExpr" Then
-            Return prefix & ",""Left"":" & ExpressionJson(node.Left, quoted) & ",""Operator"":" & Quote(UCase(node.Text), quoted) & ",""Right"":" & ExpressionJson(node.Right, quoted) & suffix
-        End If
-        If kind = "MemberExpr" Then
-            Return prefix & ",""Receiver"":" & ExpressionJson(node.Left, quoted) & ",""Name"":" & Quote(node.Text, quoted) & suffix
-        End If
-        If kind = "IndexExpr" Then
-            Return prefix & ",""Receiver"":" & ExpressionJson(node.Left, quoted) & ",""Index"":" & ExpressionJson(node.Right, quoted) & suffix
-        End If
-        If kind = "NewExpr" Then
-            Return prefix & ",""Arguments"":" & ExpressionsJson(node.Arguments, quoted) & ",""TypeName"":" & Quote(node.Text, quoted) & suffix
-        End If
-        If kind = "NewArrayExpr" Then
-            Return prefix & ",""ElementType"":" & Quote(node.Text, quoted) & ",""Length"":" & ExpressionJson(node.Left, quoted) & suffix
-        End If
-        If kind = "CastExpr" Then
-            Return prefix & ",""Value"":" & ExpressionJson(node.Left, quoted) & ",""TypeName"":" & Quote(node.Text, quoted) & ",""IsTry"":" & BooleanJson(node.IsTryCast) & suffix
-        End If
-        If kind = "CallExpr" Then
-            Dim calleeJson As String
+            writer.Append(prefix & ",""Name"":" & Quote(node.Text, writer) & ",""Span"":" & SpanJson(node.Span, writer) & "}")
+            Return
+        ElseIf kind = "BaseExpr" Then
+            writer.Append(prefix & ",""Span"":" & SpanJson(node.Span, writer) & "}")
+            Return
+        ElseIf kind = "LiteralExpr" Then
+            writer.Append(prefix & ",""Value"":" & LiteralJson(node, writer) & ",""Span"":" & SpanJson(node.Span, writer) & "}")
+            Return
+        ElseIf kind = "UnaryExpr" Then
+            writer.Append(prefix & ",""Operator"":" & Quote(UCase(node.Text), writer) & ",""Operand"":")
+            WriteExpression(node.Left, writer)
+        ElseIf kind = "BinaryExpr" Then
+            writer.Append(prefix & ",""Left"":")
+            WriteExpression(node.Left, writer)
+            writer.Append(",""Operator"":" & Quote(UCase(node.Text), writer) & ",""Right"":")
+            WriteExpression(node.Right, writer)
+        ElseIf kind = "MemberExpr" Then
+            writer.Append(prefix & ",""Receiver"":")
+            WriteExpression(node.Left, writer)
+            writer.Append(",""Name"":" & Quote(node.Text, writer) & ",""Span"":" & SpanJson(node.Span, writer) & "}")
+            Return
+        ElseIf kind = "IndexExpr" Then
+            writer.Append(prefix & ",""Receiver"":")
+            WriteExpression(node.Left, writer)
+            writer.Append(",""Index"":")
+            WriteExpression(node.Right, writer)
+        ElseIf kind = "NewExpr" Then
+            writer.Append(prefix & ",""Arguments"":")
+            WriteExpressions(node.Arguments, writer)
+            writer.Append(",""TypeName"":" & Quote(node.Text, writer) & ",""Span"":" & SpanJson(node.Span, writer) & "}")
+            Return
+        ElseIf kind = "NewArrayExpr" Then
+            writer.Append(prefix & ",""ElementType"":" & Quote(node.Text, writer) & ",""Length"":")
+            WriteExpression(node.Left, writer)
+        ElseIf kind = "CastExpr" Then
+            writer.Append(prefix & ",""Value"":")
+            WriteExpression(node.Left, writer)
+            writer.Append(",""TypeName"":" & Quote(node.Text, writer) & ",""IsTry"":" & BooleanJson(node.IsTryCast) & ",""Span"":" & SpanJson(node.Span, writer) & "}")
+            Return
+        ElseIf kind = "CallExpr" Then
+            writer.Append(prefix & ",""Arguments"":")
+            WriteExpressions(node.Arguments, writer)
+            writer.Append(",""Callee"":")
             If node.Left = Nothing Then
-                calleeJson = NameJson(node.Text, node.Span, quoted)
+                WriteName(node.Text, node.Span, writer)
             Else
-                calleeJson = ExpressionJson(node.Left, quoted)
+                WriteExpression(node.Left, writer)
             End If
-            Dim result = prefix & ",""Arguments"":" & ExpressionsJson(node.Arguments, quoted) & ",""Callee"":" & calleeJson
             If node.TypeArguments <> Nothing Then
-                result = result & ",""TypeArguments"":" & NamesJson(node.TypeArguments, quoted)
+                writer.Append(",""TypeArguments"":")
+                WriteNames(node.TypeArguments, writer)
             End If
-            Return result & suffix
+        Else
+            CompilerSyntax.Fail(node.Span, "Unsupported expression: " & node.Kind)
+            Return
         End If
-        CompilerSyntax.Fail(node.Span, "Unsupported expression: " & node.Kind)
-        Return ""
-    End Function
+        writer.Append(",""Span"":" & SpanJson(node.Span, writer) & "}")
+    End Sub
 
-    Function StatementsJson(nodes As List(Of CompilerSyntax.Statement), quoted As MetadataStrings) As String
+    Sub WriteStatements(nodes As List(Of CompilerSyntax.Statement), writer As MetadataWriter)
         If nodes = Nothing Then
-            Return "null"
+            writer.Append("null")
+            Return
         End If
-        Dim items = New String[nodes.Count]
+        writer.Append("[")
         For index As Integer = 0 To nodes.Count - 1
-            items[index] = StatementJson(nodes[index], quoted)
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteStatement(nodes[index], writer)
         Next index
-        Return "[" & Join(items, ",") & "]"
-    End Function
+        writer.Append("]")
+    End Sub
 
-    Function StatementJson(node As CompilerSyntax.Statement, quoted As MetadataStrings) As String
+    Sub WriteStatement(node As CompilerSyntax.Statement, writer As MetadataWriter)
         Dim kind = node.Kind
         Dim prefix = "{""$kind"":""" & kind & """"
-        Dim suffix = ",""Span"":" & SpanJson(node.Span, quoted) & "}"
         If kind = "DimStmt" Then
-            Return prefix & ",""Name"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted) & ",""Initializer"":" & ExpressionJson(node.Value, quoted) & suffix
-        End If
-        If kind = "AssignStmt" Then
-            Return prefix & ",""Target"":" & ExpressionJson(node.Target, quoted) & ",""Value"":" & ExpressionJson(node.Value, quoted) & suffix
-        End If
-        If kind = "PrintStmt" Or kind = "ReturnStmt" Or kind = "ThrowStmt" Then
-            Return prefix & ",""Value"":" & ExpressionJson(node.Value, quoted) & suffix
-        End If
-        If kind = "ExprStmt" Then
-            Return prefix & ",""Expression"":" & ExpressionJson(node.Value, quoted) & suffix
-        End If
-        If kind = "IfStmt" Then
-            Return prefix & ",""Condition"":" & ExpressionJson(node.Value, quoted) & ",""Then"":" & StatementsJson(node.Body, quoted) & ",""Else"":" & StatementsJson(node.ElseBody, quoted) & suffix
-        End If
-        If kind = "WhileStmt" Then
-            Return prefix & ",""Condition"":" & ExpressionJson(node.Value, quoted) & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
-        End If
-        If kind = "ForStmt" Then
-            Dim fields = ",""Variable"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted)
-            fields = fields & ",""Start"":" & ExpressionJson(node.Value, quoted) & ",""End"":" & ExpressionJson(node.Limit, quoted) & ",""Step"":" & ExpressionJson(node.StepValue, quoted)
-            Return prefix & fields & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
-        End If
-        If kind = "ForEachStmt" Then
-            Dim fields = ",""Variable"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted)
-            fields = fields & ",""Collection"":" & ExpressionJson(node.Value, quoted)
-            Return prefix & fields & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
-        End If
-        If kind = "TryStmt" Then
-            Dim catchJson = "null"
-            If node.CatchSpan <> Nothing Then
-                catchJson = "{""Variable"":" & NullableNameJson(node.CatchName, quoted) & ",""Body"":" & StatementsJson(node.CatchBody, quoted) & ",""Span"":" & SpanJson(node.CatchSpan, quoted) & "}"
+            writer.Append(prefix & ",""Name"":" & Quote(node.Name, writer) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, writer) & ",""Initializer"":")
+            WriteExpression(node.Value, writer)
+        ElseIf kind = "AssignStmt" Then
+            writer.Append(prefix & ",""Target"":")
+            WriteExpression(node.Target, writer)
+            writer.Append(",""Value"":")
+            WriteExpression(node.Value, writer)
+        ElseIf kind = "PrintStmt" Or kind = "ReturnStmt" Or kind = "ThrowStmt" Then
+            writer.Append(prefix & ",""Value"":")
+            WriteExpression(node.Value, writer)
+        ElseIf kind = "ExprStmt" Then
+            writer.Append(prefix & ",""Expression"":")
+            WriteExpression(node.Value, writer)
+        ElseIf kind = "IfStmt" Then
+            writer.Append(prefix & ",""Condition"":")
+            WriteExpression(node.Value, writer)
+            writer.Append(",""Then"":")
+            WriteStatements(node.Body, writer)
+            writer.Append(",""Else"":")
+            WriteStatements(node.ElseBody, writer)
+        ElseIf kind = "WhileStmt" Then
+            writer.Append(prefix & ",""Condition"":")
+            WriteExpression(node.Value, writer)
+            writer.Append(",""Body"":")
+            WriteStatements(node.Body, writer)
+        ElseIf kind = "ForStmt" Then
+            writer.Append(prefix & ",""Variable"":" & Quote(node.Name, writer) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, writer) & ",""Start"":")
+            WriteExpression(node.Value, writer)
+            writer.Append(",""End"":")
+            WriteExpression(node.Limit, writer)
+            writer.Append(",""Step"":")
+            WriteExpression(node.StepValue, writer)
+            writer.Append(",""Body"":")
+            WriteStatements(node.Body, writer)
+        ElseIf kind = "ForEachStmt" Then
+            writer.Append(prefix & ",""Variable"":" & Quote(node.Name, writer) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, writer) & ",""Collection"":")
+            WriteExpression(node.Value, writer)
+            writer.Append(",""Body"":")
+            WriteStatements(node.Body, writer)
+        ElseIf kind = "TryStmt" Then
+            writer.Append(prefix & ",""Body"":")
+            WriteStatements(node.Body, writer)
+            If node.CatchSpan = Nothing Then
+                writer.Append(",""Catch"":null")
+            Else
+                writer.Append(",""Catch"":{""Variable"":" & NullableNameJson(node.CatchName, writer) & ",""Body"":")
+                WriteStatements(node.CatchBody, writer)
+                writer.Append(",""Span"":" & SpanJson(node.CatchSpan, writer) & "}")
             End If
-            Dim finallyJson = "null"
-            If node.FinallySpan <> Nothing Then
-                finallyJson = "{""Body"":" & StatementsJson(node.FinallyBody, quoted) & ",""Span"":" & SpanJson(node.FinallySpan, quoted) & "}"
+            If node.FinallySpan = Nothing Then
+                writer.Append(",""Finally"":null")
+            Else
+                writer.Append(",""Finally"":{""Body"":")
+                WriteStatements(node.FinallyBody, writer)
+                writer.Append(",""Span"":" & SpanJson(node.FinallySpan, writer) & "}")
             End If
-            Return prefix & ",""Body"":" & StatementsJson(node.Body, quoted) & ",""Catch"":" & catchJson & ",""Finally"":" & finallyJson & suffix
-        End If
-        If kind = "TransactionStmt" Then
-            Return prefix & ",""Body"":" & StatementsJson(node.Body, quoted) & suffix
-        End If
-        If kind = "AsyncStmt" Then
-            Dim result = prefix & ",""Sender"":" & ExpressionJson(node.Value, quoted) & ",""ResultType"":" & Quote(node.DeclaredType, quoted) & ",""Handler"":" & ExpressionJson(node.Target, quoted)
+        ElseIf kind = "TransactionStmt" Then
+            writer.Append(prefix & ",""Body"":")
+            WriteStatements(node.Body, writer)
+        ElseIf kind = "AsyncStmt" Then
+            writer.Append(prefix & ",""Sender"":")
+            WriteExpression(node.Value, writer)
+            writer.Append(",""ResultType"":" & Quote(node.DeclaredType, writer) & ",""Handler"":")
+            WriteExpression(node.Target, writer)
             If node.IsWait Then
-                result = result & ",""IsWait"":true"
+                writer.Append(",""IsWait"":true")
             End If
             If node.Limit <> Nothing Then
-                result = result & ",""Timeout"":" & ExpressionJson(node.Limit, quoted)
+                writer.Append(",""Timeout"":")
+                WriteExpression(node.Limit, writer)
             End If
-            Return result & suffix
+        ElseIf kind = "ExitStmt" Or kind = "ContinueStmt" Then
+            writer.Append(prefix & ",""Loop"":" & Quote(node.Name, writer) & ",""Span"":" & SpanJson(node.Span, writer) & "}")
+            Return
+        ElseIf kind = "ConstStmt" Then
+            writer.Append(prefix & ",")
+            WriteConstantFields(node, writer)
+            writer.Append("}")
+            Return
+        Else
+            CompilerSyntax.Fail(node.Span, "Unsupported statement: " & node.Kind)
+            Return
         End If
-        If kind = "ExitStmt" Or kind = "ContinueStmt" Then
-            Return prefix & ",""Loop"":" & Quote(node.Name, quoted) & suffix
+        writer.Append(",""Span"":" & SpanJson(node.Span, writer) & "}")
+    End Sub
+
+    Sub WriteConstantFields(node As CompilerSyntax.Statement, writer As MetadataWriter)
+        writer.Append("""Name"":" & Quote(node.Name, writer) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, writer) & ",""Value"":")
+        WriteExpression(node.Value, writer)
+        writer.Append(",""Span"":" & SpanJson(node.Span, writer))
+    End Sub
+
+    Sub WriteNames(names As List(Of String), writer As MetadataWriter)
+        writer.Append("[")
+        For index As Integer = 0 To names.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            writer.Append(Quote(names[index], writer))
+        Next index
+        writer.Append("]")
+    End Sub
+
+    Sub WriteTemplateFields(parameters As List(Of String), constraints As Dictionary(Of String, List(Of String)), writer As MetadataWriter)
+        If parameters <> Nothing Then
+            writer.Append(",""TypeParameters"":")
+            WriteNames(parameters, writer)
         End If
-        If kind = "ConstStmt" Then
-            Return prefix & "," & ConstantFields(node, quoted) & "}"
+        If constraints <> Nothing Then
+            writer.Append(",""TypeConstraints"":{")
+            Dim separator = ""
+            For Each name In constraints.Keys()
+                writer.Append(separator & Quote(name, writer) & ":")
+                WriteNames(constraints[name], writer)
+                separator = ","
+            Next name
+            writer.Append("}")
         End If
-        CompilerSyntax.Fail(node.Span, "Unsupported statement: " & node.Kind)
-        Return ""
-    End Function
+    End Sub
 
-    Function ConstantFields(node As CompilerSyntax.Statement, quoted As MetadataStrings) As String
-        Return """Name"":" & Quote(node.Name, quoted) & ",""TypeName"":" & NullableNameJson(node.DeclaredType, quoted) & ",""Value"":" & ExpressionJson(node.Value, quoted) & ",""Span"":" & SpanJson(node.Span, quoted)
-    End Function
+    Sub WriteMemberSuffix(name As String, access As Integer, virtualKind As Integer, span As CompilerSyntax.SourceLocation, writer As MetadataWriter)
+        writer.Append(",""Name"":" & Quote(name, writer) & ",""Access"":" & ToStr(access) & ",""VirtualKind"":" & ToStr(virtualKind) & ",""Span"":" & SpanJson(span, writer) & "}")
+    End Sub
 
-    Function RoutineJson(routine As CompilerSyntax.Routine, quoted As MetadataStrings) As String
-        Dim parameters = New List(Of String)()
-        For Each parameter In routine.Parameters
-            parameters.Add("{""Name"":" & Quote(parameter.Name, quoted) & ",""TypeName"":" & Quote(parameter.TypeName, quoted) & ",""Span"":" & SpanJson(parameter.Span, quoted) & "}")
-        Next parameter
-        Dim result = "{""Parameters"":[" & Join(parameters.ToArray(), ",") & "]"
-        result = result & ",""ReturnType"":" & NullableNameJson(routine.ReturnType, quoted) & ",""Body"":" & StatementsJson(routine.Body, quoted)
-        result = result & TemplateFields(routine.TypeParameters, routine.TypeConstraints, quoted)
-        result = result & ",""Name"":" & Quote(routine.Name, quoted) & ",""Access"":" & ToStr(routine.Access) & ",""VirtualKind"":" & ToStr(routine.VirtualKind)
-        Return result & ",""Span"":" & SpanJson(routine.Span, quoted) & "}"
-    End Function
+    Sub WriteRoutine(routine As CompilerSyntax.Routine, prefix As String, writer As MetadataWriter)
+        writer.Append(prefix & """Parameters"":[")
+        For index As Integer = 0 To routine.Parameters.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            Dim parameter = routine.Parameters[index]
+            writer.Append("{""Name"":" & Quote(parameter.Name, writer) & ",""TypeName"":" & Quote(parameter.TypeName, writer) & ",""Span"":" & SpanJson(parameter.Span, writer) & "}")
+        Next index
+        writer.Append("],""ReturnType"":" & NullableNameJson(routine.ReturnType, writer) & ",""Body"":")
+        WriteStatements(routine.Body, writer)
+        WriteTemplateFields(routine.TypeParameters, routine.TypeConstraints, writer)
+        WriteMemberSuffix(routine.Name, routine.Access, routine.VirtualKind, routine.Span, writer)
+    End Sub
 
-    Function FieldJson(field As CompilerSyntax.FieldDeclaration, quoted As MetadataStrings) As String
-        Return "{""TypeName"":" & Quote(field.TypeName, quoted) & ",""Name"":" & Quote(field.Name, quoted) & ",""Access"":" & ToStr(field.Access) & ",""VirtualKind"":" & ToStr(field.VirtualKind) & ",""Span"":" & SpanJson(field.Span, quoted) & "}"
-    End Function
+    Sub WriteField(field As CompilerSyntax.FieldDeclaration, prefix As String, writer As MetadataWriter)
+        writer.Append(prefix & """TypeName"":" & Quote(field.TypeName, writer))
+        WriteMemberSuffix(field.Name, field.Access, field.VirtualKind, field.Span, writer)
+    End Sub
 
-    Function PropertyJson(member As CompilerSyntax.PropertyDeclaration, quoted As MetadataStrings) As String
-        Dim result = "{""TypeName"":" & Quote(member.TypeName, quoted) & ",""IsReadOnly"":" & BooleanJson(member.IsReadOnly)
-        result = result & ",""Getter"":" & StatementsJson(member.Getter, quoted) & ",""Setter"":" & StatementsJson(member.Setter, quoted)
-        result = result & ",""Name"":" & Quote(member.Name, quoted) & ",""Access"":" & ToStr(member.Access) & ",""VirtualKind"":" & ToStr(member.VirtualKind)
-        Return result & ",""Span"":" & SpanJson(member.Span, quoted) & "}"
-    End Function
+    Sub WriteProperty(member As CompilerSyntax.PropertyDeclaration, prefix As String, writer As MetadataWriter)
+        writer.Append(prefix & """TypeName"":" & Quote(member.TypeName, writer) & ",""IsReadOnly"":" & BooleanJson(member.IsReadOnly) & ",""Getter"":")
+        WriteStatements(member.Getter, writer)
+        writer.Append(",""Setter"":")
+        WriteStatements(member.Setter, writer)
+        WriteMemberSuffix(member.Name, member.Access, member.VirtualKind, member.Span, writer)
+    End Sub
 
-    Function MembersJson(declarations As List(Of CompilerSyntax.ClassMember), quoted As MetadataStrings) As String
-        Dim members = New List(Of String)()
-        For Each member In declarations
-            Dim kind As String
-            Dim item As String
+    Sub WriteMembers(declarations As List(Of CompilerSyntax.ClassMember), writer As MetadataWriter)
+        writer.Append("[")
+        For index As Integer = 0 To declarations.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            Dim member = declarations[index]
             If member.Field <> Nothing Then
-                kind = "FieldDecl"
-                item = FieldJson(member.Field, quoted)
+                WriteField(member.Field, "{""$kind"":""FieldDecl"",", writer)
             ElseIf member.PropertyMember <> Nothing Then
-                kind = "PropertyDecl"
-                item = PropertyJson(member.PropertyMember, quoted)
+                WriteProperty(member.PropertyMember, "{""$kind"":""PropertyDecl"",", writer)
             Else
-                kind = "RoutineDecl"
-                item = RoutineJson(member.Method, quoted)
+                WriteRoutine(member.Method, "{""$kind"":""RoutineDecl"",", writer)
             End If
-            members.Add("{""$kind"":" & Quote(kind, quoted) & "," & Mid(item, 2, Len(item) - 1))
-        Next member
-        Return "[" & Join(members.ToArray(), ",") & "]"
-    End Function
+        Next index
+        writer.Append("]")
+    End Sub
 
-    Function ClassJson(declaration As CompilerSyntax.ClassDeclaration, quoted As MetadataStrings) As String
-        Dim result = "{""Name"":" & Quote(declaration.Name, quoted) & ",""Members"":" & MembersJson(declaration.Members, quoted)
-        result = result & TemplateFields(declaration.TypeParameters, declaration.TypeConstraints, quoted)
-        result = result & ",""IsAbstract"":" & BooleanJson(declaration.IsAbstract) & ",""BaseTypeName"":" & NullableNameJson(declaration.BaseTypeName, quoted)
-        Return result & ",""Interfaces"":" & NamesJson(declaration.Interfaces, quoted) & ",""Span"":" & SpanJson(declaration.Span, quoted) & "}"
-    End Function
+    Sub WriteClass(declaration As CompilerSyntax.ClassDeclaration, writer As MetadataWriter)
+        writer.Append("{""Name"":" & Quote(declaration.Name, writer) & ",""Members"":")
+        WriteMembers(declaration.Members, writer)
+        WriteTemplateFields(declaration.TypeParameters, declaration.TypeConstraints, writer)
+        writer.Append(",""IsAbstract"":" & BooleanJson(declaration.IsAbstract) & ",""BaseTypeName"":" & NullableNameJson(declaration.BaseTypeName, writer) & ",""Interfaces"":")
+        WriteNames(declaration.Interfaces, writer)
+        writer.Append(",""Span"":" & SpanJson(declaration.Span, writer) & "}")
+    End Sub
 
-    Function InterfaceJson(declaration As CompilerSyntax.InterfaceDeclaration, quoted As MetadataStrings) As String
-        Dim result = "{""Name"":" & Quote(declaration.Name, quoted) & ",""Members"":" & MembersJson(declaration.Members, quoted)
-        result = result & TemplateFields(declaration.TypeParameters, declaration.TypeConstraints, quoted)
-        Return result & ",""BaseInterfaces"":" & NamesJson(declaration.BaseInterfaces, quoted) & ",""Span"":" & SpanJson(declaration.Span, quoted) & "}"
-    End Function
+    Sub WriteInterface(declaration As CompilerSyntax.InterfaceDeclaration, writer As MetadataWriter)
+        writer.Append("{""Name"":" & Quote(declaration.Name, writer) & ",""Members"":")
+        WriteMembers(declaration.Members, writer)
+        WriteTemplateFields(declaration.TypeParameters, declaration.TypeConstraints, writer)
+        writer.Append(",""BaseInterfaces"":")
+        WriteNames(declaration.BaseInterfaces, writer)
+        writer.Append(",""Span"":" & SpanJson(declaration.Span, writer) & "}")
+    End Sub
 
-    Function RecordJson(declaration As CompilerSyntax.RecordDeclaration, quoted As MetadataStrings) As String
-        Dim fields = New List(Of String)()
-        For Each field In declaration.Fields
-            fields.Add(FieldJson(field, quoted))
-        Next field
-        Return "{""Name"":" & Quote(declaration.Name, quoted) & ",""Fields"":[" & Join(fields.ToArray(), ",") & "],""Span"":" & SpanJson(declaration.Span, quoted) & "}"
-    End Function
+    Sub WriteRecord(declaration As CompilerSyntax.RecordDeclaration, writer As MetadataWriter)
+        writer.Append("{""Name"":" & Quote(declaration.Name, writer) & ",""Fields"":[")
+        For index As Integer = 0 To declaration.Fields.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteField(declaration.Fields[index], "{", writer)
+        Next index
+        writer.Append("],""Span"":" & SpanJson(declaration.Span, writer) & "}")
+    End Sub
 
-    Function EnumJson(declaration As CompilerSyntax.EnumDeclaration, quoted As MetadataStrings) As String
-        Dim members = New List(Of String)()
-        For Each member In declaration.Members
-            members.Add("{""Name"":" & Quote(member.Name, quoted) & ",""Value"":" & ToStr(member.Value) & ",""Span"":" & SpanJson(member.Span, quoted) & "}")
-        Next member
-        Return "{""Name"":" & Quote(declaration.Name, quoted) & ",""Members"":[" & Join(members.ToArray(), ",") & "],""Span"":" & SpanJson(declaration.Span, quoted) & "}"
-    End Function
+    Sub WriteEnum(declaration As CompilerSyntax.EnumDeclaration, writer As MetadataWriter)
+        writer.Append("{""Name"":" & Quote(declaration.Name, writer) & ",""Members"":[")
+        For index As Integer = 0 To declaration.Members.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            Dim member = declaration.Members[index]
+            writer.Append("{""Name"":" & Quote(member.Name, writer) & ",""Value"":" & ToStr(member.Value) & ",""Span"":" & SpanJson(member.Span, writer) & "}")
+        Next index
+        writer.Append("],""Span"":" & SpanJson(declaration.Span, writer) & "}")
+    End Sub
 
-    Function ProgramMetadata(tree As CompilerSyntax.ProgramTree, quoted As MetadataStrings) As String
-        Dim classes = New List(Of String)()
-        For Each declaration In tree.Classes
-            classes.Add(ClassJson(declaration, quoted))
-        Next declaration
-        Dim routines = New List(Of String)()
-        For Each routine In tree.Routines
-            routines.Add(RoutineJson(routine, quoted))
-        Next routine
-        Dim enums = New List(Of String)()
-        For Each declaration In tree.Enums
-            enums.Add(EnumJson(declaration, quoted))
-        Next declaration
-        Dim records = New List(Of String)()
-        For Each declaration In tree.Records
-            records.Add(RecordJson(declaration, quoted))
-        Next declaration
-        Dim interfaces = New List(Of String)()
-        For Each declaration In tree.Interfaces
-            interfaces.Add(InterfaceJson(declaration, quoted))
-        Next declaration
-        Dim imports = New List(Of String)()
-        For Each declaration In tree.Imports
-            imports.Add("{""Target"":" & Quote(declaration.Target, quoted) & ",""IsPath"":" & BooleanJson(declaration.IsPath) & ",""Span"":" & SpanJson(declaration.Span, quoted) & "}")
-        Next declaration
-        Dim constants = ""
+    Sub WriteProgramMetadata(tree As CompilerSyntax.ProgramTree, writer As MetadataWriter)
+        writer.Append("{""Classes"":[")
+        For index As Integer = 0 To tree.Classes.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteClass(tree.Classes[index], writer)
+        Next index
+        writer.Append("],""Routines"":[")
+        For index As Integer = 0 To tree.Routines.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteRoutine(tree.Routines[index], "{", writer)
+        Next index
+        writer.Append("],""Statements"":")
+        WriteStatements(tree.Statements, writer)
+        writer.Append(",""Records"":[")
+        For index As Integer = 0 To tree.Records.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteRecord(tree.Records[index], writer)
+        Next index
+        writer.Append("],""Enums"":[")
+        For index As Integer = 0 To tree.Enums.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteEnum(tree.Enums[index], writer)
+        Next index
+        writer.Append("],""Interfaces"":[")
+        For index As Integer = 0 To tree.Interfaces.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            WriteInterface(tree.Interfaces[index], writer)
+        Next index
+        writer.Append("],""ModuleName"":" & NullableNameJson(tree.ModuleName, writer) & ",""Imports"":[")
+        For index As Integer = 0 To tree.Imports.Count - 1
+            If index > 0 Then
+                writer.Append(",")
+            End If
+            Dim declaration = tree.Imports[index]
+            writer.Append("{""Target"":" & Quote(declaration.Target, writer) & ",""IsPath"":" & BooleanJson(declaration.IsPath) & ",""Span"":" & SpanJson(declaration.Span, writer) & "}")
+        Next index
+        writer.Append("]")
         If tree.Constants.Count > 0 Then
-            Dim items = New List(Of String)()
-            For Each declaration In tree.Constants
-                items.Add("{" & ConstantFields(declaration, quoted) & "}")
-            Next declaration
-            constants = ",""Constants"":[" & Join(items.ToArray(), ",") & "]"
+            writer.Append(",""Constants"":[")
+            For index As Integer = 0 To tree.Constants.Count - 1
+                If index > 0 Then
+                    writer.Append(",")
+                End If
+                writer.Append("{")
+                WriteConstantFields(tree.Constants[index], writer)
+                writer.Append("}")
+            Next index
+            writer.Append("]")
         End If
-        ' Assemble complete sections once instead of repeatedly copying the tree JSON.
-        Dim parts = New String[17]
-        parts[0] = "{""Classes"":["
-        parts[1] = Join(classes.ToArray(), ",")
-        parts[2] = "],""Routines"":["
-        parts[3] = Join(routines.ToArray(), ",")
-        parts[4] = "],""Statements"":"
-        parts[5] = StatementsJson(tree.Statements, quoted)
-        parts[6] = ",""Records"":["
-        parts[7] = Join(records.ToArray(), ",")
-        parts[8] = "],""Enums"":["
-        parts[9] = Join(enums.ToArray(), ",")
-        parts[10] = "],""Interfaces"":["
-        parts[11] = Join(interfaces.ToArray(), ",")
-        parts[12] = "],""ModuleName"":" & NullableNameJson(tree.ModuleName, quoted)
-        parts[13] = ",""Imports"":["
-        parts[14] = Join(imports.ToArray(), ",")
-        parts[15] = "]" & constants & ",""Span"":" & SpanJson(tree.Span, quoted)
-        parts[16] = "}"
-        Return Join(parts, "")
-    End Function
+        writer.Append(",""Span"":" & SpanJson(tree.Span, writer) & "}")
+    End Sub
 
     Function ProgramJson(tree As CompilerSyntax.ProgramTree) As String
-        Dim quoted = New MetadataStrings()
-        Return ProgramMetadata(tree, quoted)
+        Dim writer = New MetadataWriter()
+        WriteProgramMetadata(tree, writer)
+        Return writer.Finish()
     End Function
 
     Function CreateBody(name As String, nodes As List(Of CompilerSyntax.Statement), span As CompilerSyntax.SourceLocation, first As Integer) As Body
@@ -1173,8 +1276,11 @@ Module CompilerBackend
     End Function
 
     Function BuildArtifact(tree As CompilerSyntax.ProgramTree, kind As Integer, bodies As List(Of Body)) As BinaryData
+        Return BuildEncodedArtifact(BinaryUtf8(ProgramJson(tree)), tree.Span, kind, bodies)
+    End Function
+
+    Function BuildEncodedArtifact(metadata As BinaryData, span As CompilerSyntax.SourceLocation, kind As Integer, bodies As List(Of Body)) As BinaryData
         Dim parts = New List(Of BinaryData)()
-        Dim metadata = BinaryUtf8(ProgramJson(tree))
         parts.Add(BinaryUtf8("BLBC"))
         parts.Add(BinaryInt32(1))
         parts.Add(BinaryByte(kind))
@@ -1187,7 +1293,7 @@ Module CompilerBackend
         For Each part In parts
             length = length + part.Length
             If length > 268435456 Then
-                CompilerSyntax.Fail(tree.Span, "Compiled bytecode exceeds the supported file size.")
+                CompilerSyntax.Fail(span, "Compiled bytecode exceeds the supported file size.")
             End If
         Next part
 
@@ -1203,8 +1309,8 @@ Module CompilerBackend
         Return BuildArtifact(tree, 1, CompileBodies(tree, ""))
     End Function
 
-    Function BuildModule(rawTree As CompilerSyntax.ProgramTree, linkedTree As CompilerSyntax.ProgramTree) As BinaryData
-        Return BuildArtifact(rawTree, 2, CompileBodies(linkedTree, rawTree.ModuleName))
+    Function BuildModule(metadata As BinaryData, span As CompilerSyntax.SourceLocation, bodies As List(Of Body)) As BinaryData
+        Return BuildEncodedArtifact(metadata, span, 2, bodies)
     End Function
 
     Sub WriteProgram(tree As CompilerSyntax.ProgramTree, outputPath As String)

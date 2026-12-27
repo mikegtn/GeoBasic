@@ -321,7 +321,27 @@ internal static class StandardLibrary
             return string.Empty;
 
         int offset = (int)(start - 1);
+        if (count == 1)
+        {
+            char character = text[offset];
+            if (char.IsAscii(character))
+                return AsciiMidCharacters.Values[character];
+        }
         return text.Substring(offset, (int)Math.Min(count, text.Length - offset));
+    }
+
+    // The nested type defers the table's initialisation until the first ASCII slice.
+    private static class AsciiMidCharacters
+    {
+        internal static readonly string[] Values = Create();
+
+        private static string[] Create()
+        {
+            var values = new string[128];
+            for (int index = 0; index < values.Length; index++)
+                values[index] = ((char)index).ToString();
+            return values;
+        }
     }
 
     internal static string Replace(string name, string text, string oldValue, string newValue, SourceSpan span)

@@ -171,6 +171,15 @@ End Try
 
 
 def module_rejections(runtime, compilers, directory):
+    # Serializing this left-associated tree can fail before a missing import
+    # would be resolved. Linking retains diagnostic priority.
+    additions = " + ".join(["1"] * 300)
+    rejects(runtime, compilers, directory, "module-metadata-error-order",
+            "Module MetadataFailure\nImport MissingMetadataDependency\n"
+            "Function Total() As Integer\n"
+            f"Return {additions}\nEnd Function\nEnd Module\n",
+            "Cannot import module 'MissingMetadataDependency'", diagnostic_position=(2, 1))
+
     (directory / "CycleA.bas").write_text("Module CycleA\nImport CycleB\nEnd Module\n", encoding="utf-8")
     cycle_b = directory / "CycleB.bas"
     cycle_b.write_text("Module CycleB\nImport CycleA\nEnd Module\n", encoding="utf-8")
@@ -197,6 +206,75 @@ def module_rejections(runtime, compilers, directory):
             'Import Credentials\nDim value As String = Credentials.Read("a")\n', "String?")
     rejects(runtime, compilers, directory, "collection-property-call",
             'Dim items = New List(Of Integer)()\nPrint items.Count()\n', "not a method")
+
+
+def parallel_module_imports(runtime, compilers, directory):
+    work = directory / "parallel-module-imports"
+    work.mkdir()
+    # Pad the two siblings past the minimum combined size for a parallel batch.
+    # The routine bodies still exercise ordinary AST construction and linking.
+    additions = "        total = total + increment\n" * 320
+    padding = "'" + " " * (256 * 1024) + "\n"
+
+    def module_source(name, imports, initial):
+        return f"""Module {name}
+{imports}
+    Function Total() As Integer
+        Dim total = {initial}
+        Dim increment = 1
+{additions}        Return total
+    End Function
+End Module
+""" + padding
+
+    shared = work / "ParallelShared.bas"
+    shared.write_text("""Module ParallelShared
+    Function Value() As Integer
+        Return 7
+    End Function
+End Module
+""", encoding="utf-8")
+    left = work / "ParallelLeft.bas"
+    left.write_text(module_source("ParallelLeft", "    Import ParallelShared",
+                                  "ParallelShared.Value() + 1"), encoding="utf-8")
+    right = work / "ParallelRight.bas"
+    right_source = module_source("ParallelRight", '    Import "./ParallelShared.bas"',
+                                 "ParallelShared.Value() + 2")
+    # Exercise resuming the worker's token scan after a text interpolation.
+    right_source = right_source.replace("Dim increment = 1", 'Dim increment = ToInt($"{1}")')
+    right.write_text(right_source, encoding="utf-8")
+    imports = 'Import ParallelLeft\nImport "ParallelRight.bas"\n'
+    program = imports + "Print ParallelLeft.Total()\nPrint ParallelRight.Total()\n"
+    compare(runtime, compilers, work, "parallel-import-diamond", program, ["328", "329"])
+
+    choice = work / "ParallelChoice.bas"
+    choice.write_text(module_source("ParallelChoice", "", "10"), encoding="utf-8")
+    invoke(runtime, "compile", choice, choice.with_suffix(".blc"))
+    choice.write_text(module_source("ParallelChoice", "", "20"), encoding="utf-8")
+    compare(runtime, compilers, work, "parallel-import-compiled-precedence",
+            "Import ParallelChoice\n" + program + "Print ParallelChoice.Total()\n",
+            ["328", "329", "330"])
+
+    # The first sibling's transitive error must keep its original path and position.
+    shared.write_text('Module ParallelShared\n    Import "missing-earlier.bas"\nEnd Module\n',
+                      encoding="utf-8")
+    for name, later_source in (
+        ("later-syntax", right_source.replace("        Return total", "        Return )")),
+        ("later-import", module_source("ParallelRight", '    Import "missing-later.bas"', "9")),
+    ):
+        right.write_text(later_source, encoding="utf-8")
+        rejects(runtime, compilers, work, f"parallel-import-{name}", imports + "Print 1\n",
+                "Cannot read import 'missing-earlier.bas'", shared, diagnostic_position=(2, 5))
+
+    left.write_text(module_source("ParallelLeft", "    Import ParallelRight", "8"), encoding="utf-8")
+    right.write_text(module_source("ParallelRight", "    Import ParallelLeft", "9"), encoding="utf-8")
+    rejects(runtime, compilers, work, "parallel-import-cycle", imports + "Print 1\n",
+            "Import cycle", right, diagnostic_position=(2, 5))
+
+    left.write_text(module_source("ParallelLeft", "", "8"), encoding="utf-8")
+    right.write_text(module_source("ParallelLeft", "", "9"), encoding="utf-8")
+    rejects(runtime, compilers, work, "parallel-import-duplicate", imports + "Print 1\n",
+            "Module name 'ParallelLeft' is already declared", diagnostic_position=(2, 1))
 
 
 def language_parity(runtime, compilers, directory):
@@ -1071,6 +1149,7 @@ Print Arguments()
 def compiled_module_parity(runtime, compilers, directory):
     source = directory / "ParityLibrary.bas"
     source.write_text('''Module ParityLibrary
+    Const Prefix = "Train"
     Interface IBox(Of T)
         ReadOnly Property Value As T
     End Interface
@@ -1087,6 +1166,9 @@ def compiled_module_parity(runtime, compilers, directory):
     End Class
     Function Echo(Of T)(value As T) As T
         Return value
+    End Function
+    Function Describe(Of T)(value As T) As String
+        Return $"{Prefix} {value}"
     End Function
     Function BuildNumber(value As Integer) As IBox(Of Integer)
         Return New Box(Of Integer)(value)
@@ -1115,12 +1197,13 @@ Dim word = New ParityLibrary.Box(Of String)("Bath")
 Print word.Value
 Print ParityLibrary.Echo(Of Integer)(7)
 Print ParityLibrary.Echo("Wells")
+Print ParityLibrary.Describe("Bath")
 '''
     installed = directory / "ParityLibrary.blc"
     for index, module in enumerate(compiled_modules):
         installed.write_bytes(module.read_bytes())
         compare(runtime, compilers, directory, f"compiled-consumer-{index}",
-                consumer, ["4", "Bath", "7", "Wells"])
+                consumer, ["4", "Bath", "7", "Wells", "Train Bath"])
 
     # A digest alone does not make arbitrary compiled instructions safe to import.
     corrupt = bytearray(reference.read_bytes())
@@ -1141,6 +1224,44 @@ Print ParityLibrary.Echo("Wells")
         assert "bytecode" in result.stderr.casefold(), result.stderr
         assert destination.read_bytes() == original
     print("PASS rejects altered compiled module instructions despite valid checksum")
+
+
+def named_import_lookup(runtime, compilers, directory):
+    work = directory / "named-import-fixture"
+    work.mkdir()
+    source = work / "sAmPlE.BAS"
+    sample = 'Module Sample\nFunction Value() As String\nReturn "source"\nEnd Function\nEnd Module\n'
+    source.write_text(sample, encoding="utf-8")
+    (work / "CAFÉ.BaS").write_text('Module Café\nFunction Value() As Integer\nReturn 42\nEnd Function\nEnd Module\n',
+                                  encoding="utf-8")
+    # Ordinal case folding treats a long s as distinct from ASCII S.
+    (work / "ſAMPLE.blc").write_bytes(b"this is not a GeoBasic artifact")
+    consumer = "Import sample\nImport café\nPrint Sample.Value()\nPrint CAFÉ.Value()\n"
+    compare(runtime, compilers, work, "named-import-case", consumer, ["source", "42"])
+
+    duplicate_source = work / "SAMPLE.bas"
+    if duplicate_source.exists():
+        print("SKIP case-only import collisions on a case-insensitive filesystem")
+        return
+
+    duplicate_source.write_bytes(source.read_bytes())
+    rejects(runtime, compilers, work, "named-import-source-collision",
+            consumer, "More than one source file", diagnostic_position=(1, 1))
+    reference_output = work / "reference-collision.blc"
+    invoke(runtime, "compile", work / "named-import-source-collision.bas", reference_output, success=False)
+    assert not reference_output.exists()
+
+    compiled = work / "SaMpLe.BlC"
+    source.write_text(sample.replace('"source"', '"compiled"'), encoding="utf-8")
+    invoke(runtime, "compile", source, compiled)
+    source.write_text(sample, encoding="utf-8")
+    compare(runtime, compilers, work, "named-import-compiled-over-collision", consumer, ["compiled", "42"])
+
+    (work / "SAMPLE.blc").write_bytes(compiled.read_bytes())
+    rejects(runtime, compilers, work, "named-import-compiled-collision",
+            consumer, "More than one compiled file", diagnostic_position=(1, 1))
+    invoke(runtime, "compile", work / "named-import-compiled-collision.bas", reference_output, success=False)
+    assert not reference_output.exists()
 
 
 def store_parity(runtime, compiler, directory):
@@ -1387,8 +1508,15 @@ End Try
             "\tcafé١ = café١ + 1 ' comment" + ("\r", "\n", "\r\n")[index % 3]
             for index in range(84)
         ) + 'Print "edge ""🚂"""\r\n'
+        # This also crosses a metadata buffer boundary with control characters,
+        # JSON-sensitive punctuation, supplementary text and tagged Doubles.
+        literal = 'café 🚂\t\\<>&\'+"quoted"'
+        escaped = literal.replace('"', '""')
         compare(runtime, compilers, directory, "lexer-batch-boundary",
-                batch + "Dim ſ = 2\nPrint café١ + ſ\n", ['edge "🚂"', "86"])
+                batch + "Dim ſ = 2\nPrint café١ + ſ\n"
+                f'Dim metadataText = "{escaped}"\nPrint Len(metadataText)\n'
+                "Print 1e-310 > 0.0\nPrint -0.0 = 0.0\n",
+                ['edge "🚂"', "86", str(len(literal.encode("utf-16-le")) // 2), "True", "True"])
         error_batch = "Dim café١ = 0\n" + "café١ = café١ + 1\n" * 84 + 'Print "edge ""🚂"""\n'
         rejects(runtime, compilers, directory, "lexer-batch-error", error_batch + "Print 1e+\n",
                 "exponent", diagnostic_position=(87, 7))
@@ -1416,6 +1544,7 @@ End Module
 ''', encoding="utf-8")
         compare(runtime, compilers, directory, "relative-import", 'Import "nested/Relative.bas"\nPrint Relative.MakeName()\n', ["Bath:5"])
         module_rejections(runtime, compilers, directory)
+        parallel_module_imports(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
         everyday_language(runtime, compilers, directory)
         text_with_values(runtime, compilers, directory)
@@ -1423,6 +1552,7 @@ End Module
         patterns(runtime, compilers, directory)
         run_program(runtime, compilers, directory)
         watch_subdirectories(runtime, compilers, directory)
+        named_import_lookup(runtime, compilers, directory)
         compiled_module_parity(runtime, compilers, directory)
         store_parity(runtime, compiled_compiler, directory)
         example_conformance(runtime, compiled_compiler, directory)

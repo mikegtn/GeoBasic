@@ -109,7 +109,8 @@ public static partial class Interpreter
                     if (Body is not null)
                         complex = execution.PrepareNativeBlock(NativeBlock.TryCompileRoutine(Routine,
                             execution.ResolveNativeLeaf, execution.IsUnshadowedBuiltin, execution.IsNativeObjectType,
-                            resolveLiteralFieldSlot: execution.ResolveLiteralFieldSlot));
+                            resolveLiteralFieldSlot: execution.ResolveLiteralFieldSlot,
+                            checkCancellation: execution.workerCancellation.CanBeCanceled));
                 }
                 return complex;
             }
@@ -239,6 +240,9 @@ public static partial class Interpreter
                         TryRunNativeRoutine(target, arguments, out result))
                         return result;
                 }
+                // The worker routine emitter installs cancellation checkpoints.
+                else if (CanRunWorkerNativeRoutine && TryRunNativeRoutine(target, arguments, out var workerResult))
+                    return workerResult;
 
                 var scope = InstanceScope(null);
                 var routine = target.Routine;

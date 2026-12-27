@@ -101,9 +101,7 @@ Module CompilerFrontend
         Return piece
     End Function
 
-    Function UnterminatedString() As String
-        Return "Unterminated string literal."
-    End Function
+    Const UnterminatedString = "Unterminated string literal."
 
     ' Scan a bounded batch into typed buffers before creating syntax objects.
     ' Keep the cursor local in the hot loop and retain UTF-16 source locations.
@@ -121,6 +119,7 @@ Module CompilerFrontend
         Dim stringDelimiters = """" & lineDelimiters
         Dim wordCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
         Dim digits = "0123456789"
+        Dim inText = cursor.OpenTexts.Count > 0
         Dim errorMessage = ""
         Dim count = 0
         While position <= sourceLength And count < capacity And errorMessage = ""
@@ -136,9 +135,9 @@ Module CompilerFrontend
             End If
             If position <= sourceLength Then
                 Dim start = position
-                If (character = cr Or character = lf) And cursor.InText() Then
-                    errorMessage = UnterminatedString()
-                    column = cursor.TextColumn()
+                If (character = cr Or character = lf) And inText Then
+                    errorMessage = UnterminatedString
+                    column = cursor.OpenTexts[cursor.OpenTexts.Count - 1]
                 ElseIf character = cr Or character = lf Then
                     kinds[count] = "NewLine"
                     values[count] = lf
@@ -231,7 +230,7 @@ Module CompilerFrontend
                                 closing = InStrAny(source, stringDelimiters, closing + 2)
                             End While
                             If closing = 0 Or Mid(source, closing, 1) <> """" Then
-                                errorMessage = UnterminatedString()
+                                errorMessage = UnterminatedString
                             Else
                                 value = Mid(source, contentStart, closing - contentStart)
                                 If escaped Then
@@ -239,38 +238,12 @@ Module CompilerFrontend
                                 End If
                                 position = closing + 1
                             End If
-                        ElseIf (character = "$" And Mid(source, start + 1, 1) = """") Or (character = "}" And cursor.InText()) Then
-                            Dim opening = character = "$"
-                            If opening Then
-                                cursor.OpenTexts.Add(column)
-                                position = start + 1
-                            End If
-                            Dim piece = ScanText(source, position + 1)
-                            If piece.IsValid Then
-                                value = piece.Value
-                                position = piece.Position
-                                If piece.HasExpression Then
-                                    kind = "TextMiddle"
-                                    If opening Then
-                                        kind = "TextStart"
-                                    End If
-                                Else
-                                    kind = "TextEnd"
-                                    If opening Then
-                                        kind = "String"
-                                    End If
-                                    cursor.OpenTexts.RemoveAt(cursor.OpenTexts.Count - 1)
-                                End If
-                            ElseIf piece.Position = 0 Then
-                                errorMessage = UnterminatedString()
-                                column = cursor.TextColumn()
-                            Else
-                                errorMessage = "Write }} to show a } in text that begins with $."
-                                column = column + piece.Position - start
-                            End If
+                        ElseIf (character = "$" And Mid(source, start + 1, 1) = """") Or (character = "}" And inText) Then
+                            ' The caller handles the interpolation token at the current cursor.
+                            Exit While
                         ElseIf InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
                             errorMessage = "Unexpected character '" & character & "'."
-                            If character = ":" And cursor.InText() Then
+                            If character = ":" And inText Then
                                 errorMessage = errorMessage & " Use a routine such as FormatNumber to format a value."
                             End If
                         Else
@@ -315,6 +288,39 @@ Module CompilerFrontend
             Me.Column = 1
         End Sub
 
+        Private Function ScanInterpolation(cursor As ScanCursor) As Token
+            Dim start = cursor.Position
+            Dim textStart = start + 1
+            Dim column = cursor.Column
+            Dim opening = Mid(Me.Source, start, 1) = "$"
+            If opening Then
+                cursor.OpenTexts.Add(column)
+                textStart += 1
+            End If
+            Dim piece = ScanText(Me.Source, textStart)
+            If Not piece.IsValid Then
+                If piece.Position = 0 Then
+                    CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.TextColumn()), UnterminatedString)
+                End If
+                CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, column + piece.Position - start), "Write }} to show a } in text that begins with $.")
+            End If
+            Dim kind = "TextMiddle"
+            If piece.HasExpression Then
+                If opening Then
+                    kind = "TextStart"
+                End If
+            Else
+                kind = "TextEnd"
+                If opening Then
+                    kind = "String"
+                End If
+                cursor.OpenTexts.RemoveAt(cursor.OpenTexts.Count - 1)
+            End If
+            cursor.Position = piece.Position
+            cursor.Column = column + piece.Position - start
+            Return New Token(kind, piece.Value, New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, column))
+        End Function
+
         Public Function Scan() As List(Of Token)
             Dim tokens = New List(Of Token)()
             Dim cursor = New ScanCursor(Me.Position, Me.Line, Me.Column)
@@ -331,9 +337,12 @@ Module CompilerFrontend
                 For index As Integer = 0 To count - 1
                     tokens.Add(New Token(kinds[index], values[index], New CompilerSyntax.SourceLocation(Me.SourceName, lines[index], columns[index])))
                 Next index
+                If count < batchSize And cursor.Position <= Len(Me.Source) Then
+                    tokens.Add(Me.ScanInterpolation(cursor))
+                End If
             End While
             If cursor.InText() Then
-                CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.TextColumn()), UnterminatedString())
+                CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.TextColumn()), UnterminatedString)
             End If
             Me.Position = cursor.Position
             Me.Line = cursor.Line
@@ -402,16 +411,12 @@ Module CompilerFrontend
             Me.CurrentToken = Me.Tokens[Me.Position]
         End Sub
 
-        Private Function IsToken(token As Token, name As String) As Boolean
-            Return token.Key = UCase(name)
+        Private Function At(key As String) As Boolean
+            Return Me.CurrentToken.Key = key
         End Function
 
-        Private Function At(name As String) As Boolean
-            Return Me.CurrentToken.Key = UCase(name)
-        End Function
-
-        Private Function AtPair(first As String, second As String) As Boolean
-            Return Me.At(first) And Me.Position + 1 < Me.Tokens.Count And Me.IsToken(Me.Tokens[Me.Position + 1], second)
+        Private Function AtPair(firstKey As String, secondKey As String) As Boolean
+            Return Me.At(firstKey) And Me.Position + 1 < Me.Tokens.Count And Me.Tokens[Me.Position + 1].Key = secondKey
         End Function
 
         Private Function AtEnd() As Boolean
@@ -435,17 +440,23 @@ Module CompilerFrontend
             Return result
         End Function
 
-        Private Function Match(name As String) As Boolean
-            If Not Me.At(name) Then
+        Private Function Match(key As String) As Boolean
+            If Not Me.At(key) Then
                 Return False
             End If
             Me.Advance()
             Return True
         End Function
 
-        Private Sub Expect(name As String)
-            If Not Me.Match(name) Then
-                Me.Diagnose("Expected '" & name & "'.")
+        Private Sub Expect(symbol As String)
+            If Not Me.Match(symbol) Then
+                Me.Diagnose("Expected '" & symbol & "'.")
+            End If
+        End Sub
+
+        Private Sub ExpectKeyword(key As String, spelling As String)
+            If Not Me.Match(key) Then
+                Me.Diagnose("Expected '" & spelling & "'.")
             End If
         End Sub
 
@@ -469,9 +480,9 @@ Module CompilerFrontend
             Me.SkipLines()
         End Sub
 
-        Private Sub CloseBlock(keyword As String)
-            Me.Expect("End")
-            Me.Expect(keyword)
+        Private Sub CloseBlock(keywordKey As String, keywordSpelling As String)
+            Me.ExpectKeyword("END", "End")
+            Me.ExpectKeyword(keywordKey, keywordSpelling)
             Me.EndLine()
         End Sub
 
@@ -480,7 +491,7 @@ Module CompilerFrontend
             If Me.Match(".") Then
                 name = name & "." & Me.Identifier().Text
             End If
-            If Me.AtPair("(", "Of") Then
+            If Me.AtPair("(", "OF") Then
                 Dim arguments = Me.ParseTypeArguments()
                 name = name & "(Of " & Join(arguments.ToArray(), ",") & ")"
             End If
@@ -501,7 +512,7 @@ Module CompilerFrontend
 
         Private Function ParseTypeArguments() As List(Of String)
             Me.Expect("(")
-            Me.Expect("Of")
+            Me.ExpectKeyword("OF", "Of")
             Dim arguments = New List(Of String)()
             arguments.Add(Me.ParseTypeName())
             While Me.Match(",")
@@ -512,11 +523,11 @@ Module CompilerFrontend
         End Function
 
         Private Function ParseTypeParameters() As TypeParameterHeader
-            If Not Me.AtPair("(", "Of") Then
+            If Not Me.AtPair("(", "OF") Then
                 Return Nothing
             End If
             Me.Expect("(")
-            Me.Expect("Of")
+            Me.ExpectKeyword("OF", "Of")
             Dim header = New TypeParameterHeader()
             Dim names = New Dictionary(Of String, Boolean)()
             Dim more = True
@@ -528,7 +539,7 @@ Module CompilerFrontend
                 End If
                 names.Add(key, True)
                 header.Names.Add(parameter.Text)
-                If Me.Match("As") Then
+                If Me.Match("AS") Then
                     If header.Constraints = Nothing Then
                         header.Constraints = New Dictionary(Of String, List(Of String))()
                     End If
@@ -569,13 +580,13 @@ Module CompilerFrontend
         End Function
 
         Private Function ParseTypeConstraint() As String
-            If Me.Match("Class") Then
+            If Me.Match("CLASS") Then
                 Return "Class"
             End If
-            If Me.Match("Structure") Then
+            If Me.Match("STRUCTURE") Then
                 Return "Structure"
             End If
-            If Me.Match("New") Then
+            If Me.Match("NEW") Then
                 Return "New"
             End If
             If Me.CurrentToken.Kind <> "Word" Or IsReservedKey(Me.CurrentToken.Key) Then
@@ -604,7 +615,7 @@ Module CompilerFrontend
                 Me.EndLine()
                 tree.Imports.Add(New CompilerSyntax.ImportDeclaration(importTarget, isPath, head.Span))
             End While
-            While Not Me.AtEnd() And Not (tree.ModuleName <> "" And Me.AtPair("End", "Module"))
+            While Not Me.AtEnd() And Not (tree.ModuleName <> "" And Me.AtPair("END", "MODULE"))
                 Dim key = Me.CurrentToken.Key
                 If key = "SUB" Or key = "FUNCTION" Then
                     tree.Routines.Add(Me.ParseRoutine(0, False, False))
@@ -629,7 +640,7 @@ Module CompilerFrontend
                 End If
             End While
             If tree.ModuleName <> "" Then
-                Me.CloseBlock("Module")
+                Me.CloseBlock("MODULE", "Module")
                 If Not Me.AtEnd() Then
                     Me.Diagnose("A module must be the only module or program in its source file.")
                 End If
@@ -639,8 +650,8 @@ Module CompilerFrontend
 
         Private Function ParseClass() As CompilerSyntax.ClassDeclaration
             Dim head = Me.CurrentToken
-            Dim isAbstract = Me.Match("Abstract")
-            Me.Expect("Class")
+            Dim isAbstract = Me.Match("ABSTRACT")
+            Me.ExpectKeyword("CLASS", "Class")
             Dim result = New CompilerSyntax.ClassDeclaration(Me.Identifier().Text, head.Span)
             result.IsAbstract = isAbstract
             Dim header = Me.ParseTypeParameters()
@@ -648,23 +659,23 @@ Module CompilerFrontend
                 result.TypeParameters = header.Names
                 result.TypeConstraints = header.Constraints
             End If
-            If Me.Match("Inherits") Then
+            If Me.Match("INHERITS") Then
                 result.BaseTypeName = Me.ParseConstructedTypeName()
             End If
-            If Me.Match("Implements") Then
+            If Me.Match("IMPLEMENTS") Then
                 result.Interfaces.Add(Me.ParseConstructedTypeName())
                 While Me.Match(",")
                     result.Interfaces.Add(Me.ParseConstructedTypeName())
                 End While
             End If
             Me.EndLine()
-            While Not Me.AtPair("End", "Class")
+            While Not Me.AtPair("END", "CLASS")
                 If Me.AtEnd() Then
                     Me.Diagnose("Expected End Class.")
                 End If
                 result.Members.Add(Me.ParseMember())
             End While
-            Me.CloseBlock("Class")
+            Me.CloseBlock("CLASS", "Class")
             Return result
         End Function
 
@@ -672,16 +683,16 @@ Module CompilerFrontend
             Dim head = Me.Take()
             Dim result = New CompilerSyntax.RecordDeclaration(Me.Identifier().Text, head.Span)
             Me.EndLine()
-            While Not Me.AtPair("End", "Type")
+            While Not Me.AtPair("END", "TYPE")
                 If Me.AtEnd() Then
                     Me.Diagnose("Expected End Type.")
                 End If
                 Dim field = Me.Identifier()
-                Me.Expect("As")
+                Me.ExpectKeyword("AS", "As")
                 result.Fields.Add(New CompilerSyntax.FieldDeclaration(field.Text, Me.ParseTypeName(), 0, field.Span))
                 Me.EndLine()
             End While
-            Me.CloseBlock("Type")
+            Me.CloseBlock("TYPE", "Type")
             Return result
         End Function
 
@@ -693,62 +704,62 @@ Module CompilerFrontend
                 result.TypeParameters = header.Names
                 result.TypeConstraints = header.Constraints
             End If
-            If Me.Match("Inherits") Then
+            If Me.Match("INHERITS") Then
                 result.BaseInterfaces.Add(Me.ParseConstructedTypeName())
                 While Me.Match(",")
                     result.BaseInterfaces.Add(Me.ParseConstructedTypeName())
                 End While
             End If
             Me.EndLine()
-            While Not Me.AtPair("End", "Interface")
+            While Not Me.AtPair("END", "INTERFACE")
                 If Me.AtEnd() Then
                     Me.Diagnose("Expected End Interface.")
                 End If
-                Me.Match("Public")
+                Me.Match("PUBLIC")
                 Dim member = New CompilerSyntax.ClassMember()
-                If Me.At("Sub") Or Me.At("Function") Then
+                If Me.At("SUB") Or Me.At("FUNCTION") Then
                     member.Method = Me.ParseRoutine(0, False, True)
                 Else
-                    Dim readOnlyMember = Me.Match("ReadOnly")
-                    If Not Me.At("Property") Then
+                    Dim readOnlyMember = Me.Match("READONLY")
+                    If Not Me.At("PROPERTY") Then
                         Me.Diagnose("Expected a Sub, Function or Property declaration in the interface.")
                     End If
                     member.PropertyMember = Me.ParseProperty(0, readOnlyMember, True)
                 End If
                 result.Members.Add(member)
             End While
-            Me.CloseBlock("Interface")
+            Me.CloseBlock("INTERFACE", "Interface")
             Return result
         End Function
 
         Private Function ParseMember() As CompilerSyntax.ClassMember
             Dim access As Integer
-            If Me.Match("Public") Then
+            If Me.Match("PUBLIC") Then
                 access = 0
-            ElseIf Me.Match("Private") Then
+            ElseIf Me.Match("PRIVATE") Then
                 access = 1
-            ElseIf Me.Match("Protected") Then
+            ElseIf Me.Match("PROTECTED") Then
                 access = 2
             Else
                 Me.Diagnose("Expected Public, Protected or Private class member.")
             End If
             Dim virtualKind As Integer
-            If Me.Match("Overridable") Then
+            If Me.Match("OVERRIDABLE") Then
                 virtualKind = 1
-            ElseIf Me.Match("Overrides") Then
+            ElseIf Me.Match("OVERRIDES") Then
                 virtualKind = 2
-            ElseIf Me.Match("Abstract") Then
+            ElseIf Me.Match("ABSTRACT") Then
                 virtualKind = 3
             End If
             Dim signatureOnly = virtualKind = 3
             Dim member = New CompilerSyntax.ClassMember()
-            If Me.At("Sub") Or Me.At("Function") Then
+            If Me.At("SUB") Or Me.At("FUNCTION") Then
                 member.Method = Me.ParseRoutine(access, True, signatureOnly)
                 member.Method.VirtualKind = virtualKind
                 Return member
             End If
-            Dim readOnlyMember = Me.Match("ReadOnly")
-            If Me.At("Property") Then
+            Dim readOnlyMember = Me.Match("READONLY")
+            If Me.At("PROPERTY") Then
                 member.PropertyMember = Me.ParseProperty(access, readOnlyMember, signatureOnly)
                 member.PropertyMember.VirtualKind = virtualKind
                 Return member
@@ -760,7 +771,7 @@ Module CompilerFrontend
                 Me.Diagnose("Fields cannot be Overridable, Overrides or Abstract.")
             End If
             Dim name = Me.Identifier()
-            Me.Expect("As")
+            Me.ExpectKeyword("AS", "As")
             member.Field = New CompilerSyntax.FieldDeclaration(name.Text, Me.ParseTypeName(), access, name.Span)
             Me.EndLine()
             Return member
@@ -769,37 +780,37 @@ Module CompilerFrontend
         Private Function ParseProperty(access As Integer, readOnlyMember As Boolean, signatureOnly As Boolean) As CompilerSyntax.PropertyDeclaration
             Dim head = Me.Take()
             Dim name = Me.Identifier()
-            Me.Expect("As")
+            Me.ExpectKeyword("AS", "As")
             Dim result = New CompilerSyntax.PropertyDeclaration(name.Text, Me.ParseTypeName(), access, head.Span)
             result.IsReadOnly = readOnlyMember
             Me.EndLine()
             If signatureOnly Then
                 Return result
             End If
-            If Me.At("Get") Or Me.At("Set") Or Me.AtPair("End", "Property") Then
-                While Not Me.AtPair("End", "Property")
+            If Me.At("GET") Or Me.At("SET") Or Me.AtPair("END", "PROPERTY") Then
+                While Not Me.AtPair("END", "PROPERTY")
                     If Me.AtEnd() Then
                         Me.Diagnose("Expected End Property.")
                     End If
-                    If Me.At("Get") Then
+                    If Me.At("GET") Then
                         If result.Getter <> Nothing Then
                             Me.Diagnose("A property can have only one Get accessor.")
                         End If
-                        Me.Expect("Get")
+                        Me.ExpectKeyword("GET", "Get")
                         Me.EndLine()
-                        result.Getter = Me.ParseBlock("Get", False)
-                        Me.CloseBlock("Get")
-                    ElseIf Me.At("Set") Then
+                        result.Getter = Me.ParseBlock("GET", "Get", False)
+                        Me.CloseBlock("GET", "Get")
+                    ElseIf Me.At("SET") Then
                         If readOnlyMember Then
                             Me.Diagnose("A read-only property cannot have a Set accessor.")
                         End If
                         If result.Setter <> Nothing Then
                             Me.Diagnose("A property can have only one Set accessor.")
                         End If
-                        Me.Expect("Set")
+                        Me.ExpectKeyword("SET", "Set")
                         Me.EndLine()
-                        result.Setter = Me.ParseBlock("Set", False)
-                        Me.CloseBlock("Set")
+                        result.Setter = Me.ParseBlock("SET", "Set", False)
+                        Me.CloseBlock("SET", "Set")
                     Else
                         Me.Diagnose("Expected Get, Set or End Property.")
                     End If
@@ -810,7 +821,7 @@ Module CompilerFrontend
                 If Not readOnlyMember And result.Setter = Nothing Then
                     Me.Diagnose("A writable custom property requires a Set accessor.")
                 End If
-                Me.CloseBlock("Property")
+                Me.CloseBlock("PROPERTY", "Property")
             End If
             If readOnlyMember And result.Getter = Nothing Then
                 CompilerSyntax.Fail(head.Span, "A read-only property requires an explicit Get accessor.")
@@ -822,7 +833,7 @@ Module CompilerFrontend
             Dim head = Me.Take()
             Dim result = New CompilerSyntax.EnumDeclaration(Me.Identifier().Text, head.Span)
             Me.EndLine()
-            While Not Me.AtPair("End", "Enum")
+            While Not Me.AtPair("END", "ENUM")
                 If Me.AtEnd() Then
                     Me.Diagnose("Expected End Enum.")
                 End If
@@ -855,15 +866,14 @@ Module CompilerFrontend
                 Me.EndLine()
                 result.Members.Add(New CompilerSyntax.EnumMember(name.Text, number, name.Span))
             End While
-            Me.CloseBlock("Enum")
+            Me.CloseBlock("ENUM", "Enum")
             Return result
         End Function
 
         Private Function ParseRoutine(access As Integer, inClass As Boolean, signatureOnly As Boolean) As CompilerSyntax.Routine
             Dim head = Me.Take()
-            Dim routineKind = head.Text
             Dim name As Token
-            If inClass And Me.IsToken(head, "Sub") And Me.At("New") Then
+            If inClass And head.Key = "SUB" And Me.At("NEW") Then
                 name = Me.Take()
             Else
                 name = Me.Identifier()
@@ -872,7 +882,7 @@ Module CompilerFrontend
             result.Access = access
             Dim header = Me.ParseTypeParameters()
             If header <> Nothing Then
-                If Me.IsToken(name, "New") Then
+                If name.Key = "NEW" Then
                     CompilerSyntax.Fail(name.Span, "A constructor cannot declare generic type parameters.")
                 End If
                 result.TypeParameters = header.Names
@@ -883,22 +893,22 @@ Module CompilerFrontend
                 Dim more = True
                 While more
                     Dim param = Me.Identifier()
-                    Me.Expect("As")
+                    Me.ExpectKeyword("AS", "As")
                     result.Parameters.Add(New CompilerSyntax.Parameter(param.Text, Me.ParseTypeName(), param.Span))
                     more = Me.Match(",")
                 End While
             End If
             Me.Expect(")")
-            If CompilerSyntax.NameKey(routineKind) = "FUNCTION" Then
-                Me.Expect("As")
+            If head.Key = "FUNCTION" Then
+                Me.ExpectKeyword("AS", "As")
                 result.ReturnType = Me.ParseTypeName()
             End If
             Me.EndLine()
             If signatureOnly Then
                 Return result
             End If
-            result.Body = Me.ParseBlock(routineKind, False)
-            Me.CloseBlock(routineKind)
+            result.Body = Me.ParseBlock(head.Key, head.Text, False)
+            Me.CloseBlock(head.Key, head.Text)
             Return result
         End Function
 
@@ -919,13 +929,12 @@ Module CompilerFrontend
             Return key = "END" And Me.Position + 1 < Me.Tokens.Count And Me.Tokens[Me.Position + 1].Key = keywordKey
         End Function
 
-        Private Function ParseBlock(keyword As String, allowElse As Boolean) As List(Of CompilerSyntax.Statement)
+        Private Function ParseBlock(keywordKey As String, keywordSpelling As String, allowElse As Boolean) As List(Of CompilerSyntax.Statement)
             Dim statements = New List(Of CompilerSyntax.Statement)()
             Me.SkipLines()
-            Dim keywordKey = CompilerSyntax.NameKey(keyword)
             While Not Me.BlockFinished(keywordKey, allowElse)
                 If Me.AtEnd() Then
-                    Me.Diagnose("Expected end of " & keyword & " block.")
+                    Me.Diagnose("Expected end of " & keywordSpelling & " block.")
                 End If
                 statements.Add(Me.ParseStatement())
             End While
@@ -939,7 +948,7 @@ Module CompilerFrontend
                 Me.Advance()
                 Dim declaration = New CompilerSyntax.Statement("DimStmt", head.Span)
                 declaration.Name = Me.Identifier().Text
-                If Me.Match("As") Then
+                If Me.Match("AS") Then
                     declaration.DeclaredType = Me.ParseTypeName()
                 End If
                 If Me.Match("=") Then
@@ -988,20 +997,20 @@ Module CompilerFrontend
                 Me.Advance()
                 Dim transactionBlock = New CompilerSyntax.Statement("TransactionStmt", head.Span)
                 Me.EndLine()
-                transactionBlock.Body = Me.ParseBlock("Transaction", False)
-                Me.CloseBlock("Transaction")
+                transactionBlock.Body = Me.ParseBlock("TRANSACTION", "Transaction", False)
+                Me.CloseBlock("TRANSACTION", "Transaction")
                 Return transactionBlock
             End If
             If key = "TRY" Then
                 Me.Advance()
                 Dim attempt = New CompilerSyntax.Statement("TryStmt", head.Span)
                 Me.EndLine()
-                attempt.Body = Me.ParseBlock("Try", False)
-                If Me.At("Catch") Then
+                attempt.Body = Me.ParseBlock("TRY", "Try", False)
+                If Me.At("CATCH") Then
                     attempt.CatchSpan = Me.Take().Span
                     If Not Me.AtLineEnd() Then
                         attempt.CatchName = Me.Identifier().Text
-                        If Me.Match("As") Then
+                        If Me.Match("AS") Then
                             Dim typeSpan = Me.CurrentToken.Span
                             If CompilerSyntax.NameKey(Me.ParseTypeName()) <> "EXCEPTION" Then
                                 CompilerSyntax.Fail(typeSpan, "Catch requires the built-in Exception type.")
@@ -1009,33 +1018,33 @@ Module CompilerFrontend
                         End If
                     End If
                     Me.EndLine()
-                    attempt.CatchBody = Me.ParseBlock("Try", False)
-                    If Me.At("Catch") Then
+                    attempt.CatchBody = Me.ParseBlock("TRY", "Try", False)
+                    If Me.At("CATCH") Then
                         Me.Diagnose("Try permits only one Catch clause.")
                     End If
                 End If
-                If Me.At("Finally") Then
+                If Me.At("FINALLY") Then
                     attempt.FinallySpan = Me.Take().Span
                     Me.EndLine()
-                    attempt.FinallyBody = Me.ParseBlock("Try", False)
-                    If Me.At("Catch") Then
+                    attempt.FinallyBody = Me.ParseBlock("TRY", "Try", False)
+                    If Me.At("CATCH") Then
                         Me.Diagnose("Catch must occur before Finally.")
                     End If
-                    If Me.At("Finally") Then
+                    If Me.At("FINALLY") Then
                         Me.Diagnose("Try permits only one Finally clause.")
                     End If
                 End If
                 If attempt.CatchSpan = Nothing And attempt.FinallySpan = Nothing Then
                     Me.Diagnose("Try requires Catch or Finally.")
                 End If
-                Me.CloseBlock("Try")
+                Me.CloseBlock("TRY", "Try")
                 Return attempt
             End If
             If key = "IF" Then
                 Me.Advance()
                 Return Me.ParseIf(head)
             End If
-            If Me.AtPair("Select", "Case") Then
+            If Me.AtPair("SELECT", "CASE") Then
                 Me.Advance()
                 Return Me.ParseSelectCase(head)
             End If
@@ -1044,36 +1053,36 @@ Module CompilerFrontend
                 Dim loop = New CompilerSyntax.Statement("WhileStmt", head.Span)
                 loop.Value = Me.ParseExpression(1)
                 Me.EndLine()
-                loop.Body = Me.ParseBlock("While", False)
-                Me.CloseBlock("While")
+                loop.Body = Me.ParseBlock("WHILE", "While", False)
+                Me.CloseBlock("WHILE", "While")
                 Return loop
             End If
             If key = "FOR" Then
                 Me.Advance()
                 Dim kind = "ForStmt"
-                If Me.Match("Each") Then
+                If Me.Match("EACH") Then
                     kind = "ForEachStmt"
                 End If
                 Dim loop = New CompilerSyntax.Statement(kind, head.Span)
                 loop.Name = Me.Identifier().Text
-                If Me.Match("As") Then
+                If Me.Match("AS") Then
                     loop.DeclaredType = Me.ParseTypeName()
                 End If
                 If kind = "ForEachStmt" Then
-                    Me.Expect("In")
+                    Me.ExpectKeyword("IN", "In")
                     loop.Value = Me.ParseExpression(1)
                 Else
                     Me.Expect("=")
                     loop.Value = Me.ParseExpression(1)
-                    Me.Expect("To")
+                    Me.ExpectKeyword("TO", "To")
                     loop.Limit = Me.ParseExpression(1)
-                    If Me.Match("Step") Then
+                    If Me.Match("STEP") Then
                         loop.StepValue = Me.ParseExpression(1)
                     End If
                 End If
                 Me.EndLine()
-                loop.Body = Me.ParseBlock("Next", False)
-                Me.Expect("Next")
+                loop.Body = Me.ParseBlock("NEXT", "Next", False)
+                Me.ExpectKeyword("NEXT", "Next")
                 If Not Me.AtLineEnd() Then
                     Dim closingName = Me.Identifier()
                     If CompilerSyntax.NameKey(closingName.Text) <> CompilerSyntax.NameKey(loop.Name) Then
@@ -1193,7 +1202,7 @@ Module CompilerFrontend
         Private Function ParseConstant() As CompilerSyntax.Statement
             Dim result = New CompilerSyntax.Statement("ConstStmt", Me.Take().Span)
             result.Name = Me.Identifier().Text
-            If Me.Match("As") Then
+            If Me.Match("AS") Then
                 result.DeclaredType = Me.ParseTypeName()
             End If
             If Not Me.Match("=") Then
@@ -1214,9 +1223,9 @@ Module CompilerFrontend
 
         Private Function ParseLoopControl(word As String) As CompilerSyntax.Statement
             Dim result = New CompilerSyntax.Statement(word & "Stmt", Me.Take().Span)
-            If Me.Match("For") Then
+            If Me.Match("FOR") Then
                 result.Name = "For"
-            ElseIf Me.Match("While") Then
+            ElseIf Me.Match("WHILE") Then
                 result.Name = "While"
             Else
                 CompilerSyntax.Fail(result.Span, "Expected " & word & " For or " & word & " While. Use Return to leave a routine.")
@@ -1253,29 +1262,29 @@ Module CompilerFrontend
             While more
                 Dim clause = New CompilerSyntax.Statement("IfStmt", clauseSpan)
                 clause.Value = Me.ParseExpression(1)
-                Me.Expect("Then")
+                Me.ExpectKeyword("THEN", "Then")
                 Me.EndLine()
-                clause.Body = Me.ParseBlock("If", True)
+                clause.Body = Me.ParseBlock("IF", "If", True)
                 clauses.Add(clause)
 
                 clauseSpan = Me.CurrentToken.Span
                 If Me.AtElseIf() Then
                     Me.Advance()
-                ElseIf Me.AtPair("Else", "If") Then
+                ElseIf Me.AtPair("ELSE", "IF") Then
                     Me.Advance()
                     Me.Advance()
                 Else
                     more = False
                 End If
             End While
-            If Me.Match("Else") Then
+            If Me.Match("ELSE") Then
                 Me.EndLine()
-                fallback = Me.ParseBlock("If", False)
+                fallback = Me.ParseBlock("IF", "If", False)
                 If Me.AtElseIf() Then
                     Me.Diagnose("Else must be the final clause in an If block, so ElseIf cannot follow it.")
                 End If
             End If
-            Me.CloseBlock("If")
+            Me.CloseBlock("IF", "If")
 
             If clauses.Count <= InlineClauseLimit() Then
                 Return Me.NestClauses(clauses, fallback)[0]
@@ -1322,13 +1331,13 @@ Module CompilerFrontend
         End Function
 
         Private Function ParseSelectCase(head As Token) As CompilerSyntax.Statement
-            Me.Expect("Case")
+            Me.ExpectKeyword("CASE", "Case")
             Dim selector = Me.ParseExpression(1)
             Me.EndLine()
             If Me.AtEnd() Then
                 Me.Diagnose("Expected Case or End Select.")
             End If
-            If Not Me.At("Case") Then
+            If Not Me.At("CASE") Then
                 Me.Diagnose("Select Case requires at least one Case clause.")
             End If
 
@@ -1341,12 +1350,12 @@ Module CompilerFrontend
 
             Dim cases = New List(Of CompilerSyntax.Statement)()
             Dim fallback = New List(Of CompilerSyntax.Statement)()
-            While Me.At("Case")
+            While Me.At("CASE")
                 Dim clause = Me.Take()
-                If Me.Match("Else") Then
+                If Me.Match("ELSE") Then
                     Me.EndLine()
                     fallback = Me.ParseSelectCaseBody()
-                    If Me.At("Case") Then
+                    If Me.At("CASE") Then
                         Me.Diagnose("Case Else must be the final clause in Select Case.")
                     End If
                 Else
@@ -1363,7 +1372,7 @@ Module CompilerFrontend
                     cases.Add(conditional)
                 End If
             End While
-            Me.CloseBlock("Select")
+            Me.CloseBlock("SELECT", "Select")
 
             If cases.Count > InlineClauseLimit() Then
                 Me.AddFlatClauses(body, cases, fallback, local.Name & "_case", head.Span)
@@ -1465,7 +1474,7 @@ Module CompilerFrontend
 
         Private Function ParseSelectCaseBody() As List(Of CompilerSyntax.Statement)
             Dim body = New List(Of CompilerSyntax.Statement)()
-            While Not Me.At("Case") And Not Me.At("End")
+            While Not Me.At("CASE") And Not Me.At("END")
                 If Me.AtEnd() Then
                     Me.Diagnose("Expected Case or End Select.")
                 End If
@@ -1486,7 +1495,7 @@ Module CompilerFrontend
             If result.Value.Kind <> "NameExpr" And result.Value.Kind <> "MemberExpr" And result.Value.Kind <> "CallExpr" Then
                 CompilerSyntax.Fail(result.Value.Span, operation & " sender must be a routine or method call or name.")
             End If
-            Me.Expect("As")
+            Me.ExpectKeyword("AS", "As")
             result.DeclaredType = Me.ParseTypeName()
             Me.Expect(",")
             result.Target = Me.ParsePostfix()
@@ -1562,7 +1571,7 @@ Module CompilerFrontend
                 If key = "." Then
                     Me.Advance()
                     Dim name As Token
-                    If (result.Kind = "BaseExpr" And Me.At("New")) Or Me.At("Type") Or Me.At("And") Or Me.At("Or") Or Me.At("Not") Or Me.At("In") Or Me.At("Get") Then
+                    If (result.Kind = "BaseExpr" And Me.At("NEW")) Or Me.At("TYPE") Or Me.At("AND") Or Me.At("OR") Or Me.At("NOT") Or Me.At("IN") Or Me.At("GET") Then
                         name = Me.Take()
                     Else
                         name = Me.Identifier()
@@ -1575,7 +1584,7 @@ Module CompilerFrontend
                     Dim invocation = New CompilerSyntax.Expression("CallExpr", result.Span)
                     invocation.Text = result.Text
                     invocation.Left = result
-                    If Me.AtPair("(", "Of") Then
+                    If Me.AtPair("(", "OF") Then
                         invocation.TypeArguments = Me.ParseTypeArguments()
                     End If
                     invocation.Arguments = Me.ParseArguments()

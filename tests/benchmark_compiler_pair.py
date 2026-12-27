@@ -121,7 +121,7 @@ def main():
     parser.add_argument("--runtime", type=Path, required=True, help="Candidate runtime executable or DLL")
     parser.add_argument("--compiler-source", type=Path, default=bench.COMPILER, help="Candidate compiler source directory")
     parser.add_argument("--target-compiler-source", type=Path, required=True, help="Fixed source-only self-compiler workload")
-    parser.add_argument("--case", action="append", choices=bench.CASES)
+    parser.add_argument("--case", action="append", choices=bench.BENCHMARK_CASES)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--json", type=Path, required=True)

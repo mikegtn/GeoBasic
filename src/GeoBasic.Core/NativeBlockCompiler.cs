@@ -29,7 +29,7 @@ internal sealed partial class NativeBlock
         Func<string, string, bool, string?, int?>? resolveLiteralFieldSlot = null) => Compile(il =>
     {
         var emitter = new Emitter(il, null, outerType, resolveCall, isUnshadowedBuiltin, isObjectType, ownerType,
-            resolveLiteralFieldSlot);
+            resolveLiteralFieldSlot, checkCancellation: false);
         emitter.EmitLoop(loop);
         return emitter;
     });
@@ -37,7 +37,7 @@ internal sealed partial class NativeBlock
     internal static NativeBlock? TryCompileRoutine(RoutineDecl routine, Func<string, NativeCallSignature?> resolveCall,
         Func<string, bool>? isUnshadowedBuiltin = null, Func<string, bool>? isObjectType = null,
         string? ownerType = null, IReadOnlyList<Stmt>? bodyOverride = null,
-        Func<string, string, bool, string?, int?>? resolveLiteralFieldSlot = null)
+        Func<string, string, bool, string?, int?>? resolveLiteralFieldSlot = null, bool checkCancellation = false)
     {
         if (routine.TypeParameters is { Count: > 0 } || routine.VirtualKind == VirtualKind.Abstract ||
             ownerType is null && routine.VirtualKind != VirtualKind.None ||
@@ -47,7 +47,7 @@ internal sealed partial class NativeBlock
         {
             var result = routine.ReturnType is null ? ValueType.Nothing : ParseType(routine.ReturnType, isObjectType);
             var emitter = new Emitter(il, result, null, resolveCall, isUnshadowedBuiltin, isObjectType, ownerType,
-                resolveLiteralFieldSlot);
+                resolveLiteralFieldSlot, checkCancellation);
             emitter.EmitRoutine(routine, bodyOverride ?? routine.Body);
             return emitter;
         });
@@ -202,7 +202,7 @@ internal sealed partial class NativeBlock
     private sealed partial class Emitter(ILGenerator il, ValueType? returnType, Func<string, string?>? outerType,
         Func<string, NativeCallSignature?> resolveCall, Func<string, bool>? isUnshadowedBuiltin,
         Func<string, bool>? isObjectType, string? ownerType,
-        Func<string, string, bool, string?, int?>? resolveLiteralFieldSlot)
+        Func<string, string, bool, string?, int?>? resolveLiteralFieldSlot, bool checkCancellation)
     {
         private ILGenerator Generator => il;
         private ValueType ParseType(string? name) => NativeBlock.ParseType(name, isObjectType);
@@ -297,6 +297,7 @@ internal sealed partial class NativeBlock
         private void EmitPreload(Label preload, Label start)
         {
             il.MarkLabel(preload);
+            EmitCancellationCheckpoint();
             foreach (var local in externalLocals)
             {
                 il.Emit(OpCodes.Ldarg_0);
@@ -563,11 +564,20 @@ internal sealed partial class NativeBlock
             loops.Pop();
         }
 
+        private void EmitCancellationCheckpoint()
+        {
+            if (!checkCancellation)
+                return;
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, ContextMethod(nameof(NativeBlockContext.CheckCancellation)));
+        }
+
         private void While(WhileStmt loop)
         {
             var test = il.DefineLabel();
             var done = il.DefineLabel();
             il.MarkLabel(test);
+            EmitCancellationCheckpoint();
             Require(Expression(loop.Condition), ValueType.Boolean);
             il.Emit(OpCodes.Brfalse, done);
             LoopBody("While", loop.Body, test, done);
@@ -621,6 +631,7 @@ internal sealed partial class NativeBlock
             if (constantStep is long constant && constant != 0)
             {
                 il.MarkLabel(test);
+                EmitCancellationCheckpoint();
                 il.Emit(OpCodes.Ldloc, variable.Storage);
                 il.Emit(OpCodes.Ldloc, end);
                 il.Emit(constant > 0 ? OpCodes.Bgt : OpCodes.Blt, done);
@@ -648,6 +659,7 @@ internal sealed partial class NativeBlock
             var advance = il.DefineLabel();
 
             il.MarkLabel(test);
+            EmitCancellationCheckpoint();
             il.Emit(OpCodes.Ldloc, step);
             il.Emit(OpCodes.Ldc_I8, 0L);
             il.Emit(OpCodes.Blt, descendingTest);
@@ -777,7 +789,8 @@ internal sealed partial class NativeBlock
                 return stringResult;
             if (call.Callee is MemberExpr member && call.ReceiverRoutine is null && call.BoundBuiltinName is null)
                 return IsCheckedObject(member.Receiver) ? ObjectCall(call, member) : CollectionCall(call);
-            if (call.Callee is not NameExpr name || call.BoundBuiltinName is not null || call.ReceiverRoutine is not null ||
+            // Primitive delegates have no cancellation checkpoints.
+            if (checkCancellation || call.Callee is not NameExpr name || call.BoundBuiltinName is not null || call.ReceiverRoutine is not null ||
                 call.TypeArguments is { Count: > 0 })
                 throw new UnsupportedBlockException();
             var signature = resolveCall(name.Name) ?? throw new UnsupportedBlockException();

@@ -15,7 +15,7 @@ from pathlib import Path
 import statistics
 import tempfile
 
-from benchmark_compiler import CASES, COMPILER, copy_sources, fingerprint, invoke, prepare_cases, processor_name
+from benchmark_compiler import BENCHMARK_CASES, COMPILER, copy_sources, fingerprint, invoke, prepare_cases, processor_name
 
 
 DEFAULT_CASES = (
@@ -40,18 +40,18 @@ Dim started = UtcNow()
 Dim sourceText = ReadText(source)
 Report("read", started)
 started = UtcNow()
-Dim lexer = New CompilerFrontend.Lexer(sourceText, source)
-Dim tokens = lexer.Scan()
+Dim tokens = New CompilerFrontend.Lexer(sourceText, source).Scan()
+sourceText = ""
 Report("lex", started)
 started = UtcNow()
-Dim parser = New CompilerFrontend.Parser(tokens)
-Dim rawTree = parser.ParseProgram(source)
+Dim rawTree = New CompilerFrontend.Parser(tokens).ParseProgram(source)
 Report("parse", started)
 Dim linkedEntry = rawTree
 started = UtcNow()
 If rawTree.ModuleName <> "" Then
-    linkedEntry = CompilerFrontend.ParseUnit(sourceText, source)
+    linkedEntry = New CompilerFrontend.Parser(tokens).ParseProgram(source)
 End If
+tokens = Nothing
 Report("module-copy", started)
 started = UtcNow()
 Dim linker = New CompilerLinker.Linker()
@@ -84,6 +84,35 @@ Report("total", overall)
 '''
 
 
+def driver_for(directory):
+    backend = (directory / "CompilerBackend.bas").read_text(encoding="utf-8")
+    if "    Function BuildEncodedArtifact(" not in backend:
+        return DRIVER
+
+    previous = """started = UtcNow()
+If rawTree.ModuleName <> "" Then
+    linkedEntry = New CompilerFrontend.Parser(tokens).ParseProgram(source)
+End If
+tokens = Nothing
+Report("module-copy", started)"""
+    snapshot = """tokens = Nothing
+Dim moduleMetadata As BinaryData
+started = UtcNow()
+If rawTree.ModuleName <> "" Then
+    moduleMetadata = BinaryUtf8(CompilerBackend.ProgramJson(rawTree))
+End If
+Report("module-metadata", started)"""
+    build = """Dim artifact As BinaryData
+If kind = 2 Then
+    artifact = CompilerBackend.BuildModule(moduleMetadata, metadataTree.Span, bodies)
+Else
+    artifact = CompilerBackend.BuildArtifact(metadataTree, kind, bodies)
+End If"""
+    return DRIVER.replace(previous, snapshot).replace(
+        "Dim artifact = CompilerBackend.BuildArtifact(metadataTree, kind, bodies)", build,
+    )
+
+
 def detail_report(name):
     return f'Print "DETAIL {name} " & ToStr(TotalSeconds(UtcNow() - profileStart) * 1000)'
 
@@ -112,7 +141,10 @@ def instrument_frontend(directory):
 def instrument_backend(directory):
     path = directory / "CompilerBackend.bas"
     source = path.read_text(encoding="utf-8")
-    start = source.find("    Function BuildArtifact(")
+    start = source.find("    Function BuildEncodedArtifact(")
+    encodes_metadata_in_wrapper = start >= 0
+    if not encodes_metadata_in_wrapper:
+        start = source.find("    Function BuildArtifact(")
     if start < 0:
         return False
     end = source.index("\n    End Function", start)
@@ -120,14 +152,10 @@ def instrument_backend(directory):
     loop_encoding = "        For Each body In bodies\n            AppendBody(parts, body)\n        Next body"
     shared_encoding = "        AppendCode(parts, bodies)"
     encoding = shared_encoding if shared_encoding in body else loop_encoding
+    timer = "Dim profileStart" if encodes_metadata_in_wrapper else "profileStart"
     replacements = {
-        "        Dim metadata = BinaryUtf8(ProgramJson(tree))": (
-            "        Dim profileStart = UtcNow()\n"
-            "        Dim metadata = BinaryUtf8(ProgramJson(tree))\n"
-            f"        {detail_report('metadata')}"
-        ),
         encoding: (
-            "        profileStart = UtcNow()\n"
+            f"        {timer} = UtcNow()\n"
             f"{encoding}\n"
             f"        {detail_report('encode-instructions')}\n"
             "        profileStart = UtcNow()"
@@ -138,11 +166,22 @@ def instrument_backend(directory):
             "        Return result"
         ),
     }
+    metadata = "        Dim metadata = BinaryUtf8(ProgramJson(tree))"
+    timed_metadata = "        Dim profileStart = UtcNow()\n" + metadata + f"\n        {detail_report('metadata')}"
+    if not encodes_metadata_in_wrapper:
+        replacements[metadata] = timed_metadata
     if any(body.count(original) != 1 for original in replacements):
         return False
     for original, replacement in replacements.items():
         body = body.replace(original, replacement)
-    path.write_text(source[:start] + body + source[end:], encoding="utf-8")
+    source = source[:start] + body + source[end:]
+    if encodes_metadata_in_wrapper:
+        wrapper = "        Return BuildEncodedArtifact(BinaryUtf8(ProgramJson(tree)), tree.Span, kind, bodies)"
+        if source.count(wrapper) != 1:
+            return False
+        source = source.replace(wrapper, timed_metadata + "\n" +
+                                "        Return BuildEncodedArtifact(metadata, tree.Span, kind, bodies)")
+    path.write_text(source, encoding="utf-8")
     return True
 
 
@@ -217,7 +256,7 @@ def main():
     parser.add_argument("--compiler-source", type=Path, default=COMPILER, help="Directory holding a compiler source snapshot")
     parser.add_argument("--target-compiler-source", type=Path,
                         help="Stable read-only source snapshot for self-compiler workload (defaults to a copy of the driver)")
-    parser.add_argument("--case", action="append", choices=CASES)
+    parser.add_argument("--case", action="append", choices=BENCHMARK_CASES)
     parser.add_argument("--runs", type=int, default=3)
     parser.add_argument("--timeout", type=int, default=600)
     parser.add_argument("--json", type=Path)
@@ -260,7 +299,7 @@ def main():
         results["dependency_parse_details"] = instrument_frontend(profiler)
         results["artifact_details"] = instrument_backend(profiler)
         driver_source = profiler / "profile.bas"
-        driver_source.write_text(DRIVER, encoding="utf-8")
+        driver_source.write_text(driver_for(profiler), encoding="utf-8")
         driver = directory / "profile.blc"
         invoke([*runtime, "compile", driver_source, driver], timeout=args.timeout)
         cases = prepare_cases(runtime, directory, target / "main.bas", selected, args.timeout)

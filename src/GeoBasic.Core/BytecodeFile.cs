@@ -285,6 +285,9 @@ internal static class BytecodeFile
         private ReadOnlySpan<byte> remaining = payload;
         private ReadOnlySpan<byte> lastSourceBytes;
         private string? lastSourceName;
+        private ShortString[]? shortStrings;
+
+        private readonly record struct ShortString(ulong First, ulong Last, int Length, string Text);
 
         public readonly int Remaining => remaining.Length;
 
@@ -321,7 +324,27 @@ internal static class BytecodeFile
         public string? ReadString()
         {
             int length = ReadStringLength();
-            return length == -1 ? null : Utf8.GetString(ReadBytes(length));
+            if (length <= 0)
+                return length == -1 ? null : string.Empty;
+            var bytes = ReadBytes(length);
+            if (length > 16)
+                return Utf8.GetString(bytes);
+
+            // The overlapping ends cover all bytes. Keep the complete key so
+            // a collision never changes strict UTF-8 decoding.
+            ulong first = length >= 8 ? BinaryPrimitives.ReadUInt64LittleEndian(bytes) :
+                length >= 4 ? BinaryPrimitives.ReadUInt32LittleEndian(bytes) |
+                    ((ulong)BinaryPrimitives.ReadUInt32LittleEndian(bytes[^4..]) << 32) :
+                length >= 2 ? BinaryPrimitives.ReadUInt16LittleEndian(bytes) | ((uint)bytes[^1] << 16) : bytes[0];
+            ulong last = length > 8 ? BinaryPrimitives.ReadUInt64LittleEndian(bytes[^8..]) : 0;
+            var entries = shortStrings ??= new ShortString[256];
+            ref var entry = ref entries[HashCode.Combine(first, last, length) & (entries.Length - 1)];
+            if (entry.Length == length && entry.First == first && entry.Last == last)
+                return entry.Text;
+
+            var text = Utf8.GetString(bytes);
+            entry = new ShortString(first, last, length, text);
+            return text;
         }
 
         public string? ReadSourceName()
@@ -452,6 +475,9 @@ internal static class BytecodeFile
             if (reader.TokenType == JsonTokenType.Null)
                 return null;
 
+            if (TryReadCanonicalLiteral(ref reader, out var literal))
+                return literal;
+
             using var document = JsonDocument.ParseValue(ref reader);
             var root = document.RootElement;
             var value = root.GetProperty("value");
@@ -463,6 +489,57 @@ internal static class BytecodeFile
                 "String" => value.GetString(),
                 _ => throw new JsonException("Unknown BASIC literal type.")
             };
+        }
+
+        private static bool TryReadCanonicalLiteral(ref Utf8JsonReader reader, out object? literal)
+        {
+            literal = null;
+            var probe = reader;
+            if (probe.TokenType != JsonTokenType.StartObject ||
+                !probe.Read() || probe.TokenType != JsonTokenType.PropertyName ||
+                probe.ValueIsEscaped || !probe.ValueTextEquals("type"u8) ||
+                !probe.Read() || probe.TokenType != JsonTokenType.String || probe.ValueIsEscaped)
+                return false;
+
+            var tag = probe;
+            if (!probe.Read() || probe.TokenType != JsonTokenType.PropertyName ||
+                probe.ValueIsEscaped || !probe.ValueTextEquals("value"u8) ||
+                !probe.Read() || probe.TokenType is not (JsonTokenType.Number or JsonTokenType.String or
+                    JsonTokenType.True or JsonTokenType.False or JsonTokenType.Null))
+                return false;
+
+            var value = probe;
+            // Require the complete two-field shape before decoding the value.
+            // The document reader handles additional fields and duplicate keys.
+            if (!probe.Read() || probe.TokenType != JsonTokenType.EndObject)
+                return false;
+
+            if (value.TokenType is (JsonTokenType.String or JsonTokenType.Null) && tag.ValueTextEquals("String"u8))
+            {
+                try
+                {
+                    literal = value.GetString();
+                }
+                catch (InvalidOperationException)
+                {
+                    // An invalid string can tokenise successfully. Use the
+                    // existing reader to report its decoding error.
+                    return false;
+                }
+            }
+            else if (value.TokenType is (JsonTokenType.True or JsonTokenType.False) && tag.ValueTextEquals("Boolean"u8))
+                literal = value.TokenType == JsonTokenType.True;
+            else if (value.TokenType == JsonTokenType.Number && tag.ValueTextEquals("Integer"u8) &&
+                value.TryGetInt64(out long integer))
+                literal = integer;
+            else if (value.TokenType == JsonTokenType.Number && tag.ValueTextEquals("Double"u8) &&
+                value.TryGetDouble(out double number))
+                literal = number;
+            else
+                return false;
+
+            reader = probe;
+            return true;
         }
 
         public override void Write(Utf8JsonWriter writer, object value, JsonSerializerOptions options)

@@ -135,6 +135,7 @@ internal static class StringNativeTests
     internal static void CharacterPrimitiveParity()
     {
         var span = new SourceSpan(2, 4) { SourceName = "characters.bas" };
+        MidSlices(span);
         (string Name, object?[] Arguments)[] cases =
         [
             ("CharCode", ["λ"]), ("CharCode", ["\ud83d"]),
@@ -271,6 +272,26 @@ internal static class StringNativeTests
             if (target.GetType().GetField(field, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target) is null)
                 throw new InvalidOperationException($"Expected {field} compilation for {name} using character primitives.");
         }
+    }
+
+    private static void MidSlices(SourceSpan span)
+    {
+        const string text = "A\0\u007f\u0080😀z";
+        (long Start, long Count, string Expected)[] cases =
+        [
+            (1, 1, "A"), (2, 1, "\0"), (3, 1, "\u007f"), (4, 1, "\u0080"),
+            (5, 1, "\ud83d"), (6, 1, "\ude00"), (7, 1, "z"), (7, long.MaxValue, "z"),
+            (5, long.MaxValue, "😀z"), (1, 0, ""), (long.MaxValue, 1, "")
+        ];
+        foreach (var (start, count, expected) in cases)
+        {
+            if (StandardLibrary.Mid(text, start, count, span) != expected)
+                throw new InvalidOperationException($"Mid returned an incorrect slice for start {start} and count {count}.");
+        }
+
+        if (!ReferenceEquals(StandardLibrary.Mid(text, 2, 1, span), StandardLibrary.Mid("\0B", 1, 1, span)) ||
+            !ReferenceEquals(StandardLibrary.Mid(text, 3, 1, span), StandardLibrary.Mid("B\u007f", 2, 1, span)))
+            throw new InvalidOperationException("Mid did not reuse single-character ASCII slices.");
     }
 
     // Assert actual engagement of the direct CLR backend as well as output parity.

@@ -17,19 +17,25 @@ Module Compiler
             Throw "Compiled output must have a .blc extension."
         End If
 
-        Dim sourceText = ReadText(source)
-        Dim rawTree = CompilerFrontend.ParseUnit(sourceText, source)
-        Dim linkedEntry = rawTree
-        If rawTree.ModuleName <> "" Then
-            ' Preserve the module's original metadata while linking a separate tree.
-            linkedEntry = CompilerFrontend.ParseUnit(sourceText, source)
+        Dim entry = CompilerFrontend.ParseUnit(ReadText(source), source)
+        Dim moduleName = entry.ModuleName
+        If moduleName = "" Then
+            CompilerBackend.WriteProgram(LinkChecked(entry, source), output)
+            Return
         End If
-        Dim tree = LinkChecked(linkedEntry, source)
-        If rawTree.ModuleName = "" Then
-            CompilerBackend.WriteProgram(tree, output)
-        Else
-            CompilerBackend.BuildModule(rawTree, tree).Save(output)
-        End If
+
+        ' Keep the original metadata before linking rewrites the syntax tree.
+        Dim span = entry.Span
+        Dim metadata As BinaryData
+        Try
+            metadata = BinaryUtf8(CompilerBackend.ProgramJson(entry))
+        Catch
+            ' Link and emission errors take precedence over a metadata error.
+            CompilerBackend.CompileBodies(LinkChecked(entry, source), moduleName)
+            Throw
+        End Try
+        Dim bodies = CompilerBackend.CompileBodies(LinkChecked(entry, source), moduleName)
+        CompilerBackend.BuildModule(metadata, span, bodies).Save(output)
     End Sub
 
     Sub Check(sourcePath As String)
