@@ -1439,8 +1439,15 @@ End Try
             "\tcafé١ = café١ + 1 ' comment" + ("\r", "\n", "\r\n")[index % 3]
             for index in range(84)
         ) + 'Print "edge ""🚂"""\r\n'
+        # This also crosses a metadata buffer boundary with control characters,
+        # JSON-sensitive punctuation, supplementary text and tagged Doubles.
+        literal = 'café 🚂\t\\<>&\'+"quoted"'
+        escaped = literal.replace('"', '""')
         compare(runtime, compilers, directory, "lexer-batch-boundary",
-                batch + "Dim ſ = 2\nPrint café١ + ſ\n", ['edge "🚂"', "86"])
+                batch + "Dim ſ = 2\nPrint café١ + ſ\n"
+                f'Dim metadataText = "{escaped}"\nPrint Len(metadataText)\n'
+                "Print 1e-310 > 0.0\nPrint -0.0 = 0.0\n",
+                ['edge "🚂"', "86", str(len(literal.encode("utf-16-le")) // 2), "True", "True"])
         error_batch = "Dim café١ = 0\n" + "café١ = café١ + 1\n" * 84 + 'Print "edge ""🚂"""\n'
         rejects(runtime, compilers, directory, "lexer-batch-error", error_batch + "Print 1e+\n",
                 "exponent", diagnostic_position=(87, 7))

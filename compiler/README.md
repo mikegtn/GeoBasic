@@ -304,6 +304,27 @@ In a separate six-pair phase profile, the previous compiler spent a median 146.5
 
 The full compiler conformance suite and all 492 runtime tests passed. The interactive and embedded compiler bootstraps each produced identical artifacts at stages 0, 1 and 2. The Windows x64 CLI interoperability and 255 MiB capacity checks also passed.
 
+### Buffered metadata serialisation
+
+The compiler writes ordered JSON fragments into batches of 512. It joins each batch into a chunk and assembles the document from those chunks, so enclosing syntax nodes can reuse the fragments their children have already written. Property order, escaping, numeric tags and source spans use the same bytecode format.
+
+Eight interleaved fresh-process samples compared this compiler with `665f87a` on Windows x64 using the same runtime. The medians include startup and the output write. Both C# controls and both GeoBasic builds produced matching artifact lengths and SHA-256 digests for each input.
+
+| Workload | Baseline | Buffered writer | Elapsed time change |
+| --- | ---: | ---: | ---: |
+| Procedural example | 598.3 ms | 623.2 ms | +4.2% |
+| Generic interfaces example | 699.7 ms | 679.9 ms | -2.8% |
+| Generated 5,000 statements | 1,895.0 ms | 1,900.9 ms | +0.3% |
+| Named module with 3,000 assignments | 1,734.6 ms | 1,728.2 ms | -0.4% |
+| 70 MiB artifact | 1,302.3 ms | 1,179.4 ms | -9.4% |
+| Fixed compiler source | 3,352.2 ms | 3,336.1 ms | -0.5% |
+
+The small-program repeat measured 638.6 to 648.7 ms for procedural (+1.6%) and 734.5 to 780.7 ms for generic interfaces (+6.3%). The C# controls in that repeat moved by +2.9% and +4.8% respectively. All 256 timed outputs in the main comparison and repeat matched the reference fingerprints.
+
+In a separate five-pair phase profile, metadata serialisation for the 70 MiB artifact fell from 376.9 to 232.3 ms, a reduction of 38.4%. The generated program's metadata phase went from 162.7 to 157.3 ms. The 20 profiled artifacts matched the C# reference byte for byte.
+
+The full compiler conformance suite and all 492 runtime tests passed. The interactive and embedded compiler bootstraps each produced identical artifacts at stages 0, 1 and 2. The Windows x64 CLI interoperability and 255 MiB capacity checks passed.
+
 ## Language coverage
 
 The compiler supports the following language features.
