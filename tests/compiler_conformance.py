@@ -211,10 +211,10 @@ def module_rejections(runtime, compilers, directory):
 def parallel_module_imports(runtime, compilers, directory):
     work = directory / "parallel-module-imports"
     work.mkdir()
-    # Keep each sibling eligible for the parallel batch with a trailing comment.
+    # Pad the two siblings past the minimum combined size for a parallel batch.
     # The routine bodies still exercise ordinary AST construction and linking.
     additions = "        total = total + increment\n" * 320
-    padding = "'" + " " * (96 * 1024) + "\n"
+    padding = "'" + " " * (256 * 1024) + "\n"
 
     def module_source(name, imports, initial):
         return f"""Module {name}

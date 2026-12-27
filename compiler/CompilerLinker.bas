@@ -206,6 +206,7 @@ Module CompilerLinker
     Const SourceParseWindow = 8
     Const MinimumParallelSourceBytes = 96 * 1024
     Const MaximumParallelSourceBytes = 2 * 1024 * 1024
+    Const MinimumParallelBatchBytes = 512 * 1024
 
     Function SourceParseWorkers() As Integer
         Try
@@ -221,11 +222,13 @@ Module CompilerLinker
 
     Class SourceParse
         Public Path As String
+        Public SourceBytes As Integer
         Public Text As String
         Public Tree As CompilerSyntax.ProgramTree
 
-        Public Sub New(path As String)
+        Public Sub New(path As String, sourceBytes As Integer)
             Me.Path = path
+            Me.SourceBytes = sourceBytes
         End Sub
 
         Public Sub Parse()
@@ -300,19 +303,19 @@ Module CompilerLinker
             End If
         End Sub
 
-        Private Function SpeculativeSource(declaration As CompilerSyntax.ImportDeclaration, unit As SourceUnit) As String
+        Private Function SpeculativeSource(declaration As CompilerSyntax.ImportDeclaration, unit As SourceUnit) As SourceParse
             Try
                 Dim path = ImportPath(declaration, unit.FilePath, unit.Tree.ModuleName = "")
                 If LCase(Right(path, 4)) = ".bas" Then
                     Dim size = FileSize(path)
                     If size >= MinimumParallelSourceBytes And size <= MaximumParallelSourceBytes Then
-                        Return path
+                        Return New SourceParse(path, size)
                     End If
                 End If
             Catch
                 ' The ordinary import walk reports any error at this edge.
             End Try
-            Return ""
+            Return Nothing
         End Function
 
         Private Sub PrepareSources(unit As SourceUnit, first As Integer, last As Integer)
@@ -334,20 +337,23 @@ Module CompilerLinker
             End If
             Dim files = New List(Of SourceParse)()
             Dim selected = New Dictionary(Of String, Boolean)()
+            Dim batchBytes = 0
             For index As Integer = first To last
-                Dim path = Me.SpeculativeSource(unit.Tree.Imports[index], unit)
-                If path <> "" Then
-                    Dim key = PathKey(path)
+                Dim file = Me.SpeculativeSource(unit.Tree.Imports[index], unit)
+                If file <> Nothing Then
+                    Dim key = PathKey(file.Path)
                     If Not Me.ByPath.ContainsKey(key) And Not selected.ContainsKey(key) And (Me.Prepared = Nothing Or Not Me.Prepared.ContainsKey(key)) Then
                         selected.Add(key, True)
-                        files.Add(New SourceParse(path))
+                        files.Add(file)
+                        batchBytes += file.SourceBytes
                         If files.Count = available Then
                             Exit For
                         End If
                     End If
                 End If
             Next index
-            If files.Count < 2 Then
+            ' Each batch starts cancellable executions that lack the serial lexer's native fast paths.
+            If files.Count < 2 Or batchBytes < MinimumParallelBatchBytes Then
                 Return
             End If
             Dim batch = New SourceParseBatch(files, Me.Workers)

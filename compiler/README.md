@@ -349,13 +349,13 @@ All 494 runtime tests and full compiler conformance passed. Both three-stage boo
 
 ### Parallel lexing and parsing of source imports
 
-The self-hosted compiler can read, lex and parse independent source imports on worker threads. It considers up to eight adjacent imports at a time and starts a batch when at least two distinct `.bas` files each measure between 96 KiB and 2 MiB. The default is four workers. Set `GEOBASIC_COMPILER_JOBS` to a value from 1 to 8 to change the limit. A value of 1 makes all source parsing serial.
+The self-hosted compiler can read, lex and parse independent source imports on worker threads. It considers up to eight adjacent imports at a time. A batch requires at least two distinct `.bas` files of 96 KiB to 2 MiB each, with at least 512 KiB of source in total. The default is four workers. Set `GEOBASIC_COMPILER_JOBS` to a value from 1 to 8 to change the limit. A value of 1 makes all source parsing serial.
 
 The linker consumes parsed trees in its existing depth-first import order. It resolves each import and rereads the source at that point, using a prepared tree only when the path and text match. This preserves compiled-module precedence, declaration order and the first diagnostic. Small imports, imports without an eligible sibling and failed speculative parses follow the ordinary source path.
 
 The benchmark harness includes two opt-in workloads. `large-source-imports` gives the entry point eight large sibling imports. `layered-source-imports` gives it four large siblings, each with a large feeder module and a common dependency.
 
-Six interleaved fresh-process rounds compared the Windows x64 `geobasic compile` command from `9e7c38d` with this build in serial mode and with the default worker limit. The tests ran on an Intel Core Ultra 7 356H with 16 logical processors. Median times include startup and the output write. Every timed artifact matched the C# compiler output byte for byte.
+Six interleaved fresh-process rounds compared the Windows x64 `geobasic compile` command from `9e7c38d` with the initial parallel build (`b6ec975`) in serial mode and with the default worker limit. The tests ran on an Intel Core Ultra 7 356H with 16 logical processors. Median times include startup and the output write. Every timed artifact matched the C# compiler output byte for byte.
 
 | Workload | Baseline | One worker | Default |
 | --- | ---: | ---: | ---: |
@@ -373,6 +373,29 @@ The eight-sibling build took 17.3% less wall time than the baseline and 6.5% les
 An eight-round repeat measured 669.9 to 665.6 ms on the one-line program, 755.0 to 709.5 ms on the procedural example, and 718.2 to 713.7 ms on the generic interfaces example. Those results show no consistent slowdown across the two comparisons. The 24 small named imports took 693.8 ms on the baseline, 702.6 ms with one worker, and 707.3 ms with the default. The identical default control took 721.1 ms. All 272 timed artifacts in the main comparison and repeat matched the C# reference byte for byte.
 
 Full compiler conformance passed, including 61 exact example artifacts and six import-order and diagnostic cases for parallel parsing. All 494 runtime tests passed. The interactive and embedded bootstraps each produced byte-identical artifacts at stages 0, 1 and 2. The native CLI interoperability and 255 MiB capacity checks also passed.
+
+#### Minimum source batch size
+
+A phase profile of the initial parallel build timed the layered import walk at 2.27 s with one worker, 2.41 s with two and 2.32 s with four. Median process CPU time rose from 5.97 s with one worker to 8.39 s with four. Cancellable workers use the interpreted lexer path. Their extra work on the four sibling roots offset the concurrency, and the linker parsed each feeder serially after the join.
+
+The 512 KiB minimum counts only distinct source files that qualify for the current batch. In the trace, the layered fixture's four roots totalled 470 KiB and ran serially. The eight large siblings totalled 914 KiB and ran in one four-worker batch. Both traced builds produced the same bytes as the C# compiler.
+
+Six interleaved rounds on the same Windows x64 machine measured these fresh-process wall times.
+
+| Workload | Initial parallel build (`b6ec975`) | New default | New build with one worker |
+| --- | ---: | ---: | ---: |
+| One-line program | 637.4 ms | 641.2 ms | 632.5 ms |
+| Procedural example | 662.7 ms | 664.7 ms | 665.8 ms |
+| Generic interfaces example | 718.0 ms | 718.6 ms | 709.8 ms |
+| Source-module example | 730.9 ms | 741.1 ms | 727.2 ms |
+| 24 small named imports | 735.4 ms | 715.5 ms | 707.0 ms |
+| Four large siblings with feeders | 4,269.4 ms | 4,250.7 ms | 4,284.2 ms |
+| Eight large sibling imports | 3,701.3 ms | 3,727.9 ms | 4,218.2 ms |
+| Fixed compiler source | 3,256.4 ms | 3,071.0 ms | 3,111.0 ms |
+
+The layered build used 31.5% less CPU time, falling from 7.04 s to 4.82 s. Its wall time was within 19 ms of the previous default and 34 ms of the one-worker control. The eight-sibling build took 11.6% less wall time than the one-worker control and was within 27 ms of the previous default.
+
+All 144 timed native artifacts matched the C# compiler byte for byte. Full compiler and runtime conformance, the 255 MiB capacity checks and the native CLI interoperability suite passed. Both three-stage bootstraps again reproduced identical bytecode at every stage.
 
 ## Language coverage
 
