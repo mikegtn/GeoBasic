@@ -208,6 +208,73 @@ def module_rejections(runtime, compilers, directory):
             'Dim items = New List(Of Integer)()\nPrint items.Count()\n', "not a method")
 
 
+def parallel_module_imports(runtime, compilers, directory):
+    work = directory / "parallel-module-imports"
+    work.mkdir()
+    # Keep each sibling eligible for the parallel batch with a trailing comment.
+    # The routine bodies still exercise ordinary AST construction and linking.
+    additions = "        total = total + increment\n" * 320
+    padding = "'" + " " * (96 * 1024) + "\n"
+
+    def module_source(name, imports, initial):
+        return f"""Module {name}
+{imports}
+    Function Total() As Integer
+        Dim total = {initial}
+        Dim increment = 1
+{additions}        Return total
+    End Function
+End Module
+""" + padding
+
+    shared = work / "ParallelShared.bas"
+    shared.write_text("""Module ParallelShared
+    Function Value() As Integer
+        Return 7
+    End Function
+End Module
+""", encoding="utf-8")
+    left = work / "ParallelLeft.bas"
+    left.write_text(module_source("ParallelLeft", "    Import ParallelShared",
+                                  "ParallelShared.Value() + 1"), encoding="utf-8")
+    right = work / "ParallelRight.bas"
+    right_source = module_source("ParallelRight", '    Import "./ParallelShared.bas"',
+                                 "ParallelShared.Value() + 2")
+    right.write_text(right_source, encoding="utf-8")
+    imports = 'Import ParallelLeft\nImport "ParallelRight.bas"\n'
+    program = imports + "Print ParallelLeft.Total()\nPrint ParallelRight.Total()\n"
+    compare(runtime, compilers, work, "parallel-import-diamond", program, ["328", "329"])
+
+    choice = work / "ParallelChoice.bas"
+    choice.write_text(module_source("ParallelChoice", "", "10"), encoding="utf-8")
+    invoke(runtime, "compile", choice, choice.with_suffix(".blc"))
+    choice.write_text(module_source("ParallelChoice", "", "20"), encoding="utf-8")
+    compare(runtime, compilers, work, "parallel-import-compiled-precedence",
+            "Import ParallelChoice\n" + program + "Print ParallelChoice.Total()\n",
+            ["328", "329", "330"])
+
+    # The first sibling's transitive error must keep its original path and position.
+    shared.write_text('Module ParallelShared\n    Import "missing-earlier.bas"\nEnd Module\n',
+                      encoding="utf-8")
+    for name, later_source in (
+        ("later-syntax", right_source.replace("        Return total", "        Return )")),
+        ("later-import", module_source("ParallelRight", '    Import "missing-later.bas"', "9")),
+    ):
+        right.write_text(later_source, encoding="utf-8")
+        rejects(runtime, compilers, work, f"parallel-import-{name}", imports + "Print 1\n",
+                "Cannot read import 'missing-earlier.bas'", shared, diagnostic_position=(2, 5))
+
+    left.write_text(module_source("ParallelLeft", "    Import ParallelRight", "8"), encoding="utf-8")
+    right.write_text(module_source("ParallelRight", "    Import ParallelLeft", "9"), encoding="utf-8")
+    rejects(runtime, compilers, work, "parallel-import-cycle", imports + "Print 1\n",
+            "Import cycle", right, diagnostic_position=(2, 5))
+
+    left.write_text(module_source("ParallelLeft", "", "8"), encoding="utf-8")
+    right.write_text(module_source("ParallelLeft", "", "9"), encoding="utf-8")
+    rejects(runtime, compilers, work, "parallel-import-duplicate", imports + "Print 1\n",
+            "Module name 'ParallelLeft' is already declared", diagnostic_position=(2, 1))
+
+
 def language_parity(runtime, compilers, directory):
     examples = {
         "abstract-fleet": [
@@ -1475,6 +1542,7 @@ End Module
 ''', encoding="utf-8")
         compare(runtime, compilers, directory, "relative-import", 'Import "nested/Relative.bas"\nPrint Relative.MakeName()\n', ["Bath:5"])
         module_rejections(runtime, compilers, directory)
+        parallel_module_imports(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
         everyday_language(runtime, compilers, directory)
         text_with_values(runtime, compilers, directory)

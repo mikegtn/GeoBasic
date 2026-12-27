@@ -27,7 +27,9 @@ CASES = (
     "large-artifact",
     "self-compiler",
 )
-BENCHMARK_CASES = CASES + ("wide-imports", "named-module-large")
+BENCHMARK_CASES = CASES + (
+    "wide-imports", "named-module-large", "large-source-imports", "layered-source-imports",
+)
 MODES = ("reference", "self_hosted")
 
 
@@ -123,6 +125,96 @@ def named_module_fixture(directory):
     return source
 
 
+def write_demand_module(path, service, service_number, feeder, shared_weights):
+    zones = range(1, 97)
+    with path.open("w", encoding="utf-8", newline="\n") as stream:
+        stream.write(f"Module {path.stem}\n")
+        if feeder:
+            stream.write(f"    Import Demand{feeder}\n")
+        if shared_weights:
+            stream.write("    Import DemandWeights\n")
+        for zone in zones:
+            peak_allowance = 4 + (service_number * 3 + zone) % 13
+            peak = f"DemandWeights.AdjustPeakAllowance({peak_allowance})" if shared_weights else str(peak_allowance)
+            stream.write(f"""
+    Function Forecast{service}Zone{zone:02d}(passengers As Integer, seats As Integer) As Integer
+        Dim peakAllowance As Integer = {peak}
+        Dim reservedSeats As Integer = {2 + zone % 5}
+        Dim carried As Integer = 0
+        Dim deferred As Integer = 0
+        For period As Integer = 1 To 4
+            Dim arrivals As Integer = passengers + period * {1 + zone % 4}
+            If period = 2 Or period = 3 Then
+                arrivals = arrivals + peakAllowance
+            End If
+            Dim available As Integer = seats - reservedSeats
+            If period = 4 Then
+                available = seats
+            End If
+            Dim demand As Integer = arrivals + deferred
+            Dim boarded As Integer = demand
+            If demand > available Then
+                boarded = available
+            End If
+            deferred = demand - boarded
+            carried = carried + boarded
+        Next period
+        Dim reliefSeats As Integer = seats - reservedSeats
+        Dim reliefBoarded As Integer = deferred
+        If deferred > reliefSeats Then
+            reliefBoarded = reliefSeats
+        End If
+        Return carried + reliefBoarded
+    End Function
+""")
+        stream.write(f"\n    Function Forecast{service}(passengers As Integer) As Integer\n")
+        stream.write("        Dim total As Integer = 0\n")
+        for zone in zones:
+            stream.write(
+                f"        total = total + Forecast{service}Zone{zone:02d}(passengers + {zone}, {75 + zone % 10})\n"
+            )
+        if feeder:
+            stream.write(f"        total = total + Demand{feeder}.Forecast{feeder}(passengers)\n")
+        stream.write("        Return total\n    End Function\nEnd Module\n")
+
+
+def large_source_imports_fixture(directory, *, layered):
+    services = ("Rail", "Tram", "Ferry", "Metro", "Coach", "Bus", "Shuttle", "Taxi")
+    feeder_by_service = dict(zip(services[:4], services[4:])) if layered else {}
+    sources = []
+    for service_number, service in enumerate(services):
+        source = directory / f"Demand{service}.bas"
+        write_demand_module(source, service, service_number, feeder_by_service.get(service), layered)
+        sources.append(source)
+    if layered:
+        weights = directory / "DemandWeights.bas"
+        weights.write_text(
+            "Module DemandWeights\n"
+            "    Function AdjustPeakAllowance(allowance As Integer) As Integer\n"
+            "        Return allowance + 3\n"
+            "    End Function\n"
+            "End Module\n",
+            encoding="utf-8", newline="\n",
+        )
+        sources.append(weights)
+
+    direct_imports = services[:4] if layered else services
+    entry = directory / "main.bas"
+    with entry.open("w", encoding="utf-8", newline="\n") as stream:
+        for service in direct_imports:
+            stream.write(f"Import Demand{service}\n")
+        stream.write("\nDim total As Integer = 0\n")
+        for service in direct_imports:
+            stream.write(f"total = total + Demand{service}.Forecast{service}(48)\n")
+        stream.write("Print total\n")
+
+    description = (
+        "Eight passenger demand modules in two import layers with one shared dependency"
+        if layered else "Eight independent source imports, each forecasting passenger demand in 96 zones"
+    )
+    return entry, [entry, *sources], description
+
+
 def copy_sources(source, destination):
     destination.mkdir()
     for path in source.glob("*.bas"):
@@ -173,6 +265,9 @@ def prepare_cases(runtime, directory, target_source, selected, timeout):
         fixture.mkdir()
         if name == "wide-imports":
             cases[name] = wide_imports_fixture(fixture)
+            continue
+        if name in ("large-source-imports", "layered-source-imports"):
+            cases[name] = large_source_imports_fixture(fixture, layered=name == "layered-source-imports")
             continue
         if name in ("generated-medium", "generated-large"):
             statements = 1000 if name == "generated-medium" else 5000

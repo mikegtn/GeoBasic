@@ -203,11 +203,80 @@ Module CompilerLinker
         End Function
     End Class
 
+    Const SourceParseWindow = 8
+    Const MinimumParallelSourceBytes = 96 * 1024
+    Const MaximumParallelSourceBytes = 2 * 1024 * 1024
+
+    Function SourceParseWorkers() As Integer
+        Try
+            Dim requested = ToInt(Environment("GEOBASIC_COMPILER_JOBS", "4"))
+            If requested >= 1 And requested <= SourceParseWindow Then
+                Return requested
+            End If
+        Catch
+            ' An invalid preference falls back to the default.
+        End Try
+        Return 4
+    End Function
+
+    Class SourceParse
+        Public Path As String
+        Public Text As String
+        Public Tree As CompilerSyntax.ProgramTree
+
+        Public Sub New(path As String)
+            Me.Path = path
+        End Sub
+
+        Public Sub Parse()
+            Try
+                Me.Text = ReadText(Me.Path)
+                Me.Tree = CompilerFrontend.ParseUnit(Me.Text, Me.Path)
+            Catch
+                Me.Tree = Nothing
+            End Try
+        End Sub
+    End Class
+
+    Class SourceParseBatch
+        Private Files As List(Of SourceParse)
+        Private Workers As Integer
+
+        Public Sub New(files As List(Of SourceParse), workers As Integer)
+            Me.Files = files
+            Me.Workers = workers
+            If Me.Workers > files.Count Then
+                Me.Workers = files.Count
+            End If
+        End Sub
+
+        Public Function Run() As SourceParseBatch
+            ' A sender joins its own Async jobs before returning to Wait.
+            For index As Integer = 1 To Me.Workers - 1
+                Async(Me.ParseShard(index) As SourceParseBatch, Me.Completed)
+            Next index
+            Me.ParseShard(0)
+            Return Me
+        End Function
+
+        Public Function ParseShard(first As Integer) As SourceParseBatch
+            For index As Integer = first To Me.Files.Count - 1 Step Me.Workers
+                Me.Files[index].Parse()
+            Next index
+            Return Me
+        End Function
+
+        Public Sub Completed(batch As SourceParseBatch)
+        End Sub
+    End Class
+
     Class Linker
         Private Units As List(Of SourceUnit)
         Private ByPath As Dictionary(Of String, SourceUnit)
         Private ByName As Dictionary(Of String, SourceUnit)
         Private ActivePaths As Dictionary(Of String, Boolean)
+        Private Prepared As Dictionary(Of String, SourceParse)
+        Private Workers As Integer
         Private Builtins As CompilerLibrary.Catalog
 
         Public Sub New()
@@ -231,14 +300,90 @@ Module CompilerLinker
             End If
         End Sub
 
-        Private Sub LoadImports(unit As SourceUnit)
-            For Each declaration In unit.Tree.Imports
-                Dim imported = Me.LoadImport(declaration, unit.FilePath, unit.Tree.ModuleName)
-                Dim key = CompilerSyntax.NameKey(imported.Tree.ModuleName)
-                If Not unit.VisibleModules.ContainsKey(key) Then
-                    unit.VisibleModules.Add(key, True)
+        Private Function SpeculativeSource(declaration As CompilerSyntax.ImportDeclaration, unit As SourceUnit) As String
+            Try
+                Dim path = ImportPath(declaration, unit.FilePath, unit.Tree.ModuleName = "")
+                If LCase(Right(path, 4)) = ".bas" Then
+                    Dim size = FileSize(path)
+                    If size >= MinimumParallelSourceBytes And size <= MaximumParallelSourceBytes Then
+                        Return path
+                    End If
                 End If
-            Next declaration
+            Catch
+                ' The ordinary import walk reports any error at this edge.
+            End Try
+            Return ""
+        End Function
+
+        Private Sub PrepareSources(unit As SourceUnit, first As Integer, last As Integer)
+            If last - first < 1 Then
+                Return
+            End If
+            If Me.Workers = 0 Then
+                Me.Workers = SourceParseWorkers()
+            End If
+            If Me.Workers = 1 Then
+                Return
+            End If
+            Dim available = SourceParseWindow
+            If Me.Prepared <> Nothing Then
+                available -= Me.Prepared.Count
+            End If
+            If available < 2 Then
+                Return
+            End If
+            Dim files = New List(Of SourceParse)()
+            Dim selected = New Dictionary(Of String, Boolean)()
+            For index As Integer = first To last
+                Dim path = Me.SpeculativeSource(unit.Tree.Imports[index], unit)
+                If path <> "" Then
+                    Dim key = PathKey(path)
+                    If Not Me.ByPath.ContainsKey(key) And Not selected.ContainsKey(key) And (Me.Prepared = Nothing Or Not Me.Prepared.ContainsKey(key)) Then
+                        selected.Add(key, True)
+                        files.Add(New SourceParse(path))
+                        If files.Count = available Then
+                            Exit For
+                        End If
+                    End If
+                End If
+            Next index
+            If files.Count < 2 Then
+                Return
+            End If
+            Dim batch = New SourceParseBatch(files, Me.Workers)
+            Try
+                Wait(batch.Run() As SourceParseBatch, batch.Completed)
+            Catch
+                ' A failed or timed-out batch can be parsed by the ordinary walk.
+                Return
+            End Try
+            If Me.Prepared = Nothing Then
+                Me.Prepared = New Dictionary(Of String, SourceParse)()
+            End If
+            For Each file In files
+                If file.Tree <> Nothing Then
+                    Me.Prepared.Add(PathKey(file.Path), file)
+                End If
+            Next file
+        End Sub
+
+        Private Sub LoadImports(unit As SourceUnit)
+            Dim imports = unit.Tree.Imports
+            For first As Integer = 0 To imports.Count - 1 Step SourceParseWindow
+                Dim last = first + SourceParseWindow - 1
+                If last >= imports.Count Then
+                    last = imports.Count - 1
+                End If
+                Me.PrepareSources(unit, first, last)
+                For index As Integer = first To last
+                    Dim declaration = imports[index]
+                    Dim imported = Me.LoadImport(declaration, unit.FilePath, unit.Tree.ModuleName)
+                    Dim key = CompilerSyntax.NameKey(imported.Tree.ModuleName)
+                    If Not unit.VisibleModules.ContainsKey(key) Then
+                        unit.VisibleModules.Add(key, True)
+                    End If
+                Next index
+            Next first
         End Sub
 
         Private Function LoadImport(declaration As CompilerSyntax.ImportDeclaration, sourcePath As String, importingModule As String) As SourceUnit
@@ -285,7 +430,19 @@ Module CompilerLinker
                 Catch err As Exception
                     CompilerSyntax.Fail(declaration.Span, "Cannot read import '" & declaration.Target & "' at '" & path & "': " & err.Message)
                 End Try
-                imported = New SourceUnit(CompilerFrontend.ParseUnit(importedSource, path))
+                Dim tree As CompilerSyntax.ProgramTree
+                If Me.Prepared <> Nothing And Me.Prepared.ContainsKey(key) Then
+                    Dim prepared = Me.Prepared[key]
+                    Me.Prepared.Remove(key)
+                    ' Keep the actual resolution and current file contents authoritative.
+                    If prepared.Path = path And prepared.Text = importedSource Then
+                        tree = prepared.Tree
+                    End If
+                End If
+                If tree = Nothing Then
+                    tree = CompilerFrontend.ParseUnit(importedSource, path)
+                End If
+                imported = New SourceUnit(tree)
             End If
             Me.CheckImport(declaration, imported)
             Dim moduleKey = CompilerSyntax.NameKey(imported.Tree.ModuleName)
@@ -313,6 +470,7 @@ Module CompilerLinker
                 Me.ActivePaths.Add(PathKey(sourcePath), True)
             End If
             Me.LoadImports(entry)
+            Me.Prepared = Nothing
             Me.Units.Add(entry)
             Dim result = New CompilerSyntax.ProgramTree(sourcePath)
             ' A module follows the modules that it imports, so their constants are known by then.
