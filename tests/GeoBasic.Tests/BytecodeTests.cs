@@ -339,6 +339,80 @@ internal static class BytecodeTests
         });
     }
 
+    public static void TaggedLiteralMetadata()
+    {
+        WithDirectory(directory =>
+        {
+            var source = Write(directory, "main.bas", "Print \"tag-marker\"\nPrint 23\nPrint 1.0\nPrint True\nPrint False");
+            var artifact = Path.Combine(directory, "main.blc");
+            BasicEngine.CompileFile(source, artifact);
+            byte[] original = File.ReadAllBytes(artifact);
+            const string stringLiteral = """{"type":"String","value":"tag-marker"}""";
+
+            foreach (var replacement in new[]
+            {
+                stringLiteral,
+                """{"value":"tag-marker","type":"String"}""",
+                """{"ty\u0070e":"Str\u0069ng","val\u0075e":"tag-marker"}""",
+                """{"type":"String","value":"tag-marker","extra":[1]}""",
+                """{"type":"Integer","value":99,"type":"String","value":"tag-marker"}"""
+            })
+            {
+                ReplaceLiteralMetadata(artifact, original, stringLiteral, replacement);
+                using var output = new StringWriter();
+                BasicEngine.RunFile(artifact, output);
+                ExpectOutput(output, "tag-marker\n23\n1\nTrue\nFalse");
+            }
+
+            const string doubleLiteral = """{"type":"Double","value":1}""";
+            if (ReadLiteralValue(artifact, 2) is not double one || one != 1.0)
+                throw new InvalidOperationException("Expected a tagged Double with an integral spelling.");
+            ReplaceLiteralMetadata(artifact, original, doubleLiteral, """{"type":"Double","value":-0.0}""");
+            if (ReadLiteralValue(artifact, 2) is not double zero || BitConverter.DoubleToInt64Bits(zero) != long.MinValue)
+                throw new InvalidOperationException("Expected the exact negative-zero bits.");
+
+            ReplaceLiteralMetadata(artifact, original, stringLiteral, """{"type":"String","value":null}""");
+            if (ReadLiteralValue(artifact, 0) is not null)
+                throw new InvalidOperationException("Expected a null tagged string.");
+
+            foreach (var invalid in new[]
+            {
+                """{"type":"Unknown","value":"tag-marker"}""",
+                """{"type":"String"}""",
+                """{"type":"String","value":99}""",
+                """{"type":"Integer","value":9223372036854775808}"""
+            })
+            {
+                ReplaceLiteralMetadata(artifact, original, stringLiteral, invalid);
+                ExpectError(() => BasicEngine.CheckFile(artifact), "Invalid GeoBasic bytecode");
+            }
+        });
+    }
+
+    public static void ShortInstructionStrings()
+    {
+        WithDirectory(directory =>
+        {
+            string[] text = ["éCase", "éCase", "éCASE", "x", "xy", "xyz", "", "abcdefgh", "abcdefghi",
+                "abcdefghijklmnop", "abcdefghijklmnopq"];
+            var source = Write(directory, "main.bas", string.Join('\n', text.Select(value => $"Print \"{value}\"")));
+            var artifact = Path.Combine(directory, "main.blc");
+            BasicEngine.CompileFile(source, artifact);
+            var instructions = BytecodeFile.Read(artifact).Code.Bodies.Single().Instructions;
+            var pushes = Enumerable.Range(0, instructions.Count).Where(index => instructions[index].Code == OpCode.PushString).ToArray();
+            if (!pushes.Select(index => instructions[index].Text).SequenceEqual(text))
+                throw new InvalidOperationException("Expected exact strings in the decoded instructions.");
+
+            // A repeated short operand reaches the cache before the invalid
+            // repeat. A matching length and valid checksum cannot hide bad UTF-8.
+            byte[] bytes = File.ReadAllBytes(artifact);
+            int offset = MainInstructionOperandOffset(bytes, pushes[1], text: true);
+            bytes[offset + sizeof(int)] = 0xff;
+            WriteModifiedArtifact(artifact, bytes);
+            ExpectError(() => BasicEngine.CheckFile(artifact), "Invalid GeoBasic bytecode");
+        });
+    }
+
     public static void InstructionSourceNames()
     {
         WithDirectory(directory =>
@@ -427,7 +501,32 @@ internal static class BytecodeTests
         });
     }
 
-    private static int MainInstructionOperandOffset(byte[] bytes, int target = 0, bool sourceName = false)
+    private static object? ReadLiteralValue(string artifact, int statement)
+    {
+        var decoded = BytecodeFile.Read(artifact);
+        return ((LiteralExpr)((PrintStmt)decoded.Syntax.Statements[statement]).Value).Value;
+    }
+
+    private static void ReplaceLiteralMetadata(string path, byte[] artifact, string original, string replacement)
+    {
+        const int lengthOffset = 9;
+        const int metadataOffset = lengthOffset + sizeof(int);
+        int length = System.Buffers.Binary.BinaryPrimitives.ReadInt32LittleEndian(artifact.AsSpan(lengthOffset));
+        string metadata = System.Text.Encoding.UTF8.GetString(artifact, metadataOffset, length);
+        int index = metadata.IndexOf(original, StringComparison.Ordinal);
+        if (index < 0 || metadata.IndexOf(original, index + original.Length, StringComparison.Ordinal) >= 0)
+            throw new InvalidOperationException($"Expected exactly one metadata literal '{original}'.");
+
+        byte[] updated = System.Text.Encoding.UTF8.GetBytes(metadata.Replace(original, replacement, StringComparison.Ordinal));
+        byte[] result = new byte[artifact.Length - length + updated.Length];
+        artifact.AsSpan(0, metadataOffset).CopyTo(result);
+        System.Buffers.Binary.BinaryPrimitives.WriteInt32LittleEndian(result.AsSpan(lengthOffset), updated.Length);
+        updated.CopyTo(result, metadataOffset);
+        artifact.AsSpan(metadataOffset + length).CopyTo(result.AsSpan(metadataOffset + updated.Length));
+        WriteModifiedArtifact(path, result);
+    }
+
+    private static int MainInstructionOperandOffset(byte[] bytes, int target = 0, bool sourceName = false, bool text = false)
     {
         using var stream = new MemoryStream(bytes);
         using var reader = new BinaryReader(stream);
@@ -452,6 +551,8 @@ internal static class BytecodeTests
                 return checked((int)stream.Position);
             for (int index = 0; index < 3; index++)
             {
+                if (instruction == target && text && index == 1)
+                    return checked((int)stream.Position);
                 int stringLength = reader.ReadInt32();
                 if (stringLength >= 0)
                     stream.Position += stringLength;

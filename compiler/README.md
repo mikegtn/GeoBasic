@@ -325,6 +325,28 @@ In a separate five-pair phase profile, metadata serialisation for the 70 MiB art
 
 The full compiler conformance suite and all 492 runtime tests passed. The interactive and embedded compiler bootstraps each produced identical artifacts at stages 0, 1 and 2. The Windows x64 CLI interoperability and 255 MiB capacity checks passed.
 
+### Cold compiler loading
+
+Phase timings on the small fixtures showed that loading and verifying the embedded compiler took far longer than serialising their output metadata. The bytecode reader now decodes canonical tagged literals directly, with the existing document reader handling other shapes. A bounded per-read cache reuses short instruction strings after strictly decoding their exact UTF-8 bytes.
+
+On the same 12.9 MB embedded compiler artifact, eight fresh-process rounds measured bytecode decoding at 251.7 ms before the reader changes and 230.7 ms afterwards. Median managed allocation for that phase fell by 1.07 MB. The compiler artifact used in the native CLI was byte-identical to the previous release build.
+
+| Workload | Before buffering (`665f87a`) | Buffered (`e98d2b4`) | Faster reader |
+| --- | ---: | ---: | ---: |
+| One-line program | 690.7 ms | 757.6 ms | 735.0 ms |
+| Procedural example | 776.7 ms | 784.8 ms | 769.3 ms |
+| Generic interfaces example | 750.1 ms | 773.0 ms | 769.4 ms |
+| Generated 5,000 statements | 2,127.5 ms | 2,084.7 ms | 2,101.4 ms |
+| Named module with 3,000 assignments | 1,794.8 ms | 1,813.1 ms | 1,801.6 ms |
+| 70 MiB artifact | 1,458.0 ms | 1,313.2 ms | 1,356.8 ms |
+| Fixed compiler source | 3,283.2 ms | 3,236.5 ms | 3,102.0 ms |
+
+These are fresh-process medians for the packaged Windows x64 `geobasic compile` command. Small workloads used eight balanced rounds, including an identical-build control that measured 731.4, 775.6 and 781.7 ms respectively on the three small fixtures. These shifts put the small end-to-end changes in the range of ordinary run-to-run variation. Larger workloads used six rounds. All 168 timed native artifacts matched the C# reference byte for byte.
+
+An independent eight-pair comparison held the new runtime fixed and changed only the metadata writer. The 70 MiB artifact fell from 1,313.4 to 1,172.4 ms with buffering, a 10.7% reduction. All 32 timed artifacts matched the reference fingerprints.
+
+All 494 runtime tests and full compiler conformance passed. Both three-stage bootstraps produced identical artifacts. The native CLI interoperability and 255 MiB capacity checks passed.
+
 ## Language coverage
 
 The compiler supports the following language features.
