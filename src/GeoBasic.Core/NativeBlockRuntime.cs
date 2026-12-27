@@ -35,8 +35,10 @@ public static partial class Interpreter
             new(ReferenceEqualityComparer.Instance);
 
         private int nativeSuppressionDepth;
-        private bool CanRunNativeBlock => nativeSuppressionDepth == 0 && debugger is null &&
-            !HasPendingAsync && !ActiveCancellation.CanBeCanceled;
+        private bool CanRunUnobservedNativeBlock => nativeSuppressionDepth == 0 && debugger is null && !HasPendingAsync;
+        private bool CanRunNativeBlock => CanRunUnobservedNativeBlock && !ActiveCancellation.CanBeCanceled;
+        private bool CanRunWorkerNativeRoutine => CanRunUnobservedNativeBlock &&
+            workerCancellation.CanBeCanceled && !InTransaction;
 
         private bool IsUnshadowedBuiltin(string name) =>
             !routines.ContainsKey(name) && StandardLibrary.IsBuiltIn(name);

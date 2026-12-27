@@ -101,9 +101,7 @@ Module CompilerFrontend
         Return piece
     End Function
 
-    Function UnterminatedString() As String
-        Return "Unterminated string literal."
-    End Function
+    Const UnterminatedString = "Unterminated string literal."
 
     ' Scan a bounded batch into typed buffers before creating syntax objects.
     ' Keep the cursor local in the hot loop and retain UTF-16 source locations.
@@ -121,6 +119,7 @@ Module CompilerFrontend
         Dim stringDelimiters = """" & lineDelimiters
         Dim wordCharacters = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_0123456789"
         Dim digits = "0123456789"
+        Dim inText = cursor.OpenTexts.Count > 0
         Dim errorMessage = ""
         Dim count = 0
         While position <= sourceLength And count < capacity And errorMessage = ""
@@ -136,9 +135,9 @@ Module CompilerFrontend
             End If
             If position <= sourceLength Then
                 Dim start = position
-                If (character = cr Or character = lf) And cursor.InText() Then
-                    errorMessage = UnterminatedString()
-                    column = cursor.TextColumn()
+                If (character = cr Or character = lf) And inText Then
+                    errorMessage = UnterminatedString
+                    column = cursor.OpenTexts[cursor.OpenTexts.Count - 1]
                 ElseIf character = cr Or character = lf Then
                     kinds[count] = "NewLine"
                     values[count] = lf
@@ -231,7 +230,7 @@ Module CompilerFrontend
                                 closing = InStrAny(source, stringDelimiters, closing + 2)
                             End While
                             If closing = 0 Or Mid(source, closing, 1) <> """" Then
-                                errorMessage = UnterminatedString()
+                                errorMessage = UnterminatedString
                             Else
                                 value = Mid(source, contentStart, closing - contentStart)
                                 If escaped Then
@@ -239,38 +238,12 @@ Module CompilerFrontend
                                 End If
                                 position = closing + 1
                             End If
-                        ElseIf (character = "$" And Mid(source, start + 1, 1) = """") Or (character = "}" And cursor.InText()) Then
-                            Dim opening = character = "$"
-                            If opening Then
-                                cursor.OpenTexts.Add(column)
-                                position = start + 1
-                            End If
-                            Dim piece = ScanText(source, position + 1)
-                            If piece.IsValid Then
-                                value = piece.Value
-                                position = piece.Position
-                                If piece.HasExpression Then
-                                    kind = "TextMiddle"
-                                    If opening Then
-                                        kind = "TextStart"
-                                    End If
-                                Else
-                                    kind = "TextEnd"
-                                    If opening Then
-                                        kind = "String"
-                                    End If
-                                    cursor.OpenTexts.RemoveAt(cursor.OpenTexts.Count - 1)
-                                End If
-                            ElseIf piece.Position = 0 Then
-                                errorMessage = UnterminatedString()
-                                column = cursor.TextColumn()
-                            Else
-                                errorMessage = "Write }} to show a } in text that begins with $."
-                                column = column + piece.Position - start
-                            End If
+                        ElseIf (character = "$" And Mid(source, start + 1, 1) = """") Or (character = "}" And inText) Then
+                            ' The caller handles the interpolation token at the current cursor.
+                            Exit While
                         ElseIf InStr("()[]{}+-*/\&,=<>.?", character) = 0 Then
                             errorMessage = "Unexpected character '" & character & "'."
-                            If character = ":" And cursor.InText() Then
+                            If character = ":" And inText Then
                                 errorMessage = errorMessage & " Use a routine such as FormatNumber to format a value."
                             End If
                         Else
@@ -315,6 +288,39 @@ Module CompilerFrontend
             Me.Column = 1
         End Sub
 
+        Private Function ScanInterpolation(cursor As ScanCursor) As Token
+            Dim start = cursor.Position
+            Dim textStart = start + 1
+            Dim column = cursor.Column
+            Dim opening = Mid(Me.Source, start, 1) = "$"
+            If opening Then
+                cursor.OpenTexts.Add(column)
+                textStart += 1
+            End If
+            Dim piece = ScanText(Me.Source, textStart)
+            If Not piece.IsValid Then
+                If piece.Position = 0 Then
+                    CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.TextColumn()), UnterminatedString)
+                End If
+                CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, column + piece.Position - start), "Write }} to show a } in text that begins with $.")
+            End If
+            Dim kind = "TextMiddle"
+            If piece.HasExpression Then
+                If opening Then
+                    kind = "TextStart"
+                End If
+            Else
+                kind = "TextEnd"
+                If opening Then
+                    kind = "String"
+                End If
+                cursor.OpenTexts.RemoveAt(cursor.OpenTexts.Count - 1)
+            End If
+            cursor.Position = piece.Position
+            cursor.Column = column + piece.Position - start
+            Return New Token(kind, piece.Value, New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, column))
+        End Function
+
         Public Function Scan() As List(Of Token)
             Dim tokens = New List(Of Token)()
             Dim cursor = New ScanCursor(Me.Position, Me.Line, Me.Column)
@@ -331,9 +337,12 @@ Module CompilerFrontend
                 For index As Integer = 0 To count - 1
                     tokens.Add(New Token(kinds[index], values[index], New CompilerSyntax.SourceLocation(Me.SourceName, lines[index], columns[index])))
                 Next index
+                If count < batchSize And cursor.Position <= Len(Me.Source) Then
+                    tokens.Add(Me.ScanInterpolation(cursor))
+                End If
             End While
             If cursor.InText() Then
-                CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.TextColumn()), UnterminatedString())
+                CompilerSyntax.Fail(New CompilerSyntax.SourceLocation(Me.SourceName, cursor.Line, cursor.TextColumn()), UnterminatedString)
             End If
             Me.Position = cursor.Position
             Me.Line = cursor.Line

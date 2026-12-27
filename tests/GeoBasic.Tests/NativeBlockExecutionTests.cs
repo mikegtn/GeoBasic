@@ -1,3 +1,5 @@
+using System.Collections;
+using System.Reflection;
 using GeoBasic.Core;
 
 internal static class NativeBlockExecutionTests
@@ -5,6 +7,7 @@ internal static class NativeBlockExecutionTests
     public static void ExecutionParity()
     {
         NativeEngagement();
+        CancellableNativeEngagement();
         LegacyLoopArtifact();
         VerifyProgram("literal loop step preserves writable counters and remainder faults", """
             Dim n As Integer = 0
@@ -229,7 +232,7 @@ internal static class NativeBlockExecutionTests
             End Function
             Function Slow(values As Integer[]) As Integer
                 While values[1] = 0
-                    values[0] = Increment(values[0])
+                    values[0] = values[0] + 1
                 End While
                 Return values[0]
             End Function
@@ -266,6 +269,120 @@ internal static class NativeBlockExecutionTests
 
         DebuggerParity();
     }
+
+    private static void CancellableNativeEngagement()
+    {
+        if (!System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeSupported ||
+            !System.Runtime.CompilerServices.RuntimeFeature.IsDynamicCodeCompiled)
+            return;
+
+        var syntax = Parser.Parse("""
+            Class Cursor
+                Public Position As Integer
+                Public Function CurrentPosition() As Integer
+                    Return Me.Position
+                End Function
+            End Class
+            Function ReadWords(sourceText As String, cursor As Cursor, words As String[]) As Integer
+                Dim start = cursor.Position
+                Dim count = 0
+                While start <= Len(sourceText) And count < words.Length
+                    Dim endAt = InStrAny(sourceText, " ", start)
+                    If endAt = 0 Then
+                        endAt = Len(sourceText) + 1
+                    End If
+                    words[count] = Mid(sourceText, start, endAt - start)
+                    count = count + 1
+                    start = endAt + 1
+                End While
+                cursor.Position = start
+                Return count
+            End Function
+            Function PositionThroughMethod(cursor As Cursor) As Integer
+                Return cursor.CurrentPosition()
+            End Function
+            Dim cursor = New Cursor()
+            cursor.Position = 1
+            Dim words = New String[2]
+            Print ReadWords("ab cd ef", cursor, words)
+            Print words[0]
+            Print words[1]
+            Print PositionThroughMethod(cursor)
+            """);
+        TypeChecker.Check(syntax);
+        using var cancellation = new CancellationTokenSource();
+        using var output = new StringWriter();
+        var execution = WithWorkerCancellation(syntax, output, cancellation.Token);
+        execution.AddBytecode(BytecodeCompiler.Compile(syntax));
+        execution.Run();
+        var targets = (IDictionary)PrivateField(execution, "routineCallTargets")!;
+        var reader = targets[syntax.Routines.Single(routine => routine.Name == "ReadWords")];
+        var dynamicRead = targets[syntax.Routines.Single(routine => routine.Name == "PositionThroughMethod")];
+        if (reader is null || PrivateField(reader, "complex") is null ||
+            dynamicRead is null || PrivateField(dynamicRead, "complex") is not null ||
+            output.ToString().ReplaceLineEndings("\n").TrimEnd('\n') != "2\nab\ncd\n7")
+            throw new InvalidOperationException("Expected cancellable native string and field access, and VM fallback for dynamic dispatch.");
+
+        CheckNativeCancellationCheckpoints();
+    }
+
+    private static void CheckNativeCancellationCheckpoints()
+    {
+        var syntax = Parser.Parse("""
+            Function Count(values As Integer[]) As Integer
+                values[0] = 1
+                While values[1] = 0
+                    values[0] = values[0] + 1
+                End While
+                Return values[0]
+            End Function
+            """);
+        TypeChecker.Check(syntax);
+        var routine = syntax.Routines.Single();
+        var block = NativeBlock.TryCompileRoutine(routine, _ => null, checkCancellation: true) ??
+            throw new InvalidOperationException("Expected a native routine with cancellation checkpoints.");
+        var values = BasicArray.CreatePrimitiveDefaultArray("Integer", 2, syntax.Span);
+        using var cancellation = new CancellationTokenSource();
+        var execution = WithWorkerCancellation(syntax, TextWriter.Null, cancellation.Token);
+        var context = new NativeBlockContext([new Cell("Integer[]", values)], [], block.Locations, execution);
+        var worker = Task.Run(ObservesCancellation);
+        try
+        {
+            // Observe a write made inside the loop before cancelling, regardless of worker start time.
+            if (!SpinWait.SpinUntil(() => values.ReadIntegerAt(0) > 1, TimeSpan.FromSeconds(5)))
+                throw new InvalidOperationException("The cancellable native loop did not start.");
+            cancellation.Cancel();
+            if (!worker.Wait(TimeSpan.FromSeconds(5)) || !worker.Result)
+                throw new InvalidOperationException("The running native loop did not observe cancellation.");
+        }
+        finally
+        {
+            values.WriteIntegerAt(1, 1);
+        }
+
+        // The entry checkpoint must precede even the writes ahead of the first loop test.
+        values.WriteIntegerAt(0, 0);
+        if (!ObservesCancellation() || values.ReadIntegerAt(0) != 0)
+            throw new InvalidOperationException("A cancelled native invocation wrote to an argument before checking cancellation.");
+
+        bool ObservesCancellation()
+        {
+            try { block.TryInvoke(context, out _); }
+            catch (OperationCanceledException error) when (error.CancellationToken == cancellation.Token) { return true; }
+            return false;
+        }
+    }
+
+    private static Interpreter.Execution WithWorkerCancellation(ProgramSyntax syntax, TextWriter output, CancellationToken cancellation)
+    {
+        var execution = new Interpreter.Execution(syntax, output, TextReader.Null);
+        typeof(Interpreter.Execution).GetField("workerCancellation", BindingFlags.Instance | BindingFlags.NonPublic)!
+            .SetValue(execution, cancellation);
+        return execution;
+    }
+
+    private static object? PrivateField(object target, string name) =>
+        target.GetType().GetField(name, BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(target);
 
     private static void NativeEngagement()
     {

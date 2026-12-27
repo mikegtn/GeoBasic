@@ -206,7 +206,7 @@ Module CompilerLinker
     Const SourceParseWindow = 8
     Const MinimumParallelSourceBytes = 96 * 1024
     Const MaximumParallelSourceBytes = 2 * 1024 * 1024
-    Const MinimumParallelBatchBytes = 512 * 1024
+    Const MinimumParallelBatchBytes = 384 * 1024
 
     Function SourceParseWorkers() As Integer
         Try
@@ -255,10 +255,9 @@ Module CompilerLinker
 
         Public Function Run() As SourceParseBatch
             ' A sender joins its own Async jobs before returning to Wait.
-            For index As Integer = 1 To Me.Workers - 1
+            For index As Integer = 0 To Me.Workers - 1
                 Async(Me.ParseShard(index) As SourceParseBatch, Me.Completed)
             Next index
-            Me.ParseShard(0)
             Return Me
         End Function
 
@@ -352,7 +351,7 @@ Module CompilerLinker
                     End If
                 End If
             Next index
-            ' Each batch starts cancellable executions that lack the serial lexer's native fast paths.
+            ' Allow enough work to offset the cost of starting the worker executions.
             If files.Count < 2 Or batchBytes < MinimumParallelBatchBytes Then
                 Return
             End If

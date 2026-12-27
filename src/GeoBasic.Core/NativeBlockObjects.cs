@@ -15,7 +15,8 @@ internal sealed partial class NativeBlock
         // or an assignment's right hand side can alter the source object.
         private int PrepareObjectMember(MemberExpr member)
         {
-            if (!IsCheckedObject(member.Receiver))
+            // Literal field access is handled separately. Dynamic dispatch can run user code.
+            if (checkCancellation || !IsCheckedObject(member.Receiver))
                 throw new UnsupportedBlockException();
 
             int site = objectSites++;
@@ -125,6 +126,8 @@ internal sealed partial class NativeBlock
 
         private ValueType NewObject(NewExpr creation)
         {
+            if (checkCancellation)
+                throw new UnsupportedBlockException();
             int site = objectSites++;
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(OpCodes.Ldstr, creation.TypeName);
@@ -179,6 +182,8 @@ internal sealed partial class NativeBlock
 
         private void ForEachObject(ForEachStmt loop)
         {
+            if (checkCancellation)
+                throw new UnsupportedBlockException();
             il.Emit(OpCodes.Ldarg_0);
             Require(Expression(loop.Collection), ValueType.ObjectArray);
             il.Emit(OpCodes.Ldc_I4, Location(loop.Span));

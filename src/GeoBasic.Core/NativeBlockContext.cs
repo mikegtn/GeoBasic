@@ -81,6 +81,8 @@ internal sealed partial class NativeBlockContext(
     public bool Entered { get; set; }
     public int FaultLocation { get; set; } = -1;
 
+    internal void CheckCancellation() => objectExecution!.CheckAsyncCancellation();
+
     // An activation owns its argument space. An object call can recursively
     // enter this same block while an outer primitive call is evaluating args.
     internal void Activate(Cell[] cells, ClassDecl? owner, Interpreter.ObjectInstance? receiver)

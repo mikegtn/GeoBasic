@@ -240,6 +240,8 @@ End Module
     right = work / "ParallelRight.bas"
     right_source = module_source("ParallelRight", '    Import "./ParallelShared.bas"',
                                  "ParallelShared.Value() + 2")
+    # Exercise resuming the worker's token scan after a text interpolation.
+    right_source = right_source.replace("Dim increment = 1", 'Dim increment = ToInt($"{1}")')
     right.write_text(right_source, encoding="utf-8")
     imports = 'Import ParallelLeft\nImport "ParallelRight.bas"\n'
     program = imports + "Print ParallelLeft.Total()\nPrint ParallelRight.Total()\n"

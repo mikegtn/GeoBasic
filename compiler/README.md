@@ -349,7 +349,7 @@ All 494 runtime tests and full compiler conformance passed. Both three-stage boo
 
 ### Parallel lexing and parsing of source imports
 
-The self-hosted compiler can read, lex and parse independent source imports on worker threads. It considers up to eight adjacent imports at a time. A batch requires at least two distinct `.bas` files of 96 KiB to 2 MiB each, with at least 512 KiB of source in total. The default is four workers. Set `GEOBASIC_COMPILER_JOBS` to a value from 1 to 8 to change the limit. A value of 1 makes all source parsing serial.
+The self-hosted compiler can read, lex and parse independent source imports on worker threads. It considers up to eight adjacent imports at a time. A batch requires at least two distinct `.bas` files of 96 KiB to 2 MiB each, with at least 384 KiB of source in total. The default is four workers. Set `GEOBASIC_COMPILER_JOBS` to a value from 1 to 8 to change the limit. A value of 1 makes all source parsing serial.
 
 The linker consumes parsed trees in its existing depth-first import order. It resolves each import and rereads the source at that point, using a prepared tree only when the path and text match. This preserves compiled-module precedence, declaration order and the first diagnostic. Small imports, imports without an eligible sibling and failed speculative parses follow the ordinary source path.
 
@@ -378,7 +378,7 @@ Full compiler conformance passed, including 61 exact example artifacts and six i
 
 A phase profile of the initial parallel build timed the layered import walk at 2.27 s with one worker, 2.41 s with two and 2.32 s with four. Median process CPU time rose from 5.97 s with one worker to 8.39 s with four. Cancellable workers use the interpreted lexer path. Their extra work on the four sibling roots offset the concurrency, and the linker parsed each feeder serially after the join.
 
-The 512 KiB minimum counts only distinct source files that qualify for the current batch. In the trace, the layered fixture's four roots totalled 470 KiB and ran serially. The eight large siblings totalled 914 KiB and ran in one four-worker batch. Both traced builds produced the same bytes as the C# compiler.
+The 512 KiB minimum in `020df93` counted only distinct source files that qualified for the current batch. In the trace, the layered fixture's four roots totalled 470 KiB and ran serially. The eight large siblings totalled 914 KiB and ran in one four-worker batch. Both traced builds produced the same bytes as the C# compiler.
 
 Six interleaved rounds on the same Windows x64 machine measured these fresh-process wall times.
 
@@ -396,6 +396,38 @@ Six interleaved rounds on the same Windows x64 machine measured these fresh-proc
 The layered build used 31.5% less CPU time, falling from 7.04 s to 4.82 s. Its wall time was within 19 ms of the previous default and 34 ms of the one-worker control. The eight-sibling build took 11.6% less wall time than the one-worker control and was within 27 ms of the previous default.
 
 All 144 timed native artifacts matched the C# compiler byte for byte. Full compiler and runtime conformance, the 255 MiB capacity checks and the native CLI interoperability suite passed. Both three-stage bootstraps again reproduced identical bytecode at every stage.
+
+#### Native lexing in cancellable workers
+
+The native routine emitter can compile a worker's lexer batch with checks of the active cancellation token at routine entry and at each loop header. The worker variant supports direct field access, typed arrays and collections, and the existing string intrinsics. Routines that dispatch dynamic object members or call other user routines use the VM in cancellable workers. Debugger, pending callback and transaction checks still apply. Wait retains its cooperative timeout and suppresses the success handler after expiry.
+
+The scanner stops before an interpolation delimiter, which the lexer handles using the ordinary text routine before resuming the batch scan. The batch coordinator starts all shards on child executions and joins them through Wait. Each shard can use native code with its own empty callback queue. The batch minimum is now 384 KiB, so the layered fixture's 470 KiB group qualifies.
+
+Four interleaved profiling rounds compared the same compiler with worker-native execution enabled, disabled and with one worker. Every native run entered the native lexer on four workers. All 32 timed artifacts, including the `020df93` control, matched the C# reference byte for byte.
+
+| Workload | `020df93` | Native workers | Interpreted workers | One worker |
+| --- | ---: | ---: | ---: | ---: |
+| Four large siblings with feeders | 4,191.5 ms | 3,439.0 ms | 3,837.6 ms | 3,767.5 ms |
+| Eight large sibling imports | 3,756.1 ms | 3,207.3 ms | 3,543.2 ms | 3,629.2 ms |
+
+Six further rounds measured the packaged Windows x64 executable in fresh processes. Medians include startup and the artifact write.
+
+| Workload | `020df93` | New default | New build with one worker |
+| --- | ---: | ---: | ---: |
+| One-line program | 638.7 ms | 639.1 ms | 649.9 ms |
+| Procedural example | 709.3 ms | 732.9 ms | 695.1 ms |
+| Generic interfaces example | 760.0 ms | 767.0 ms | 752.9 ms |
+| Source-module example | 729.7 ms | 723.5 ms | 719.5 ms |
+| 24 small named imports | 703.4 ms | 714.1 ms | 714.7 ms |
+| Four large siblings with feeders | 4,231.9 ms | 3,531.4 ms | 3,686.1 ms |
+| Eight large sibling imports | 4,033.0 ms | 3,655.7 ms | 4,067.5 ms |
+| Fixed compiler source | 3,179.2 ms | 2,771.3 ms | 2,809.0 ms |
+
+The layered build took 16.6% less wall time than `020df93` and 4.2% less than the same build with one worker. Its CPU time rose from 4.84 s to 5.43 s compared with `020df93`. The eight-sibling build took 9.4% less wall time and 14.8% less CPU time than `020df93`. All 144 timed artifacts matched the C# compiler byte for byte.
+
+An eight-round small-program repeat measured 640.8 to 661.5 ms for the one-line program, 675.1 to 665.8 ms for procedural and 756.6 to 757.9 ms for generic interfaces. The identical new-build control measured 664.4, 661.6 and 737.9 ms respectively. All 96 repeat artifacts matched the C# reference byte for byte.
+
+Full compiler conformance, all 494 runtime tests, the 255 MiB capacity checks and native CLI interoperability passed. The runtime tests cover cancellation before native entry, cancellation in a running native loop and Wait timeout handling. The interactive and embedded bootstraps each produced identical stage 0, 1 and 2 artifacts.
 
 ## Language coverage
 
