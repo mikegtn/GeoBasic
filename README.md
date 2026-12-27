@@ -1360,12 +1360,11 @@ The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and
 Build and package the extension from the repository root with .NET 10, Node.js and npm installed.
 
 ```powershell
-dotnet publish src/GeoBasic.Cli --configuration Release --output vscode-extension/runtime -p:UseAppHost=false --self-contained false
 Push-Location vscode-extension
 npm test
-npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.40.0.vsix
+./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.50.0/editor
+code --install-extension artifacts/geobasic-0.50.0/editor/geobasic-0.41.0.vsix
 ```
 
 The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
