@@ -250,6 +250,7 @@ The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different reposi
 The repository has these modules:
 
 - [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. CloudDrive 1.1.0 requires GeoBasic 0.48 or later and ships with 0.49. An installed copy of CloudDrive 1.0.1 can still run on GeoBasic 0.47.
+- [JsonUtils](docs/json-utils.md) pretty-prints JSON, builds and resolves JSON Pointers and applies JSON Merge Patch.
 - [SharePoint](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules
@@ -1472,7 +1473,9 @@ Use `RegexMatch` to find the first regular expression match and read its numbere
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.50](docs/GeoBook-0.50.pdf) is the tenth edition of the language handbook. It covers the 0.49 language additions and the 0.50 compiler and runtime changes. [Appendix A](docs/GeoBook-0.50-Appendix-A.pdf) is available separately as a technical reference. Previous editions for [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+[The GeoBook 0.50](docs/GeoBook-0.50.pdf) is the revised tenth edition of the language handbook. It covers the 0.49 language additions and the 0.50 compiler and runtime changes. Chapter 5, pages 27–28, shows how to install and use [JsonUtils](docs/json-utils.md). The separate [Appendix A](docs/GeoBook-0.50-Appendix-A.pdf) lists all seven functions in sections A.77 and A.78.
+
+Previous editions for [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 
