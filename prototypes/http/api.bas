@@ -7,25 +7,21 @@ Function ErrorResponse(status As Integer, message As String) As JsonValue
     Return Response(status, JsonSet(JsonObject(), "error", JsonFromString(message)))
 End Function
 
-Interface ToolHandler
-    Function Invoke(arguments As JsonValue, subject As String) As JsonValue
-End Interface
+Delegate Function ToolHandler(arguments As JsonValue, subject As String) As JsonValue
 
-Class GreetingTool Implements ToolHandler
-    Public Function Invoke(arguments As JsonValue, subject As String) As JsonValue
-        Dim name As String
-        Try
-            name = JsonString(JsonGet(arguments, "name"))
-            If Trim(name) = "" Then
-                Throw "A name is required."
-            End If
-        Catch problem
-            Return ErrorResponse(400, "The request body must be a JSON object with a non-blank string name.")
-        End Try
-        Dim body = JsonSet(JsonObject(), "message", JsonFromString("Hello, " & name & "!"))
-        Return Response(200, JsonSet(body, "subject", JsonFromString(subject)))
-    End Function
-End Class
+Function Greet(arguments As JsonValue, subject As String) As JsonValue
+    Dim name As String
+    Try
+        name = JsonString(JsonGet(arguments, "name"))
+        If Trim(name) = "" Then
+            Throw "A name is required."
+        End If
+    Catch problem
+        Return ErrorResponse(400, "The request body must be a JSON object with a non-blank string name.")
+    End Try
+    Dim body = JsonSet(JsonObject(), "message", JsonFromString("Hello, " & name & "!"))
+    Return Response(200, JsonSet(body, "subject", JsonFromString(subject)))
+End Function
 
 Function ClockMinutes(text As String) As Integer
     If RegexMatch(text, "\A([01][0-9]|2[0-3]):[0-5][0-9]\z") = Nothing Then
@@ -34,21 +30,19 @@ Function ClockMinutes(text As String) As Integer
     Return ToInt(Left(text, 2)) * 60 + ToInt(Right(text, 2))
 End Function
 
-Class JourneyMinutesTool Implements ToolHandler
-    Public Function Invoke(arguments As JsonValue, subject As String) As JsonValue
-        Dim departure As Integer
-        Dim arrival As Integer
-        Try
-            departure = ClockMinutes(JsonString(JsonGet(arguments, "departure")))
-            arrival = ClockMinutes(JsonString(JsonGet(arguments, "arrival")))
-        Catch problem
-            Return ErrorResponse(400, "Supply departure and arrival as 24-hour times in HH:mm format.")
-        End Try
-        Dim elapsed = (arrival - departure + 1440) Mod 1440
-        Dim body = JsonSet(JsonObject(), "minutes", JsonFromInt(elapsed))
-        Return Response(200, JsonSet(body, "nextDay", JsonFromBool(arrival < departure)))
-    End Function
-End Class
+Function JourneyMinutes(arguments As JsonValue, subject As String) As JsonValue
+    Dim departure As Integer
+    Dim arrival As Integer
+    Try
+        departure = ClockMinutes(JsonString(JsonGet(arguments, "departure")))
+        arrival = ClockMinutes(JsonString(JsonGet(arguments, "arrival")))
+    Catch problem
+        Return ErrorResponse(400, "Supply departure and arrival as 24-hour times in HH:mm format.")
+    End Try
+    Dim elapsed = (arrival - departure + 1440) Mod 1440
+    Dim body = JsonSet(JsonObject(), "minutes", JsonFromInt(elapsed))
+    Return Response(200, JsonSet(body, "nextDay", JsonFromBool(arrival < departure)))
+End Function
 
 ' A registered tool keeps its advertised schema and its deferred implementation together.
 Class RegisteredTool
@@ -87,14 +81,14 @@ Function ToolRegistry() As List(Of RegisteredTool)
     Dim greeting = ParseJson("{""type"":""object"",""required"":[""name""],""additionalProperties"":false}")
     greeting = JsonSet(greeting, "properties", person)
     Dim greetingHelp = "Greet a named person and return the verified caller's subject."
-    tools.Add(New RegisteredTool("greet", greetingHelp, greeting, New GreetingTool()))
+    tools.Add(New RegisteredTool("greet", greetingHelp, greeting, AddressOf Greet As ToolHandler))
 
     Dim clock = ParseJson("{""type"":""string"",""pattern"":""^([01][0-9]|2[0-3]):[0-5][0-9]$""}")
     Dim times = JsonSet(JsonSet(JsonObject(), "departure", clock), "arrival", clock)
     Dim journey = ParseJson("{""type"":""object"",""required"":[""departure"",""arrival""],""additionalProperties"":false}")
     journey = JsonSet(journey, "properties", times)
     Dim journeyHelp = "Count minutes between HH:mm times. An earlier arrival falls on the next day. Equal times give zero."
-    tools.Add(New RegisteredTool("journey_minutes", journeyHelp, journey, New JourneyMinutesTool()))
+    tools.Add(New RegisteredTool("journey_minutes", journeyHelp, journey, AddressOf JourneyMinutes As ToolHandler))
     Return tools
 End Function
 
@@ -138,8 +132,7 @@ Function HandleAuthenticated(request As JsonValue, method As String) As JsonValu
         Return ErrorResponse(400, "The request body must be a JSON object with a non-blank string name.")
     End Try
     If method = "POST" Then
-        Dim greeting = New GreetingTool()
-        Return greeting.Invoke(body, subject)
+        Return Greet(body, subject)
     End If
     Return HandleMcp(method, body, subject)
 End Function

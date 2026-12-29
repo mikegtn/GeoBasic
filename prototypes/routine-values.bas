@@ -1,4 +1,5 @@
-' A routine call supplies a type-checked value at the point of use.
+Delegate Function IntegerSource() As Integer
+
 Function PlatformCount() As Integer
     Return 13
 End Function
@@ -7,21 +8,11 @@ Function WithSpare(count As Integer) As Integer
     Return count + 1
 End Function
 
-' A typed object models a value provider when evaluation needs to wait.
-Interface IntegerSource
-    Function ReadValue() As Integer
-End Interface
-
-Class PlatformSource Implements IntegerSource
-    Public Function ReadValue() As Integer
-        Return PlatformCount()
-    End Function
-End Class
-
 Function ReadAndAddSpare(source As IntegerSource) As Integer
-    Return WithSpare(source.ReadValue())
+    Return WithSpare(source.Invoke())
 End Function
 
+' The first call obtains a count now. The second lets the consumer ask for it.
 Print WithSpare(PlatformCount())
-Dim deferred As IntegerSource = New PlatformSource()
+Dim deferred = AddressOf PlatformCount As IntegerSource
 Print ReadAndAddSpare(deferred)

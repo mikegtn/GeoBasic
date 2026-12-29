@@ -1,23 +1,42 @@
-# Routine values
+# Typed references to named functions
 
-Both compilers already accept a routine call as an argument. They evaluate it at the call site and check its return type against the receiving parameter. Run the prototype to compare an immediate call with a value provider evaluated by its consumer.
+The [example](routine-values.bas) compares an immediate call with a function passed to its consumer. Run it with a 0.51 development build.
 
     geobasic run prototypes/routine-values.bas
 
-Each line prints 14. Changing the provider to return a String fails static checking. A bare routine name still resolves as a variable in a value expression.
+Both lines print 14. In the first, `PlatformCount()` supplies an Integer before `WithSpare` runs. In the second, `ReadAndAddSpare` decides when to call `source.Invoke()`.
 
-A deferred call can use a typed interface today, as the second example shows. First-class routine values would need an explicit way to capture a routine or method and an exact parameter and return signature. Start by binding a named routine or bound method and calling it through that signature. Define the lifetime of the receiver, the meaning of mutable captures and the existing Async and Wait restrictions before supporting closures. Return-type checking controls what value crosses the boundary. Calls can still have effects, including I/O.
+```basic
+Delegate Function IntegerSource() As Integer
+Dim deferred = AddressOf PlatformCount As IntegerSource
+Print ReadAndAddSpare(deferred)
+```
+
+Changing the declared result of `PlatformCount` to String makes the binding fail at compile time. A bare name still denotes a variable or constant. The [language specification](../docs/language-specification.md#named-function-references) covers signature matching and module imports.
 
 ## Registering MCP tools
 
-The [HTTP sample](http/api.bas) stores a handler alongside each tool's name, description and input schema. Listing tools reads the definitions. Calling a tool selects a handler by name, checks the argument keys against its schema and supplies the arguments and verified subject. Both `greet` and `journey_minutes` implement the same contract.
+The [HTTP sample](http/api.bas) registers each tool before the caller's arguments and identity are available. In 0.50 each tool needed a class whose only member was an `Invoke` method. Both registrations now name the function directly.
 
 ```basic
-Interface ToolHandler
-    Function Invoke(arguments As JsonValue, subject As String) As JsonValue
-End Interface
+Delegate Function ToolHandler(arguments As JsonValue, subject As String) As JsonValue
+
+tools.Add(New RegisteredTool("greet", greetingHelp, greeting, AddressOf Greet As ToolHandler))
+tools.Add(New RegisteredTool("journey_minutes", journeyHelp, journey, AddressOf JourneyMinutes As ToolHandler))
 ```
 
-In registration trials both 0.50 compilers accepted the handler objects and rejected a mismatched `Invoke` signature. With an equivalent named function, passing `Greet` produced `Unknown variable 'Greet'`. Passing `Greet(JsonObject(), "test")` supplied a `JsonValue` where the registry expected a `ToolHandler`. At registration time the caller's arguments and identity are still unknown.
+Listing tools reads the descriptions and schemas without running either function. On a call, `RegisteredTool.CallTool` checks the supplied keys, then calls `Me.handler.Invoke(arguments, subject)`. The host still supplies the verified subject separately. The HTTP greeting route calls the same `Greet` function directly.
 
-This gives a specific use for a typed reference to a named function. Each stateless tool could supply a function directly and share the same checked signature. The registry would still own the schema and dispatch rules. Neither tool captures local variables, so this example gives no evidence of a need for closures.
+The two classes have disappeared from the program's source. Both compilers generate a stateless forwarding class for each function and signature pair in a source unit. This preserves the existing call checks and object semantics. It still costs an allocation when a reference is created and an extra method call when it runs.
+
+## Closure scope for a later version
+
+Neither MCP tool needs to retain a local variable. A useful test for a future closure would be a factory that returns a fare calculator with its own discount rate. Create two calculators, let the factory return, then call them in either order. Each should retain its own rate.
+
+The smallest experiment would keep the declared delegate signature and allow a function body to retain explicitly selected, read-only values. Before choosing syntax, settle these questions.
+
+- **Lifetime.** What keeps a captured value alive after the defining call returns, and when can the runtime release it? A bound instance method would also retain its receiver. Treat receiver binding as a separate decision.
+- **Mutation.** Copying a record and copying an object reference have different effects in GeoBasic. Decide what should happen when a caller reassigns a variable, mutates a referenced object or creates several functions in a loop. Shared writable variables would need their own rules.
+- **Execution.** Define how captured state behaves on transaction rollback, across asynchronous workers and after a `Wait` timeout. Check that the debugger can show retained state and that both compilers can verify the same module after the original source has gone.
+
+The 0.51 implementation stops at named functions. Lambda bodies, nested functions, bound methods and captured environments remain outside this change.

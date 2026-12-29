@@ -1,9 +1,10 @@
 # GeoBasic HTTP and MCP prototype
 
-The 0.51 development host uses ASP.NET Core and the official C# MCP SDK. The [GeoBasic program](api.bas) supplies both tool definitions and their implementations. Run the host from the repository root with the .NET 10 SDK and a local GeoBasic 0.50 executable or DLL. The host prints its loopback address on startup. Omit the port to use a free one.
+The 0.51 development host uses ASP.NET Core and the official C# MCP SDK. The [GeoBasic program](api.bas) supplies both tool definitions and their implementations. Its source uses typed function references, so build the 0.51 runtime from this checkout with the .NET 10 SDK. The host prints its loopback address on startup. Omit the port to use a free one.
 
 ```sh
-dotnet run --project prototypes/http -- /path/to/geobasic prototypes/http/api.bas 8080
+dotnet build src/GeoBasic.Cli -c Release
+dotnet run --project prototypes/http -- "$PWD/src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll" "$PWD/prototypes/http/api.bas" 8080
 ```
 
 `GET /health` and `POST /echo` are public. `POST /v1/greeting` and the Streamable HTTP endpoint at `/mcp` require authentication. Both return `503` until the host has an authority and API audience.
@@ -22,7 +23,7 @@ Set `GEOBASIC_HTTP_AUTHORITY` to the HTTPS issuer URL of an OpenID Connect provi
 ```sh
 export GEOBASIC_HTTP_AUTHORITY=https://issuer.example
 export GEOBASIC_HTTP_AUDIENCE=https://api.example/geobasic
-dotnet run --project prototypes/http -- /path/to/geobasic prototypes/http/api.bas 8080
+dotnet run --project prototypes/http -- "$PWD/src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll" "$PWD/prototypes/http/api.bas" 8080
 ```
 
 With `ACCESS_TOKEN` set to a token issued for the greeting API, call the loopback host from the same computer.
@@ -55,7 +56,9 @@ Use 24-hour `HH:mm` times. An earlier arrival means the following day. Equal tim
 
 The host sends one UTF-8 JSON line to standard input. Read it with `ParseJson(ReadLine())`. The envelope contains `method`, `path`, `query`, `contentType` and a string `body`. On protected routes it also contains `identity.subject` and `identity.scopes` from the validated token. The host keeps the bearer token out of the envelope.
 
-For `/mcp` the SDK handles protocol negotiation and framing. The handler receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. Print one JSON object containing an integer `status` and JSON `body`, then exit with zero. `ToolRegistry` supplies both the listing and the handler objects used for dispatch. [Routine values experiment](../routine-values.md#registering-mcp-tools)
+For `/mcp` the SDK handles protocol negotiation and framing. The handler receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. Print one JSON object containing an integer `status` and JSON `body`, then exit with zero.
+
+[`ToolRegistry`](../routine-values.md#registering-mcp-tools) stores a typed reference to `Greet` or `JourneyMinutes` with each tool's description and schema. Both implement `Delegate Function ToolHandler(arguments As JsonValue, subject As String) As JsonValue`. The greeting route also calls `Greet` directly.
 
 ## Verification
 
@@ -63,8 +66,18 @@ Run the tests in a Python virtual environment. Each starts an isolated loopback 
 
 ```sh
 python -m pip install cryptography "mcp==2.4.1"
-python prototypes/http/smoke.py --runtime /path/to/geobasic
-python prototypes/http/mcp_smoke.py --runtime /path/to/geobasic
+python prototypes/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
+python prototypes/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
-Use `--runtime /path/to/geobasic-cs` to test the reference compiler. To exercise compiled code, compile `api.bas` and supply `--program /path/to/api.blc` to `mcp_smoke.py`.
+The source run uses the shared runtime's reference frontend. To test bytecode from each compiler, run these commands in PowerShell from the repository root.
+
+```powershell
+$runtime = 'src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll'
+$build = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
+dotnet $runtime compile prototypes/http/api.bas "$build/reference.blc"
+dotnet $runtime compile compiler/main.bas "$build/compiler.blc"
+@('prototypes/http/api.bas', "$build/self.blc") | dotnet $runtime run "$build/compiler.blc"
+python prototypes/http/mcp_smoke.py --runtime $runtime --program "$build/reference.blc"
+python prototypes/http/mcp_smoke.py --runtime $runtime --program "$build/self.blc"
+```
