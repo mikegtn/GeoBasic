@@ -39,8 +39,6 @@ End If
 
 All four functions return a string. Formatting changes only whitespace outside quoted strings. It preserves
 member order, escape sequences and number spellings. Empty arrays and objects stay on one line.
-To use an existing PrettyJson program, change `Import PrettyJson` to `Import JsonUtils` and replace
-`PrettyJson.` with `JsonUtils.`. The four formatting functions keep their original signatures.
 
 ## Locate a nested value
 
