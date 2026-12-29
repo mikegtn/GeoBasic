@@ -83,6 +83,37 @@ test('catalog contains every standard library routine plus all dialect keywords 
     assert.ok(complete('Dim x As ').includes('Vehicles'));
 });
 
+test('named function references expose Invoke for local and module delegate signatures', () => {
+    const actions = ls.parseDocument([
+        'Module Actions',
+        'Delegate Function Label(text As String, n As Integer) As String',
+        'Function Describe(name As String, count As Integer) As String',
+        '    Return name & ToStr(count)',
+        'End Function',
+        'End Module'
+    ].join('\n'), path.resolve('Actions.bas'));
+    const source = ls.parseDocument([
+        'Import Actions',
+        'Delegate Function Reader() As Integer',
+        'Dim read As Reader',
+        "Dim format = AddressOf Actions.Describe As Actions.Label ' deferred",
+        'Dim text = format.Invoke("ticket", 2)',
+        'Print text'
+    ].join('\n'), entryPath);
+    const all = [source, actions];
+    const complete = before => names(ls.completionSymbols(source, all, 5, before));
+    assert.ok(complete('Dim x As ').includes('Reader'));
+    assert.ok(complete('Print read.').includes('Invoke'));
+    assert.ok(complete('Print format.').includes('Invoke'));
+    assert.equal(ls.hoverSymbol(source, all, 5, 'text').type, 'String');
+    assert.deepEqual(ls.signatureAt(source, all, 5, 'format.Invoke(').symbol.parameters, ['text As String', 'n As Integer']);
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const binding = patterns.find(pattern => pattern.name === 'keyword.operator.addressof.geobasic');
+    const operator = new RegExp(binding.match.slice(4), 'iu');
+    assert.ok(operator.test('AddressOf Actions.Describe As Actions.Label'));
+    assert.ok(!operator.test('Print AddressOf And True'));
+});
+
 test('typed JSON signatures and result members resolve source and compiled module types', () => {
     const compiled = ls.parseDocument([
         'Module Models',

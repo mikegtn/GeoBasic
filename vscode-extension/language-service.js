@@ -14,7 +14,8 @@ const balanced = (open, close, levels) => {
 };
 const callSuffix = balanced('(', ')', 3);
 const genericSuffix = String.raw`\(\s*Of\s+(?:[^()\r\n]|${balanced('(', ')', 3)})*\)`;
-const typeName = String.raw`${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?(?:\s*\?)?(?:\s*\[\s*\])?`;
+const qualifiedName = String.raw`${identifier}(?:\s*\.\s*${identifier})?`;
+const typeName = String.raw`${qualifiedName}(?:\s*${genericSuffix})?(?:\s*\?)?(?:\s*\[\s*\])?`;
 const indexSuffix = balanced('[', ']', 2);
 const suffix = String.raw`(?:\s*(?:${callSuffix}|${indexSuffix}))*`;
 const memberPart = String.raw`${identifier}${suffix}`;
@@ -55,6 +56,8 @@ const keywords = {
     Class: 'Declares an object type with reference semantics, fields, properties and routines. As a generic constraint, requires a reference type.',
     Sub: 'Declares a routine with no return value. Sub New declares a constructor.',
     Function: 'Declares a routine with a typed return value.',
+    Delegate: 'Declares a typed function signature with a single Invoke method.',
+    AddressOf: 'Binds a named function to a signature for later use. For example, AddressOf Greet As ToolHandler.',
     Public: 'Makes a class member accessible to other code.',
     Private: 'Limits class member access to its declaring class.',
     Protected: 'Allows access to a class member from its declaring class and derived classes.',
@@ -382,6 +385,18 @@ function parseDocument(source, fileName = '') {
         const module = re(String.raw`^Module\s+(${identifier})\b`).exec(code);
         if (module) { doc.name = module[1]; continue; }
 
+        // Use the same interface shape as a compiled module's symbol index.
+        const delegate = re(String.raw`^Delegate\s+Function\s+(${identifier})\s*(${callSuffix})\s+As\s+(${typeName})$`).exec(code);
+        if (delegate && !owner && !scope) {
+            const invoke = newSymbol('Invoke', 'routine', cleanType(delegate[3]), line, {
+                parameters: parseParameters(delegate[2].slice(1, -1)), access: 'public'
+            });
+            doc.declarations.push(newSymbol(delegate[1], 'interface', '', line, {
+                members: [invoke], bases: [], end: line
+            }));
+            continue;
+        }
+
         const type = re(String.raw`^(?:Abstract\s+)?(Class|Interface|Type|Enum)\s+(${identifier})(.*)$`).exec(code);
         if (type) {
             const generic = re(String.raw`^\s*(${genericSuffix})`).exec(type[3]);
@@ -681,6 +696,10 @@ function typeOfExpression(expression, current, visited = new Set()) {
     const doc = current.doc;
     const expr = expression.trim();
     if (!expr || /^Nothing$/i.test(expr)) return { name: '', doc };
+    if (/^AddressOf\s/i.test(expr)) {
+        const binding = re(String.raw`^AddressOf\s+${qualifiedName}\s+As\s+(${qualifiedName})\s*$`).exec(expressionCode(expr));
+        if (binding) return { name: cleanType(binding[1]), doc };
+    }
     const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?(?:\s*\?)?)\s*(\(|\[)`).exec(expr);
     if (allocation) {
         const written = cleanType(allocation[1]);
