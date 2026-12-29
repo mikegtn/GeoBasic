@@ -232,6 +232,7 @@ The `GEOBASIC_MODULE_REPOSITORY` environment variable selects a different reposi
 The repository has these modules:
 
 - [CloudDrive](docs/cloud-drive.md) reads and writes files on OneDrive, Dropbox and iCloud Drive with the same methods. CloudDrive 1.1.0 requires GeoBasic 0.48 or later and ships with 0.49. An installed copy of CloudDrive 1.0.1 can still run on GeoBasic 0.47.
+- [JsonUtils](docs/json-utils.md) pretty-prints JSON, builds and resolves JSON Pointers and applies JSON Merge Patch.
 - [SharePoint](docs/sharepoint.md) reads and writes files and lists on SharePoint Online sites.
 
 ## Install and manage compiled modules
