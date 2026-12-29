@@ -3,6 +3,7 @@ using System.Net;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 const int MaximumBody = 64 * 1024;
 const int MaximumOutput = 256 * 1024;
@@ -26,10 +27,22 @@ if (!File.Exists(runtime) || !File.Exists(program) ||
 }
 
 int port = args.Length == 3 ? int.Parse(args[2]) : 0;
+GreetingAuthentication? authentication;
+try
+{
+    authentication = GreetingAuthentication.FromEnvironment();
+}
+catch (ArgumentException error)
+{
+    Console.Error.WriteLine(error.Message);
+    return 2;
+}
+
 var builder = WebApplication.CreateSlimBuilder();
 // This prototype owns its listeners. Ambient Kestrel configuration can add endpoints to Listen().
 builder.Configuration.Sources.Clear();
 builder.Logging.ClearProviders();
+authentication?.AddServices(builder.Services);
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.Listen(IPAddress.Loopback, port);
@@ -42,7 +55,39 @@ builder.WebHost.ConfigureKestrel(options =>
 
 await using var app = builder.Build();
 using var slots = new SemaphoreSlim(4);
-app.Run(async context =>
+
+const string GreetingPath = "/v1/greeting";
+if (authentication is null)
+    app.MapPost(GreetingPath, context => Fail(context, 503, "Greeting authentication is not configured."));
+else
+{
+    app.UseAuthentication();
+    app.UseAuthorization();
+    app.MapPost(GreetingPath, HandleGreeting).RequireAuthorization(GreetingAuthentication.Policy);
+}
+
+// Reserve the path for this endpoint, including methods that the BASIC handler does not implement.
+app.Map(GreetingPath, context =>
+{
+    context.Response.Headers.Allow = "POST";
+    return Fail(context, 405, "Use POST for this endpoint.");
+}).WithOrder(1);
+app.MapFallback("/{**path}", context => Dispatch(context));
+
+await app.StartAsync();
+Console.WriteLine($"Listening on {app.Urls.Single()}");
+await app.WaitForShutdownAsync();
+return 0;
+
+Task HandleGreeting(HttpContext context)
+{
+    if (!context.Request.HasJsonContentType())
+        return Fail(context, 415, "Send the request body as JSON.");
+
+    return Dispatch(context, GreetingAuthentication.IdentityFor(context.User));
+}
+
+async Task Dispatch(HttpContext context, RequestIdentity? identity = null)
 {
     if (!await slots.WaitAsync(0, context.RequestAborted))
     {
@@ -61,14 +106,13 @@ app.Run(async context =>
 
         using var input = new StreamReader(context.Request.Body, new UTF8Encoding(false, true),
             detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-        var envelope = JsonSerializer.Serialize(new
-        {
-            method = context.Request.Method,
-            path = context.Request.Path.Value,
-            query = context.Request.QueryString.Value,
-            contentType = context.Request.ContentType ?? "",
-            body = await input.ReadToEndAsync(deadline.Token)
-        });
+        var envelope = JsonSerializer.Serialize(new RequestEnvelope(
+            context.Request.Method,
+            identity is null ? context.Request.Path.Value : GreetingPath,
+            context.Request.QueryString.Value,
+            context.Request.ContentType ?? "",
+            await input.ReadToEndAsync(deadline.Token),
+            identity), JsonSerializerOptions.Web);
         var (status, body) = await RunHandler(envelope, deadline.Token);
         context.Response.StatusCode = status;
         if (status is not (204 or 304) && !HttpMethods.IsHead(context.Request.Method))
@@ -99,12 +143,7 @@ app.Run(async context =>
     {
         slots.Release();
     }
-});
-
-await app.StartAsync();
-Console.WriteLine($"Listening on {app.Urls.Single()}");
-await app.WaitForShutdownAsync();
-return 0;
+}
 
 async Task<(int Status, JsonElement Body)> RunHandler(string envelope, CancellationToken cancellation)
 {
@@ -204,3 +243,6 @@ static Task Fail(HttpContext context, int status, string message)
     context.Response.StatusCode = status;
     return context.Response.WriteAsJsonAsync(new { error = message }, cancellationToken: context.RequestAborted);
 }
+
+internal sealed record RequestEnvelope(string Method, string? Path, string? Query, string ContentType, string Body,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RequestIdentity? Identity);
