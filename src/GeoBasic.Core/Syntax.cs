@@ -163,6 +163,14 @@ public sealed record InterfaceDecl(string Name, IReadOnlyList<MemberDecl> Member
 }
 public sealed record BaseExpr(SourceSpan Span) : Expr(Span);
 public sealed record CastExpr(Expr Value, string TypeName, bool IsTry, SourceSpan Span) : Expr(Span);
+// Retained in module templates only. The linker replaces these with typed adapter instances.
+public sealed record FunctionRefExpr(string Target, string TypeName, SourceSpan Span) : Expr(Span);
+public sealed record ClosureExpr(IReadOnlyList<string> Parameters, IReadOnlyList<Parameter> Captures,
+    string TypeName, IReadOnlyList<Stmt> Body, SourceSpan Span) : Expr(Span)
+{
+    internal const string AdapterPrefix = "$closure$";
+    internal static string CaptureField(string name) => "$capture$" + name;
+}
 
 public sealed record ImportDecl(string Target, bool IsPath, SourceSpan Span) : SyntaxNode(Span);
 internal sealed record BuiltinNameExpr(string Name, SourceSpan Span) : Expr(Span);

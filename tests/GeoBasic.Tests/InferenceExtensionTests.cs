@@ -79,7 +79,7 @@ internal static class InferenceExtensionTests
         JsonValue Json(string value) => JsonValue.Parse(Encoding.UTF8.GetBytes(value));
         void Validate(string schema, string value, bool valid)
         {
-            var validator = new InferenceJsonSchema(Json(schema), span, CancellationToken.None);
+            var validator = new JsonSchemaValidator(Json(schema).Element, span, CancellationToken.None);
             try { validator.Validate(Json(value)); }
             catch (BasicException) when (!valid) { return; }
             Check(valid, "Expected JSON schema validation failure.");
@@ -99,7 +99,7 @@ internal static class InferenceExtensionTests
         Validate("""{"type":"number","multipleOf":0.1}""", "0.3", true);
         foreach (string invalid in new[] { """{"$ref":"https://example.invalid/external"}""", """{"$ref":"#/$defs/loop","$defs":{"loop":{"$ref":"#/$defs/loop"}}}""", """{"type":"number","minimum":"two"}""", """{"if":{"type":"string"}}""" })
         {
-            try { _ = new InferenceJsonSchema(Json(invalid), span, CancellationToken.None); }
+            try { _ = new JsonSchemaValidator(Json(invalid).Element, span, CancellationToken.None); }
             catch (BasicException) { continue; }
             throw new InvalidOperationException("Expected unsupported or invalid JSON schema to be rejected.");
         }

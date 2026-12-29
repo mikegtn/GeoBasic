@@ -8,12 +8,42 @@
     <GeoBasicCommandName Condition="'$(GeoBasicCommandName)' == ''">geobasic</GeoBasicCommandName>
     <AssemblyName>$(GeoBasicCommandName)</AssemblyName>
     <RootNamespace>GeoBasic.Cli</RootNamespace>
-    <Version>0.50.0</Version>
+    <Version>0.51.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="../GeoBasic.Core/GeoBasic.Core.csproj" />
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
+    <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
   </ItemGroup>
+
+  <!-- Compile the library with a runnable host, including when publishing for another OS or CPU. -->
+  <ItemGroup>
+    <HttpApiBuildSource Include="../../scripts/Build-HttpApi.bas;../../compiler/*.bas;modules/HttpApi.bas" />
+  </ItemGroup>
+  <Target Name="BuildHttpApi" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="@(HttpApiBuildSource);$(TargetPath);$(TargetDir)GeoBasic.Core.dll" Outputs="$(TargetDir)modules/HttpApi.blc">
+    <PropertyGroup>
+      <_HttpApiCrossBuild Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'">true</_HttpApiCrossBuild>
+      <_HttpApiHost>$(IntermediateOutputPath)module-host</_HttpApiHost>
+    </PropertyGroup>
+    <MakeDir Directories="$(TargetDir)modules" />
+    <Exec Condition="'$(_HttpApiCrossBuild)' != 'true'"
+          Command="dotnet &quot;$(TargetPath)&quot; run ../../scripts/Build-HttpApi.bas modules/HttpApi.bas &quot;$(TargetDir)modules/HttpApi.blc&quot;" />
+    <Exec Condition="'$(_HttpApiCrossBuild)' == 'true'"
+          Command="dotnet build &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -p:RuntimeIdentifier= --artifacts-path &quot;$(_HttpApiHost)/build&quot; -o &quot;$(_HttpApiHost)/out&quot; --nologo" />
+    <Copy Condition="'$(_HttpApiCrossBuild)' == 'true'" SourceFiles="$(_HttpApiHost)/out/modules/HttpApi.blc" DestinationFolder="$(TargetDir)modules" />
+    <ItemGroup>
+      <FileWrites Include="$(TargetDir)modules/HttpApi.blc" />
+    </ItemGroup>
+  </Target>
+  <Target Name="PublishHttpApi" BeforeTargets="ComputeFilesToPublish">
+    <ItemGroup>
+      <ResolvedFileToPublish Include="$(TargetDir)modules/HttpApi.blc" RelativePath="modules/HttpApi.blc"
+                             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+    </ItemGroup>
+  </Target>
 
   <PropertyGroup Condition="'$(GeoBasicSelfHostedArtifact)' != ''">
     <DefineConstants>$(DefineConstants);GEOBASIC_SELF_HOSTED</DefineConstants>

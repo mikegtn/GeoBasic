@@ -807,6 +807,15 @@ Module CompilerBackend
         ElseIf kind = "NewArrayExpr" Then
             writer.Append(prefix & ",""ElementType"":" & Quote(node.Text, writer) & ",""Length"":")
             WriteExpression(node.Left, writer)
+        ElseIf kind = "FunctionRefExpr" Then
+            writer.Append(prefix & ",""Target"":" & Quote(node.ReferenceTarget, writer) & ",""TypeName"":" & Quote(node.Text, writer))
+        ElseIf kind = "ClosureExpr" Then
+            writer.Append(prefix & ",""Parameters"":")
+            WriteNames(node.Closure.Parameters, writer)
+            writer.Append(",""Captures"":")
+            WriteParameters(node.Closure.Captures, writer)
+            writer.Append(",""TypeName"":" & Quote(node.Text, writer) & ",""Body"":")
+            WriteStatements(node.Closure.Body, writer)
         ElseIf kind = "CastExpr" Then
             writer.Append(prefix & ",""Value"":")
             WriteExpression(node.Left, writer)
@@ -975,16 +984,22 @@ Module CompilerBackend
         writer.Append(",""Name"":" & Quote(name, writer) & ",""Access"":" & ToStr(access) & ",""VirtualKind"":" & ToStr(virtualKind) & ",""Span"":" & SpanJson(span, writer) & "}")
     End Sub
 
-    Sub WriteRoutine(routine As CompilerSyntax.Routine, prefix As String, writer As MetadataWriter)
-        writer.Append(prefix & """Parameters"":[")
-        For index As Integer = 0 To routine.Parameters.Count - 1
+    Sub WriteParameters(parameters As List(Of CompilerSyntax.Parameter), writer As MetadataWriter)
+        writer.Append("[")
+        For index As Integer = 0 To parameters.Count - 1
             If index > 0 Then
                 writer.Append(",")
             End If
-            Dim parameter = routine.Parameters[index]
+            Dim parameter = parameters[index]
             writer.Append("{""Name"":" & Quote(parameter.Name, writer) & ",""TypeName"":" & Quote(parameter.TypeName, writer) & ",""Span"":" & SpanJson(parameter.Span, writer) & "}")
         Next index
-        writer.Append("],""ReturnType"":" & NullableNameJson(routine.ReturnType, writer) & ",""Body"":")
+        writer.Append("]")
+    End Sub
+
+    Sub WriteRoutine(routine As CompilerSyntax.Routine, prefix As String, writer As MetadataWriter)
+        writer.Append(prefix & """Parameters"":")
+        WriteParameters(routine.Parameters, writer)
+        writer.Append(",""ReturnType"":" & NullableNameJson(routine.ReturnType, writer) & ",""Body"":")
         WriteStatements(routine.Body, writer)
         WriteTemplateFields(routine.TypeParameters, routine.TypeConstraints, writer)
         WriteMemberSuffix(routine.Name, routine.Access, routine.VirtualKind, routine.Span, writer)

@@ -20,12 +20,12 @@ internal sealed partial class StandaloneHost
     private const int MaxAssemblyLength = 32 * 1024 * 1024;
     private readonly long certificateDirectoryOffset;
     private readonly long peChecksumOffset;
+    private readonly MachLayout? mach;
     private readonly Dictionary<string, BundleFile> files;
 
     internal string Rid { get; }
     internal long ManifestEnd { get; }
-    // Authenticode appends its certificate table. The preceding bytes are
-    // the same native host and linked payload, possibly with alignment padding.
+    // Authenticode and Mach-O signatures follow the payload and alignment padding.
     internal long UnsignedEnd { get; }
 
     private StandaloneHost(long manifestEnd, NativeImage image, Dictionary<string, BundleFile> files)
@@ -35,6 +35,7 @@ internal sealed partial class StandaloneHost
         UnsignedEnd = image.UnsignedEnd;
         certificateDirectoryOffset = image.CertificateDirectoryOffset;
         peChecksumOffset = image.PeChecksumOffset;
+        mach = image.Mach;
         this.files = files;
     }
 
@@ -79,9 +80,10 @@ internal sealed partial class StandaloneHost
 
         // Modern self-contained apphosts can contain CoreCLR directly in the
         // native image. CoreLib must be in the bundle in either case.
+        string extension = mach is not null ? ".dylib" : Rid.StartsWith("win-", StringComparison.Ordinal) ? ".dll" : ".so";
+        string sqlite = extension == ".dll" ? "e_sqlite3.dll" : "libe_sqlite3" + extension;
         if (!files.ContainsKey("System.Private.CoreLib.dll") ||
-            !HasFile("e_sqlite3.dll", "libe_sqlite3.so") ||
-            !HasFile("libSkiaSharp.dll", "libSkiaSharp.so"))
+            !HasFile(sqlite) || !HasFile("libSkiaSharp" + extension))
             throw InvalidHost("The GeoBasic template must be self-contained and embed the native runtime libraries.");
         // A release contains two command variants with the same runtime and
         // linker contract. Validate the bundle's actual, unambiguous CLI identity.
@@ -90,15 +92,16 @@ internal sealed partial class StandaloneHost
         if (selfHosted == reference)
             throw InvalidHost("The GeoBasic template must contain exactly one of geobasic.dll or geobasic-cs.dll.");
         string commandAssembly = selfHosted ? "geobasic.dll" : "geobasic-cs.dll";
-        CheckAssembly(stream, commandAssembly, typeof(StandaloneHost).Assembly.GetName().Version!, "GeoBasic.Cli", "StandaloneLinker");
+        CheckAssembly(stream, commandAssembly, typeof(StandaloneHost).Assembly.GetName().Version!,
+            "GeoBasic.Cli", "StandaloneLinker", requireMachLoader: mach is not null);
         CheckAssembly(stream, "GeoBasic.Core.dll", typeof(BasicEngine).Assembly.GetName().Version!, "GeoBasic.Core", "BasicEngine");
     }
 
     internal bool HasPlainTail(Stream stream, long offset)
     {
-        // Windows signing can add between zero and seven aligned zero bytes.
+        // Authenticode uses 8-byte alignment and Mach-O uses 16.
         long remaining = UnsignedEnd - offset;
-        if (remaining < 0 || remaining > 7) return false;
+        if (remaining < 0 || remaining > (mach is null ? 7 : 15)) return false;
         stream.Position = offset;
         for (long i = 0; i < remaining; i++)
             if (stream.ReadByte() != 0) return false;
@@ -131,8 +134,10 @@ internal sealed partial class StandaloneHost
         output.Position = ManifestEnd;
     }
 
-    private bool HasFile(params string[] names) =>
-        files.Keys.Any(path => names.Contains(path.Split('/')[^1], StringComparer.Ordinal));
+    internal void FinishImage(Stream output) => mach?.Sign(output);
+
+    private bool HasFile(string name) =>
+        files.Keys.Any(path => path.Split('/')[^1] == name);
 
     private static long FindManifestOffset(Stream stream, long unsignedEnd)
     {
@@ -165,7 +170,8 @@ internal sealed partial class StandaloneHost
         throw InvalidHost("The file is not a .NET single-file executable.");
     }
 
-    private void CheckAssembly(Stream stream, string name, Version expectedVersion, string typeNamespace, string typeName)
+    private void CheckAssembly(Stream stream, string name, Version expectedVersion, string typeNamespace,
+        string typeName, bool requireMachLoader = false)
     {
         if (!files.TryGetValue(name, out var file) || file.Size <= 0 || file.Size > MaxAssemblyLength ||
             file.CompressedSize > MaxAssemblyLength)
@@ -200,6 +206,17 @@ internal sealed partial class StandaloneHost
         if (!metadata.StringComparer.Equals(definition.Name, Path.GetFileNameWithoutExtension(name)) ||
             definition.Version != expectedVersion || !expectedType)
             throw InvalidHost($"The template assembly {name} must match GeoBasic version {expectedVersion}.");
+        // Earlier development builds share the same assembly version. A Mac
+        // cross-publish of one of those builds would open the CLI on launch.
+        if (requireMachLoader && !metadata.TypeDefinitions.Any(handle =>
+        {
+            var type = metadata.GetTypeDefinition(handle);
+            return metadata.StringComparer.Equals(type.Namespace, typeNamespace) &&
+                   metadata.StringComparer.Equals(type.Name, nameof(StandaloneHost)) &&
+                   type.GetMethods().Any(method => metadata.StringComparer.Equals(
+                       metadata.GetMethodDefinition(method).Name, nameof(ReadMachImage)));
+        }))
+            throw InvalidHost("The template predates macOS standalone program support.");
     }
 
     private static void ReadManifestLocation(BinaryReader reader, long manifestOffset)
@@ -225,6 +242,7 @@ internal sealed partial class StandaloneHost
 
     private static InvalidDataException InvalidHost(string message) => new(message);
 
-    private sealed record NativeImage(string Rid, long UnsignedEnd, long CertificateDirectoryOffset, long PeChecksumOffset);
+    private sealed record NativeImage(string Rid, long UnsignedEnd, long CertificateDirectoryOffset,
+        long PeChecksumOffset, MachLayout? Mach = null);
     private sealed record BundleFile(long Offset, long Size, long CompressedSize);
 }

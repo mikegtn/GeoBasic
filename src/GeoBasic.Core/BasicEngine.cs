@@ -27,6 +27,44 @@ public static class BasicEngine
     public static void CheckCompiledProgram(byte[] bytecode, string sourceName) =>
         LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName);
 
+    /// <summary>Snapshot an application and its imports for distribution to isolated execution processes.
+    /// The receiving process must verify the image before use.</summary>
+    public static byte[] ReadProgramImage(string path)
+    {
+        var fullPath = Path.GetFullPath(path);
+        if (Path.GetExtension(fullPath).Equals(".blc", StringComparison.OrdinalIgnoreCase))
+            return BytecodeFile.ReadBytes(fullPath);
+        if (!Path.GetExtension(fullPath).Equals(".bas", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Supply a .bas or .blc program.", nameof(path));
+        var artifact = CompileSource(fullPath);
+        if (artifact.Kind != BytecodeArtifactKind.Program)
+            throw new BasicException(artifact.Syntax.Span, "A named module cannot run as an application.");
+        return BytecodeFile.Encode(artifact);
+    }
+
+    /// <summary>Verify a linked program once for repeated execution with fresh state.</summary>
+    public static PreparedProgram PrepareCompiledProgram(byte[] bytecode, string sourceName)
+    {
+        var program = LoadCompiledProgram(BytecodeFile.Read(bytecode, sourceName), sourceName);
+        return new PreparedProgram(program.Syntax, program.Code!);
+    }
+
+    public sealed class PreparedProgram
+    {
+        private readonly ProgramSyntax syntax;
+        private readonly BytecodeProgram code;
+
+        internal PreparedProgram(ProgramSyntax syntax, BytecodeProgram code)
+        {
+            this.syntax = syntax;
+            this.code = code;
+        }
+
+        /// <returns>False if a cancelled Wait sender is still running and the process should be retired.</returns>
+        public bool Run(TextWriter output, TextReader input, BasicCommand command) =>
+            !Interpreter.Execute(syntax, output, input, code, command).HasActiveWorkers;
+    }
+
     /// <summary>Executes a fully linked compiled program directly from memory.</summary>
     public static void RunCompiledProgram(byte[] bytecode, string sourceName, TextWriter output, TextReader? input = null,
         BasicCommand? command = null) =>
@@ -49,6 +87,11 @@ public static class BasicEngine
         if (sourcePath.Equals(compiledPath, OperatingSystem.IsWindows() ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal))
             throw new ArgumentException("Compiled output cannot overwrite the source file.", nameof(outputPath));
 
+        BytecodeFile.Write(compiledPath, CompileSource(sourcePath));
+    }
+
+    private static BytecodeArtifact CompileSource(string sourcePath)
+    {
         var source = Parser.Parse(File.ReadAllText(sourcePath), sourcePath);
         var loaded = LoadProgram(source, sourcePath);
         var generated = BytecodeCompiler.Compile(loaded.Syntax);
@@ -68,7 +111,7 @@ public static class BasicEngine
             artifact = new BytecodeArtifact(BytecodeArtifactKind.Program, ApiType.ExcludeFromMetadata(loaded.Syntax), code);
         }
 
-        BytecodeFile.Write(compiledPath, artifact);
+        return artifact;
     }
 
     /// <summary>Writes the editor declaration index of a validated compiled module as JSON.</summary>

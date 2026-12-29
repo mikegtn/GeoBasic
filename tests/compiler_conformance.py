@@ -548,6 +548,247 @@ def same_rejection(runtime, compilers, directory, name, source, diagnostic):
     print(f"PASS both compilers reject {name} alike")
 
 
+def function_references(runtime, compilers, directory):
+    """Exercise named functions and closures in programs and module metadata."""
+    compare(runtime, compilers, directory, "function-references", """Delegate Function Transform(n As Integer) As Integer
+Interface Supplier
+    Function Invoke() As Integer
+End Interface
+Function Apply(f As Transform, x As Integer) As Integer
+    Return f.Invoke(x)
+End Function
+Function Pick() As Transform
+    Return AddressOf Increment As Transform
+End Function
+Function Increment(value As Integer) As Integer
+    Print "increment"
+    Return value + 1
+End Function
+Function Start() As Integer
+    Return 40
+End Function
+Dim deferred = Pick()
+Dim initial = AddressOf Start As Supplier
+Print "ready"
+Print Apply(AddressOf increment As transform, deferred.Invoke(initial.Invoke()))
+Print AddressOf Start As Supplier.Invoke()
+Dim Delegate = 4
+Dim AddressOf = True
+Print AddressOf And Delegate = 4
+""", ["ready", "increment", "increment", "42", "40", "True"])
+
+    compare(runtime, compilers, directory, "closure-snapshots", """Delegate Function Calculator(amount As Integer, other As Integer) As Integer
+Function MakeCalculator(rate As Integer) As Calculator
+    Dim fee = 10
+    Dim calculate = Function(units, discount) Captures(Rate As Integer, fee As Integer) As Calculator
+        Dim total = units * rate + fee
+        Return total - discount
+    End Function
+    rate = 0
+    fee = 0
+    Return calculate
+End Function
+Function Apply(operation As Calculator) As Integer
+    Return operation.Invoke(3, 1)
+End Function
+Dim first = MakeCalculator(2)
+Dim second = MakeCalculator(5)
+Print Apply(first)
+Print Apply(second)
+Print first.Invoke(4, 2)
+Dim saved = New List(Of Calculator)()
+For i As Integer = 1 To 3
+    saved.Add(Function(x, y) Captures(i As Integer) As Calculator
+        Return x * i - y
+    End Function)
+Next i
+For Each item In saved
+    Print item.Invoke(5, 2)
+Next item
+""", ["15", "24", "16", "3", "8", "13"])
+
+    compare(runtime, compilers, directory, "closure-scalars", """Delegate Function Summary() As String
+Dim enabled = True
+Dim fare = 7
+Dim label As String? = "due"
+Dim platform As Integer?
+Dim start = MakeDateTime(2026, 7, 1, 8, 30, 0)
+Dim delay = Minutes(15)
+Dim summaryText = Function() Captures(enabled As Boolean, fare As Double, label As String?, platform As Integer?, start As DateTime, delay As Duration) As Summary
+    If enabled And platform = Nothing Then
+        Dim arrival = FormatDateTime(start + delay, "HH:mm")
+        Return ValueOr(label, "?") & " " & arrival & " " & FormatNumber(fare, "0.00")
+    End If
+    Return "unexpected"
+End Function
+label = Nothing
+platform = 4
+Print summaryText.Invoke()
+Dim Captures = Function() Captures() As Summary
+    Return "empty"
+End Function.Invoke()
+Print Captures
+""", ["due 08:45 7.00", "empty"])
+
+    compare(runtime, compilers, directory, "closure-nested", """Delegate Function Transform(n As Integer) As Integer
+Delegate Function Factory(offset As Integer) As Transform
+Dim scale = 3
+Dim make = Function(offset) Captures(scale As Integer) As Factory
+    Return Function(value) Captures(scale As Integer, offset As Integer) As Transform
+        Return value * scale + offset
+    End Function
+End Function
+scale = 9
+Dim first = make.Invoke(2)
+Dim second = make.Invoke(5)
+Print second.Invoke(4)
+Print first.Invoke(4)
+Function() Captures(scale As Integer) As TransformSource
+    Print scale
+    Return 0
+End Function.Invoke()
+Delegate Function TransformSource() As Integer
+""", ["17", "14", "9"])
+
+    compare(runtime, compilers, directory, "closure-generic-factory", """Delegate Function Price() As Integer
+Function Make(Of T)(label As T, amount As Integer) As Price
+    Return Function() Captures(amount As Integer) As Price
+        Return amount
+    End Function
+End Function
+Print Make(Of String)("Adult", 120).Invoke()
+""", ["120"])
+
+    # A lifted body has no enclosing type parameters. A same-named class must not replace one.
+    same_rejection(runtime, compilers, directory, "closure-outer-type", """Delegate Function Price() As Integer
+Class T
+    Public Function Amount() As Integer
+        Return 77
+    End Function
+End Class
+Function Make(Of T)() As Price
+    Return Function() Captures() As Price
+        Dim item As T = New T()
+        Return item.Amount()
+    End Function
+End Function
+Print Make(Of Integer)().Invoke()
+""", "An anonymous Function cannot use enclosing type parameter 'T'.")
+
+    module = directory / "FixtureActions.bas"
+    module.write_text("""Module FixtureActions
+    Delegate Function FormatValue(text As String, copies As Integer) As String
+    Function Formatter() As FormatValue
+        Return AddressOf Describe As FormatValue
+    End Function
+    Function Describe(label As String, count As Integer) As String
+        Return label & " x " & ToStr(count)
+    End Function
+    Function WithSuffix(suffix As String) As FormatValue
+        Return Function(label, count) Captures(suffix As String) As FormatValue
+            Return Describe(label, count) & suffix
+        End Function
+    End Function
+    Delegate Function Predicate(item As RegexMatchResult) As Boolean
+    Function HasMatch(found As RegexMatchResult) As Boolean
+        Return found <> Nothing
+    End Function
+    Function Filter() As Predicate
+        Return AddressOf HasMatch As Predicate
+    End Function
+End Module
+""", encoding="utf-8")
+    program = """Import FixtureActions
+Dim formatter = FixtureActions.Formatter()
+Print formatter.Invoke("ticket", 2)
+formatter = AddressOf FixtureActions.Describe As FixtureActions.FormatValue
+Print formatter.Invoke("seat", 3)
+Print AddressOf FixtureActions.Describe As FixtureActions.FormatValue.Invoke("pass", 1)
+formatter = FixtureActions.WithSuffix(" each")
+Print formatter.Invoke("seat", 4)
+Dim prefix = "book "
+formatter = Function(label, count) Captures(prefix As String) As FixtureActions.FormatValue
+    Return prefix & FixtureActions.Describe(label, count)
+End Function
+Print formatter.Invoke("ticket", 5)
+Dim predicate = FixtureActions.Filter()
+Print predicate.Invoke(RegexMatch("Bath", "B"))
+Print predicate.Invoke(Nothing)
+"""
+    expected = ["ticket x 2", "seat x 3", "pass x 1", "seat x 4 each", "book ticket x 5", "True", "False"]
+    compare(runtime, compilers, directory, "source-function-module", program, expected)
+    compiled = module.with_suffix(".blc")
+    invoke(runtime, "compile", module, compiled)
+    for index, compiler in enumerate(compilers):
+        candidate = directory / f"actions-{index}.blc"
+        compile_with(runtime, compiler, module, candidate)
+        assert_artifact_equal(candidate, compiled)
+    module.unlink()
+    compare(runtime, compilers, directory, "compiled-function-module", program, expected)
+
+    preamble = """Delegate Function Transform(n As Integer) As Integer
+Function PlusOne(x As Integer) As Integer
+    Return x + 1
+End Function
+"""
+    target_error = "AddressOf requires a named non-generic Function"
+    signature_error = "does not match delegate signature"
+    # No final newline. A trailing dot leaves no second token for the member-call lookahead.
+    same_rejection(runtime, compilers, directory, "function-ref-trailing-dot",
+                   preamble + "Dim f = AddressOf PlusOne As Transform.", "Expected an identifier")
+    for name, source, diagnostic in [
+        ("wrong-arity", "Delegate Function Pair(a As Integer, b As Integer) As Integer\nDim f = AddressOf PlusOne As Pair", signature_error),
+        ("wrong-parameter", "Function Round(x As Double) As Integer\nReturn 1\nEnd Function\nDim f = AddressOf Round As Transform", signature_error),
+        ("wrong-result", "Delegate Function Wide(n As Integer) As Double\nDim f = AddressOf PlusOne As Wide", signature_error),
+        ("not-a-signature", "Interface Empty\nEnd Interface\nDim f = AddressOf PlusOne As Empty", "requires a delegate signature"),
+        ("missing", "Dim f = AddressOf Missing As Transform", target_error),
+        ("sub", "Sub Announce(x As Integer)\nEnd Sub\nDim f = AddressOf Announce As Transform", target_error),
+        ("generic", "Function Id(Of T)(x As T) As T\nReturn x\nEnd Function\nDim f = AddressOf Id As Transform", target_error),
+        ("builtin", "Dim f = AddressOf Len As Transform", target_error),
+        ("method", "Class Box\nPublic Function Read(x As Integer) As Integer\nReturn x\nEnd Function\nEnd Class\n"
+                   "Dim box = New Box()\nDim f = AddressOf box.Read As Transform", target_error),
+        ("generic-delegate", "Delegate Function Mapper(Of T)(x As T) As T", "delegate signature cannot be generic"),
+    ]:
+        same_rejection(runtime, compilers, directory, f"function-ref-{name}", preamble + source + "\n", diagnostic)
+
+    context = """Delegate Function Transform(n As Integer) As Integer
+Delegate Function Pair(a As Integer, b As Integer) As Integer
+Const Limit = 5
+Dim rate = 2
+Dim items = New List(Of Integer)()
+"""
+    header = "(x) Captures(rate As Integer) As Transform"
+    same_rejection(runtime, compilers, directory, "closure-unfinished",
+                   context + f"Dim f = Function{header}\nReturn x\n", "Expected End Function.")
+    for name, signature, body, diagnostic in [
+        ("missing-clause", "(x) As Transform", "Return x", "Expected 'Captures'"),
+        ("typed-parameter", "(x As Integer) Captures() As Transform", "Return x", "Expected ')'"),
+        ("untyped-capture", "(x) Captures(rate) As Transform", "Return x", "Expected 'As'"),
+        ("not-a-delegate", "(x) Captures() As Integer", "Return x", "requires a delegate signature"),
+        ("arity", "() Captures() As Transform", "Return 1", "expects 1 parameter for delegate signature"),
+        ("duplicate-parameter", "(x, X) Captures() As Pair", "Return x", "Duplicate closure parameter"),
+        ("duplicate-capture", "(x) Captures(rate As Integer, RATE As Integer) As Transform",
+         "Return x", "Duplicate closure parameter or capture"),
+        ("name-conflict", "(RATE) Captures(rate As Integer) As Transform", "Return rate", "Duplicate closure parameter or capture"),
+        ("missing-variable", "(x) Captures(absent As Integer) As Transform", "Return x", "requires a visible variable"),
+        ("constant", "(x) Captures(Limit As Integer) As Transform", "Return x", "requires a visible variable"),
+        ("collection", "(x) Captures(items As List(Of Integer)) As Transform", "Return x", "requires a scalar type"),
+        ("collection-as-integer", "(x) Captures(items As Integer) As Transform", "Return x",
+         "Closure capture 'items' expects Integer"),
+        ("type-mismatch", "(x) Captures(rate As String) As Transform", "Return x", "Closure capture 'rate' expects String, but received Integer"),
+        ("implicit", "(x) Captures() As Transform", "Return x * rate", "Unknown variable 'rate'"),
+        ("assign", header, "RATE = x\nReturn x", "is read-only"),
+        ("shorthand", header, "rate += x\nReturn x", "is read-only"),
+        ("counter", header, "For rate = 1 To 2\nNext rate\nReturn x", "is read-only"),
+        ("me", header, "Return Me.Amount", "cannot use Me or MyBase"),
+        ("mybase", header, "Return MyBase.Amount", "cannot use Me or MyBase"),
+        ("return-type", header, 'Return "wrong"', "Return expects Integer"),
+        ("fall-through", header, "If x > 0 Then\nReturn x\nEnd If", "must return a value on every path"),
+    ]:
+        source = f"{context}Dim f = Function{signature}\n{body}\nEnd Function\n"
+        same_rejection(runtime, compilers, directory, f"closure-{name}", source, diagnostic)
+
+
 def everyday_language(runtime, compilers, directory):
     """ElseIf, loop exits, constants and shorthand assignment, added in 0.48."""
     compare(runtime, compilers, directory, "else-if", """Function Band(score As Integer) As String
@@ -1351,6 +1592,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", required=True, type=Path)
     parser.add_argument("--bootstrap-only", action="store_true", help="run just the self-bootstrap and stage2 fixture")
+    parser.add_argument("--function-references", action="store_true", help="run just named functions, closures and module parity")
     parser.add_argument("--everyday-language", action="store_true",
                         help="run just ElseIf, loop exits, constants and shorthand assignment")
     parser.add_argument("--everyday-library", action="store_true",
@@ -1370,6 +1612,9 @@ def main():
 
         if args.bootstrap_only:
             bootstrap(runtime, compiled_compiler, directory)
+            return
+        if args.function_references:
+            function_references(runtime, compilers, directory)
             return
         if args.patterns:
             patterns(runtime, compilers, directory)
@@ -1546,6 +1791,7 @@ End Module
         module_rejections(runtime, compilers, directory)
         parallel_module_imports(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
+        function_references(runtime, compilers, directory)
         everyday_language(runtime, compilers, directory)
         text_with_values(runtime, compilers, directory)
         everyday_library(runtime, compilers, directory)

@@ -22,15 +22,16 @@ internal static class ModuleLinker
     /// submissions, and this adds the ones declared by the new units.</param>
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,
         IEnumerable<string> existingVariables, IEnumerable<string>? existingEnums = null,
-        Dictionary<string, LiteralExpr>? constants = null)
+        Dictionary<string, LiteralExpr>? constants = null, ProgramSyntax? previous = null)
     {
         var modules = knownModules.ToHashSet(Names);
         constants ??= new Dictionary<string, LiteralExpr>(Names);
-        // A module follows the modules that it imports, so their constants are known by then.
-        var units = result.NewModules
-            .Select(unit => new UnitLinker(unit, modules, result.BundledModules, constants).Rewrite([], []))
-            .ToList();
-        var entry = new UnitLinker(result.Entry, modules, result.BundledModules, constants)
+        // Modules follow their imports, so constants and function signatures are already linked.
+        var units = new List<ProgramSyntax>();
+        IEnumerable<ProgramSyntax> earlier = previous is null ? units : units.Prepend(previous);
+        foreach (var unit in result.NewModules)
+            units.Add(new UnitLinker(unit, modules, result.BundledModules, constants, earlier).Rewrite([], []));
+        var entry = new UnitLinker(result.Entry, modules, result.BundledModules, constants, earlier)
             .Rewrite(existingVariables, existingEnums ?? []);
         units.Add(entry);
 
@@ -73,7 +74,7 @@ internal static class ModuleLinker
     }
 
     private sealed class UnitLinker(SourceUnit unit, HashSet<string> knownModules, IReadOnlySet<string> bundledModules,
-        Dictionary<string, LiteralExpr> constants)
+        Dictionary<string, LiteralExpr> constants, IEnumerable<ProgramSyntax> earlier)
     {
         private readonly HashSet<string> visibleModules = unit.Imports.ToHashSet(Names);
         private readonly HashSet<string> routines = unit.Syntax.Routines.Select(routine => routine.Name).ToHashSet(Names);
@@ -81,6 +82,12 @@ internal static class ModuleLinker
 
         private string? Module => unit.Syntax.ModuleName;
         private HashSet<string> activeTypeParameters = new(Names);
+        private Dictionary<string, FunctionRefExpr>? references;
+        private Dictionary<string, ClosureExpr>? closures;
+        private int closureDepth;
+        private HashSet<string>? usedClassNames;
+        private HashSet<string> UsedClassNames => usedClassNames ??=
+            earlier.SelectMany(source => source.Classes).Select(item => item.Name).ToHashSet(Names);
 
         public ProgramSyntax Rewrite(IEnumerable<string> existingVariables, IEnumerable<string> existingEnums)
         {
@@ -93,7 +100,7 @@ internal static class ModuleLinker
             foreach (var constant in syntax.Constants ?? [])
                 DeclareConstant(constant, topLevel);
             RejectVariablesNamedAsConstants(syntax.Statements);
-            return new ProgramSyntax(
+            var linked = new ProgramSyntax(
                 syntax.Classes.Select(RewriteClass).ToArray(),
                 syntax.Routines.Select(routine => RewriteRoutine(routine, isMember: false)).ToArray(),
                 RewriteStatements(syntax.Statements, topLevel),
@@ -104,6 +111,7 @@ internal static class ModuleLinker
                     { Name = DeclareType(enumeration.Name, enumeration.Span) }).ToArray(),
                 Interfaces = syntax.Interfaces.Select(RewriteInterface).ToArray()
             };
+            return references is null && closures is null ? linked : AddAdapters(linked);
         }
 
         private string Qualify(string name) => Module is null ? name : $"{Module}.{name}";
@@ -125,7 +133,13 @@ internal static class ModuleLinker
             if (GenericTypeNames.TryParse(name, out var definition, out var arguments))
                 return GenericTypeNames.Format(TypeName(definition, span), arguments.Select(argument => TypeName(argument, span)));
             if (activeTypeParameters.Contains(name))
+            {
+                // The generated class has no enclosing generic scope. A file type with
+                // the same name must never silently replace an outer type parameter.
+                if (closureDepth > 0)
+                    throw new BasicException(span, $"An anonymous Function cannot use enclosing type parameter '{name}'.");
                 return name;
+            }
 
             int separator = name.IndexOf('.');
             if (separator >= 0)
@@ -517,12 +531,19 @@ internal static class ModuleLinker
         private Expr? OptionalExpression(Expr? expression, LocalNames locals) =>
             expression is null ? null : RewriteExpression(expression, locals);
 
+        private bool IsClosureReceiver(Expr expression) => closureDepth > 0 &&
+            (expression is BaseExpr || expression is NameExpr name && Names.Equals(name.Name, "Me"));
+
         private Expr RewriteExpression(Expr expression, LocalNames locals) => expression switch
         {
             // A compiled module can name a native routine without an import that the loader would see.
             BuiltinNameExpr builtin when Module is not null && OptionalLibraryModules.IsCredentialRoutine(builtin.Name) =>
                 throw new BasicException(builtin.Span, $"Only a program can use Credentials, but '{Module}' is a module."),
+            NameExpr or BaseExpr when IsClosureReceiver(expression) =>
+                throw new BasicException(expression.Span, "An anonymous Function cannot use Me or MyBase."),
             NameExpr name => FindConstant(name.Name, name.Span, locals) ?? expression,
+            FunctionRefExpr reference => RewriteFunctionReference(reference, locals),
+            ClosureExpr closure => RewriteClosure(closure, locals),
             LiteralExpr or BaseExpr or BuiltinNameExpr => expression,
             MemberExpr member => RewriteMemberAccess(member, locals),
             IndexExpr index => index with
@@ -560,6 +581,163 @@ internal static class ModuleLinker
             _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
         };
 
+        private Expr RewriteFunctionReference(FunctionRefExpr reference, LocalNames locals)
+        {
+            var (target, typeName, span) = reference;
+            int separator = target.IndexOf('.');
+            if (separator < 0)
+                target = Qualify(target);
+            else
+            {
+                string qualifier = target[..separator];
+                if (locals.Contains(qualifier))
+                    throw InvalidFunction(target, span);
+                RequireVisibleModule(qualifier, span);
+            }
+            if (activeTypeParameters.Contains(typeName))
+                throw InvalidDelegate(typeName, span);
+            typeName = TypeName(typeName, span);
+
+            // '$' and '#' cannot occur in source identifiers. Keep the adapter in its
+            // creating module even when both the function and signature are imported.
+            string adapter = Qualify($"$ref${target.Replace('.', '#')}${typeName.Replace('.', '#')}");
+            references ??= new(Names);
+            references.TryAdd(adapter, new FunctionRefExpr(target, typeName, span));
+            return new CastExpr(new NewExpr(adapter, [], span), typeName, false, span);
+        }
+
+        private static BasicException InvalidFunction(string target, SourceSpan span) =>
+            new(span, $"AddressOf requires a named non-generic Function, found '{target}'.");
+
+        private static BasicException InvalidDelegate(string typeName, SourceSpan span) =>
+            new(span, $"AddressOf requires a delegate signature, found '{typeName}'.");
+
+        private static BasicException InvalidClosureDelegate(string typeName, SourceSpan span) =>
+            new(span, $"Anonymous Function requires a delegate signature, found '{typeName}'.");
+
+        private static readonly HashSet<string> CaptureTypes = new(Names)
+        {
+            "Integer", "Integer?", "Double", "String", "String?", "Boolean", "DateTime", "Duration"
+        };
+
+        private Expr RewriteClosure(ClosureExpr closure, LocalNames locals)
+        {
+            var (parameters, captures, typeName, body, span) = closure;
+            if (activeTypeParameters.Contains(typeName))
+                throw InvalidClosureDelegate(typeName, span);
+            typeName = TypeName(typeName, span);
+
+            var names = new HashSet<string>(Names);
+            foreach (string name in parameters)
+                if (!names.Add(name))
+                    throw new BasicException(span, $"Duplicate closure parameter '{name}'.");
+            foreach (var capture in captures)
+            {
+                string name = capture.Name;
+                if (!names.Add(name))
+                    throw new BasicException(capture.Span, $"Duplicate closure parameter or capture '{name}'.");
+                if (!locals.Contains(name) || locals.Constant(name) is not null || Names.Equals(name, "Me"))
+                    throw new BasicException(capture.Span, $"Closure capture '{name}' requires a visible variable or parameter.");
+                if (!CaptureTypes.Contains(capture.TypeName))
+                    throw new BasicException(capture.Span, $"Closure capture '{name}' requires a scalar type.");
+            }
+
+            // Repeated interactive submissions may use the same source location. Reserve the
+            // name before linking the body so nested closures follow their enclosing class.
+            string stem = Qualify(FormattableString.Invariant($"{ClosureExpr.AdapterPrefix}{span.Line}${span.Column}"));
+            string adapter = stem;
+            for (int suffix = 1; !UsedClassNames.Add(adapter); suffix++)
+                adapter = FormattableString.Invariant($"{stem}${suffix}");
+            closures ??= new(Names);
+            closures.Add(adapter, closure);
+            closureDepth++;
+            try
+            {
+                closures[adapter] = closure with
+                {
+                    TypeName = typeName,
+                    Body = RewriteStatements(body, new LocalNames(names))
+                };
+            }
+            finally
+            {
+                closureDepth--;
+            }
+            var arguments = captures.Select(capture => new NameExpr(capture.Name, capture.Span)).ToArray();
+            return new CastExpr(new NewExpr(adapter, arguments, span), typeName, false, span);
+        }
+
+        private static RoutineDecl? DelegateSignature(InterfaceDecl? signature) =>
+            signature is { TypeParameters: null, BaseInterfaces.Count: 0,
+                Members: [RoutineDecl { TypeParameters: null, ReturnType: not null } invoke] } &&
+                Names.Equals(invoke.Name, "Invoke") ? invoke : null;
+
+        // Resolve after rewriting the whole unit so forward declarations and qualified
+        // parameter types compare the same way for source and compiled modules.
+        private ProgramSyntax AddAdapters(ProgramSyntax linked)
+        {
+            var available = earlier.Append(linked);
+            var targets = available.SelectMany(unit => unit.Routines).ToLookup(item => item.Name, Names);
+            var signatures = available.SelectMany(unit => unit.Interfaces).ToLookup(item => item.Name, Names);
+            var classes = linked.Classes.ToList();
+            foreach (var (adapter, reference) in references ?? [])
+            {
+                var (target, typeName, span) = reference;
+                var function = targets[target].FirstOrDefault();
+                if (function is not { TypeParameters: null, ReturnType: not null })
+                    throw InvalidFunction(target, span);
+                var invoke = DelegateSignature(signatures[typeName].FirstOrDefault()) ?? throw InvalidDelegate(typeName, span);
+                if (!Names.Equals(function.ReturnType, invoke.ReturnType) ||
+                    !function.Parameters.Select(p => p.TypeName).SequenceEqual(invoke.Parameters.Select(p => p.TypeName), Names))
+                    throw new BasicException(span, $"Function '{target}' does not match delegate signature '{typeName}'.");
+
+                if (UsedClassNames.Contains(adapter))
+                    continue; // A previous interactive submission already defined this adapter.
+                var parameters = function.Parameters.Select(parameter => parameter with { Span = span }).ToArray();
+                var arguments = parameters.Select(parameter => new NameExpr(parameter.Name, span)).ToArray();
+                var call = new CallExpr(new NameExpr(target, span), arguments, span);
+                var method = new RoutineDecl("Invoke", Access.Public, parameters, function.ReturnType,
+                    [new ReturnStmt(call, span)], span);
+                classes.Add(new ClassDecl(adapter, [method], span) { Interfaces = [typeName] });
+            }
+            foreach (var (adapter, closure) in closures ?? [])
+            {
+                var invoke = DelegateSignature(signatures[closure.TypeName].FirstOrDefault()) ??
+                    throw InvalidClosureDelegate(closure.TypeName, closure.Span);
+                classes.Add(ClosureAdapter(adapter, closure, invoke));
+            }
+            return linked with { Classes = classes };
+        }
+
+        private static ClassDecl ClosureAdapter(string adapter, ClosureExpr closure, RoutineDecl signature)
+        {
+            var (parameters, captures, typeName, body, span) = closure;
+            if (parameters.Count != signature.Parameters.Count)
+            {
+                string noun = signature.Parameters.Count == 1 ? "parameter" : "parameters";
+                throw new BasicException(span, $"Anonymous Function expects {signature.Parameters.Count} {noun} " +
+                    $"for delegate signature '{typeName}', but received {parameters.Count}.");
+            }
+
+            var members = new List<MemberDecl>();
+            var assignments = new List<Stmt>();
+            var statements = new List<Stmt>();
+            foreach (var (name, type, location) in captures)
+            {
+                string field = ClosureExpr.CaptureField(name);
+                MemberExpr FieldAccess() => new(new NameExpr("Me", location), field, location);
+                members.Add(new FieldDecl(field, Access.Private, type, location));
+                assignments.Add(new AssignStmt(FieldAccess(), new NameExpr(name, location), location));
+                statements.Add(new DimStmt(name, type, FieldAccess(), location));
+            }
+            statements.AddRange(body);
+            var arguments = parameters.Select((name, index) =>
+                new Parameter(name, signature.Parameters[index].TypeName, span)).ToArray();
+            members.Add(new RoutineDecl("New", Access.Public, captures, null, assignments, span));
+            members.Add(new RoutineDecl("Invoke", Access.Public, arguments, signature.ReturnType, statements, span));
+            return new ClassDecl(adapter, members, span) { Interfaces = [typeName] };
+        }
+
         // A handler given to Watch is written as an argument, but names a routine in this unit.
         // An argument that is not a local value has no other meaning within a module.
         private Expr RewriteWatchHandler(Expr expression, LocalNames locals)
@@ -583,12 +761,14 @@ internal static class ModuleLinker
         }
 
         private Expr RewriteAsyncReference(Expr reference, LocalNames locals) =>
-            reference is NameExpr name
+            reference is NameExpr name && !IsClosureReceiver(name)
                 ? name with { Name = Qualify(name.Name) }
                 : RewriteExpression(reference, locals);
 
         private Expr RewriteCallee(Expr callee, LocalNames locals)
         {
+            if (IsClosureReceiver(callee))
+                return RewriteExpression(callee, locals);
             if (callee is MemberExpr member && member.Receiver is NameExpr receiver && !locals.Contains(receiver.Name) &&
                 bundledModules.Contains(receiver.Name))
             {
@@ -614,7 +794,7 @@ internal static class ModuleLinker
         {
             if (member.Receiver is NameExpr name && FindConstant(name.Name, name.Span, locals) is { } constant)
                 return member with { Receiver = constant };
-            if (member.Receiver is NameExpr receiver && !locals.Contains(receiver.Name))
+            if (member.Receiver is NameExpr receiver && !locals.Contains(receiver.Name) && !IsClosureReceiver(receiver))
             {
                 if (visibleModules.Contains(receiver.Name))
                 {

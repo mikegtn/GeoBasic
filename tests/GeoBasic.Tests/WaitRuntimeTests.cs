@@ -124,6 +124,53 @@ internal static class WaitRuntimeTests
             "42", "resumed", "1"));
     }
 
+    public static void PreparedProgramLifetime()
+    {
+        var directory = Directory.CreateTempSubdirectory("geobasic-prepared-");
+        var release = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        try
+        {
+            string path = Path.Combine(directory.FullName, "main.bas");
+            File.WriteAllText(path, """
+                Sub Received(value As String)
+                    Print value
+                End Sub
+                Try
+                    Wait(ReadLine() As String, Received, Seconds(0.5))
+                Catch problem
+                    Print problem.Message
+                End Try
+                """);
+            var image = BasicEngine.ReadProgramImage(path);
+            File.Delete(path);
+            var program = BasicEngine.PrepareCompiledProgram(image, path);
+            using var output = new StringWriter();
+            foreach (string line in new[] { "first", "second" })
+            {
+                using var reader = new StringReader(line);
+                if (!program.Run(output, reader, new BasicCommand()))
+                    throw new InvalidOperationException("A completed sender should allow reuse.");
+            }
+
+            // Simulate a native input call that cannot observe cancellation. The
+            // application catches the timeout and returns a valid response anyway.
+            using var blocked = new BlockedReader(release.Task);
+            if (program.Run(output, blocked, new BasicCommand()))
+                throw new InvalidOperationException("A pending sender must prevent process reuse.");
+            RequireLines(output.ToString(), "first", "second", "Wait timed out.");
+        }
+        finally
+        {
+            release.TrySetResult("late");
+            directory.Delete(recursive: true);
+        }
+    }
+
+    private sealed class BlockedReader(Task<string> release) : TextReader
+    {
+        public override string ReadLine() => release.WaitAsync(TimeSpan.FromSeconds(5)).GetAwaiter().GetResult();
+    }
+
     private static void ForBoth(string source, Action<string> verify)
     {
         using (var output = new StringWriter())

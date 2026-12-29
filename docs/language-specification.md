@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.50**
+**Language version 0.51**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -47,6 +47,8 @@ Version 0.46 adds the Responsive property, which lets a window or container shar
 Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. The Environment routine reads environment variables so that API keys, passwords and settings can stay out of source files. File routines list, search, copy, move, rename, replace and delete files and directories, create temporary ones, and read their dates and access rights in the same way on Windows and Linux. Watch calls a handler when a file or directory changes. The optional Credentials module and the save-credential command keep secrets in the credential store of the operating system.
 
 Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`. Text that begins with `$` can show values, as in `$"Platform {number}"`. Programs can read the arguments given on the command line, set their exit code, and run other programs with RunProgram. The library gains random values, number formats, rounding to decimal places, conversion between UTC and named time zones, and ValueOr, which replaces an optional value that is Nothing. Watch can include subdirectories. The command line gains `geobasic --version`.
+
+Version 0.51 introduces [typed references to named functions](#named-function-references) and [closures with explicit scalar captures](#closures).
 
 ## 1. Source text
 
@@ -557,6 +559,60 @@ Arguments are evaluated before the call and bound to the parameters by value. Fo
 
 Return exits the current routine immediately. In a Sub, it has no value. In a Function, its value is required. A routine call may be used as a statement. A Sub call cannot supply a value in an expression.
 
+### Named function references
+
+```basic
+Delegate Function Transform(n As Integer) As Integer
+
+Function Square(value As Integer) As Integer
+    Return value * value
+End Function
+
+Function ApplyTwice(operation As Transform, n As Integer) As Integer
+    Return operation.Invoke(operation.Invoke(n))
+End Function
+
+Dim operation = AddressOf Square As Transform
+Print ApplyTwice(operation, 3)    ' 81
+```
+
+`Delegate Function` declares a named interface with one public function called `Invoke`. The declaration occupies one line. An ordinary non-generic interface with no base interfaces and just that one non-generic function is also a valid signature. Two separately declared signatures remain distinct types even if their parameters and results match.
+
+`AddressOf Square As Transform` creates a value of type `Transform`. It does not run `Square`. The compiler resolves the target in the routine namespace and checks that the number, order and types of its parameters and its result type match the signature exactly. Parameter names can differ. An implicit conversion such as Integer to Double cannot make two signatures match. Calls to `Invoke` follow ordinary argument checking and evaluation rules.
+
+The target must be a non-generic top-level Function declared in the program or a visible module. Both names may be qualified, as in `AddressOf Fares.RoundFare As Fares.Adjustment`. A Sub, a built-in routine, an instance method or a call with arguments cannot be the target. A bare name in a value expression still denotes a variable or constant. Function references capture no local variables or receivers.
+
+References can be passed, returned and stored in fields, arrays and collections. Each evaluation of `AddressOf` creates a distinct object. Copying a reference preserves its identity. The default value is `Nothing`. Calling through `Nothing` raises the ordinary runtime error for a missing receiver. Each invocation enters the forwarding method and the target function, and the usual call depth, transaction and asynchronous execution rules apply.
+
+### Closures
+
+A `Function` expression creates a value with a [delegate signature](#named-function-references). Its body runs when the caller invokes the value. The names in the first pair of parentheses take their types, in order, from the signature's `Invoke` parameters. The signature also supplies the result type. The ordinary rules for a Function body apply, including the requirement to return a value on every reachable path.
+
+```basic
+Delegate Function Fare(zones As Integer) As Integer
+
+Function MakeFare(rate As Integer) As Fare
+    Return Function(zones) Captures(rate As Integer) As Fare
+        Return zones * rate
+    End Function
+End Function
+
+Dim adult = MakeFare(120)
+Dim child = MakeFare(60)
+Print child.Invoke(3)
+Print adult.Invoke(3)
+```
+
+The two calls print `180` and `360`. Each evaluation of the expression creates a distinct object and copies the listed values at that point. Reassigning an outer variable leaves earlier copies unchanged. A closure created in a loop keeps that iteration's value. Copies remain available for as long as the closure is reachable, including after the enclosing routine returns. Copying the function reference preserves its identity.
+
+`Captures` is required. Use `Captures()` for an empty list. Each entry names a visible variable or parameter and gives the type of the copy. The permitted types are `Integer`, `Integer?`, `Double`, `Boolean`, `String`, `String?`, `DateTime` and `Duration`. Normal assignment conversions apply, so an Integer can supply a Double capture. Parameter and capture names must be unique under case-insensitive comparison.
+
+Each captured name is read-only inside the function. Assignment, shorthand assignment and use as an existing `For` counter are errors. A nested closure must explicitly capture any value it needs from the enclosing function. A named routine or file-level constant remains available under the ordinary name resolution rules. A constant cannot be listed as a capture.
+
+There is no implicit access to enclosing locals, `Me` or `MyBase`. To retain a scalar field or property, first read it into a local and capture that local. Objects, records, arrays and collections cannot be captured. They may still be supplied as arguments where the signature permits them. A generic routine may create a closure, but the closure body cannot use a type parameter of the enclosing routine or class.
+
+The enclosing expression may continue immediately after `End Function`, for example with `.Invoke(3)` or the closing parenthesis of a call that accepts the function as an argument.
+
 ### Receiver-style routine calls
 
 A call can pass its first argument before a dot. For example, `text.Len()` is equivalent to `Len(text)`, and `numbers.Append(42)` is equivalent to `ArrayAppend(numbers, 42)`. A receiver-style call evaluates its receiver once, before evaluating the remaining arguments in order. The call uses the routine's existing parameter types, conversions, return type, side effects and error behaviour.
@@ -986,7 +1042,9 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.48. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
+The following EBNF describes version 0.51. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
+
+Delegate begins a declaration when followed by Function. AddressOf begins a function reference when followed by an identifier. Captures introduces the capture list of an anonymous Function. All three words remain available as identifiers elsewhere.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -996,7 +1054,8 @@ module        = { EOL }, "Module", identifier, EOL,
                 { import | EOL }, { declarationUnit | EOL },
                 "End", "Module", EOL ;
 import        = "Import", ( identifier | stringLiteral ), EOL ;
-declarationUnit = class | interface | record | enumeration | routine | constant, EOL ;
+declarationUnit = class | interface | delegate | record | enumeration | routine | constant, EOL ;
+delegate      = "Delegate", "Function", identifier, parameters, "As", type, EOL ;
 constant      = "Const", identifier, [ "As", type ], "=", expression ;
 record        = "Type", identifier, EOL, { field | EOL },
                 "End", "Type", EOL ;
@@ -1081,8 +1140,11 @@ sum           = product, { ( "+" | "-" ), product } ;
 product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
 postfix       = primary, { "." , ( identifier | "New" ) | [ typeArguments ], arguments | index } ;
-primary       = literal | identifier | "Me" | "MyBase"
+primary       = literal | identifier | "Me" | "MyBase" | functionReference | closure
               | "New", qualifiedName, [ typeArguments ], ( arguments | index ) | cast | "(", expression, ")" ;
+functionReference = "AddressOf", qualifiedName, "As", qualifiedName ;
+closure       = "Function", "(", [ identifier, { ",", identifier } ], ")",
+                "Captures", parameters, "As", qualifiedName, EOL, block, "End", "Function" ;
 cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
@@ -2401,7 +2463,7 @@ Map.Project, map property reads, Layer, CoordinateToScreen, ScreenToCoordinate a
 
 ### Optional Credentials module
 
-`Import Credentials` lets a program keep passwords, keys and saved sign-ins in the credential store of the operating system, instead of in its source or in an ordinary file. The module is available from version 0.47. It uses Windows Credential Manager on Windows and the Secret Service, such as GNOME Keyring, on Linux. The same program works on both.
+`Import Credentials` lets a program keep passwords, keys and saved sign-ins in the credential store of the operating system, instead of in its source or in an ordinary file. The module is available from version 0.47. It uses Windows Credential Manager on Windows and the Secret Service, such as GNOME Keyring, on Linux. From 0.51, macOS stores generic passwords under the service `uk.geoshade.GeoBasic` in the signed-in user's default file-based keychain. Credential names identify accounts within that service.
 
 | Routine | Arguments | Result | Meaning |
 | --- | --- | --- | --- |
@@ -2420,7 +2482,7 @@ End If
 
 The `geobasic save-credential <name>` command asks for a secret without showing it, and saves it for programs to read. If its input is redirected, it reads the first line instead. It does not accept the secret as an argument, because shells keep a history of commands.
 
-A name has between 1 and 128 characters, with no spaces at either end and no control characters. Names are case-insensitive. A secret can have up to 2,560 bytes of UTF-8 text and cannot contain character code 0. The size limit is that of Windows, and applies on every system.
+A name has between 1 and 128 characters, with no spaces at either end and no control characters. Names are case-insensitive. A secret can have up to 2,560 bytes of UTF-8 text and cannot contain character code 0. The size limit is that of Windows, and applies on every system. The interactive macOS prompt rejects lines of 1,023 bytes or more to avoid saving truncated input. Use redirected standard input or `Credentials.Save` for longer values.
 
 Secrets belong to the user who is signed in to the computer. The operating system encrypts them on disk and keeps them from other users. It does not keep them from other programs that the same user runs, including other GeoBasic programs. All GeoBasic programs share one set of names, so choose a name that says which program or service it is for.
 
@@ -2430,6 +2492,7 @@ Read, Save and Remove raise an exception if the store cannot be used. They never
 
 - **Linux without a desktop session.** Servers and containers often have no Secret Service, or one that nobody has unlocked. The libsecret library must also be installed. On a desktop, the system may ask the user to unlock the store, and the program waits for the answer.
 - **Windows over SSH.** Windows does not provide Credential Manager to network sessions or to some services.
+- **macOS Keychain.** A locked or unavailable default keychain raises an error. Unlock it in Keychain Access. macOS may require the user's permission for another executable to access a saved item. A session without an interactive desktop may be unable to obtain permission.
 
 On such systems, supply the secret in another way, such as an environment variable that the program reads with [Environment](#environment-variables). The three routines are external operations, so they cannot be used inside a Transaction.
 
@@ -2864,6 +2927,14 @@ The compile command accepts a .bas source file and an optional .blc output path.
 
 For an ordinary entry program the compiler links the entire dependency graph, including source and compiled modules, into a self-contained compiled program. Execution of that program requires the GeoBasic runtime and its bytecode file. The program's source and imported source or compiled module files are unnecessary at execution time. Ordinary application data files accessed by the program are still required. The compiled representation preserves object-oriented dispatch, constructors, properties, lexical scopes, control flow, value types, interfaces, arrays, temporal operations and standard library calls.
 
+### Serving HTTP and MCP applications
+
+In GeoBasic 0.51, `geobasic serve <program.bas|program.blc> [--port PORT]` runs a trusted application on IPv4 loopback. The reference command `geobasic-cs` accepts the same arguments. Omitting the port or specifying zero requests a free port. An explicit port must be between 1 and 65535.
+
+`Import HttpApi` resolves the [packaged GeoBasic module](../src/GeoBasic.Cli/modules/HttpApi.bas) through the ordinary module search order. An application registers public and protected routes and MCP tools with typed `HttpApi.Handler` references. The host loads the application, route policies and tool declarations before it listens. It applies [rate limits](http-server.md#rate-limits), authenticates protected requests and [validates MCP tool arguments](http-server.md#tool-input-schemas) before calling a handler.
+
+The host runs up to four persistent worker processes. Each operation passed to a worker starts a fresh GeoBasic execution with its own variables, input, output and environment overrides. The linked program stays fixed until the host restarts. See the [server guide](http-server.md) for the request format, authentication settings and examples.
+
 ### Compiling and importing a module
 
 Given a named module declared in Vehicles.bas, compile it using the same command.
@@ -2880,7 +2951,9 @@ Compiled modules and source modules can coexist in a dependency graph and call e
 
 `geobasic link <program.blc> [output] [--rid RID] [--template PATH]` validates a compiled program and embeds the versioned bytecode payload in a matching self-contained GeoBasic native launcher. The launcher retains the embedded program and its complete linked dependency graph within one file, and executes it directly on process startup. Standard input, output and error streams have their ordinary meaning. The program receives all of its command-line arguments (0.48). A program ending normally returns exit status zero or the code given to SetExitCode, and an unhandled language error returns a nonzero status. Compiled module artifacts are rejected.
 
-The current linker supports Windows PE and Linux ELF launcher templates. The selected native binary determines the target platform and architecture. The linker validates the payload format and integrity before publishing the executable, and the embedded program is verified again during execution. External data files and platform toolkit installations remain external resources. The linked program may be deployed through platform installers without requiring a separate GeoBasic installation.
+The linker supports Windows PE, Linux ELF and, from 0.51, single-architecture macOS Mach-O launcher templates for Apple silicon (`osx-arm64`) and Intel (`osx-x64`). The selected native binary determines the target platform and architecture. The linker validates the payload format and integrity before publishing the executable, and the embedded program is verified again during execution. External data files and platform toolkit installations remain external resources. The linked program may be deployed through platform installers without requiring a separate GeoBasic installation.
+
+For macOS the linker writes the bytecode after the .NET bundle manifest, updates the Mach-O string table and link-edit segment, and applies an ad hoc signature covering the completed program. This works when linking on another operating system. The signature carries no publisher identity. Apply any distribution signature after linking.
 
 ### Compiled module symbols
 
@@ -3019,3 +3092,5 @@ Version 0.49 adds SetEnvironment with existing native call instructions. Existin
 Version 0.49 adds RegexMatch, RegexReplace and GlobMatch, and reserves RegexMatchResult as a native type name. Rename any user-defined type called RegexMatchResult and recompile it for this runtime. The calls use existing bytecode instructions. Programs that use the additions need GeoBasic 0.49 or later.
 
 The 0.49 source syntax and bytecode format 1 apply in version 0.50. Parallel lexing and parsing of eligible source imports preserve depth-first module resolution, import precedence and diagnostic order. Asynchronous workers can run eligible native routines with cooperative cancellation checks at routine entry and at loop headers.
+
+Version 0.51 adds `Delegate Function`, `AddressOf` and anonymous functions with explicit `Captures` without reserving new words. Fully linked programs use existing interface, object creation, cast and call instructions in bytecode format 1. A compiled module that contains a function reference or closure retains its expression in its metadata for binding at import. Reading that module requires a 0.51 compiler and runtime.

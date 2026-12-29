@@ -8,6 +8,11 @@ internal sealed class ExecutionLifetime : IDisposable
     private bool transactionActive;
     private int activeWorkers;
 
+    internal bool HasActiveWorkers
+    {
+        get { lock (resources) return activeWorkers != 0; }
+    }
+
     internal void EnterTransaction(SourceSpan span)
     {
         lock (resources)

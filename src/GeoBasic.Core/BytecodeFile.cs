@@ -18,7 +18,7 @@ internal static class BytecodeFile
     private static readonly JsonSerializerOptions MetadataOptions = CreateMetadataOptions();
     private static readonly JsonSerializerOptions MetadataReadOptions = CreateMetadataOptions(reading: true);
 
-    public static void Write(string path, BytecodeArtifact artifact)
+    internal static byte[] Encode(BytecodeArtifact artifact)
     {
         ValidateKind(artifact.Kind, artifact.Syntax);
         byte[] metadata;
@@ -66,11 +66,17 @@ internal static class BytecodeFile
         // Finish encoding and checksum calculation before opening the destination.
         byte[] digest = SHA256.HashData(stream.GetBuffer().AsSpan(0, checked((int)stream.Length)));
         stream.Write(digest);
+        return stream.ToArray();
+    }
+
+    public static void Write(string path, BytecodeArtifact artifact)
+    {
+        var bytes = Encode(artifact);
         string destination = Path.GetFullPath(path);
         string temporary = Path.Combine(Path.GetDirectoryName(destination)!, $".geobasic-{Guid.NewGuid():N}.tmp");
         try
         {
-            File.WriteAllBytes(temporary, stream.ToArray());
+            File.WriteAllBytes(temporary, bytes);
             File.Move(temporary, destination, overwrite: true);
         }
         finally
@@ -80,7 +86,9 @@ internal static class BytecodeFile
         }
     }
 
-    public static BytecodeArtifact Read(string path)
+    public static BytecodeArtifact Read(string path) => Read(ReadBytes(path), Path.GetFullPath(path));
+
+    internal static byte[] ReadBytes(string path)
     {
         string fullPath = Path.GetFullPath(path);
         var span = new SourceSpan(1, 1) { SourceName = fullPath };
@@ -101,11 +109,7 @@ internal static class BytecodeFile
                 if (stream.ReadByte() != -1)
                     throw new InvalidDataException("Bytecode file changed while reading.");
             }
-            return Read(bytes, fullPath);
-        }
-        catch (BasicException)
-        {
-            throw;
+            return bytes;
         }
         catch (Exception error) when (error is IOException or InvalidDataException or UnauthorizedAccessException or
             ArgumentException or NotSupportedException)
@@ -375,7 +379,7 @@ internal static class BytecodeFile
             else if (info.Type == typeof(Expr))
                 SetDerivedTypes(info, typeof(LiteralExpr), typeof(NameExpr), typeof(MemberExpr), typeof(CallExpr),
                     typeof(NewExpr), typeof(UnaryExpr), typeof(BinaryExpr), typeof(NewArrayExpr), typeof(IndexExpr),
-                    typeof(BaseExpr), typeof(CastExpr), typeof(BuiltinNameExpr));
+                    typeof(BaseExpr), typeof(CastExpr), typeof(BuiltinNameExpr), typeof(FunctionRefExpr), typeof(ClosureExpr));
             else if (info.Type == typeof(MemberDecl))
                 SetDerivedTypes(info, typeof(FieldDecl), typeof(PropertyDecl), typeof(RoutineDecl));
         });
@@ -602,6 +606,8 @@ internal static class BytecodeFile
 [JsonSerializable(typeof(IndexExpr))]
 [JsonSerializable(typeof(BaseExpr))]
 [JsonSerializable(typeof(CastExpr))]
+[JsonSerializable(typeof(FunctionRefExpr))]
+[JsonSerializable(typeof(ClosureExpr))]
 [JsonSerializable(typeof(BuiltinNameExpr))]
 [JsonSerializable(typeof(FieldDecl))]
 [JsonSerializable(typeof(PropertyDecl))]

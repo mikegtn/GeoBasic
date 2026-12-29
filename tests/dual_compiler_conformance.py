@@ -56,6 +56,23 @@ def main():
             assert run(executable, "--version", **kwargs).stdout.splitlines() == [self_help[0]]
         print("Both compiler identities and versions verified")
 
+        http_source = Path(__file__).resolve().parents[1] / "examples" / "http-api.bas"
+        application = working / "http application.bas"
+        application.write_bytes(http_source.read_bytes())
+        http_artifacts = []
+        for executable in (self_hosted, reference):
+            assert " serve " in run(executable, "--help", **kwargs).stdout
+            assert "HttpApi\tpackaged\t" in run(executable, "query-modules", **kwargs).stdout
+            module_path = executable.parent / "modules" / "HttpApi.blc"
+            disassembly = run(executable, "disassemble", module_path, **kwargs).stdout
+            assert "  ; HttpApi.bas:" in disassembly and "/HttpApi.bas:" not in disassembly.replace("\\", "/")
+            run(executable, "check", application, **kwargs)
+            artifact = working / (executable.name + "-http.blc")
+            run(executable, "compile", application, artifact, **kwargs)
+            http_artifacts.append(artifact.read_bytes())
+        assert http_artifacts[0] == http_artifacts[1]
+        print("Both compilers found the packaged HttpApi module and produced identical applications")
+
         command_source = working / "command.bas"
         command_source.write_text(COMMAND_PROGRAM, encoding="utf-8")
         given = ["Bath Spa", "", "--help", "-", "é"]
@@ -79,8 +96,17 @@ def main():
 
         module_source = working / "FixtureShared.bas"
         module_source.write_text("""Module FixtureShared
+    Delegate Function Transform(n As Integer) As Integer
     Function Scale(value As Integer) As Integer
         Return 4 * value
+    End Function
+    Function DefaultTransform() As Transform
+        Return AddressOf Scale As Transform
+    End Function
+    Function AddOffset(offset As Integer) As Transform
+        Return Function(value) Captures(offset As Integer) As Transform
+            Return value + offset
+        End Function
     End Function
 End Module
 """, encoding="utf-8")
@@ -95,7 +121,8 @@ End Module
         program_source = working / "sample café.bas"
         program_source.write_text('''Import "FixtureShared.blc"
 Const Limit = 2 * 7
-Dim scaled = FixtureShared.Scale(3)
+Dim transform = FixtureShared.DefaultTransform()
+Dim scaled = transform.Invoke(3)
 While True
     If scaled = Limit Then
         Exit While
@@ -111,6 +138,8 @@ Select Case scaled
     Case Else
         Print "Unexpected scale"
 End Select
+Dim adjust = FixtureShared.AddOffset(2)
+Print adjust.Invoke(scaled)
 Print ReadLine()
 ''', encoding="utf-8")
         program = program_source.with_suffix(".blc")
@@ -123,10 +152,10 @@ Print ReadLine()
         assert program.read_bytes() == reference_program.read_bytes()
         run(self_hosted, "check", reference_program, **kwargs)
         run(reference, "check", program, **kwargs)
-        expected = ["12", "Bath"]
+        expected = ["12", "14", "Bath"]
         for executable, artifact in ((self_hosted, reference_program), (reference, program)):
             assert run(executable, "run", artifact, stdin="Bath\n", **kwargs).stdout.splitlines() == expected
-        print("Compiled-only module import, default output, check, and cross-runtime execution verified")
+        print("Compiled-only module import, named function, closure, default output, check and cross-runtime execution verified")
 
         invalid = working / "Invalid.bas"
         invalid.write_text("Print 1e+\n", encoding="utf-8")

@@ -3,7 +3,7 @@
 param(
     [Parameter(Mandatory)] [string]$Path,
     [Parameter(Mandatory)]
-    [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')]
+    [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')]
     [string]$Runtime
 )
 
@@ -28,6 +28,22 @@ try {
         $expected = if ($Runtime -eq 'win-arm64') { 0xaa64 } else { 0x8664 }
         if ($machine -ne $expected -or $reader.ReadUInt16() -ne 0x20b) {
             throw "'$Path' is not a native $Runtime executable."
+        }
+    } elseif ($Runtime.StartsWith('osx-')) {
+        # The linker requires a single little-endian mach_header_64 and MH_EXECUTE.
+        if ($stream.Length -lt 32 -or $reader.ReadUInt32() -ne 0xfeedfacfL) {
+            throw "'$Path' is not a thin 64-bit Mach-O executable."
+        }
+        $machine = $reader.ReadUInt32()
+        $expected = if ($Runtime -eq 'osx-arm64') { 0x0100000c } else { 0x01000007 }
+        $stream.Position = 12
+        if ($machine -ne $expected -or $reader.ReadUInt32() -ne 2) {
+            throw "'$Path' is not a native $Runtime executable."
+        }
+        $count = $reader.ReadUInt32()
+        $size = $reader.ReadUInt32()
+        if ($count -eq 0 -or $size -lt 8L * $count -or $size -gt ($stream.Length - 32)) {
+            throw "'$Path' has an invalid Mach-O load command table."
         }
     } else {
         # ELFCLASS64, ELFDATA2LSB and e_machine distinguish Linux x64/ARM64.

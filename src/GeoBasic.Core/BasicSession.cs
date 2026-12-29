@@ -55,7 +55,8 @@ public sealed class BasicSession(TextWriter output, TextReader? input = null) : 
         var candidateConstants = new Dictionary<string, LiteralExpr>(constants, StringComparer.OrdinalIgnoreCase);
         var submission = ModuleLinker.Link(result, candidateLoader.ModuleNames,
             completedStatements.OfType<DimStmt>().Select(declaration => declaration.Name),
-            enums.Select(declaration => declaration.Name).Where(name => !name.Contains('.')), candidateConstants);
+            enums.Select(declaration => declaration.Name).Where(name => !name.Contains('.')), candidateConstants,
+            new ProgramSyntax(classes, routines, [], program.Span) { Interfaces = interfaces });
         CheckPreviouslyDeclaredTypes(submission);
         foreach (var routine in submission.Routines)
         {

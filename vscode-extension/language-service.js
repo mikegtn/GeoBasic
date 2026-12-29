@@ -14,7 +14,8 @@ const balanced = (open, close, levels) => {
 };
 const callSuffix = balanced('(', ')', 3);
 const genericSuffix = String.raw`\(\s*Of\s+(?:[^()\r\n]|${balanced('(', ')', 3)})*\)`;
-const typeName = String.raw`${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?(?:\s*\?)?(?:\s*\[\s*\])?`;
+const qualifiedName = String.raw`${identifier}(?:\s*\.\s*${identifier})?`;
+const typeName = String.raw`${qualifiedName}(?:\s*${genericSuffix})?(?:\s*\?)?(?:\s*\[\s*\])?`;
 const indexSuffix = balanced('[', ']', 2);
 const suffix = String.raw`(?:\s*(?:${callSuffix}|${indexSuffix}))*`;
 const memberPart = String.raw`${identifier}${suffix}`;
@@ -23,6 +24,7 @@ const firstPart = String.raw`(?:${memberPart}|${literalPart})`;
 const memberChain = String.raw`${firstPart}(?:\s*\.\s*${memberPart})*`;
 const modifiers = String.raw`(?:(?:Public|Protected|Private|Abstract|Overridable|Overrides|ReadOnly)\s+)*`;
 const re = pattern => new RegExp(pattern, 'iu');
+const closureHeader = re(String.raw`(?<![\p{L}\p{N}_])Function\s*\(([^()]*)\)\s*Captures\s*\(([^()]*)\)\s+As\s+(${qualifiedName})$`);
 const cleanType = value => value.replace(/\s/g, '').replace(/\(of/gi, '(Of ');
 const keywords = {
     Dim: 'Declares a local variable with a type, an initial value or both.',
@@ -54,7 +56,10 @@ const keywords = {
     Next: 'Ends a For loop; optionally names the iterator.',
     Class: 'Declares an object type with reference semantics, fields, properties and routines. As a generic constraint, requires a reference type.',
     Sub: 'Declares a routine with no return value. Sub New declares a constructor.',
-    Function: 'Declares a routine with a typed return value.',
+    Function: 'Declares a routine with a typed return value. Function(names) Captures(values) As Signature creates an anonymous function.',
+    Captures: 'Lists the scalar values copied when the function is created. These are read-only inside the function. Use Captures() for no captures.',
+    Delegate: 'Declares a typed function signature with a single Invoke method.',
+    AddressOf: 'Binds a named function to a signature for later use. For example, AddressOf Greet As ToolHandler.',
     Public: 'Makes a class member accessible to other code.',
     Private: 'Limits class member access to its declaring class.',
     Protected: 'Allows access to a class member from its declaring class and derived classes.',
@@ -318,16 +323,17 @@ function parseDocument(source, fileName = '') {
     const loopStack = [];
     const transactionStack = [];
     const openLoop = (line, variable) => {
-        const body = { start: line + 1, end: lines.length - 1, variables: variable ? [variable] : [] };
+        const body = { scope, start: line + 1, end: lines.length - 1, variables: variable ? [variable] : [] };
         doc.loopScopes.push(body);
         loopStack.push(body);
     };
     const localVariables = () => {
-        const nested = [exceptionStack.at(-1), loopStack.at(-1), transactionStack.at(-1)].filter(Boolean).sort((a, b) => b.start - a.start);
+        const nested = [exceptionStack.at(-1), loopStack.at(-1), transactionStack.at(-1)]
+            .filter(block => block && block.scope === scope).sort((a, b) => b.start - a.start);
         return nested[0]?.variables || scope?.variables || doc.variables;
     };
     const openExceptionScope = (line, variable) => {
-        const clause = { start: line, end: lines.length - 1, variables: [] };
+        const clause = { scope, start: line, end: lines.length - 1, variables: [] };
         if (variable) clause.variables.push(newSymbol(variable, 'variable', 'Exception', line,
             { description: 'Read-only exception caught by this clause.' }));
         doc.exceptionScopes.push(clause);
@@ -336,8 +342,8 @@ function parseDocument(source, fileName = '') {
     const closeExceptionScope = line => { exceptionStack.pop().end = line; };
     const closeScope = line => {
         if (scope) {
-            scope.end = line;
-            scope = undefined;
+            scope.end = scope.closure ? line - 1 : line;
+            scope = scope.enclosing;
         }
     };
     for (let line = 0; line < lines.length; line++) {
@@ -349,9 +355,14 @@ function parseDocument(source, fileName = '') {
             doc.imports.push(importLine[1] === undefined ? { name: importLine[2] } : { path: importLine[1].replace(/""/g, '"') });
             continue;
         }
+        const closure = closureHeader.exec(code);
         const end = /^End\s+(\w+)\b/i.exec(code);
         if (end) {
             const block = key(end[1]);
+            if (block === 'function' && scope?.closure?.variable) {
+                const suffix = expressionCode(lines[line]).trim().slice(end[0].length).trim();
+                if (suffix.startsWith('.')) scope.closure.variable.closureSuffix = suffix.slice(1);
+            }
             if (block === 'try' && exceptionStack.length) closeExceptionScope(line - 1);
             if (block === 'transaction' && transactionStack.length) transactionStack.pop().end = line - 1;
             if (['sub', 'function', 'get', 'set'].includes(block)) closeScope(line);
@@ -361,14 +372,15 @@ function parseDocument(source, fileName = '') {
                 owner = undefined;
                 property = undefined;
             }
-            continue;
+            // A second function argument can start on the same line as End Function.
+            if (!closure) continue;
         }
         if (/^Try$/i.test(code)) {
             openExceptionScope(line);
             continue;
         }
         if (/^Transaction$/i.test(code)) {
-            const body = { start: line + 1, end: lines.length - 1, variables: [] };
+            const body = { scope, start: line + 1, end: lines.length - 1, variables: [] };
             doc.transactionScopes.push(body);
             transactionStack.push(body);
             continue;
@@ -381,6 +393,18 @@ function parseDocument(source, fileName = '') {
         }
         const module = re(String.raw`^Module\s+(${identifier})\b`).exec(code);
         if (module) { doc.name = module[1]; continue; }
+
+        // Use the same interface shape as a compiled module's symbol index.
+        const delegate = re(String.raw`^Delegate\s+Function\s+(${identifier})\s*(${callSuffix})\s+As\s+(${typeName})$`).exec(code);
+        if (delegate && !owner && !scope) {
+            const invoke = newSymbol('Invoke', 'routine', cleanType(delegate[3]), line, {
+                parameters: parseParameters(delegate[2].slice(1, -1)), access: 'public'
+            });
+            doc.declarations.push(newSymbol(delegate[1], 'interface', '', line, {
+                members: [invoke], bases: [], end: line
+            }));
+            continue;
+        }
 
         const type = re(String.raw`^(?:Abstract\s+)?(Class|Interface|Type|Enum)\s+(${identifier})(.*)$`).exec(code);
         if (type) {
@@ -436,7 +460,7 @@ function parseDocument(source, fileName = '') {
                 description: 'For Each iterator.'
             });
             openLoop(line, iterator);
-            continue;
+            if (!closure) continue;
         }
         if (loopStack.length && re(String.raw`^Next(?:\s+${identifier})?$`).test(code)) {
             loopStack.pop().end = line;
@@ -455,11 +479,13 @@ function parseDocument(source, fileName = '') {
         }
         const variable = re(String.raw`^Dim\s+(${identifier})(?:\s+As\s+(${typeName}))?`).exec(code);
         const iterator = re(String.raw`^For\s+(${identifier})(?:\s+(As\s+Integer))?\s*=`).exec(code);
+        let closureVariable;
         if (variable || iterator) {
             const sym = newSymbol((variable || iterator)[1], 'variable', variable?.[2] ? cleanType(variable[2]) : iterator ? 'Integer' : '', line);
             if (variable && !sym.type) {
                 const assignment = code.indexOf('=');
                 if (assignment >= 0) sym.initializer = lines[line].slice(lines[line].indexOf('=') + 1).trim();
+                if (closure && /^Function\s*\(/i.test(sym.initializer)) closureVariable = sym;
             }
             if (iterator) openLoop(line, iterator[2] ? sym : undefined);
             else localVariables().push(sym);
@@ -469,6 +495,14 @@ function parseDocument(source, fileName = '') {
         } else if (owner && !scope && ['class', 'type'].includes(owner.kind)) {
             const field = re(String.raw`^(${modifiers})(${identifier})\s+As\s+(${typeName})$`).exec(code);
             if (field) owner.members.push(newSymbol(field[2], 'field', cleanType(field[3]), line, { access: accessOf(field[1]) }));
+        }
+        if (closure) {
+            // The initializer belongs to the enclosing scope. Only its explicit captures enter the body.
+            const captures = parseParameters(closure[2]).map(p => parameterSymbol(p, line)).filter(Boolean);
+            for (const capture of captures) capture.description = 'Read-only copy captured when the function was created.';
+            scope = { start: line + 1, end: lines.length - 1, enclosing: scope, variables: captures,
+                closure: { names: parseParameters(closure[1]), type: cleanType(closure[3]), variable: closureVariable } };
+            doc.scopes.push(scope);
         }
     }
     return doc;
@@ -522,13 +556,21 @@ function importedDocuments(doc, all) {
 }
 
 function context(doc, all, line) {
-    const scope = doc.scopes.find(scope => line >= scope.start && line <= scope.end);
+    const scope = doc.scopes.findLast(scope => line >= scope.start && line <= scope.end);
     const imported = importedDocuments(doc, all);
-    const owner = scope?.owner || doc.declarations.find(symbol => ['class', 'interface', 'type'].includes(symbol.kind) && symbol.line <= line && symbol.end >= line);
+    const owner = scope ? scope.owner : doc.declarations.find(symbol =>
+        ['class', 'interface', 'type'].includes(symbol.kind) && symbol.line <= line && symbol.end >= line);
     const nestedVariables = [...(doc.exceptionScopes || []), ...(doc.loopScopes || []), ...(doc.transactionScopes || [])]
-        .filter(clause => line >= clause.start && line <= clause.end)
+        .filter(clause => clause.scope === scope && line >= clause.start && line <= clause.end)
         .sort((a, b) => b.start - a.start).flatMap(clause => clause.variables.slice().reverse());
-    const variables = [...nestedVariables, ...(scope?.variables || []), ...(!scope ? doc.variables : [])]
+    // Imported and forward-declared signatures are available only after indexing.
+    const closure = scope?.closure;
+    const signature = closure && declaredType(closure.type, doc, all);
+    const invoke = signature?.symbol.members?.find(member => sameName(member.name, 'Invoke'));
+    const argumentsInScope = closure?.names.map((name, index) =>
+        newSymbol(name, 'variable', cleanType(parameterType(invoke?.parameters?.[index])), scope.start - 1,
+            { declarationDocument: signature?.doc })) || [];
+    const variables = [...nestedVariables, ...argumentsInScope, ...(scope?.variables || doc.variables)]
         .filter(symbol => symbol.line <= line);
     const declarationOnLine = (owner?.members || doc.declarations).find(symbol => symbol.kind === 'routine' && symbol.line === line);
     const parameterOwners = [owner, scope || declarationOnLine].filter(Boolean);
@@ -671,7 +713,11 @@ function typeOf(symbol, doc, current, visited = new Set()) {
         }
         if (symbol.kind === 'constant')
             return { name: constantType(symbol.initializer, context(doc, current.all, symbol.line), visited), doc };
-        return typeOfExpression(symbol.initializer || '', current, visited);
+        const initial = typeOfExpression(symbol.initializer || '', current, visited);
+        if (!symbol.closureSuffix) return initial;
+        const seed = { name: symbol.name, kind: 'variable', type: initial.name };
+        const result = resolveMembers(seed, initial.doc, chainParts(symbol.closureSuffix), current, visited);
+        return typeOf(result?.symbol, result?.doc || doc, current, visited);
     } finally {
         visited.delete(symbol);
     }
@@ -681,6 +727,14 @@ function typeOfExpression(expression, current, visited = new Set()) {
     const doc = current.doc;
     const expr = expression.trim();
     if (!expr || /^Nothing$/i.test(expr)) return { name: '', doc };
+    if (/^Function\s*\(/i.test(expr)) {
+        const closure = closureHeader.exec(expressionCode(expr).trimEnd());
+        if (closure) return { name: cleanType(closure[3]), doc };
+    }
+    if (/^AddressOf\s/i.test(expr)) {
+        const binding = re(String.raw`^AddressOf\s+${qualifiedName}\s+As\s+(${qualifiedName})\s*$`).exec(expressionCode(expr));
+        if (binding) return { name: cleanType(binding[1]), doc };
+    }
     const allocation = re(String.raw`^New\s+(${identifier}(?:\s*\.\s*${identifier})?(?:\s*${genericSuffix})?(?:\s*\?)?)\s*(\(|\[)`).exec(expr);
     if (allocation) {
         const written = cleanType(allocation[1]);
@@ -1621,9 +1675,13 @@ function resolveChain(parts, current, visited = new Set(), constructFirst = fals
     doc = symbol?.declarationDocument || doc;
     ({ symbol, doc } = applyIndex(symbol, parts[0], doc, current, visited));
     if (!symbol) return undefined;
-    for (let i = 1; i < parts.length; i++) {
+    return resolveMembers(symbol, doc, parts.slice(1), current, visited);
+}
+
+function resolveMembers(symbol, doc, parts, current, visited) {
+    for (const part of parts) {
         const receiver = asReceiver(symbol, doc, current, visited);
-        const name = partName(parts[i]);
+        const name = partName(part);
         if (!name) return undefined;
         symbol = memberList(receiver, current).find(item => sameName(item.name, name));
         if (!symbol && sameName(receiver?.valueType?.name || '', 'MCPServer')) {
@@ -1632,9 +1690,9 @@ function resolveChain(parts, current, visited = new Set(), constructFirst = fals
         }
         if (!symbol) return undefined;
         doc = symbol.declarationDocument || doc;
-        symbol = specializePart(symbol, parts[i], current, visited);
+        symbol = specializePart(symbol, part, current, visited);
         doc = symbol?.declarationDocument || doc;
-        ({ symbol, doc } = applyIndex(symbol, parts[i], doc, current, visited));
+        ({ symbol, doc } = applyIndex(symbol, part, doc, current, visited));
         if (!symbol) return undefined;
     }
     return { symbol, doc };

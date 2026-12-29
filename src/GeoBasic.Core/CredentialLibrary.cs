@@ -37,7 +37,7 @@ internal static class CredentialLibrary
     private const int MaxNameLength = 128;
 
     // The limit of Windows Credential Manager. It applies everywhere, so that a program
-    // which works on Linux does not fail on Windows with the same secret.
+    // which works on Linux or macOS does not fail on Windows with the same secret.
     private const int MaxSecretBytes = 2560;
 
     private static readonly UTF8Encoding StrictUtf8 = new(false, true);
@@ -104,6 +104,9 @@ internal static class CredentialLibrary
         if (name.Length is 0 or > MaxNameLength || name != name.Trim() || name.Any(char.IsControl))
             throw new CredentialStoreException(
                 $"A credential name must have between 1 and {MaxNameLength} characters, with no spaces at either end and no control characters.");
+        // The Unix stores encode names as UTF-8. Replacement characters could select another account.
+        try { StrictUtf8.GetByteCount(name); }
+        catch (EncoderFallbackException) { throw new CredentialStoreException("The credential name is not valid text."); }
     }
 
     private static void CheckSecret(string secret)
@@ -121,7 +124,8 @@ internal static class CredentialLibrary
     private static ICredentialStore CreateSystemStore() =>
         OperatingSystem.IsWindows() ? new WindowsCredentialStore() :
         OperatingSystem.IsLinux() ? new SecretServiceStore() :
-        throw new CredentialStoreException("Credentials needs Windows or Linux.");
+        OperatingSystem.IsMacOS() ? new MacKeychainStore() :
+        throw new CredentialStoreException("Credentials needs Windows, Linux or macOS.");
 
     /// <summary>Replaces the store until the result is disposed, for tests that must not touch real secrets.</summary>
     internal static IDisposable Substitute(ICredentialStore store)

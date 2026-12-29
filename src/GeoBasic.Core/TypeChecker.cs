@@ -1028,6 +1028,7 @@ public static class TypeChecker
                 ? null
                 : CheckValue(declaration.Initializer, context);
 
+            string declaredType;
             if (declaration.TypeName is null)
             {
                 if (initializerType is null || initializerType == NothingType)
@@ -1037,15 +1038,20 @@ public static class TypeChecker
                 // New closed generic and nullable types require their static identity.
                 declaration.InferredType = initializerType is NullableIntegerType or NullableStringType || initializerType.Contains("(Of ", StringComparison.OrdinalIgnoreCase)
                     ? initializerType : null;
-                context.Scope.Declare(declaration.Name, initializerType, declaration.Span);
-                return;
+                declaredType = initializerType;
+            }
+            else
+            {
+                declaredType = ResolveType(declaration.TypeName, declaration.Span);
+                if (initializerType is not null)
+                    RequireAssignable(declaredType, initializerType, declaration.Initializer!.Span, $"Variable '{declaration.Name}'");
             }
 
-            var declaredType = ResolveType(declaration.TypeName, declaration.Span);
-            if (initializerType is not null)
-                RequireAssignable(declaredType, initializerType, declaration.Initializer!.Span, $"Variable '{declaration.Name}'");
-
-            context.Scope.Declare(declaration.Name, declaredType, declaration.Span);
+            // A closure reloads each snapshot into a local on entry to Invoke. Recognise the
+            // compiler-only field name again when verifying a fully linked bytecode file.
+            bool capture = declaration.Initializer is MemberExpr { Receiver: NameExpr { Name: "Me" } } field &&
+                field.Name == ClosureExpr.CaptureField(declaration.Name);
+            context.Scope.Declare(declaration.Name, declaredType, declaration.Span, mutable: !capture);
         }
 
         private void CheckReturn(ReturnStmt returned, Context context)
@@ -1264,6 +1270,8 @@ public static class TypeChecker
                 NewExpr creation => CheckCreation(creation, context),
                 NewArrayExpr creation => CheckArrayCreation(creation, context),
                 CastExpr cast => CheckCast(cast, context),
+                FunctionRefExpr => throw new BasicException(expression.Span, "Compiled program metadata contains an unresolved function reference."),
+                ClosureExpr => throw new BasicException(expression.Span, "Compiled program metadata contains an unresolved closure."),
                 UnaryExpr unary => CheckUnary(unary, context),
                 BinaryExpr binary => CheckBinary(binary, context),
                 _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
@@ -1992,13 +2000,15 @@ public static class TypeChecker
                 throw new BasicException(span, $"'{name}' expects {expectation} arguments, but received {arguments.Count}.");
             }
 
+            bool closure = name.Contains(ClosureExpr.AdapterPrefix, StringComparison.Ordinal);
             for (var index = 0; index < arguments.Count; index++)
             {
                 var parameter = parameters[index];
                 var argument = arguments[index];
                 string actualType = index == 0 && receiverType is not null ? receiverType : CheckValue(argument, context);
+                string subject = closure ? $"Closure capture '{parameter.Name}'" : $"Argument '{parameter.Name}' of '{name}'";
                 RequireAssignable(ResolveType(parameter.TypeName, parameter.Span), actualType,
-                    argument.Span, $"Argument '{parameter.Name}' of '{name}'");
+                    argument.Span, subject);
             }
         }
 

@@ -74,6 +74,16 @@ The reference compiler builds stage 0. Stage 0 compiles the GeoBasic compiler's 
 
 The implementation uses general-purpose binary data routines for little-endian numbers, UTF-8, concatenation and SHA-256. The same routines are available to any GeoBasic program. The bytecode format and native runtime are shared with the original compiler.
 
+### Function references and closures in 0.51
+
+Both parsers represent a `Delegate Function` declaration as an interface with an `Invoke` signature. A module retains each `AddressOf` expression as a `FunctionRefExpr` in its metadata. Once the linker has qualified the declarations, it compares the target's parameter and result types with the requested signature. It emits one stateless forwarding class per function and signature pair in that source unit. Each binding creates an instance and casts it to the declared interface.
+
+An anonymous function is a `ClosureExpr` in module metadata. Both linkers check the capture list against the surrounding scope, then link the body in a new scope containing the parameter and capture names. Each expression contributes one class. Its constructor copies the listed scalars into private fields. Its `Invoke` method takes its parameter types and result from the delegate and reads the fields into read-only locals before executing the body.
+
+The linker names each class by source position within its module and reserves the name before visiting nested closures. This gives both compilers the same declaration order. The interactive session adds a numeric suffix if a previous submission used that position.
+
+Generated classes stay out of the module's public symbol list. The linker rebuilds them when checking a compiled module. Fully linked programs use the existing instructions and carry no unresolved function references or closure expressions. Run `tests/compiler_conformance.py --runtime <path> --function-references` to compare bytecode, execution and diagnostics.
+
 ## Verification
 
 Run the independent comparison against the bootstrap compiler and bytecode verifier.
@@ -81,6 +91,8 @@ Run the independent comparison against the bootstrap compiler and bytecode verif
 ```powershell
 python tests/compiler_conformance.py --runtime $runtime
 ```
+
+Add `--function-references` to run just the reference, diagnostic and module tests for this feature.
 
 The comparison checks the entire bytecode file, disassembled instructions and execution results against the reference compiler. It exercises invalid inputs, existing output files, source-less compiled modules, module-store resolution, import precedence and altered compiled instructions. It runs the development compiler from both source and bootstrap-compiled bytecode, and compares compilation of every repository example without executing their external operations.
 

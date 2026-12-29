@@ -2,7 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.50.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.50.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the tenth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.51.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.51.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the HttpApi module. The release also includes Windows MSIX installers, the VS Code extension, the eleventh edition of the GeoBook, the GeoBasic language skill and an installation guide.
+
+[GeoBasic 0.51](docs/0.51-release-notes.md) adds [typed function references and closures](#function-references-and-closures-in-051), [HTTP and MCP services](docs/http-server.md) and native macOS commands for Apple silicon and Intel.
 
 [GeoBasic 0.50](docs/0.50-release-notes.md) improves compiler performance. The self-hosted compiler can lex and parse eligible source imports in parallel, with cooperative cancellation in native worker routines.
 
@@ -27,7 +29,7 @@ geobasic run main.blc
 
 ## Run locally
 
-Install the .NET 10 SDK and use the following commands from the project's root. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
+Install the .NET 10 SDK and use the following commands from the project's root. The 0.51 DLLs need both .NET Runtime 10 and ASP.NET Core Runtime 10, which the SDK includes. Native packages include their own runtimes. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
 
 ```powershell
 dotnet build GeoBasic.sln
@@ -184,6 +186,22 @@ dotnet build tests/milestone_benchmarks/spreadsheet/SpreadsheetBenchmarks.csproj
 python tests/benchmark_spreadsheet_crosslang.py --baseline path/to/baseline/GeoBasic.Tests.exe --runtime path/to/current/GeoBasic.Tests.exe --csharp path/to/SpreadsheetReference.exe
 ```
 
+## Build on macOS
+
+GeoBasic 0.51 supports Apple silicon (`osx-arm64`) and Intel (`osx-x64`). With the [.NET 10 SDK](https://learn.microsoft.com/en-us/dotnet/core/install/macos) installed, run `dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas` from the repository root.
+
+For both compiler commands and a self-contained launcher, install PowerShell 7 and run these commands in Terminal. The script selects the architecture of the running .NET host. Use a native shell on Apple silicon.
+
+```sh
+pwsh -NoProfile -File scripts/Publish-Standalone.ps1 -OutputDirectory "$PWD/artifacts/mac"
+./artifacts/mac/geobasic compile examples/counter.bas artifacts/counter.blc
+./artifacts/mac/geobasic link artifacts/counter.blc artifacts/counter
+./artifacts/counter
+codesign --verify --strict artifacts/counter
+```
+
+The [macOS tests](.github/workflows/macos-conformance.yml) build and unpack a portable archive on each architecture. They check both compilers, linked applications and Keychain access. The [HTTP and MCP tests](.github/workflows/http-conformance.yml) also run on both Macs. Optional graphical toolkits require a separate installation.
+
 ## Distribute standalone programs
 
 Use the self-contained GeoBasic executable supplied with the Windows installer, or publish one for the target platform. The linker validates an ordinary compiled program, embeds its complete bytecode and creates a native executable containing the .NET runtime and GeoBasic. The resulting program can run without GeoBasic, a separately installed .NET runtime or its original source and module files.
@@ -200,11 +218,13 @@ The linker accepts an explicit runtime identifier and launcher template:
 geobasic link counter.blc counter --rid linux-x64 --template /path/to/linux-x64/geobasic
 ```
 
-A matching self-contained GeoBasic launcher must exist for the selected target. Windows PE and Linux ELF executables are supported. A self-contained CLI can link for its own platform without a separate template. For additional targets, publish GeoBasic with the .NET SDK and specify the launcher using `--template` or place it in `linker-templates/<rid>/` alongside the CLI. The optional `GEOBASIC_LINKER_TEMPLATES` environment variable selects a template directory. The output defaults to the program's filename stem with the target's executable extension. A Linux executable created on Windows may need executable permission after transfer (chmod +x).
+A matching self-contained GeoBasic launcher must exist for the selected target. The linker accepts Windows PE, Linux ELF and single-architecture macOS Mach-O executables. A self-contained CLI can link for its own platform without a separate template. For additional targets, publish GeoBasic with the .NET SDK and specify the launcher using `--template` or place it in `linker-templates/<rid>/` alongside the CLI. The optional `GEOBASIC_LINKER_TEMPLATES` environment variable selects a template directory. The output defaults to the program's filename stem with the target's executable extension. Linux and macOS executables created on Windows may need executable permission after transfer (`chmod +x`).
 
 ```powershell
 dotnet publish src/GeoBasic.Cli -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o native/win-x64
 ```
+
+For example, `geobasic link counter.blc counter --rid osx-arm64 --template /path/to/osx-arm64/geobasic` creates an Apple silicon program. The linker applies a fresh ad hoc signature for local execution. The template's signing identity does not transfer to the program. For wider distribution, apply your own Developer ID signature to the finished executable and follow [Apple's notarisation guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 The repository's `scripts/Publish-Standalone.ps1` also collects the dependency licence notices alongside each template. Include these notices when distributing linked applications.
 
@@ -294,6 +314,40 @@ geobasic run environment.bas
 ```
 
 On Linux with Bash, use `read -rs TIMETABLE_KEY && export TIMETABLE_KEY`. A terminal or editor that is already open does not see variables you add in Windows Settings, so restart it, including VS Code. Programs started from the same terminal and modules your program imports can read these variables too. See the [environment example](examples/environment.bas). To keep a secret between runs on your own computer, see [Keep secrets out of programs](#keep-secrets-out-of-programs).
+
+## Function references and closures in 0.51
+
+Use a function reference when the caller will supply the arguments later. For example, a timetable program can choose how to format a delay before it reads the next train.
+
+```basic
+Delegate Function DelayLabel(minutes As Integer) As String
+
+Function DescribeDelay(n As Integer) As String
+    If n = 0 Then
+        Return "On time"
+    End If
+    Return ToStr(n) & " min late"
+End Function
+
+Dim label = AddressOf DescribeDelay As DelayLabel
+Print label.Invoke(5)
+```
+
+Both compilers check the parameter types and result when the reference is created. Use `AddressOf` with a named, non-generic function in the program or an imported module.
+
+When a function needs a local value later, name it in `Captures`. This closure keeps the original station name even after the variable changes.
+
+```basic
+Delegate Function Announcement(minutes As Integer) As String
+Dim station = "Bath Spa"
+Dim announce = Function(delay) Captures(station As String) As Announcement
+    Return station & " delayed by " & ToStr(delay) & " minutes"
+End Function
+station = "Westbury"
+Print announce.Invoke(5)
+```
+
+This prints `Bath Spa delayed by 5 minutes`. Each capture is a read-only copy of a scalar value. See the [language rules](docs/language-specification.md#closures), the [fare calculator](examples/closures.bas) and the [MCP tool registry](prototypes/routine-values.md#registering-mcp-tools).
 
 ## Receiver-style routine calls
 
@@ -890,6 +944,16 @@ Class mapping uses public readable members for serialisation and public writable
 
 ## MCP servers
 
+In GeoBasic 0.51, [`geobasic serve`](docs/http-server.md) runs an HTTP and MCP application from source or compiled bytecode. The [sample](examples/http-api.bas) registers one closure for both a protected HTTP route and the `greet` tool. Set `GEOBASIC_HTTP_GREETING` before starting the server to change the default greeting from `Hello`.
+
+```sh
+geobasic serve examples/http-api.bas --port 8080
+```
+
+The command listens on `127.0.0.1`. Try `GET /health` first. Up to four [persistent workers](docs/http-server.md#workers-and-request-isolation) run handlers with fresh GeoBasic state. Restart the host to pick up code changes. Both commands ship with [HttpApi](src/GeoBasic.Cli/modules/HttpApi.bas) in the `modules` directory. An application only needs `Import HttpApi`.
+
+The host [limits requests](docs/http-server.md#rate-limits) per caller and across the server. It [checks each MCP call](docs/http-server.md#tool-input-schemas) against the tool's advertised input schema before running the function. The [server guide](docs/http-server.md#authentication) explains how to enable authenticated routes, OAuth discovery and Streamable HTTP.
+
 `MCPServer` connects to a remote HTTP or HTTPS Model Context Protocol server. It exposes server-advertised tools, prompts and resources through typed metadata and supports direct named tool invocations.
 
 ```basic
@@ -1336,7 +1400,7 @@ Run `examples/map-viewer.bas` from the repository root and enter Windows, Tk, GT
 
 ## Keep secrets out of programs
 
-Import the bundled `Credentials` module to keep passwords, keys and saved sign-ins in Windows Credential Manager or the Linux Secret Service. First save the secret. The command asks for it without showing it:
+Import the bundled `Credentials` module to keep passwords, keys and saved sign-ins in Windows Credential Manager, the Linux Secret Service or the macOS Keychain. The following command prompts for the secret with terminal echo disabled.
 
 ```powershell
 geobasic save-credential "Timetable service"
@@ -1352,6 +1416,8 @@ Dim key = Credentials.Read("Timetable service")    ' Nothing if it isn't saved
 
 `Credentials.Save` and `Credentials.Remove` let a program keep a value that changes, such as a sign-in that is renewed on each run. Other programs that you run can read the same secrets. Imported modules cannot use `Credentials`, so your program decides which secrets to pass to them. A Linux server without a desktop session usually has no credential store, and the routines then raise an error. Use [`Environment`](#settings-and-secrets) there.
 
+On macOS, GeoBasic uses the signed-in user's default keychain. Unlock it before saving or reading credentials. macOS may ask for permission when a different executable accesses an existing item. GeoBasic reports a failure if access is denied.
+
 See the [credentials example](examples/credentials.bas) and the [Credentials module specification](docs/language-specification.md#optional-credentials-module).
 
 ## Visual Studio Code
@@ -1361,15 +1427,14 @@ The [GeoBasic extension](vscode-extension/README.md) recognises `.bas` files and
 Build and package the extension from the repository root with .NET 10, Node.js and npm installed.
 
 ```powershell
-dotnet publish src/GeoBasic.Cli --configuration Release --output vscode-extension/runtime -p:UseAppHost=false --self-contained false
 Push-Location vscode-extension
 npm test
-npx --yes @vscode/vsce package --no-dependencies --skip-license --allow-missing-repository
 Pop-Location
-code --install-extension vscode-extension/geobasic-0.40.0.vsix
+./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.51.0/editor
+code --install-extension artifacts/geobasic-0.51.0/editor/geobasic-0.42.0.vsix
 ```
 
-The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
+The extension runs its included GeoBasic DLLs with `dotnet`. For 0.51, install the [required runtimes](#run-locally) or select a self-contained command in the extension settings. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
 A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path. Its `args` array supplies the words that `Arguments()` returns.
 
@@ -1410,9 +1475,9 @@ Use `RegexMatch` to find the first regular expression match and read its numbere
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.50](docs/GeoBook-0.50.pdf) is the revised tenth edition of the language handbook. It covers the 0.49 language additions and the 0.50 compiler and runtime changes. Chapter 5, pages 27–28, shows how to install and use [JsonUtils](docs/json-utils.md). The separate [Appendix A](docs/GeoBook-0.50-Appendix-A.pdf) lists all seven functions in sections A.77 and A.78.
+[The GeoBook 0.51](docs/GeoBook-0.51.pdf) is the eleventh edition of the language handbook. It covers function references, explicit captures, HTTP routing, MCP tools and macOS deployment. Chapter 5 also shows how to install and use [JsonUtils](docs/json-utils.md). The separate [Appendix A](docs/GeoBook-0.51-Appendix-A.pdf) includes all seven JsonUtils functions and the HttpApi reference.
 
-Previous editions for [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+Previous editions for [0.50](docs/GeoBook-0.50.pdf), [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 

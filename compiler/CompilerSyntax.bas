@@ -1,5 +1,9 @@
 ' Syntax and checked type information shared by the GeoBasic compiler stages.
 Module CompilerSyntax
+    ' '$' cannot occur in a source identifier. Use the same names when checking linked code.
+    Const ClosureClassPrefix = "$closure$"
+    Const CaptureFieldPrefix = "$capture$"
+
     Class SourceLocation
         Public SourceName As String
         Public Line As Integer
@@ -12,12 +16,22 @@ Module CompilerSyntax
         End Sub
     End Class
 
+    Class ClosureBody
+        Public Parameters As List(Of String)
+        Public Captures As List(Of Parameter)
+        Public Body As List(Of Statement)
+    End Class
+
     Class Expression
         ' Kind uses the syntax discriminator names in the bytecode metadata.
         Public Kind As String
         Public Span As SourceLocation
         Public ValueType As String
         Public Text As String
+        ' For FunctionRefExpr, Text is the delegate type and ReferenceTarget names the function.
+        Public ReferenceTarget As String
+        ' For ClosureExpr, Text is the delegate type. Keep the block separate from call arguments.
+        Public Closure As ClosureBody
         Public IntegerValue As Integer
         Public DoubleValue As Double
         Public BooleanValue As Boolean

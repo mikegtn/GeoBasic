@@ -486,11 +486,22 @@ Module CompilerFrontend
             Me.EndLine()
         End Sub
 
-        Private Function ParseConstructedTypeName() As String
+        Private Function ParseQualifiedName(allowPostfixCall As Boolean) As String
             Dim name = Me.Identifier().Text
+            If allowPostfixCall And Me.At(".") And Me.Position + 2 < Me.Tokens.Count Then
+                Dim member = Me.Tokens[Me.Position + 1]
+                If member.Kind = "Word" And Not IsReservedKey(member.Key) And Me.Tokens[Me.Position + 2].Key = "(" Then
+                    Return name
+                End If
+            End If
             If Me.Match(".") Then
                 name = name & "." & Me.Identifier().Text
             End If
+            Return name
+        End Function
+
+        Private Function ParseConstructedTypeName() As String
+            Dim name = Me.ParseQualifiedName(False)
             If Me.AtPair("(", "OF") Then
                 Dim arguments = Me.ParseTypeArguments()
                 name = name & "(Of " & Join(arguments.ToArray(), ",") & ")"
@@ -617,7 +628,7 @@ Module CompilerFrontend
             End While
             While Not Me.AtEnd() And Not (tree.ModuleName <> "" And Me.AtPair("END", "MODULE"))
                 Dim key = Me.CurrentToken.Key
-                If key = "SUB" Or key = "FUNCTION" Then
+                If key = "SUB" Or (key = "FUNCTION" And Not Me.AtPair("FUNCTION", "(")) Then
                     tree.Routines.Add(Me.ParseRoutine(0, False, False))
                 ElseIf key = "CLASS" Or key = "ABSTRACT" Then
                     tree.Classes.Add(Me.ParseClass())
@@ -627,6 +638,8 @@ Module CompilerFrontend
                     tree.Records.Add(Me.ParseRecord())
                 ElseIf key = "INTERFACE" Then
                     tree.Interfaces.Add(Me.ParseInterface())
+                ElseIf key = "DELEGATE" And Me.AtPair("DELEGATE", "FUNCTION") Then
+                    tree.Interfaces.Add(Me.ParseDelegate())
                 ElseIf Me.AtConstant() Then
                     tree.Constants.Add(Me.ParseConstant())
                 Else
@@ -693,6 +706,19 @@ Module CompilerFrontend
                 Me.EndLine()
             End While
             Me.CloseBlock("TYPE", "Type")
+            Return result
+        End Function
+
+        Private Function ParseDelegate() As CompilerSyntax.InterfaceDeclaration
+            Dim head = Me.Take()
+            Dim member = New CompilerSyntax.ClassMember()
+            member.Method = Me.ParseRoutine(0, False, True)
+            If member.Method.TypeParameters <> Nothing Then
+                CompilerSyntax.Fail(head.Span, "A delegate signature cannot be generic.")
+            End If
+            Dim result = New CompilerSyntax.InterfaceDeclaration(member.Method.Name, head.Span)
+            member.Method.Name = "Invoke"
+            result.Members.Add(member)
             Return result
         End Function
 
@@ -888,17 +914,7 @@ Module CompilerFrontend
                 result.TypeParameters = header.Names
                 result.TypeConstraints = header.Constraints
             End If
-            Me.Expect("(")
-            If Not Me.At(")") Then
-                Dim more = True
-                While more
-                    Dim param = Me.Identifier()
-                    Me.ExpectKeyword("AS", "As")
-                    result.Parameters.Add(New CompilerSyntax.Parameter(param.Text, Me.ParseTypeName(), param.Span))
-                    more = Me.Match(",")
-                End While
-            End If
-            Me.Expect(")")
+            Me.ParseTypedParameters(result.Parameters)
             If head.Key = "FUNCTION" Then
                 Me.ExpectKeyword("AS", "As")
                 result.ReturnType = Me.ParseTypeName()
@@ -911,6 +927,20 @@ Module CompilerFrontend
             Me.CloseBlock(head.Key, head.Text)
             Return result
         End Function
+
+        Private Sub ParseTypedParameters(parameters As List(Of CompilerSyntax.Parameter))
+            Me.Expect("(")
+            If Not Me.At(")") Then
+                Dim more = True
+                While more
+                    Dim param = Me.Identifier()
+                    Me.ExpectKeyword("AS", "As")
+                    parameters.Add(New CompilerSyntax.Parameter(param.Text, Me.ParseTypeName(), param.Span))
+                    more = Me.Match(",")
+                End While
+            End If
+            Me.Expect(")")
+        End Sub
 
         Private Function BlockFinished(keywordKey As String, allowElse As Boolean) As Boolean
             Dim key = Me.CurrentToken.Key
@@ -934,6 +964,9 @@ Module CompilerFrontend
             Me.SkipLines()
             While Not Me.BlockFinished(keywordKey, allowElse)
                 If Me.AtEnd() Then
+                    If keywordKey = "FUNCTION" Then
+                        Me.Diagnose("Expected End Function.")
+                    End If
                     Me.Diagnose("Expected end of " & keywordSpelling & " block.")
                 End If
                 statements.Add(Me.ParseStatement())
@@ -1637,6 +1670,34 @@ Module CompilerFrontend
             Return Me.CurrentToken.Kind = "TextMiddle" Or Me.CurrentToken.Kind = "TextEnd"
         End Function
 
+        Private Function ParseClosure() As CompilerSyntax.Expression
+            Dim head = Me.Take()
+            Dim result = New CompilerSyntax.Expression("ClosureExpr", head.Span)
+            Dim closure = New CompilerSyntax.ClosureBody()
+            closure.Parameters = New List(Of String)()
+            Me.Expect("(")
+            If Not Me.At(")") Then
+                Dim more = True
+                While more
+                    closure.Parameters.Add(Me.Identifier().Text)
+                    more = Me.Match(",")
+                End While
+            End If
+            Me.Expect(")")
+            Me.ExpectKeyword("CAPTURES", "Captures")
+            closure.Captures = New List(Of CompilerSyntax.Parameter)()
+            Me.ParseTypedParameters(closure.Captures)
+            Me.ExpectKeyword("AS", "As")
+            result.Text = Me.ParseQualifiedName(False)
+            Me.EndLine()
+            closure.Body = Me.ParseBlock("FUNCTION", "Function", False)
+            ' The surrounding expression can continue on the same line as End Function.
+            Me.ExpectKeyword("END", "End")
+            Me.ExpectKeyword("FUNCTION", "Function")
+            result.Closure = closure
+            Return result
+        End Function
+
         Private Function ParsePrimary() As CompilerSyntax.Expression
             Dim currentToken = Me.CurrentToken
             Dim key = currentToken.Key
@@ -1663,6 +1724,9 @@ Module CompilerFrontend
                 literal.ValueType = "Nothing"
                 Return literal
             End If
+            If key = "FUNCTION" Then
+                Return Me.ParseClosure()
+            End If
             If key = "ME" Then
                 Me.Advance()
                 Dim reference = New CompilerSyntax.Expression("NameExpr", currentToken.Span)
@@ -1672,6 +1736,17 @@ Module CompilerFrontend
             If key = "MYBASE" Then
                 Me.Advance()
                 Return New CompilerSyntax.Expression("BaseExpr", currentToken.Span)
+            End If
+            If key = "ADDRESSOF" Then
+                Dim following = Me.Tokens[Me.Position + 1]
+                If following.Kind = "Word" And Not IsReservedKey(following.Key) Then
+                    Me.Advance()
+                    Dim reference = New CompilerSyntax.Expression("FunctionRefExpr", currentToken.Span)
+                    reference.ReferenceTarget = Me.ParseQualifiedName(False)
+                    Me.ExpectKeyword("AS", "As")
+                    reference.Text = Me.ParseQualifiedName(True)
+                    Return reference
+                End If
             End If
             If key = "CAST" Or key = "TRYCAST" Then
                 Me.Advance()

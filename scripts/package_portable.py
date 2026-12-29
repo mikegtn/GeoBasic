@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package and verify all four dual-compiler portable distributions and notices."""
+"""Package and verify dual-compiler portable distributions and notices."""
 
 import argparse
 import hashlib
@@ -8,7 +8,7 @@ import zipfile
 from pathlib import Path
 
 
-RUNTIMES = ("win-x64", "win-arm64", "linux-x64", "linux-arm64")
+RUNTIMES = ("win-x64", "win-arm64", "linux-x64", "linux-arm64", "osx-x64", "osx-arm64")
 
 
 def digest(stream):
@@ -22,6 +22,7 @@ def expected_files(template, rid):
     extension = ".exe" if rid.startswith("win-") else ""
     files = {name + extension: template / (name + extension)
              for name in ("geobasic", "geobasic-cs")}
+    files["modules/HttpApi.blc"] = template / "modules" / "HttpApi.blc"
     notices = template / "Notices"
     files.update({path.relative_to(template).as_posix(): path
                   for path in sorted(notices.rglob("*")) if path.is_file()})
@@ -73,10 +74,12 @@ def main():
     parser.add_argument("--templates", required=True, type=Path)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--version", required=True)
+    parser.add_argument("--rid", action="append", choices=RUNTIMES,
+                        help="Package only this target. Repeat for multiple targets. Defaults to all targets.")
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
     notices = {}
-    for rid in RUNTIMES:
+    for rid in args.rid or RUNTIMES:
         files = expected_files(args.templates / rid, rid)
         archive_name = f"GeoBasic-{args.version}-{rid}"
         if rid.startswith("win-"):

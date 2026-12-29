@@ -1006,6 +1006,14 @@ Module CompilerSemantic
             Return alwaysReturns
         End Function
 
+        Private Function IsCapture(node As CompilerSyntax.Statement) As Boolean
+            Dim value = node.Value
+            If value = Nothing Or value.Kind <> "MemberExpr" Or value.Text <> CompilerSyntax.CaptureFieldPrefix & node.Name Then
+                Return False
+            End If
+            Return value.Left.Kind = "NameExpr" And value.Left.Text = "Me"
+        End Function
+
         Private Sub CheckDeclaration(node As CompilerSyntax.Statement, locals As Scope)
             Dim initializerType = ""
             If node.Value <> Nothing Then
@@ -1022,7 +1030,11 @@ Module CompilerSemantic
                     Me.RequireAssignable(node.ValueType, initializerType, node.Value.Span, "Variable '" & node.Name & "'")
                 End If
             End If
-            locals.Declare(node.Name, node.ValueType, node.Span)
+            If Me.IsCapture(node) Then
+                locals.DeclareReadOnly(node.Name, node.ValueType, node.Span)
+            Else
+                locals.Declare(node.Name, node.ValueType, node.Span)
+            End If
         End Sub
 
         Private Sub CheckReturn(node As CompilerSyntax.Statement, locals As Scope, returnType As String)
@@ -1058,7 +1070,7 @@ Module CompilerSemantic
             Else
                 Me.RequireAssignable("Integer", locals.Lookup(node.Name, node.Span), node.Span, "For variable")
                 If locals.IsReadOnly(node.Name) Then
-                    CompilerSyntax.Fail(node.Span, "For variable is read-only.")
+                    CompilerSyntax.Fail(node.Span, "For variable '" & node.Name & "' is read-only.")
                 End If
             End If
             node.ValueType = "Integer"
@@ -1749,10 +1761,15 @@ Module CompilerSemantic
                 Dim first = routine.Parameters[0]
                 Me.RequireAssignable(Me.CanonicalType(first.TypeName, first.Span), Me.CheckValue(receiver, locals), receiver.Span, "Receiver of '" & routine.Name & "'")
             End If
+            Dim closure = node.Kind = "NewExpr" And InStr(node.Text, CompilerSyntax.ClosureClassPrefix) > 0
             For index As Integer = 0 To node.Arguments.Count - 1
                 Dim argument = node.Arguments[index]
                 Dim parameter = routine.Parameters[index + offset]
-                Me.RequireAssignable(Me.CanonicalType(parameter.TypeName, parameter.Span), Me.CheckValue(argument, locals), argument.Span, "Argument '" & parameter.Name & "' of '" & routine.Name & "'")
+                Dim subject = "Argument '" & parameter.Name & "' of '" & routine.Name & "'"
+                If closure Then
+                    subject = "Closure capture '" & parameter.Name & "'"
+                End If
+                Me.RequireAssignable(Me.CanonicalType(parameter.TypeName, parameter.Span), Me.CheckValue(argument, locals), argument.Span, subject)
             Next index
         End Sub
 
