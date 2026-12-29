@@ -198,7 +198,7 @@ pwsh -NoProfile -File scripts/Publish-Standalone.ps1 -OutputDirectory "$PWD/arti
 codesign --verify --strict artifacts/counter
 ```
 
-The [macOS tests](.github/workflows/macos-conformance.yml) build and unpack a portable archive on each architecture. They check both compilers, linked applications, Keychain access, HTTP and MCP. Optional graphical toolkits require a separate installation.
+The [macOS tests](.github/workflows/macos-conformance.yml) build and unpack a portable archive on each architecture. They check both compilers, linked applications and Keychain access. The [HTTP and MCP tests](.github/workflows/http-conformance.yml) also run on both Macs. Optional graphical toolkits require a separate installation.
 
 ## Distribute standalone programs
 

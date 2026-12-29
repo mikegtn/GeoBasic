@@ -95,10 +95,3 @@ jobs:
           python tests/dual_compiler_conformance.py --self-hosted "$cli" --reference "$cli-cs"
           python tests/linker_conformance.py --runtime "$cli"
           python tests/compiler_conformance.py --runtime "$cli-cs"
-      - name: Exercise HTTP and MCP from the extracted package
-        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
-        run: |
-          python -m venv "$RUNNER_TEMP/client"
-          client="$RUNNER_TEMP/client/bin/python"
-          "$client" -m pip install --disable-pip-version-check -r tests/http/requirements.txt
-          "$client" tests/http/conformance.py --directory "$RUNNER_TEMP/native" --rid "$RID"
