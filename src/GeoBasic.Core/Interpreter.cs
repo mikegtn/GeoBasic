@@ -10,13 +10,14 @@ public static partial class Interpreter
     public static void Execute(ProgramSyntax program, TextWriter output, TextReader? input) =>
         new Execution(ApiType.Include(program), output, input ?? TextReader.Null).Run();
 
-    internal static void Execute(ProgramSyntax program, TextWriter output, TextReader? input,
+    internal static Execution Execute(ProgramSyntax program, TextWriter output, TextReader? input,
         BytecodeProgram? code, BasicCommand? command = null)
     {
         var execution = new Execution(ApiType.Include(program), output, input ?? TextReader.Null, command);
         if (code is not null)
             execution.AddBytecode(code);
         execution.Run();
+        return execution;
     }
 
     private sealed class Scope(Scope? parent = null, ClassDecl? declaringClass = null)
@@ -436,6 +437,8 @@ public static partial class Interpreter
         private ExecutionLifetime nativeLifetime = new();
 
         internal int ExitCode => sharedCommand.ExitCode;
+
+        internal bool HasActiveWorkers => nativeLifetime.HasActiveWorkers;
 
         internal void CloseNativeResources() => nativeLifetime.Dispose();
 

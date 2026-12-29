@@ -26,7 +26,17 @@ dotnet src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll serve examples/http-api
 
 `GET /health` and `POST /echo` are public. `POST /v1/greeting` and the Streamable HTTP endpoint at `/mcp` require authentication. Both return `503` until the host has an authority and API audience.
 
-Serve only applications you trust. Each HTTP operation, tool listing or tool call that reaches BASIC runs in its own process with your account's permissions and the application's directory as its working directory. Store any data needed across requests separately. The host accepts four concurrent requests and limits bodies to 64 KiB. An ordinary HTTP request has a ten-second deadline. MCP allows ten seconds to receive one request, ten seconds for the handler and two additional seconds to report a timeout on the response stream.
+## Workers and request isolation
+
+The host compiles a `.bas` application and links its imports once at startup, or reads an existing `.blc`. It starts one worker process to discover the routes and adds workers on demand, up to four. Each worker verifies the same application once and handles one request at a time. **Restart the host after changing the application or any of its imports.** Recompile a `.blc` first if its source or imports have changed.
+
+Each HTTP operation, tool listing or tool call starts a fresh GeoBasic execution. The program rebuilds its router and closures. Variables, environment overrides, input, output, exit code and native resources belong to that execution. A second `ReadLine()` reaches the end of the request. For data that must survive a request, use a file or database.
+
+Serve only applications you trust. Workers run with your account's permissions in the application's directory. Successive requests can share a process. Files, database changes and other external effects can outlive a request, even if it times out. The host never retries a failed operation.
+
+The host accepts four concurrent requests and returns `503` when all four slots are in use. Bodies are limited to 64 KiB and application output to 262,144 characters. Ordinary HTTP requests have a ten-second deadline. MCP allows ten seconds to receive one request, ten seconds for the handler and two additional seconds to report a timeout on the response stream.
+
+If a client disconnects or a handler times out, the host stops that worker and its child processes. Other workers continue. An ordinary HTTP handler timeout returns `504`. An application error, non-zero exit or invalid response returns `502` and retires the worker. The host also retires a worker if a cancelled `Wait` sender is still running when the program finishes.
 
 ## Registering routes and tools
 
@@ -111,7 +121,7 @@ Before opening its listener, the host runs the program once with method `routes/
 {"status":200,"body":{"routes":[{"method":"GET","path":"/identity","scope":"identity:read"}]}}
 ```
 
-Use `"scope":""` for public routes. Invalid, duplicate or reserved routes stop startup. **Restart the host after changing routes or scopes.** Keep registration deterministic because each child process builds its own router. The host matches the method and path, checks the registered policy and passes the canonical route to GeoBasic. The module checks the required scope again before invoking the handler.
+Use `"scope":""` for public routes. Invalid, duplicate or reserved routes stop startup. Keep registration deterministic because the host reads the access policies once and the program builds a router for each request. The host matches the method and path, checks the registered policy and passes the canonical route to GeoBasic. The module checks the required scope again before invoking the handler.
 
 For `/mcp` the SDK handles protocol negotiation and framing. The program receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. [Function references](../prototypes/routine-values.md#registering-mcp-tools) stay inside the GeoBasic process. Listings expose only tool metadata.
 
@@ -122,6 +132,7 @@ Run the tests in a Python virtual environment. Each starts an isolated loopback 
 ```sh
 python -m pip install cryptography "mcp==2.4.1"
 python tests/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
+python tests/http/workers.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
@@ -132,9 +143,33 @@ $build = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGui
 foreach ($name in 'geobasic', 'geobasic-cs') {
     $runtime = (Get-Command $name -CommandType Application).Source
     & $runtime compile examples/http-api.bas "$build/$name.blc"
+    python tests/http/workers.py --runtime $runtime
     foreach ($suite in 'smoke', 'mcp_smoke') {
         python "tests/http/$suite.py" --runtime $runtime
         python "tests/http/$suite.py" --runtime $runtime --program "$build/$name.blc"
     }
 }
 ```
+
+## Measuring worker reuse
+
+Run [the comparison script](../tests/http/benchmark.py) with two builds of the same command. Keep each executable with its own packaged modules.
+
+```sh
+python tests/http/benchmark.py --baseline path/to/previous/geobasic --runtime path/to/new/geobasic --samples 30
+```
+
+The script uses the same [example](../examples/http-api.bas) and one copy of its bytecode compiled by the baseline. It alternates three requests over one loopback connection per host and checks every response. The greeting and MCP `greet` calls use separate signed tokens. Each timed request includes token validation where required and reading the full response. The script reports the first request separately to exclude initialisation and discovery from the remaining 30 samples per operation.
+
+The following Windows x64 run compared the portable `geobasic` build at `3d3d05c` with persistent workers on `0.51dev`. All times are in milliseconds.
+
+| Application | Operation | Previous median | Worker median | Previous p95 | Worker p95 |
+| --- | --- | ---: | ---: | ---: | ---: |
+| `.bas` | GET `/health` | 448.68 | 1.34 | 523.89 | 1.99 |
+| `.bas` | POST `/v1/greeting` | 448.48 | 1.61 | 594.45 | 3.94 |
+| `.bas` | MCP `greet` | 463.82 | 2.05 | 571.52 | 3.21 |
+| `.blc` | GET `/health` | 416.99 | 1.40 | 461.89 | 1.74 |
+| `.blc` | POST `/v1/greeting` | 420.91 | 1.69 | 516.71 | 4.32 |
+| `.blc` | MCP `greet` | 431.81 | 2.12 | 474.38 | 2.56 |
+
+Time from launch to listening was 746 ms before and 913 ms after for source, and 719 ms before and 652 ms after for bytecode. These are single startup observations. The table measures sequential requests to a warm worker on one machine. The first request on a new worker also pays for starting the process and verifying the application. Database and network work in a handler will add to these times.

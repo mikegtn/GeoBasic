@@ -8,6 +8,10 @@ Console.OutputEncoding = Encoding.UTF8;
 if (StandaloneLinker.TryRunEmbedded(args, Console.Out, Console.In, out int embeddedExitCode))
     return embeddedExitCode;
 
+if (args is [HttpWorker.Command, var application, var hostId] &&
+    Console.IsInputRedirected && Console.IsOutputRedirected && int.TryParse(hostId, out int parentId) && parentId > 0)
+    return await HttpWorker.RunAsync(application, parentId);
+
 if (args.Length == 1 && args[0] == "debug-adapter")
     return DebugAdapter.Run(Console.OpenStandardInput(), Console.OpenStandardOutput());
 

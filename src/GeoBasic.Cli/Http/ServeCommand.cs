@@ -11,12 +11,12 @@ using Microsoft.Extensions.Logging;
 
 namespace GeoBasic.Cli;
 
-internal sealed class ServeCommand(HandlerProcess handler, HttpAuthentication? authentication)
+internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? authentication)
 {
     private const int MaximumBody = 64 * 1024;
     private static readonly TimeSpan TimeLimit = TimeSpan.FromSeconds(10);
 
-    internal static Task<int> ExecuteAsync(string[] args, string commandName)
+    internal static async Task<int> ExecuteAsync(string[] args, string commandName)
     {
         string usage = $"Usage: {commandName} serve <file.bas|file.blc> [--port PORT]";
         if (args is ["--help" or "-h"])
@@ -24,7 +24,7 @@ internal sealed class ServeCommand(HandlerProcess handler, HttpAuthentication? a
             Console.WriteLine(usage);
             Console.WriteLine("Listen on 127.0.0.1. Omit the port or use 0 for a free port. Press Ctrl+C to stop.");
             Console.WriteLine("Set GEOBASIC_HTTP_AUTHORITY and GEOBASIC_HTTP_AUDIENCE for protected routes and MCP.");
-            return Task.FromResult(0);
+            return 0;
         }
 
         int port = 0;
@@ -36,8 +36,9 @@ internal sealed class ServeCommand(HandlerProcess handler, HttpAuthentication? a
         if (Path.GetExtension(program).ToUpperInvariant() is not (".BAS" or ".BLC") || !File.Exists(program))
             throw new ArgumentException("Supply an existing .bas or .blc application.");
 
-        var host = new ServeCommand(new HandlerProcess(program), HttpAuthentication.FromEnvironment());
-        return host.RunAsync(port);
+        using var workers = new HttpWorkerPool(program);
+        var host = new ServeCommand(workers, HttpAuthentication.FromEnvironment());
+        return await host.RunAsync(port);
     }
 
     private async Task<int> RunAsync(int port)
@@ -53,10 +54,13 @@ internal sealed class ServeCommand(HandlerProcess handler, HttpAuthentication? a
                 throw new InvalidOperationException("The program must respond to routes/list.");
             routes = HttpRoute.Read(body);
         }
-        catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or
-                                      OperationCanceledException or System.ComponentModel.Win32Exception)
+        catch (Exception error) when (error is GeoBasic.Core.BasicException or IOException or UnauthorizedAccessException or
+                                      JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception)
         {
-            Console.Error.WriteLine($"Cannot load GeoBasic routes. {error.Message}");
+            string message = error is GeoBasic.Core.BasicException ex
+                ? $"{ex.Span.SourceName}:{ex.Span.Line}:{ex.Span.Column}: error: {ex.Message}"
+                : error.Message;
+            Console.Error.WriteLine($"Cannot load GeoBasic routes. {message}");
             return 2;
         }
 
@@ -81,7 +85,8 @@ internal sealed class ServeCommand(HandlerProcess handler, HttpAuthentication? a
         });
 
         await using var app = builder.Build();
-        using var slots = new SemaphoreSlim(4);
+        using var onStopping = app.Lifetime.ApplicationStopping.Register(handler.Stop);
+        using var slots = new SemaphoreSlim(HttpWorkerPool.Capacity);
 
         app.UseRouting();
         if (authentication is null)

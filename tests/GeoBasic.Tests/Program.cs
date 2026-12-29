@@ -1933,6 +1933,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("typed JSON mapping errors and cycles", TypedJsonTests.Errors),
     ("Wait sender, handler ordering and failures", WaitRuntimeTests.WaitOrderingAndFailures),
     ("Wait timeouts and asynchronous isolation", WaitRuntimeTests.TimeoutAndIsolation),
+    ("Prepared program reuse and abandoned Wait senders", WaitRuntimeTests.PreparedProgramLifetime),
     ("MCP discovery, named tool calls and resources", McpTests.DiscoveryAndCalls),
     ("MCP asynchronous waiting and connection lifetime", McpTests.WaitingAndLifetime),
     ("MCP native type and argument validation", McpTests.Validation),
