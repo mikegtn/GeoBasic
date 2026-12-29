@@ -197,6 +197,9 @@ internal static class CredentialTests
             }
             Equal(true, Invoke("Remove", name.ToUpperInvariant()));
             Equal(null, Invoke("Read", name));
+            Invoke("Save", name, "");
+            Equal("", Invoke("Read", name));
+            Equal(true, Invoke("Remove", name));
         }
         finally
         {

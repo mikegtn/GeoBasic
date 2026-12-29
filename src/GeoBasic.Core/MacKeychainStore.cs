@@ -32,6 +32,7 @@ internal sealed class MacKeychainStore(nint selectedKeychain = 0) : ICredentialS
             try
             {
                 if (bytes.Length != 0) Marshal.Copy(CFDataGetBytePtr(data), bytes, 0, bytes.Length);
+                if (bytes is [0]) return string.Empty;
                 if (bytes.AsSpan().Contains((byte)0)) throw InvalidData();
                 return StrictUtf8.GetString(bytes);
             }
@@ -43,7 +44,10 @@ internal sealed class MacKeychainStore(nint selectedKeychain = 0) : ICredentialS
 
     public void Save(string name, string secret, CancellationToken cancellation) => WithItem(name, cancellation, (query, keychain) =>
     {
-        byte[] bytes = StrictUtf8.GetBytes(secret);
+        // A zero-length SecItemUpdate can succeed without changing the previous
+        // password on a file keychain. A single NUL cannot be a GeoBasic secret
+        // and represents an empty value without deleting and recreating the item.
+        byte[] bytes = secret.Length == 0 ? [0] : StrictUtf8.GetBytes(secret);
         nint data = 0, changes = 0;
         try
         {

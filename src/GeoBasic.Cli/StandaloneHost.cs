@@ -92,7 +92,8 @@ internal sealed partial class StandaloneHost
         if (selfHosted == reference)
             throw InvalidHost("The GeoBasic template must contain exactly one of geobasic.dll or geobasic-cs.dll.");
         string commandAssembly = selfHosted ? "geobasic.dll" : "geobasic-cs.dll";
-        CheckAssembly(stream, commandAssembly, typeof(StandaloneHost).Assembly.GetName().Version!, "GeoBasic.Cli", "StandaloneLinker");
+        CheckAssembly(stream, commandAssembly, typeof(StandaloneHost).Assembly.GetName().Version!,
+            "GeoBasic.Cli", "StandaloneLinker", requireMachLoader: mach is not null);
         CheckAssembly(stream, "GeoBasic.Core.dll", typeof(BasicEngine).Assembly.GetName().Version!, "GeoBasic.Core", "BasicEngine");
     }
 
@@ -169,7 +170,8 @@ internal sealed partial class StandaloneHost
         throw InvalidHost("The file is not a .NET single-file executable.");
     }
 
-    private void CheckAssembly(Stream stream, string name, Version expectedVersion, string typeNamespace, string typeName)
+    private void CheckAssembly(Stream stream, string name, Version expectedVersion, string typeNamespace,
+        string typeName, bool requireMachLoader = false)
     {
         if (!files.TryGetValue(name, out var file) || file.Size <= 0 || file.Size > MaxAssemblyLength ||
             file.CompressedSize > MaxAssemblyLength)
@@ -204,6 +206,17 @@ internal sealed partial class StandaloneHost
         if (!metadata.StringComparer.Equals(definition.Name, Path.GetFileNameWithoutExtension(name)) ||
             definition.Version != expectedVersion || !expectedType)
             throw InvalidHost($"The template assembly {name} must match GeoBasic version {expectedVersion}.");
+        // Earlier development builds share the same assembly version. A Mac
+        // cross-publish of one of those builds would open the CLI on launch.
+        if (requireMachLoader && !metadata.TypeDefinitions.Any(handle =>
+        {
+            var type = metadata.GetTypeDefinition(handle);
+            return metadata.StringComparer.Equals(type.Namespace, typeNamespace) &&
+                   metadata.StringComparer.Equals(type.Name, nameof(StandaloneHost)) &&
+                   type.GetMethods().Any(method => metadata.StringComparer.Equals(
+                       metadata.GetMethodDefinition(method).Name, nameof(ReadMachImage)));
+        }))
+            throw InvalidHost("The template predates macOS standalone program support.");
     }
 
     private static void ReadManifestLocation(BinaryReader reader, long manifestOffset)

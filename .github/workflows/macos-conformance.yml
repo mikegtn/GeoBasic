@@ -56,6 +56,7 @@ jobs:
           python-version: '3.14'
           architecture: ${{ matrix.arch }}
       - name: Confirm native architecture and build the solution
+        id: build
         run: |
           test "$(uname -m)" = "${{ matrix.machine }}"
           test "$(sysctl -in sysctl.proc_translated)" != 1
@@ -71,6 +72,8 @@ jobs:
           dotnet "$tests" --everyday-language
           dotnet "$tests" --everyday-library
       - name: Publish the two compiler commands and package the portable build
+        id: package
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         run: |
           python tests/portable_packaging_test.py
           pwsh -NoProfile -File scripts/Publish-Standalone.ps1 -Runtime "$RID" \
@@ -80,6 +83,7 @@ jobs:
           mkdir "$RUNNER_TEMP/native"
           tar -xzf "$RUNNER_TEMP/packages/GeoBasic-ci-$RID.tar.gz" -C "$RUNNER_TEMP/native"
       - name: Verify both compilers, signatures and standalone execution
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: |
           cli="$RUNNER_TEMP/native/geobasic"
           for command in "$cli" "$cli-cs"; do
@@ -92,6 +96,7 @@ jobs:
           python tests/linker_conformance.py --runtime "$cli"
           python tests/compiler_conformance.py --runtime "$cli-cs"
       - name: Exercise HTTP and MCP from the extracted package
+        if: ${{ !cancelled() && steps.package.outcome == 'success' }}
         run: |
           python -m venv "$RUNNER_TEMP/client"
           client="$RUNNER_TEMP/client/bin/python"
