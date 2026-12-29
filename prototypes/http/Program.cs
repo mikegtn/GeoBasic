@@ -27,10 +27,10 @@ if (!File.Exists(runtime) || !File.Exists(program) ||
 }
 
 int port = args.Length == 3 ? int.Parse(args[2]) : 0;
-GreetingAuthentication? authentication;
+HttpAuthentication? authentication;
 try
 {
-    authentication = GreetingAuthentication.FromEnvironment();
+    authentication = HttpAuthentication.FromEnvironment();
 }
 catch (ArgumentException error)
 {
@@ -42,7 +42,11 @@ var builder = WebApplication.CreateSlimBuilder();
 // This prototype owns its listeners. Ambient Kestrel configuration can add endpoints to Listen().
 builder.Configuration.Sources.Clear();
 builder.Logging.ClearProviders();
-authentication?.AddServices(builder.Services);
+if (authentication is not null)
+{
+    authentication.AddServices(builder.Services);
+    builder.Services.AddGeoBasicMcp(RunHandler, timeLimit);
+}
 builder.WebHost.ConfigureKestrel(options =>
 {
     options.Listen(IPAddress.Loopback, port);
@@ -57,21 +61,37 @@ await using var app = builder.Build();
 using var slots = new SemaphoreSlim(4);
 
 const string GreetingPath = "/v1/greeting";
+app.UseRouting();
 if (authentication is null)
+{
     app.MapPost(GreetingPath, context => Fail(context, 503, "Greeting authentication is not configured."));
+    app.Map("/mcp", context => Fail(context, 503, "MCP authentication is not configured."));
+    app.MapGet(HttpAuthentication.MetadataPath, context => Fail(context, 503, "MCP authentication is not configured."));
+}
 else
 {
+    app.Use(async (context, next) =>
+    {
+        if (context.Request.Path.StartsWithSegments("/mcp") && !authentication.AcceptsOrigin(context))
+        {
+            await Fail(context, 403, "The origin is not allowed.");
+            return;
+        }
+        await next(context);
+    });
     app.UseAuthentication();
     app.UseAuthorization();
-    app.MapPost(GreetingPath, HandleGreeting).RequireAuthorization(GreetingAuthentication.Policy);
+    app.MapPost(GreetingPath, HandleGreeting).RequireAuthorization(HttpAuthentication.GreetingPolicy);
+    app.MapGet(HttpAuthentication.MetadataPath, authentication.Metadata);
+    app.MapMcp("/mcp").RequireAuthorization(HttpAuthentication.McpPolicy);
+    // The SDK's JSON endpoint drops out of routing for a missing or unsupported content type.
+    app.Map("/mcp", context => HttpMethods.IsPost(context.Request.Method)
+        ? Fail(context, 415, "Send an application/json request.")
+        : PostRequired(context)).WithOrder(1).RequireAuthorization(HttpAuthentication.McpPolicy);
 }
 
-// Reserve the path for this endpoint, including methods that the BASIC handler does not implement.
-app.Map(GreetingPath, context =>
-{
-    context.Response.Headers.Allow = "POST";
-    return Fail(context, 405, "Use POST for this endpoint.");
-}).WithOrder(1);
+app.Use(LimitRequests);
+app.Map(GreetingPath, PostRequired).WithOrder(1);
 app.MapFallback("/{**path}", context => Dispatch(context));
 
 await app.StartAsync();
@@ -79,22 +99,29 @@ Console.WriteLine($"Listening on {app.Urls.Single()}");
 await app.WaitForShutdownAsync();
 return 0;
 
+static Task PostRequired(HttpContext context)
+{
+    context.Response.Headers.Allow = "POST";
+    return Fail(context, 405, "Use POST for this endpoint.");
+}
+
 Task HandleGreeting(HttpContext context)
 {
     if (!context.Request.HasJsonContentType())
         return Fail(context, 415, "Send the request body as JSON.");
 
-    return Dispatch(context, GreetingAuthentication.IdentityFor(context.User));
+    return Dispatch(context, HttpAuthentication.IdentityFor(context.User));
 }
 
-async Task Dispatch(HttpContext context, RequestIdentity? identity = null)
+async Task LimitRequests(HttpContext context, RequestDelegate next)
 {
-    if (!await slots.WaitAsync(0, context.RequestAborted))
+    var disconnected = context.RequestAborted;
+    if (!await slots.WaitAsync(0, disconnected))
     {
         await Fail(context, 503, "The handler is busy.");
         return;
     }
-    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(context.RequestAborted);
+    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(disconnected);
     deadline.CancelAfter(timeLimit);
     try
     {
@@ -104,19 +131,17 @@ async Task Dispatch(HttpContext context, RequestIdentity? identity = null)
             return;
         }
 
-        using var input = new StreamReader(context.Request.Body, new UTF8Encoding(false, true),
-            detectEncodingFromByteOrderMarks: false, leaveOpen: true);
-        var envelope = JsonSerializer.Serialize(new RequestEnvelope(
-            context.Request.Method,
-            identity is null ? context.Request.Path.Value : GreetingPath,
-            context.Request.QueryString.Value,
-            context.Request.ContentType ?? "",
-            await input.ReadToEndAsync(deadline.Token),
-            identity), JsonSerializerOptions.Web);
-        var (status, body) = await RunHandler(envelope, deadline.Token);
-        context.Response.StatusCode = status;
-        if (status is not (204 or 304) && !HttpMethods.IsHead(context.Request.Method))
-            await context.Response.WriteAsJsonAsync(body, cancellationToken: deadline.Token);
+        if (context.Request.Path.StartsWithSegments("/mcp") && HttpMethods.IsPost(context.Request.Method))
+        {
+            // An MCP POST is one bounded JSON message. Slow uploads must not consume the time
+            // the SDK needs to send an error on the response stream after a handler timeout.
+            context.Request.EnableBuffering(bufferThreshold: MaximumBody);
+            await context.Request.Body.CopyToAsync(Stream.Null, deadline.Token);
+            context.Request.Body.Position = 0;
+            deadline.CancelAfter(timeLimit + TimeSpan.FromSeconds(2));
+        }
+        context.RequestAborted = deadline.Token;
+        await next(context);
     }
     catch (BadHttpRequestException error)
     {
@@ -126,12 +151,13 @@ async Task Dispatch(HttpContext context, RequestIdentity? identity = null)
     {
         await Fail(context, 400, "The request body must be UTF-8.");
     }
-    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    catch (OperationCanceledException) when (disconnected.IsCancellationRequested)
     {
         // The peer has gone away.
     }
     catch (OperationCanceledException)
     {
+        context.RequestAborted = disconnected;
         await Fail(context, 504, "The request exceeded its time limit.");
     }
     catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or
@@ -141,11 +167,29 @@ async Task Dispatch(HttpContext context, RequestIdentity? identity = null)
     }
     finally
     {
+        context.RequestAborted = disconnected;
         slots.Release();
     }
 }
 
-async Task<(int Status, JsonElement Body)> RunHandler(string envelope, CancellationToken cancellation)
+async Task Dispatch(HttpContext context, RequestIdentity? identity = null)
+{
+    using var input = new StreamReader(context.Request.Body, new UTF8Encoding(false, true),
+        detectEncodingFromByteOrderMarks: false, leaveOpen: true);
+    var envelope = new RequestEnvelope(
+        context.Request.Method,
+        identity is null ? context.Request.Path.Value : GreetingPath,
+        context.Request.QueryString.Value,
+        context.Request.ContentType ?? "",
+        await input.ReadToEndAsync(context.RequestAborted),
+        identity);
+    var (status, body) = await RunHandler(envelope, context.RequestAborted);
+    context.Response.StatusCode = status;
+    if (status is not (204 or 304) && !HttpMethods.IsHead(context.Request.Method))
+        await context.Response.WriteAsJsonAsync(body, cancellationToken: context.RequestAborted);
+}
+
+async Task<(int Status, JsonElement Body)> RunHandler(RequestEnvelope request, CancellationToken cancellation)
 {
     bool useDotnet = Path.GetExtension(runtime).Equals(".dll", StringComparison.OrdinalIgnoreCase);
     string host = OperatingSystem.IsWindows() ? "dotnet.exe" : "dotnet";
@@ -178,6 +222,7 @@ async Task<(int Status, JsonElement Body)> RunHandler(string envelope, Cancellat
     async Task SendRequest()
     {
         using var stream = process.StandardInput.BaseStream;
+        var envelope = JsonSerializer.Serialize(request, JsonSerializerOptions.Web);
         await stream.WriteAsync(Encoding.UTF8.GetBytes(envelope + "\n"), cancellation);
     }
 

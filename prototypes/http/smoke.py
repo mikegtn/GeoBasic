@@ -7,11 +7,13 @@ import json
 import os
 from pathlib import Path
 import queue
+import secrets
 import subprocess
 from tempfile import TemporaryDirectory
 import threading
 import time
 from urllib.error import HTTPError
+from urllib.parse import parse_qs
 from urllib.request import Request, urlopen
 
 try:
@@ -32,6 +34,8 @@ class TestIssuer:
 
     def __init__(self):
         self.signing_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+        self.client_secret = secrets.token_hex(24)
+        self.mcp_resource = None
 
     def jwks(self):
         numbers = self.signing_key.public_key().public_numbers()
@@ -48,12 +52,35 @@ class TestIssuer:
             def do_GET(self):
                 if self.path == '/.well-known/openid-configuration':
                     response = {'issuer': issuer.origin, 'jwks_uri': issuer.origin + '/jwks'}
+                elif self.path == '/.well-known/oauth-authorization-server':
+                    response = {'issuer': issuer.origin, 'token_endpoint': issuer.origin + '/token',
+                                'grant_types_supported': ['client_credentials'],
+                                'token_endpoint_auth_methods_supported': ['client_secret_basic'],
+                                'scopes_supported': ['mcp:tools']}
                 elif self.path == '/jwks':
                     response = issuer.jwks()
                 else:
                     self.send_error(404)
                     return
 
+                self.send_json(response)
+
+            def do_POST(self):
+                # The independent MCP client must request a token for the advertised resource and scope.
+                credentials = base64.b64encode(f'mcp-smoke:{issuer.client_secret}'.encode()).decode()
+                if self.path != '/token' or self.headers.get('Authorization') != 'Basic ' + credentials:
+                    self.send_error(401)
+                    return
+                length = int(self.headers.get('Content-Length', '0'))
+                form = parse_qs(self.rfile.read(length).decode()) if 0 < length <= 4096 else {}
+                if (not issuer.mcp_resource or form.get('resource') != [issuer.mcp_resource]
+                        or form.get('scope') != ['mcp:tools'] or form.get('grant_type') != ['client_credentials']):
+                    self.send_error(400)
+                    return
+                token = issuer.token(sub='mcp-smoke', aud=issuer.mcp_resource, scope='mcp:tools')
+                self.send_json({'access_token': token, 'token_type': 'Bearer', 'expires_in': 300})
+
+            def send_json(self, response):
                 body = json.dumps(response).encode('utf-8')
                 self.send_response(200)
                 self.send_header('Content-Type', 'application/json')
@@ -89,11 +116,17 @@ class TestIssuer:
         return (message + b'.' + b64url(signature)).decode('ascii')
 
 
+def build_host(build):
+    root = Path(__file__).resolve().parent
+    subprocess.run(['dotnet', 'build', str(root / 'GeoBasic.HttpPrototype.csproj'),
+                    '-o', build, '--artifacts-path', str(Path(build) / 'artifacts')], check=True)
+    return Path(build) / 'GeoBasic.HttpPrototype.dll'
+
+
 def smoke(runtime):
     root = Path(__file__).resolve().parent
     with TemporaryDirectory(prefix='geobasic-http-') as build:
-        subprocess.run(['dotnet', 'build', str(root / 'GeoBasic.HttpPrototype.csproj'),
-                        '-o', build, '--artifacts-path', str(Path(build) / 'artifacts')], check=True)
+        host_dll = build_host(build)
         sample = (root / 'api.bas').read_text(encoding='utf-8-sig')
         fixture = Path(build) / 'fixture.bas'
         fixture.write_text(sample.replace('    Case Else', """    Case "GET /overflow"
@@ -101,7 +134,6 @@ def smoke(runtime):
             Print "Simulated handler diagnostics that exceed the output limit."
         Next item
     Case Else"""), encoding='utf-8')
-        host_dll = Path(build) / 'GeoBasic.HttpPrototype.dll'
         runtime = Path(runtime).resolve()
         with TestIssuer().serve() as issuer:
             with run_host(host_dll, runtime, fixture) as origin:
@@ -113,7 +145,7 @@ def smoke(runtime):
 
 
 @contextmanager
-def run_host(host_dll, runtime, program, issuer=None):
+def run_host(host_dll, runtime, program, issuer=None, *, public_resource=None):
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GEOBASIC_HTTP_')}
     env['Kestrel__Endpoints__Ambient__Url'] = 'http://127.0.0.1:0'
     if issuer:
@@ -122,6 +154,8 @@ def run_host(host_dll, runtime, program, issuer=None):
             'GEOBASIC_HTTP_AUDIENCE': issuer.audience,
             'GEOBASIC_HTTP_ALLOW_LOOPBACK_AUTHORITY': '1',
         })
+    if public_resource:
+        env['GEOBASIC_HTTP_MCP_RESOURCE'] = public_resource
     host = subprocess.Popen(
         ['dotnet', str(host_dll), str(runtime), str(program)],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',

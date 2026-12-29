@@ -1,18 +1,23 @@
-# GeoBasic HTTP prototype
+# GeoBasic HTTP and MCP prototype
 
-Run the host with a local GeoBasic executable or DLL and a BASIC handler. The optional port defaults to a port chosen by the operating system. The host prints its address once it starts.
+The 0.51 development host uses ASP.NET Core and the official C# MCP SDK. The [GeoBasic program](api.bas) supplies both tool definitions and their implementations. Run the host from the repository root with the .NET 10 SDK and a local GeoBasic 0.50 executable or DLL. The host prints its loopback address on startup. Omit the port to use a free one.
 
 ```sh
 dotnet run --project prototypes/http -- /path/to/geobasic prototypes/http/api.bas 8080
 ```
 
-The example serves `GET /health`, `POST /echo` and the authenticated `POST /v1/greeting`. The host sends one UTF-8 JSON line to the handler's standard input. Its fields are `method`, `path`, `query`, `contentType` and `body`. Read it with `ParseJson(ReadLine())`. Print one JSON object with an integer `status` and a JSON `body`. Exit with zero to send the response.
+`GET /health` and `POST /echo` are public. `POST /v1/greeting` and the Streamable HTTP endpoint at `/mcp` require authentication. Both return `503` until the host has an authority and API audience.
 
-Use a local handler you trust. The host binds to IPv4 loopback and runs each request in its own GeoBasic process. It accepts up to four handler runs at a time, caps request bodies at 64 KiB and gives each request ten seconds. It returns ordinary JSON error responses if the request or handler exceeds a limit. Handler diagnostics stay out of HTTP responses. The smoke fixture uses the same public entry point.
+Use a local handler you trust. Each HTTP operation, tool listing or tool call that reaches BASIC runs in its own process. The host accepts four concurrent requests and limits bodies to 64 KiB. An ordinary HTTP request has a ten-second deadline. MCP allows ten seconds to receive one request, ten seconds for the handler and two additional seconds to report a timeout on the response stream.
 
-## Authenticated greeting
+## Authentication
 
-Set `GEOBASIC_HTTP_AUTHORITY` to the HTTPS authority for an OpenID Connect provider and `GEOBASIC_HTTP_AUDIENCE` to the API's access-token audience. ASP.NET Core obtains the issuer and public signing keys from discovery and validates the token's signature, issuer, audience and lifetime. The endpoint requires a string `sub` claim and `greeting:write` in `scope` or `scp`. A token issued for the API can then call the endpoint.
+Set `GEOBASIC_HTTP_AUTHORITY` to the HTTPS issuer URL of an OpenID Connect provider and `GEOBASIC_HTTP_AUDIENCE` to the greeting API's access-token audience. ASP.NET Core obtains signing keys from discovery and checks the signature, issuer, audience, lifetime and a non-blank string `sub`. Supply the required scope in `scope` or `scp`.
+
+| Endpoint | Token audience | Required scope |
+| --- | --- | --- |
+| `POST /v1/greeting` | `GEOBASIC_HTTP_AUDIENCE` | `greeting:write` |
+| `POST /mcp` | Canonical MCP endpoint URL including `/mcp` | `mcp:tools` |
 
 ```sh
 export GEOBASIC_HTTP_AUTHORITY=https://issuer.example
@@ -20,7 +25,7 @@ export GEOBASIC_HTTP_AUDIENCE=https://api.example/geobasic
 dotnet run --project prototypes/http -- /path/to/geobasic prototypes/http/api.bas 8080
 ```
 
-With `ACCESS_TOKEN` set to an access token issued for this API, call the loopback host from the same computer.
+With `ACCESS_TOKEN` set to a token issued for the greeting API, call the loopback host from the same computer.
 
 ```sh
 curl http://127.0.0.1:8080/v1/greeting \
@@ -29,21 +34,37 @@ curl http://127.0.0.1:8080/v1/greeting \
   --data '{"name":"Mike"}'
 ```
 
-The endpoint returns `{"message":"Hello, Mike!","subject":"user-123"}` for a token whose subject is `user-123`. The protected request adds a host-supplied `identity` object to the BASIC envelope, with `subject` and `scopes`. The host keeps the `Authorization` header outside that envelope. BASIC reads the name from the body and the subject from the verified identity.
+The endpoint returns `{"message":"Hello, Mike!","subject":"user-123"}` for a token whose subject is `user-123`. Missing or invalid credentials return `401` with a Bearer challenge. Insufficient scope returns `403` with the required scope.
 
-Missing or invalid credentials return `401` with a Bearer challenge. A token with insufficient scope returns `403` with the required scope. The greeting returns `503` when the authentication settings are absent. Keep the host on loopback and terminate TLS at a maintained gateway for remote access.
+## Streamable HTTP and OAuth discovery
+
+Point the client at `http://127.0.0.1:8080/mcp` for the example above. The host uses this address as the resource identifier and token audience. For remote access, terminate TLS at a gateway, forward `/mcp` and `/.well-known/oauth-protected-resource/mcp`, and set `GEOBASIC_HTTP_MCP_RESOURCE` to the public address, for example `https://api.example/mcp`. Use that exact URL when requesting a token. When the client sends an `Origin` header the host accepts only the resource's own origin.
+
+The Bearer challenge gives the client the required scope and the `resource_metadata` URL. A public GET of that URL returns the resource identifier, issuer and supported scope. The client discovers the token endpoint at the issuer. Register the client with that issuer and grant it `mcp:tools` for this resource. [MCP authorisation](https://modelcontextprotocol.io/specification/2026-07-28/basic/authorization) · [RFC 9728](https://www.rfc-editor.org/rfc/rfc9728.html)
+
+The host supports stateless Streamable HTTP. It accepts POST requests, including the older `initialize` handshake, and sends results on the request's own stream. A separate GET stream returns `405`. [Streamable HTTP](https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/streamable-http)
+
+| Tool | Example arguments | Structured result |
+| --- | --- | --- |
+| `greet` | `{"name":"Mike"}` | `{"message":"Hello, Mike!","subject":"user-123"}` for the verified caller `user-123` |
+| `journey_minutes` | `{"departure":"23:55","arrival":"00:20"}` | `{"minutes":25,"nextDay":true}` |
+
+Use 24-hour `HH:mm` times. An earlier arrival means the following day. Equal times give zero minutes. Both tools return structured content and its JSON text equivalent. Bad arguments produce a tool result with `isError` set. An unknown tool produces JSON-RPC error `-32602`.
+
+## The GeoBasic handler
+
+The host sends one UTF-8 JSON line to standard input. Read it with `ParseJson(ReadLine())`. The envelope contains `method`, `path`, `query`, `contentType` and a string `body`. On protected routes it also contains `identity.subject` and `identity.scopes` from the validated token. The host keeps the bearer token out of the envelope.
+
+For `/mcp` the SDK handles protocol negotiation and framing. The handler receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. Print one JSON object containing an integer `status` and JSON `body`, then exit with zero. `ToolRegistry` supplies both the listing and the handler objects used for dispatch. [Routine values experiment](../routine-values.md#registering-mcp-tools)
 
 ## Verification
 
-The smoke test runs an isolated loopback issuer with an ephemeral signing key. Its `GEOBASIC_HTTP_ALLOW_LOOPBACK_AUTHORITY=1` setting permits HTTP discovery at that issuer's own origin. The test verifies the JSON exchange, credential and scope failures, and the original public endpoints.
+Run the tests in a Python virtual environment. Each starts an isolated loopback issuer with an ephemeral signing key. The test setting `GEOBASIC_HTTP_ALLOW_LOOPBACK_AUTHORITY=1` permits HTTP discovery and key retrieval at the same loopback origin. The MCP test uses the official Python client, a temporary client registration and the client credentials grant. It follows discovery, obtains a signed token, lists both tools and calls them using protocol versions `2026-07-28` and `2025-11-25`.
 
 ```sh
-python -m pip install cryptography
+python -m pip install cryptography "mcp==2.4.1"
 python prototypes/http/smoke.py --runtime /path/to/geobasic
+python prototypes/http/mcp_smoke.py --runtime /path/to/geobasic
 ```
 
-## GeoBasic 0.51 development focus
-
-- **HTTP.** The signed-token greeting exercises the boundary between ASP.NET Core and a BASIC handler. Use that same identity and request boundary for subsequent endpoints.
-- **MCP.** Add Streamable HTTP, protected-resource discovery and the OAuth challenges an MCP client needs to discover the issuer and obtain the right scopes. Verify the flow with an independent MCP client. [MCP authorisation specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization) · [OAuth protected-resource metadata](https://www.rfc-editor.org/rfc/rfc9728.html)
-- **Routine values.** `HandleGreeting` takes a typed `GreetingHandler` and invokes `Greet` after validating the request. Both compilers accept that interface and reject passing a bare routine name in the same call. A first-class routine reference could remove the interface and its stateless implementation. Use the MCP tool dispatcher to see whether the saving recurs across several handlers before extending the language.
+Use `--runtime /path/to/geobasic-cs` to test the reference compiler. To exercise compiled code, compile `api.bas` and supply `--program /path/to/api.blc` to `mcp_smoke.py`.
