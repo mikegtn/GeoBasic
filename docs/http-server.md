@@ -162,31 +162,30 @@ Older compiled applications and hand-written dispatchers may omit the `tools` ar
 
 ## Verification
 
-Run the tests in a Python virtual environment. Each starts an isolated loopback issuer with an ephemeral signing key. The test setting `GEOBASIC_HTTP_ALLOW_LOOPBACK_AUTHORITY=1` permits HTTP discovery and key retrieval at the same loopback origin. The MCP test uses the official Python client, a temporary client registration and the client credentials grant. It follows discovery, obtains a signed token, lists both tools and calls them using protocol versions `2026-07-28` and `2025-11-25`.
+From the repository root, use a Python virtual environment and point `--directory` at the extracted package containing both commands and `modules/HttpApi.blc`. Use the runtime identifier for the machine running the tests. [GitHub Actions](../.github/workflows/http-conformance.yml) runs these checks on native `win-x64`, `win-arm64`, `linux-x64` and `linux-arm64` runners.
 
 ```sh
-python -m pip install cryptography "mcp==2.4.1"
+python -m pip install -r tests/http/requirements.txt
+python tests/http/conformance.py --directory path/to/extracted-package --rid win-x64
+```
+
+The suite checks the native binaries and their bundled libraries, identifies each compiler and compares the bytecode they produce. It runs both commands with source and bytecode in isolated directories with empty user module stores. It checks worker reuse, request isolation, timeouts, rate limits and schema validation. A [second application](../tests/http/alternate.bas) supplies different routes, a different HTTP scope and its own MCP tool.
+
+Each test starts a loopback issuer with an ephemeral signing key. The test setting `GEOBASIC_HTTP_ALLOW_LOOPBACK_AUTHORITY=1` permits HTTP discovery and key retrieval at the same loopback origin. The official Python MCP client uses a temporary client registration and the client credentials grant. It follows discovery, obtains a signed token, lists both tools and calls them using protocol versions `2026-07-28` and `2025-11-25`.
+
+To check both compiler DLLs in a VSIX, extract it as a ZIP archive and use its runtime directory. This requires the [.NET and ASP.NET Core runtimes](../README.md#run-locally).
+
+```sh
+python tests/http/conformance.py --directory path/to/extracted-vsix/extension/runtime --rid vsix
+```
+
+For a single development build, run individual checks as needed.
+
+```sh
 python tests/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/workers.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/hardening.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
-```
-
-The tests run `serve` in an isolated directory with an empty user module store. They also run a [second application](../tests/http/alternate.bas) with different routes, a different HTTP scope and its own MCP tool. To exercise both native commands with source and bytecode, put the 0.51 launchers on the path and run these commands in PowerShell from the repository root.
-
-```powershell
-$build = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
-foreach ($name in 'geobasic', 'geobasic-cs') {
-    $runtime = (Get-Command $name -CommandType Application).Source
-    & $runtime compile examples/http-api.bas "$build/$name.blc"
-    python tests/http/workers.py --runtime $runtime
-    python tests/http/hardening.py --runtime $runtime
-    python tests/http/hardening.py --runtime $runtime --compiled
-    foreach ($suite in 'smoke', 'mcp_smoke') {
-        python "tests/http/$suite.py" --runtime $runtime
-        python "tests/http/$suite.py" --runtime $runtime --program "$build/$name.blc"
-    }
-}
 ```
 
 ## Measuring worker reuse
