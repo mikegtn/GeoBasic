@@ -548,6 +548,95 @@ def same_rejection(runtime, compilers, directory, name, source, diagnostic):
     print(f"PASS both compilers reject {name} alike")
 
 
+def function_references(runtime, compilers, directory):
+    """Exercise the same typed references in source, portable programs and module metadata."""
+    compare(runtime, compilers, directory, "function-references", """Delegate Function Transform(n As Integer) As Integer
+Interface Supplier
+    Function Invoke() As Integer
+End Interface
+Function Apply(f As Transform, x As Integer) As Integer
+    Return f.Invoke(x)
+End Function
+Function Pick() As Transform
+    Return AddressOf Increment As Transform
+End Function
+Function Increment(value As Integer) As Integer
+    Print "increment"
+    Return value + 1
+End Function
+Function Start() As Integer
+    Return 40
+End Function
+Dim deferred = Pick()
+Dim initial = AddressOf Start As Supplier
+Print "ready"
+Print Apply(AddressOf increment As transform, deferred.Invoke(initial.Invoke()))
+Dim Delegate = 4
+Dim AddressOf = True
+Print AddressOf And Delegate = 4
+""", ["ready", "increment", "increment", "42", "True"])
+
+    module = directory / "FixtureActions.bas"
+    module.write_text("""Module FixtureActions
+    Delegate Function FormatValue(text As String, copies As Integer) As String
+    Function Formatter() As FormatValue
+        Return AddressOf Describe As FormatValue
+    End Function
+    Function Describe(label As String, count As Integer) As String
+        Return label & " x " & ToStr(count)
+    End Function
+    Delegate Function Predicate(item As RegexMatchResult) As Boolean
+    Function HasMatch(found As RegexMatchResult) As Boolean
+        Return found <> Nothing
+    End Function
+    Function Filter() As Predicate
+        Return AddressOf HasMatch As Predicate
+    End Function
+End Module
+""", encoding="utf-8")
+    program = """Import FixtureActions
+Dim formatter = FixtureActions.Formatter()
+Print formatter.Invoke("ticket", 2)
+formatter = AddressOf FixtureActions.Describe As FixtureActions.FormatValue
+Print formatter.Invoke("seat", 3)
+Dim predicate = FixtureActions.Filter()
+Print predicate.Invoke(RegexMatch("Bath", "B"))
+Print predicate.Invoke(Nothing)
+"""
+    expected = ["ticket x 2", "seat x 3", "True", "False"]
+    compare(runtime, compilers, directory, "source-function-module", program, expected)
+    compiled = module.with_suffix(".blc")
+    invoke(runtime, "compile", module, compiled)
+    for index, compiler in enumerate(compilers):
+        candidate = directory / f"actions-{index}.blc"
+        compile_with(runtime, compiler, module, candidate)
+        assert_artifact_equal(candidate, compiled)
+    module.unlink()
+    compare(runtime, compilers, directory, "compiled-function-module", program, expected)
+
+    preamble = """Delegate Function Transform(n As Integer) As Integer
+Function PlusOne(x As Integer) As Integer
+    Return x + 1
+End Function
+"""
+    target_error = "AddressOf requires a named non-generic Function"
+    signature_error = "does not match delegate signature"
+    for name, source, diagnostic in [
+        ("wrong-arity", "Delegate Function Pair(a As Integer, b As Integer) As Integer\nDim f = AddressOf PlusOne As Pair", signature_error),
+        ("wrong-parameter", "Function Round(x As Double) As Integer\nReturn 1\nEnd Function\nDim f = AddressOf Round As Transform", signature_error),
+        ("wrong-result", "Delegate Function Wide(n As Integer) As Double\nDim f = AddressOf PlusOne As Wide", signature_error),
+        ("not-a-signature", "Interface Empty\nEnd Interface\nDim f = AddressOf PlusOne As Empty", "requires a delegate signature"),
+        ("missing", "Dim f = AddressOf Missing As Transform", target_error),
+        ("sub", "Sub Announce(x As Integer)\nEnd Sub\nDim f = AddressOf Announce As Transform", target_error),
+        ("generic", "Function Id(Of T)(x As T) As T\nReturn x\nEnd Function\nDim f = AddressOf Id As Transform", target_error),
+        ("builtin", "Dim f = AddressOf Len As Transform", target_error),
+        ("method", "Class Box\nPublic Function Read(x As Integer) As Integer\nReturn x\nEnd Function\nEnd Class\n"
+                   "Dim box = New Box()\nDim f = AddressOf box.Read As Transform", target_error),
+        ("generic-delegate", "Delegate Function Mapper(Of T)(x As T) As T", "delegate signature cannot be generic"),
+    ]:
+        same_rejection(runtime, compilers, directory, f"function-ref-{name}", preamble + source + "\n", diagnostic)
+
+
 def everyday_language(runtime, compilers, directory):
     """ElseIf, loop exits, constants and shorthand assignment, added in 0.48."""
     compare(runtime, compilers, directory, "else-if", """Function Band(score As Integer) As String
@@ -1351,6 +1440,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--runtime", required=True, type=Path)
     parser.add_argument("--bootstrap-only", action="store_true", help="run just the self-bootstrap and stage2 fixture")
+    parser.add_argument("--function-references", action="store_true", help="run just named function references and module parity")
     parser.add_argument("--everyday-language", action="store_true",
                         help="run just ElseIf, loop exits, constants and shorthand assignment")
     parser.add_argument("--everyday-library", action="store_true",
@@ -1370,6 +1460,9 @@ def main():
 
         if args.bootstrap_only:
             bootstrap(runtime, compiled_compiler, directory)
+            return
+        if args.function_references:
+            function_references(runtime, compilers, directory)
             return
         if args.patterns:
             patterns(runtime, compilers, directory)
@@ -1546,6 +1639,7 @@ End Module
         module_rejections(runtime, compilers, directory)
         parallel_module_imports(runtime, compilers, directory)
         language_parity(runtime, compilers, directory)
+        function_references(runtime, compilers, directory)
         everyday_language(runtime, compilers, directory)
         text_with_values(runtime, compilers, directory)
         everyday_library(runtime, compilers, directory)

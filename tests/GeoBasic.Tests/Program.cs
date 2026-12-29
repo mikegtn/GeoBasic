@@ -85,7 +85,8 @@ if (args is ["--everyday-language", .. var groups])
         [nameof(EverydayLanguageTests.SessionConstants)] = EverydayLanguageTests.SessionConstants,
         [nameof(EverydayLanguageTests.ShorthandAssignment)] = EverydayLanguageTests.ShorthandAssignment,
         [nameof(EverydayLanguageTests.TextWithValues)] = EverydayLanguageTests.TextWithValues,
-        [nameof(EverydayLanguageTests.EarlierNames)] = EverydayLanguageTests.EarlierNames
+        [nameof(EverydayLanguageTests.EarlierNames)] = EverydayLanguageTests.EarlierNames,
+        [nameof(EverydayLanguageTests.FunctionReferences)] = EverydayLanguageTests.FunctionReferences
     };
     return RunGroups(everyday, groups);
 }
@@ -1943,7 +1944,7 @@ var integrationTests = new (string Name, Action Run)[]
     ("canvas controls, coordinates, secret dialogs and input masks", UiCanvasSecretTests.Run),
     ("canvas pointer, button and keyboard input", UiCanvasInputTests.Run),
     ("Select Case exact matching, scope and selector evaluation", SelectCaseTests.Run),
-    ("ElseIf, loop exits, constants and shorthand assignment", EverydayLanguageTests.Run),
+    ("ElseIf, loop exits, constants, shorthand assignment and function references", EverydayLanguageTests.Run),
     ("command line, random values, number formats, time zones and optional values", EverydayLibraryTests.Run),
     ("regular expressions and glob matching", PatternTests.Run),
     ("running other programs", RunProgramTests.Run),

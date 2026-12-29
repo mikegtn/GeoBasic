@@ -18,6 +18,8 @@ Module CompilerSyntax
         Public Span As SourceLocation
         Public ValueType As String
         Public Text As String
+        ' For FunctionRefExpr, Text is the delegate type and ReferenceTarget names the function.
+        Public ReferenceTarget As String
         Public IntegerValue As Integer
         Public DoubleValue As Double
         Public BooleanValue As Boolean

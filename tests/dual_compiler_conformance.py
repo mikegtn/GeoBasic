@@ -79,8 +79,12 @@ def main():
 
         module_source = working / "FixtureShared.bas"
         module_source.write_text("""Module FixtureShared
+    Delegate Function Transform(n As Integer) As Integer
     Function Scale(value As Integer) As Integer
         Return 4 * value
+    End Function
+    Function DefaultTransform() As Transform
+        Return AddressOf Scale As Transform
     End Function
 End Module
 """, encoding="utf-8")
@@ -95,7 +99,8 @@ End Module
         program_source = working / "sample café.bas"
         program_source.write_text('''Import "FixtureShared.blc"
 Const Limit = 2 * 7
-Dim scaled = FixtureShared.Scale(3)
+Dim transform = FixtureShared.DefaultTransform()
+Dim scaled = transform.Invoke(3)
 While True
     If scaled = Limit Then
         Exit While
@@ -126,7 +131,7 @@ Print ReadLine()
         expected = ["12", "Bath"]
         for executable, artifact in ((self_hosted, reference_program), (reference, program)):
             assert run(executable, "run", artifact, stdin="Bath\n", **kwargs).stdout.splitlines() == expected
-        print("Compiled-only module import, default output, check, and cross-runtime execution verified")
+        print("Compiled-only module import, named function reference, default output, check and cross-runtime execution verified")
 
         invalid = working / "Invalid.bas"
         invalid.write_text("Print 1e+\n", encoding="utf-8")

@@ -1,6 +1,6 @@
 using GeoBasic.Core;
 
-/// <summary>ElseIf, loop exits, constants and shorthand assignment, added in 0.48.</summary>
+/// <summary>Source, bytecode and interactive checks for everyday language features.</summary>
 internal static class EverydayLanguageTests
 {
     internal static void Run()
@@ -15,6 +15,7 @@ internal static class EverydayLanguageTests
         ShorthandAssignment();
         TextWithValues();
         EarlierNames();
+        FunctionReferences();
     }
 
     internal static void ElseIfClauses()
@@ -753,6 +754,85 @@ internal static class EverydayLanguageTests
             End If
             Print exit + const + elseif + Continue(continue)
             """, "exit\n9\n28");
+    }
+
+    internal static void FunctionReferences()
+    {
+        CheckProgram("""
+            Delegate Function Transform(n As Integer) As Integer
+            Class Stepper
+                Public StepBy As Transform
+                Public Function Apply(n As Integer) As Integer
+                    Return Me.StepBy.Invoke(n)
+                End Function
+            End Class
+            Function Choose(twice As Boolean) As Transform
+                If twice Then
+                    Return AddressOf DoubleIt As Transform
+                End If
+                Return AddressOf Increment As Transform
+            End Function
+            Function Increment(value As Integer) As Integer
+                Print "called"
+                Return value + 1
+            End Function
+            Function DoubleIt(value As Integer) As Integer
+                Return 2 * value
+            End Function
+            Dim actions = New List(Of Transform)()
+            actions.Add(Choose(False))
+            actions.Add(Choose(True))
+            Dim stepper = New Stepper()
+            Print stepper.StepBy = Nothing
+            stepper.StepBy = actions[0]
+            Dim saved = stepper.StepBy
+            stepper.StepBy = actions[1]
+            Print stepper.Apply(10)
+            Print saved.Invoke(20)
+            saved = AddressOf doubleit As transform
+            Print saved.Invoke(25)
+            """, "True\n20\ncalled\n21\n50");
+
+        CheckProgram("""
+            Delegate Function Probe() As Boolean
+            Function Exists() As Boolean
+                Return FileExists("test.txt")
+            End Function
+            Dim f = AddressOf Exists As Probe
+            Try
+                Transaction
+                    Print f.Invoke()
+                End Transaction
+            Catch err
+                Print InStr(err.Message, "Transaction") > 0
+            End Try
+            """, "True");
+
+        const string declarations = """
+            Delegate Function Transform(n As Integer) As Integer
+            Function PlusOne(x As Integer) As Integer
+                Return x + 1
+            End Function
+            """ + "\n";
+        Reject(declarations + "Dim f = AddressOf Missing As Transform", "named non-generic Function", 5);
+        Reject(declarations + "Dim f = AddressOf PlusOne As String", "delegate signature", 5);
+        Reject(declarations + "Dim f As Transform = PlusOne", "Unknown variable", 5);
+        Reject(declarations + "Dim f As Transform = PlusOne(2)", "Transform", 5);
+        Reject(declarations + "Dim f = AddressOf PlusOne As Transform\nPrint f.Invoke()", "expects 1", 6);
+        Reject(declarations + "Dim f = AddressOf PlusOne As Transform\nPrint f.Invoke(True)", "Integer", 6);
+        Reject(declarations + "Delegate Function Other(x As Integer) As Integer\nDim f As Other = AddressOf PlusOne As Transform",
+            "Other", 6);
+
+        using var output = new StringWriter();
+        using var session = new BasicSession(output);
+        session.Submit(declarations);
+        session.Submit("Dim f = AddressOf PlusOne As Transform");
+        session.Submit("Dim g = AddressOf plusone As transform\nPrint g.Invoke(f.Invoke(40))");
+        ExpectError(() => session.Submit("Dim missing = AddressOf Unknown As Transform"), "named non-generic Function", 1);
+        session.Submit("Print f.Invoke(9)");
+        session.Reset();
+        ExpectError(() => session.Submit("Dim f = AddressOf PlusOne As Transform"), "AddressOf", 1);
+        CheckOutput(output, "42\n10");
     }
 
     private static void CheckProgram(string program, string expected)

@@ -63,9 +63,11 @@ public sealed class Parser
         throw Error($"Expected '{text}'.");
     }
 
+    private static bool IsIdentifier(Token token) => token.Kind == TokenKind.Word && !Keywords.Contains(token.Text);
+
     private Token Identifier()
     {
-        if (Current.Kind != TokenKind.Word || Keywords.Contains(Current.Text))
+        if (!IsIdentifier(Current))
             throw Error("Expected an identifier.");
         return Take();
     }
@@ -232,6 +234,8 @@ public sealed class Parser
                 enums.Add(ParseEnum());
             else if (At("Interface"))
                 interfaces.Add(ParseInterface());
+            else if (AtPair("Delegate", "Function"))
+                interfaces.Add(ParseDelegate());
             else if (At("Sub") || At("Function"))
                 routines.Add(ParseRoutine(Access.Public, false));
             else if (AtConstant())
@@ -375,6 +379,15 @@ public sealed class Parser
             BaseTypeName = baseTypeName,
             Interfaces = interfaces
         };
+    }
+
+    private InterfaceDecl ParseDelegate()
+    {
+        var start = Take();
+        var signature = ParseRoutine(Access.Public, false, signatureOnly: true);
+        if (signature.TypeParameters is not null)
+            throw new BasicException(start.Span, "A delegate signature cannot be generic.");
+        return new InterfaceDecl(signature.Name, [signature with { Name = "Invoke" }], start.Span);
     }
 
     private InterfaceDecl ParseInterface()
@@ -1190,6 +1203,14 @@ public sealed class Parser
         if (Match("MyBase"))
             return new BaseExpr(token.Span);
 
+        if (At("AddressOf") && IsIdentifier(tokens[position + 1]))
+        {
+            Take();
+            var target = ParseQualifiedName();
+            Expect("As");
+            return new FunctionRefExpr(target, ParseQualifiedName(), token.Span);
+        }
+
         if (Match("Cast") || Match("TryCast"))
         {
             Expect("(");
@@ -1220,7 +1241,7 @@ public sealed class Parser
             return expression;
         }
 
-        if (token.Kind == TokenKind.Word && !Keywords.Contains(token.Text))
+        if (IsIdentifier(token))
             return new NameExpr(Take().Text, token.Span);
 
         throw Error("Expected an expression.");

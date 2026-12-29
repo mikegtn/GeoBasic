@@ -118,6 +118,8 @@ Module CompilerLinker
     Class SourceUnit
         Public Tree As CompilerSyntax.ProgramTree
         Public VisibleModules As Dictionary(Of String, Boolean)
+        ' Original local names remain usable after the declarations have been qualified.
+        Public LocalRoutines As Dictionary(Of String, CompilerSyntax.Routine)
         Public CompiledCode As BinaryData
         Public Bundled As Boolean
         Public FilePath As String
@@ -126,6 +128,7 @@ Module CompilerLinker
             Me.Tree = tree
             Me.FilePath = tree.Span.SourceName
             Me.VisibleModules = New Dictionary(Of String, Boolean)()
+            Me.LocalRoutines = New Dictionary(Of String, CompilerSyntax.Routine)()
             If tree.ModuleName <> "" Then
                 Me.VisibleModules.Add(CompilerSyntax.NameKey(tree.ModuleName), True)
             End If
@@ -519,7 +522,7 @@ Module CompilerLinker
         Private Unit As SourceUnit
         Private KnownModules As Dictionary(Of String, SourceUnit)
         Private Builtins As CompilerLibrary.Catalog
-        Private LocalRoutines As Dictionary(Of String, Boolean)
+        Private PendingReferences As Dictionary(Of String, CompilerSyntax.Expression)
         Private LocalEnums As Dictionary(Of String, Boolean)
         Private ActiveTypes As List(Of String)
         Private RewrittenTypes As Dictionary(Of String, String)
@@ -531,16 +534,15 @@ Module CompilerLinker
             Me.KnownModules = knownModules
             Me.Builtins = builtins
             Me.Constants = constants
-            Me.LocalRoutines = New Dictionary(Of String, Boolean)()
             Me.LocalEnums = New Dictionary(Of String, Boolean)()
             Me.ActiveTypes = New List(Of String)()
             Me.RewrittenTypes = New Dictionary(Of String, String)()
             For Each routine In unit.Tree.Routines
                 Dim key = CompilerSyntax.NameKey(routine.Name)
-                If Me.LocalRoutines.ContainsKey(key) Then
+                If unit.LocalRoutines.ContainsKey(key) Then
                     CompilerSyntax.Fail(routine.Span, "Routine '" & routine.Name & "' is already declared.")
                 End If
-                Me.LocalRoutines.Add(key, True)
+                unit.LocalRoutines.Add(key, routine)
             Next routine
             For Each declaration In unit.Tree.Enums
                 Dim key = CompilerSyntax.NameKey(declaration.Name)
@@ -559,7 +561,7 @@ Module CompilerLinker
         End Function
 
         Private Function IsBuiltinType(name As String) As Boolean
-            Dim types = "|INTEGER|DOUBLE|BOOLEAN|STRING|DATETIME|DURATION|CSVTABLE|JSONVALUE|EXCEPTION|HTTPRESPONSE|PROGRAMRESULT|NOTHING|VOID|LIST|DICTIONARY|KEYVALUEPAIR|BINARYDATA|MCPSERVER|MCPTOOL|MCPPROMPT|MCPRESOURCE|INFERENCECONVERSATION|INFERENCESTREAM|MAPVIEW|MAPLAYER|UIWINDOW|UIELEMENT|UIEVENT|UICANVAS|DATABASE|DBQUERY|DBVALUE|DBEXPR|DBCOLUMN|DBTABLE|DBMIGRATION|DBWINDOW|API|"
+            Dim types = "|INTEGER|DOUBLE|BOOLEAN|STRING|DATETIME|DURATION|CSVTABLE|JSONVALUE|EXCEPTION|HTTPRESPONSE|PROGRAMRESULT|REGEXMATCHRESULT|NOTHING|VOID|LIST|DICTIONARY|KEYVALUEPAIR|BINARYDATA|MCPSERVER|MCPTOOL|MCPPROMPT|MCPRESOURCE|INFERENCECONVERSATION|INFERENCESTREAM|MAPVIEW|MAPLAYER|UIWINDOW|UIELEMENT|UIEVENT|UICANVAS|DATABASE|DBQUERY|DBVALUE|DBEXPR|DBCOLUMN|DBTABLE|DBMIGRATION|DBWINDOW|API|"
             Return InStr(types, "|" & CompilerSyntax.NameKey(name) & "|") > 0
         End Function
 
@@ -740,6 +742,12 @@ Module CompilerLinker
                 Me.RewriteRoutine(routine, False)
             Next routine
             Me.RewriteStatements(Me.Unit.Tree.Statements, topLevel)
+            ' All signatures now have qualified types, including forward declarations.
+            If Me.PendingReferences <> Nothing Then
+                For Each pair In Me.PendingReferences
+                    Me.Unit.Tree.Classes.Add(Me.FunctionAdapter(pair.Value))
+                Next pair
+            End If
         End Sub
 
         Private Sub RewriteRoutine(routine As CompilerSyntax.Routine, isMember As Boolean)
@@ -800,7 +808,7 @@ Module CompilerLinker
         Private Sub DeclareConstant(declaration As CompilerSyntax.Statement, topLevel As LocalNames)
             Dim key = CompilerSyntax.NameKey(declaration.Name)
             Dim qualified = CompilerSyntax.NameKey(Me.Qualify(declaration.Name))
-            Dim isDeclared = Me.Constants.ContainsKey(qualified) Or Me.LocalRoutines.ContainsKey(key) Or Me.LocalEnums.ContainsKey(key) Or Me.Unit.VisibleModules.ContainsKey(key)
+            Dim isDeclared = Me.Constants.ContainsKey(qualified) Or Me.Unit.LocalRoutines.ContainsKey(key) Or Me.LocalEnums.ContainsKey(key) Or Me.Unit.VisibleModules.ContainsKey(key)
             For Each item In Me.Unit.Tree.Classes
                 isDeclared = isDeclared Or CompilerSyntax.NameKey(item.Name) = key
             Next item
@@ -1130,7 +1138,7 @@ Module CompilerLinker
             End If
             Dim handler = callNode.Arguments[position]
             Dim key = CompilerSyntax.NameKey(handler.Text)
-            If handler.Kind = "NameExpr" And Not locals.Contains(key) And Me.LocalRoutines.ContainsKey(key) Then
+            If handler.Kind = "NameExpr" And Not locals.Contains(key) And Me.Unit.LocalRoutines.ContainsKey(key) Then
                 handler.Text = Me.Qualify(handler.Text)
             End If
         End Sub
@@ -1147,7 +1155,7 @@ Module CompilerLinker
                 End If
             End If
             If Me.Unit.Tree.ModuleName <> "" And callee.Kind = "NameExpr" Then
-                If Not Me.LocalRoutines.ContainsKey(CompilerSyntax.NameKey(callee.Text)) And Me.Builtins.HasRoutine(callee.Text) Then
+                If Not Me.Unit.LocalRoutines.ContainsKey(CompilerSyntax.NameKey(callee.Text)) And Me.Builtins.HasRoutine(callee.Text) Then
                     callee.Kind = "BuiltinNameExpr"
                 Else
                     callee.Text = Me.Qualify(callee.Text)
@@ -1163,6 +1171,114 @@ Module CompilerLinker
             End If
         End Sub
 
+        Private Sub RewriteFunctionReference(expression As CompilerSyntax.Expression, locals As LocalNames)
+            Dim target = expression.ReferenceTarget
+            Dim separator = InStr(target, ".")
+            If separator = 0 Then
+                target = Me.Qualify(target)
+            Else
+                Dim qualifier = Left(target, separator - 1)
+                If locals.Contains(CompilerSyntax.NameKey(qualifier)) Then
+                    CompilerSyntax.Fail(expression.Span, "AddressOf requires a named non-generic Function, found '" & target & "'.")
+                End If
+                Me.RequireModule(qualifier, expression.Span)
+            End If
+            Dim typeName = Me.RewriteType(expression.Text, expression.Span)
+            If Me.ActiveTypes.Contains(CompilerSyntax.NameKey(typeName)) Then
+                CompilerSyntax.Fail(expression.Span, "AddressOf requires a delegate signature, found '" & typeName & "'.")
+            End If
+
+            ' Each evaluation constructs a fresh object, sharing only its generated class.
+            Dim adapter = Me.Qualify("$ref$" & Replace(target, ".", "#") & "$" & Replace(typeName, ".", "#"))
+            expression.Kind = "CastExpr"
+            expression.ReferenceTarget = target
+            expression.Text = typeName
+            expression.Left = New CompilerSyntax.Expression("NewExpr", expression.Span)
+            expression.Left.Text = adapter
+            expression.Left.Arguments = New List(Of CompilerSyntax.Expression)()
+            If Me.PendingReferences = Nothing Then
+                Me.PendingReferences = New Dictionary(Of String, CompilerSyntax.Expression)()
+            End If
+            Dim key = CompilerSyntax.NameKey(adapter)
+            If Not Me.PendingReferences.ContainsKey(key) Then
+                Me.PendingReferences.Add(key, expression)
+            End If
+        End Sub
+
+        Private Function ReferenceOwner(name As String) As SourceUnit
+            Dim separator = InStr(name, ".")
+            If separator = 0 Then
+                Return Me.Unit
+            End If
+            Return Me.KnownModules[CompilerSyntax.NameKey(Left(name, separator - 1))]
+        End Function
+
+        Private Function DelegateSignature(typeName As String) As CompilerSyntax.Routine
+            Dim key = CompilerSyntax.NameKey(typeName)
+            For Each contract In Me.ReferenceOwner(typeName).Tree.Interfaces
+                If CompilerSyntax.NameKey(contract.Name) = key And contract.TypeParameters = Nothing And contract.BaseInterfaces.Count = 0 And contract.Members.Count = 1 Then
+                    Dim method = contract.Members[0].Method
+                    If method <> Nothing And CompilerSyntax.NameKey(method.Name) = "INVOKE" And method.TypeParameters = Nothing And method.ReturnType <> "" Then
+                        Return method
+                    End If
+                End If
+            Next contract
+            Return Nothing
+        End Function
+
+        Private Function SignatureMatches(routine As CompilerSyntax.Routine, signature As CompilerSyntax.Routine) As Boolean
+            If routine.Parameters.Count <> signature.Parameters.Count Or CompilerSyntax.NameKey(routine.ReturnType) <> CompilerSyntax.NameKey(signature.ReturnType) Then
+                Return False
+            End If
+            For index As Integer = 0 To routine.Parameters.Count - 1
+                If CompilerSyntax.NameKey(routine.Parameters[index].TypeName) <> CompilerSyntax.NameKey(signature.Parameters[index].TypeName) Then
+                    Return False
+                End If
+            Next index
+            Return True
+        End Function
+
+        Private Function FunctionAdapter(reference As CompilerSyntax.Expression) As CompilerSyntax.ClassDeclaration
+            Dim span = reference.Span
+            Dim target = reference.ReferenceTarget
+            Dim routines = Me.ReferenceOwner(target).LocalRoutines
+            Dim key = CompilerSyntax.NameKey(Right(target, Len(target) - InStr(target, ".")))
+            If Not routines.ContainsKey(key) Or routines[key].TypeParameters <> Nothing Or routines[key].ReturnType = "" Then
+                CompilerSyntax.Fail(span, "AddressOf requires a named non-generic Function, found '" & target & "'.")
+            End If
+            Dim routine = routines[key]
+            Dim signature = Me.DelegateSignature(reference.Text)
+            If signature = Nothing Then
+                CompilerSyntax.Fail(span, "AddressOf requires a delegate signature, found '" & reference.Text & "'.")
+            End If
+            If Not Me.SignatureMatches(routine, signature) Then
+                CompilerSyntax.Fail(span, "Function '" & target & "' does not match delegate signature '" & reference.Text & "'.")
+            End If
+
+            Dim invoke = New CompilerSyntax.Routine("Invoke", span)
+            invoke.ReturnType = routine.ReturnType
+            Dim call = New CompilerSyntax.Expression("CallExpr", span)
+            call.Left = New CompilerSyntax.Expression("NameExpr", span)
+            call.Left.Text = target
+            call.Text = target
+            call.Arguments = New List(Of CompilerSyntax.Expression)()
+            For Each parameter In routine.Parameters
+                invoke.Parameters.Add(New CompilerSyntax.Parameter(parameter.Name, parameter.TypeName, span))
+                Dim argument = New CompilerSyntax.Expression("NameExpr", span)
+                argument.Text = parameter.Name
+                call.Arguments.Add(argument)
+            Next parameter
+            Dim result = New CompilerSyntax.Statement("ReturnStmt", span)
+            result.Value = call
+            invoke.Body.Add(result)
+            Dim member = New CompilerSyntax.ClassMember()
+            member.Method = invoke
+            Dim adapter = New CompilerSyntax.ClassDeclaration(reference.Left.Text, span)
+            adapter.Interfaces.Add(reference.Text)
+            adapter.Members.Add(member)
+            Return adapter
+        End Function
+
         Private Sub RewriteExpression(expression As CompilerSyntax.Expression, locals As LocalNames)
             If expression = Nothing Then
                 Return
@@ -1173,6 +1289,10 @@ Module CompilerLinker
             End If
             If expression.Kind = "NameExpr" Then
                 Me.UseConstant(expression, locals)
+                Return
+            End If
+            If expression.Kind = "FunctionRefExpr" Then
+                Me.RewriteFunctionReference(expression, locals)
                 Return
             End If
             ' A compiled module can name a native routine without an import that the linker would see.

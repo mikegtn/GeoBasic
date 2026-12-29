@@ -360,6 +360,11 @@ Module CompilerArtifact
             result.Left = ReadExpression(JsonGet(node, "Length"))
             Return result
         End If
+        If kind = "FunctionRefExpr" Then
+            result.ReferenceTarget = ReadText(node, "Target")
+            result.Text = ReadText(node, "TypeName")
+            Return result
+        End If
         If kind = "CastExpr" Then
             result.Text = ReadText(node, "TypeName")
             result.Left = ReadExpression(JsonGet(node, "Value"))

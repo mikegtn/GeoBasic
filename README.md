@@ -294,6 +294,26 @@ geobasic run environment.bas
 
 On Linux with Bash, use `read -rs TIMETABLE_KEY && export TIMETABLE_KEY`. A terminal or editor that is already open does not see variables you add in Windows Settings, so restart it, including VS Code. Programs started from the same terminal and modules your program imports can read these variables too. See the [environment example](examples/environment.bas). To keep a secret between runs on your own computer, see [Keep secrets out of programs](#keep-secrets-out-of-programs).
 
+## Named function references in 0.51 development
+
+Use a function reference when the caller will supply the arguments later. For example, a timetable program can choose how to format a delay before it reads the next train.
+
+```basic
+Delegate Function DelayLabel(minutes As Integer) As String
+
+Function DescribeDelay(n As Integer) As String
+    If n = 0 Then
+        Return "On time"
+    End If
+    Return ToStr(n) & " min late"
+End Function
+
+Dim label = AddressOf DescribeDelay As DelayLabel
+Print label.Invoke(5)
+```
+
+Both compilers check the parameter types and result when the reference is created. Use a named, non-generic function in the program or an imported module. See [function references](docs/language-specification.md#named-function-references) and the [MCP tool registry](prototypes/routine-values.md#registering-mcp-tools).
+
 ## Receiver-style routine calls
 
 The first argument of a routine can be written as a receiver, using the same syntax as a method call.

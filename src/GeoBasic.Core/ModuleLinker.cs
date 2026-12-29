@@ -22,16 +22,17 @@ internal static class ModuleLinker
     /// submissions, and this adds the ones declared by the new units.</param>
     public static ProgramSyntax Link(ModuleLoadResult result, IReadOnlySet<string> knownModules,
         IEnumerable<string> existingVariables, IEnumerable<string>? existingEnums = null,
-        Dictionary<string, LiteralExpr>? constants = null)
+        Dictionary<string, LiteralExpr>? constants = null, ProgramSyntax? previous = null)
     {
         var modules = knownModules.ToHashSet(Names);
         constants ??= new Dictionary<string, LiteralExpr>(Names);
-        // A module follows the modules that it imports, so their constants are known by then.
-        var units = result.NewModules
-            .Select(unit => new UnitLinker(unit, modules, result.BundledModules, constants).Rewrite([], []))
-            .ToList();
+        // Modules follow their imports, so constants and function signatures are already linked.
+        var units = new List<ProgramSyntax>();
+        IEnumerable<ProgramSyntax> earlier = previous is null ? units : units.Prepend(previous);
+        foreach (var unit in result.NewModules)
+            units.Add(new UnitLinker(unit, modules, result.BundledModules, constants).Rewrite([], [], earlier));
         var entry = new UnitLinker(result.Entry, modules, result.BundledModules, constants)
-            .Rewrite(existingVariables, existingEnums ?? []);
+            .Rewrite(existingVariables, existingEnums ?? [], earlier);
         units.Add(entry);
 
         return new ProgramSyntax(
@@ -81,8 +82,10 @@ internal static class ModuleLinker
 
         private string? Module => unit.Syntax.ModuleName;
         private HashSet<string> activeTypeParameters = new(Names);
+        private Dictionary<string, FunctionRefExpr>? references;
 
-        public ProgramSyntax Rewrite(IEnumerable<string> existingVariables, IEnumerable<string> existingEnums)
+        public ProgramSyntax Rewrite(IEnumerable<string> existingVariables, IEnumerable<string> existingEnums,
+            IEnumerable<ProgramSyntax> earlier)
         {
             if (Module is not null)
                 visibleModules.Add(Module);
@@ -93,7 +96,7 @@ internal static class ModuleLinker
             foreach (var constant in syntax.Constants ?? [])
                 DeclareConstant(constant, topLevel);
             RejectVariablesNamedAsConstants(syntax.Statements);
-            return new ProgramSyntax(
+            var linked = new ProgramSyntax(
                 syntax.Classes.Select(RewriteClass).ToArray(),
                 syntax.Routines.Select(routine => RewriteRoutine(routine, isMember: false)).ToArray(),
                 RewriteStatements(syntax.Statements, topLevel),
@@ -104,6 +107,7 @@ internal static class ModuleLinker
                     { Name = DeclareType(enumeration.Name, enumeration.Span) }).ToArray(),
                 Interfaces = syntax.Interfaces.Select(RewriteInterface).ToArray()
             };
+            return references is null ? linked : AddFunctionAdapters(linked, earlier, references);
         }
 
         private string Qualify(string name) => Module is null ? name : $"{Module}.{name}";
@@ -523,6 +527,7 @@ internal static class ModuleLinker
             BuiltinNameExpr builtin when Module is not null && OptionalLibraryModules.IsCredentialRoutine(builtin.Name) =>
                 throw new BasicException(builtin.Span, $"Only a program can use Credentials, but '{Module}' is a module."),
             NameExpr name => FindConstant(name.Name, name.Span, locals) ?? expression,
+            FunctionRefExpr reference => RewriteFunctionReference(reference, locals),
             LiteralExpr or BaseExpr or BuiltinNameExpr => expression,
             MemberExpr member => RewriteMemberAccess(member, locals),
             IndexExpr index => index with
@@ -559,6 +564,74 @@ internal static class ModuleLinker
             },
             _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
         };
+
+        private Expr RewriteFunctionReference(FunctionRefExpr reference, LocalNames locals)
+        {
+            var (target, typeName, span) = reference;
+            int separator = target.IndexOf('.');
+            if (separator < 0)
+                target = Qualify(target);
+            else
+            {
+                string qualifier = target[..separator];
+                if (locals.Contains(qualifier))
+                    throw InvalidFunction(target, span);
+                RequireVisibleModule(qualifier, span);
+            }
+            if (activeTypeParameters.Contains(typeName))
+                throw InvalidDelegate(typeName, span);
+            typeName = TypeName(typeName, span);
+
+            // '$' and '#' cannot occur in source identifiers. Keep the adapter in its
+            // creating module even when both the function and signature are imported.
+            string adapter = Qualify($"$ref${target.Replace('.', '#')}${typeName.Replace('.', '#')}");
+            references ??= new(Names);
+            references.TryAdd(adapter, new FunctionRefExpr(target, typeName, span));
+            return new CastExpr(new NewExpr(adapter, [], span), typeName, false, span);
+        }
+
+        private static BasicException InvalidFunction(string target, SourceSpan span) =>
+            new(span, $"AddressOf requires a named non-generic Function, found '{target}'.");
+
+        private static BasicException InvalidDelegate(string typeName, SourceSpan span) =>
+            new(span, $"AddressOf requires a delegate signature, found '{typeName}'.");
+
+        // Resolve after rewriting the whole unit so forward declarations and qualified
+        // parameter types compare the same way for source and compiled modules.
+        private static ProgramSyntax AddFunctionAdapters(ProgramSyntax linked, IEnumerable<ProgramSyntax> earlier,
+            Dictionary<string, FunctionRefExpr> pending)
+        {
+            var available = earlier.Append(linked);
+            var targets = available.SelectMany(unit => unit.Routines).ToLookup(item => item.Name, Names);
+            var signatures = available.SelectMany(unit => unit.Interfaces).ToLookup(item => item.Name, Names);
+            var existing = earlier.SelectMany(unit => unit.Classes).Select(item => item.Name).ToHashSet(Names);
+            var classes = linked.Classes.ToList();
+            foreach (var (adapter, reference) in pending)
+            {
+                var (target, typeName, span) = reference;
+                var function = targets[target].FirstOrDefault();
+                if (function is not { TypeParameters: null, ReturnType: not null })
+                    throw InvalidFunction(target, span);
+                var signature = signatures[typeName].FirstOrDefault();
+                if (signature is not { TypeParameters: null, BaseInterfaces.Count: 0,
+                    Members: [RoutineDecl { TypeParameters: null, ReturnType: not null } invoke] } ||
+                    !Names.Equals(invoke.Name, "Invoke"))
+                    throw InvalidDelegate(typeName, span);
+                if (!Names.Equals(function.ReturnType, invoke.ReturnType) ||
+                    !function.Parameters.Select(p => p.TypeName).SequenceEqual(invoke.Parameters.Select(p => p.TypeName), Names))
+                    throw new BasicException(span, $"Function '{target}' does not match delegate signature '{typeName}'.");
+
+                if (existing.Contains(adapter))
+                    continue; // A previous interactive submission already defined this adapter.
+                var parameters = function.Parameters.Select(parameter => parameter with { Span = span }).ToArray();
+                var arguments = parameters.Select(parameter => new NameExpr(parameter.Name, span)).ToArray();
+                var call = new CallExpr(new NameExpr(target, span), arguments, span);
+                var method = new RoutineDecl("Invoke", Access.Public, parameters, function.ReturnType,
+                    [new ReturnStmt(call, span)], span);
+                classes.Add(new ClassDecl(adapter, [method], span) { Interfaces = [typeName] });
+            }
+            return linked with { Classes = classes };
+        }
 
         // A handler given to Watch is written as an argument, but names a routine in this unit.
         // An argument that is not a local value has no other meaning within a module.

@@ -807,6 +807,8 @@ Module CompilerBackend
         ElseIf kind = "NewArrayExpr" Then
             writer.Append(prefix & ",""ElementType"":" & Quote(node.Text, writer) & ",""Length"":")
             WriteExpression(node.Left, writer)
+        ElseIf kind = "FunctionRefExpr" Then
+            writer.Append(prefix & ",""Target"":" & Quote(node.ReferenceTarget, writer) & ",""TypeName"":" & Quote(node.Text, writer))
         ElseIf kind = "CastExpr" Then
             writer.Append(prefix & ",""Value"":")
             WriteExpression(node.Left, writer)

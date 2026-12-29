@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.50**
+**Language version 0.51 (development)**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -47,6 +47,8 @@ Version 0.46 adds the Responsive property, which lets a window or container shar
 Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses their requested address and its query values. The Environment routine reads environment variables so that API keys, passwords and settings can stay out of source files. File routines list, search, copy, move, rename, replace and delete files and directories, create temporary ones, and read their dates and access rights in the same way on Windows and Linux. Watch calls a handler when a file or directory changes. The optional Credentials module and the save-credential command keep secrets in the credential store of the operating system.
 
 Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`. Text that begins with `$` can show values, as in `$"Platform {number}"`. Programs can read the arguments given on the command line, set their exit code, and run other programs with RunProgram. The library gains random values, number formats, rounding to decimal places, conversion between UTC and named time zones, and ValueOr, which replaces an optional value that is Nothing. Watch can include subdirectories. The command line gains `geobasic --version`.
+
+Version 0.51 introduces [typed references to named functions](#named-function-references).
 
 ## 1. Source text
 
@@ -557,6 +559,31 @@ Arguments are evaluated before the call and bound to the parameters by value. Fo
 
 Return exits the current routine immediately. In a Sub, it has no value. In a Function, its value is required. A routine call may be used as a statement. A Sub call cannot supply a value in an expression.
 
+### Named function references
+
+```basic
+Delegate Function Transform(n As Integer) As Integer
+
+Function Square(value As Integer) As Integer
+    Return value * value
+End Function
+
+Function ApplyTwice(operation As Transform, n As Integer) As Integer
+    Return operation.Invoke(operation.Invoke(n))
+End Function
+
+Dim operation = AddressOf Square As Transform
+Print ApplyTwice(operation, 3)    ' 81
+```
+
+`Delegate Function` declares a named interface with one public function called `Invoke`. The declaration occupies one line. An ordinary non-generic interface with no base interfaces and just that one non-generic function is also a valid signature. Two separately declared signatures remain distinct types even if their parameters and results match.
+
+`AddressOf Square As Transform` creates a value of type `Transform`. It does not run `Square`. The compiler resolves the target in the routine namespace and checks that the number, order and types of its parameters and its result type match the signature exactly. Parameter names can differ. An implicit conversion such as Integer to Double cannot make two signatures match. Calls to `Invoke` follow ordinary argument checking and evaluation rules.
+
+The target must be a non-generic top-level Function declared in the program or a visible module. Both names may be qualified, as in `AddressOf Fares.RoundFare As Fares.Adjustment`. A Sub, a built-in routine, an instance method or a call with arguments cannot be the target. A bare name in a value expression still denotes a variable or constant. Function references capture no local variables or receivers.
+
+References can be passed, returned and stored in fields, arrays and collections. Each evaluation of `AddressOf` creates a distinct object. Copying a reference preserves its identity. The default value is `Nothing`. Calling through `Nothing` raises the ordinary runtime error for a missing receiver. Each invocation enters the forwarding method and the target function, and the usual call depth, transaction and asynchronous execution rules apply.
+
 ### Receiver-style routine calls
 
 A call can pass its first argument before a dot. For example, `text.Len()` is equivalent to `Len(text)`, and `numbers.Append(42)` is equivalent to `ArrayAppend(numbers, 42)`. A receiver-style call evaluates its receiver once, before evaluating the remaining arguments in order. The call uses the routine's existing parameter types, conversions, return type, side effects and error behaviour.
@@ -986,7 +1013,9 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.48. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
+The following EBNF describes version 0.51 in development. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
+
+Delegate begins a declaration when followed by Function. AddressOf begins a function reference when followed by an identifier. Both words remain available as identifiers elsewhere.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -996,7 +1025,8 @@ module        = { EOL }, "Module", identifier, EOL,
                 { import | EOL }, { declarationUnit | EOL },
                 "End", "Module", EOL ;
 import        = "Import", ( identifier | stringLiteral ), EOL ;
-declarationUnit = class | interface | record | enumeration | routine | constant, EOL ;
+declarationUnit = class | interface | delegate | record | enumeration | routine | constant, EOL ;
+delegate      = "Delegate", "Function", identifier, parameters, "As", type, EOL ;
 constant      = "Const", identifier, [ "As", type ], "=", expression ;
 record        = "Type", identifier, EOL, { field | EOL },
                 "End", "Type", EOL ;
@@ -1081,8 +1111,9 @@ sum           = product, { ( "+" | "-" ), product } ;
 product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
 postfix       = primary, { "." , ( identifier | "New" ) | [ typeArguments ], arguments | index } ;
-primary       = literal | identifier | "Me" | "MyBase"
+primary       = literal | identifier | "Me" | "MyBase" | functionReference
               | "New", qualifiedName, [ typeArguments ], ( arguments | index ) | cast | "(", expression, ")" ;
+functionReference = "AddressOf", qualifiedName, "As", qualifiedName ;
 cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
@@ -3019,3 +3050,5 @@ Version 0.49 adds SetEnvironment with existing native call instructions. Existin
 Version 0.49 adds RegexMatch, RegexReplace and GlobMatch, and reserves RegexMatchResult as a native type name. Rename any user-defined type called RegexMatchResult and recompile it for this runtime. The calls use existing bytecode instructions. Programs that use the additions need GeoBasic 0.49 or later.
 
 The 0.49 source syntax and bytecode format 1 apply in version 0.50. Parallel lexing and parsing of eligible source imports preserve depth-first module resolution, import precedence and diagnostic order. Asynchronous workers can run eligible native routines with cooperative cancellation checks at routine entry and at loop headers.
+
+Version 0.51 adds `Delegate Function` and `AddressOf` without reserving new words. Fully linked programs use existing interface, object creation, cast and call instructions in bytecode format 1. A compiled module that contains an `AddressOf` expression retains it in its metadata for binding at import. Reading that module requires a 0.51 compiler and runtime.

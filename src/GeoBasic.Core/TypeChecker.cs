@@ -1264,6 +1264,7 @@ public static class TypeChecker
                 NewExpr creation => CheckCreation(creation, context),
                 NewArrayExpr creation => CheckArrayCreation(creation, context),
                 CastExpr cast => CheckCast(cast, context),
+                FunctionRefExpr => throw new BasicException(expression.Span, "Compiled program metadata contains an unresolved function reference."),
                 UnaryExpr unary => CheckUnary(unary, context),
                 BinaryExpr binary => CheckBinary(binary, context),
                 _ => throw new InvalidOperationException($"Unhandled expression {expression.GetType().Name}.")
