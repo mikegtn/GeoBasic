@@ -929,7 +929,9 @@ In 0.51 development, [`geobasic serve`](docs/http-server.md) runs an HTTP and MC
 geobasic serve examples/http-api.bas --port 8080
 ```
 
-The command listens on `127.0.0.1`. Try `GET /health` first. Up to four [persistent workers](docs/http-server.md#workers-and-request-isolation) run each request with fresh GeoBasic state. Restart the host to pick up code changes. The [server guide](docs/http-server.md#authentication) explains how to enable authenticated routes, OAuth discovery and Streamable HTTP. Both commands ship with [HttpApi](src/GeoBasic.Cli/modules/HttpApi.bas) in the `modules` directory. An application only needs `Import HttpApi`.
+The command listens on `127.0.0.1`. Try `GET /health` first. Up to four [persistent workers](docs/http-server.md#workers-and-request-isolation) run handlers with fresh GeoBasic state. Restart the host to pick up code changes. Both commands ship with [HttpApi](src/GeoBasic.Cli/modules/HttpApi.bas) in the `modules` directory. An application only needs `Import HttpApi`.
+
+The host [limits requests](docs/http-server.md#rate-limits) per caller and across the server. It [checks each MCP call](docs/http-server.md#tool-input-schemas) against the tool's advertised input schema before running the function. The [server guide](docs/http-server.md#authentication) explains how to enable authenticated routes, OAuth discovery and Streamable HTTP.
 
 `MCPServer` connects to a remote HTTP or HTTPS Model Context Protocol server. It exposes server-advertised tools, prompts and resources through typed metadata and supports direct named tool invocations.
 

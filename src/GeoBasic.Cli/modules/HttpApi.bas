@@ -69,12 +69,12 @@ Module HttpApi
             Me.tools.Add(name, New Registration(tool, action))
         End Sub
 
-        Private Function Describe(registry As Dictionary(Of String, Registration), key As String) As JsonValue
+        Private Function Definitions(registry As Dictionary(Of String, Registration)) As JsonValue
             Dim definitions = JsonArray()
             For Each entry In registry
                 definitions = JsonAppend(definitions, entry.Value.Definition)
             Next entry
-            Return Response(200, JsonSet(JsonObject(), key, definitions))
+            Return definitions
         End Function
 
         Private Function VerifiedSubject(request As JsonValue, scope As String) As String
@@ -135,9 +135,13 @@ Module HttpApi
         Public Function Dispatch(request As JsonValue) As JsonValue
             Dim method = JsonString(JsonGet(request, "method"))
             Dim path = JsonString(JsonGet(request, "path"))
-            ' The host reads the route policies once, before it starts listening.
+            ' The host pins the routes and tool schemas together before it starts listening.
             If method = "routes/list" And path = "" Then
-                Return Me.Describe(Me.routes, "routes")
+                Dim policies = JsonSet(JsonObject(), "routes", Me.Definitions(Me.routes))
+                If ArrayContains(JsonKeys(request), "includeTools") And JsonBool(JsonGet(request, "includeTools")) Then
+                    policies = JsonSet(policies, "tools", Me.Definitions(Me.tools))
+                End If
+                Return Response(200, policies)
             End If
 
             Dim mcp = path = "/mcp" And (method = "tools/list" Or method = "tools/call")
@@ -159,7 +163,7 @@ Module HttpApi
                 End If
             End If
             If mcp And method = "tools/list" Then
-                Return Me.Describe(Me.tools, "tools")
+                Return Response(200, JsonSet(JsonObject(), "tools", Me.Definitions(Me.tools)))
             End If
 
             Dim body = JsonNull()

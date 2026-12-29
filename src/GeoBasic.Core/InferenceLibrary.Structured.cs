@@ -9,7 +9,7 @@ internal static partial class InferenceLibrary
     private static JsonValue SendStructured(Dialect dialect, BasicApi api, string model, JsonArray messages,
         JsonValue schema, long? maxTokens, SourceSpan span, CancellationToken cancellation)
     {
-        var validation = new InferenceJsonSchema(schema, span, cancellation);
+        var validation = new JsonSchemaValidator(schema.Element, span, cancellation);
         var formatSchema = validation.ProviderSchema(dialect != Dialect.Gemini, portableConstraints: dialect == Dialect.Anthropic);
         // OpenAI's schema mode requires an object at its root. Wrap other JSON
         // shapes before dispatch, then extract the exact requested value.
@@ -41,7 +41,7 @@ internal static partial class InferenceLibrary
             // Strict mode has extra requirements on required properties and
             // closed objects. Non-strict schema mode still receives the schema;
             // both modes must pass the same independent local validation.
-            format["strict"] = InferenceJsonSchema.SupportsStrictFormat(formatSchema);
+            format["strict"] = JsonSchemaValidator.SupportsStrictFormat(formatSchema);
             format["name"] = "geobasic_output";
             if (dialect == Dialect.Responses)
                 request["text"] = new JsonObject { ["format"] = format };

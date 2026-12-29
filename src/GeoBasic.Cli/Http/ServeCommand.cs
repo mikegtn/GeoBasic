@@ -24,6 +24,8 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
             Console.WriteLine(usage);
             Console.WriteLine("Listen on 127.0.0.1. Omit the port or use 0 for a free port. Press Ctrl+C to stop.");
             Console.WriteLine("Set GEOBASIC_HTTP_AUTHORITY and GEOBASIC_HTTP_AUDIENCE for protected routes and MCP.");
+            Console.WriteLine("GEOBASIC_HTTP_RATE_LIMIT and GEOBASIC_HTTP_GLOBAL_RATE_LIMIT default to 120 per caller and 1200 per host.");
+            Console.WriteLine("GEOBASIC_HTTP_RATE_WINDOW_SECONDS sets the window for both limits (default 60).");
             return 0;
         }
 
@@ -43,16 +45,21 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
 
     private async Task<int> RunAsync(int port)
     {
+        await using var limits = new HttpRateLimits();
         // Ask the trusted program for its policies before accepting any network traffic.
         HttpRoute[] routes;
+        McpToolCatalog? tools;
         try
         {
             using var deadline = new CancellationTokenSource(TimeLimit);
-            var request = new RequestEnvelope("routes/list", "", "", "application/json", "{}", null);
+            var request = new RequestEnvelope("routes/list", "", "", "application/json", "{}", null, IncludeTools: true);
             var (status, body) = await handler.InvokeAsync(request, deadline.Token);
             if (status != 200)
                 throw new InvalidOperationException("The program must respond to routes/list.");
             routes = HttpRoute.Read(body);
+            tools = body.TryGetProperty("tools", out var definitions)
+                ? McpToolCatalog.Read(JsonSerializer.SerializeToElement(new { tools = definitions }), deadline.Token)
+                : null;
         }
         catch (Exception error) when (error is GeoBasic.Core.BasicException or IOException or UnauthorizedAccessException or
                                       JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception)
@@ -72,7 +79,7 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
         if (authentication is not null)
         {
             authentication.AddServices(builder.Services);
-            builder.Services.AddGeoBasicMcp(handler.InvokeAsync, TimeLimit);
+            builder.Services.AddGeoBasicMcp(handler.InvokeAsync, TimeLimit, tools);
         }
         builder.WebHost.ConfigureKestrel(options =>
         {
@@ -88,6 +95,7 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
         using var onStopping = app.Lifetime.ApplicationStopping.Register(handler.Stop);
         using var slots = new SemaphoreSlim(HttpWorkerPool.Capacity);
 
+        app.Use(limits.CheckHost);
         app.UseRouting();
         if (authentication is null)
         {
@@ -115,6 +123,7 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
                 : MethodNotAllowed(context, ["POST"])).WithOrder(1).RequireAuthorization(HttpAuthentication.McpPolicy);
         }
 
+        app.Use(limits.CheckCaller);
         app.Use((context, next) => LimitRequests(context, next, slots));
         foreach (var path in routes.GroupBy(route => route.Path, StringComparer.OrdinalIgnoreCase))
         {

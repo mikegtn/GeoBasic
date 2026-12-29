@@ -230,8 +230,9 @@ def exercise_invalid_routes(runtime, build):
 
 
 @contextmanager
-def run_host(runtime, program, issuer=None, *, public_resource=None, port=None, greeting=None):
+def run_host(runtime, program, issuer=None, *, public_resource=None, port=None, greeting=None, settings=None):
     env = host_environment(program)
+    env.update(settings or {})
     if greeting is not None:
         env['GEOBASIC_HTTP_GREETING'] = greeting
     if issuer:

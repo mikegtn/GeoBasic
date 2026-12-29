@@ -2930,7 +2930,9 @@ For an ordinary entry program the compiler links the entire dependency graph, in
 
 In 0.51 development, `geobasic serve <program.bas|program.blc> [--port PORT]` runs a trusted application on IPv4 loopback. The reference command `geobasic-cs` accepts the same arguments. Omitting the port or specifying zero requests a free port. An explicit port must be between 1 and 65535.
 
-`Import HttpApi` resolves the [packaged GeoBasic module](../src/GeoBasic.Cli/modules/HttpApi.bas) through the ordinary module search order. An application registers public and protected routes and MCP tools with typed `HttpApi.Handler` references. The host loads the application and its route policies before it listens. It authenticates protected requests and assigns each operation to one of up to four persistent worker processes. Each operation starts a fresh GeoBasic execution with its own variables, input, output and environment overrides. The linked program stays fixed until the host restarts. See the [server guide](http-server.md) for the request format, authentication settings and examples.
+`Import HttpApi` resolves the [packaged GeoBasic module](../src/GeoBasic.Cli/modules/HttpApi.bas) through the ordinary module search order. An application registers public and protected routes and MCP tools with typed `HttpApi.Handler` references. The host loads the application, route policies and tool declarations before it listens. It applies [rate limits](http-server.md#rate-limits), authenticates protected requests and [validates MCP tool arguments](http-server.md#tool-input-schemas) before calling a handler.
+
+The host runs up to four persistent worker processes. Each operation passed to a worker starts a fresh GeoBasic execution with its own variables, input, output and environment overrides. The linked program stays fixed until the host restarts. See the [server guide](http-server.md) for the request format, authentication settings and examples.
 
 ### Compiling and importing a module
 

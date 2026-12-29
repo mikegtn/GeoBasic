@@ -6,8 +6,8 @@ using JsonValueNode = System.Text.Json.Nodes.JsonValue;
 
 namespace GeoBasic.Core;
 
-/// <summary>A bounded JSON Schema subset used to validate model output locally.</summary>
-internal sealed class InferenceJsonSchema
+/// <summary>Bounded local JSON Schema validation for tool inputs and structured model output.</summary>
+public sealed class JsonSchemaValidator
 {
     private const int MaxSchemaNodes = 4000;
     private const int MaxSchemaDepth = 32;
@@ -25,17 +25,19 @@ internal sealed class InferenceJsonSchema
     private readonly CancellationToken cancellation;
     private int nodes;
     private int expandedBytes;
-    private int checks;
 
-    internal InferenceJsonSchema(JsonValue schema, SourceSpan span, CancellationToken cancellation)
+    public JsonSchemaValidator(JsonElement schema, CancellationToken cancellation = default)
+        : this(schema, new SourceSpan(1, 1), cancellation) { }
+
+    internal JsonSchemaValidator(JsonElement schema, SourceSpan span, CancellationToken cancellation)
     {
         this.span = span;
         this.cancellation = cancellation;
-        string json = schema.ToJson();
+        string json = schema.GetRawText();
         if (Encoding.UTF8.GetByteCount(json) > 1024 * 1024 || JsonNode.Parse(json) is not JsonObject root)
             throw SchemaError("expected a JSON schema object of at most 1 MiB");
         this.schema = Expand(root, root, [], 0);
-        // Acyclic references are inlined before any schema reaches a provider.
+        // Resolve references once, without fetching anything outside this document.
         if (Encoding.UTF8.GetByteCount(this.schema.ToJsonString()) > 1024 * 1024)
             throw SchemaError("expanded schema exceeds 1 MiB");
     }
@@ -165,7 +167,7 @@ internal sealed class InferenceJsonSchema
                     catch (ArgumentException) { throw SchemaError("invalid regular expression in pattern"); }
                     result[keyword] = pattern;
                     break;
-                default: throw SchemaError("unsupported JSON schema keyword");
+                default: throw SchemaError($"unsupported JSON schema keyword '{keyword}'");
             }
         }
         return result;
@@ -184,7 +186,7 @@ internal sealed class InferenceJsonSchema
         return strings;
     }
 
-    private BasicException SchemaError(string reason) => new(span, $"Inference received an invalid or unsupported JSON schema ({reason}).");
+    private BasicException SchemaError(string reason) => new(span, $"Invalid or unsupported JSON schema ({reason}).");
 
     private void Charge(string text)
     {
@@ -258,94 +260,135 @@ internal sealed class InferenceJsonSchema
 
     internal void Validate(JsonValue result)
     {
-        checks = 0;
-        if (!Matches(result.Element, schema))
+        if (ValidationError(result.Element, cancellation) is not null)
             throw new BasicException(span, "Inference structured response failed JSON schema validation.");
     }
 
-    private void CheckBudget()
-    {
-        cancellation.ThrowIfCancellationRequested();
-        if (++checks > MaxChecks) throw new BasicException(span, "Inference JSON schema validation exceeds its complexity limit.");
-    }
+    /// <summary>Return a diagnostic using declared field names only, or null for valid input.</summary>
+    public string? ValidationError(JsonElement value, CancellationToken cancellation = default) =>
+        new Validation(span, cancellation).Check(value, schema, "$");
 
-    private bool Matches(JsonElement value, JsonObject rule)
+    // A compiled schema can be shared across requests. The work budget, cancellation
+    // token and failure location belong to one validation, including all alternatives.
+    private sealed class Validation(SourceSpan span, CancellationToken cancellation)
     {
-        CheckBudget();
-        if (rule["type"] is JsonArray types && !types.Any(type => MatchesType(value, Text(type)!))) return false;
-        if (Text(rule["type"]) is { } typeName && !MatchesType(value, typeName)) return false;
-        if (rule.TryGetPropertyValue("const", out var constant) && !JsonElement.DeepEquals(value, JsonSerializer.SerializeToElement(constant))) return false;
-        if (rule["enum"] is JsonArray values && !values.Any(option => MatchesEnum(value, option))) return false;
-        if (rule["anyOf"] is JsonArray any && !any.OfType<JsonObject>().Any(branch => Matches(value, branch))) return false;
-        if (rule["allOf"] is JsonArray all && !all.OfType<JsonObject>().All(branch => Matches(value, branch))) return false;
-        if (rule["oneOf"] is JsonArray one && one.OfType<JsonObject>().Count(branch => Matches(value, branch)) != 1) return false;
-        if (rule["not"] is JsonObject negated && Matches(value, negated)) return false;
+        private int checks;
 
-        return value.ValueKind switch
+        private void CheckBudget()
         {
-            JsonValueKind.Object => MatchesObject(value, rule),
-            JsonValueKind.Array => MatchesArray(value, rule),
-            JsonValueKind.String => MatchesString(value.GetString()!, rule),
-            JsonValueKind.Number => MatchesNumber(value, rule),
-            _ => true
-        };
-    }
+            cancellation.ThrowIfCancellationRequested();
+            if (++checks > MaxChecks) throw new BasicException(span, "JSON schema validation exceeds its complexity limit.");
+        }
 
-    private bool MatchesEnum(JsonElement value, JsonNode? option)
-    {
-        CheckBudget();
-        return JsonElement.DeepEquals(value, JsonSerializer.SerializeToElement(option));
-    }
-
-    private bool MatchesObject(JsonElement value, JsonObject rule)
-    {
-        if (rule["required"] is JsonArray required && required.Any(name => !value.TryGetProperty(Text(name)!, out _))) return false;
-        int count = 0;
-        foreach (var property in value.EnumerateObject())
+        internal string? Check(JsonElement value, JsonObject rule, string path)
         {
             CheckBudget();
-            count++;
-            if ((rule["properties"] as JsonObject)?[property.Name] is JsonObject field)
-            {
-                if (!Matches(property.Value, field)) return false;
-            }
-            else if (rule["additionalProperties"] is JsonObject additional)
-            {
-                if (!Matches(property.Value, additional)) return false;
-            }
-            else if (rule["additionalProperties"] is JsonValueNode flag && flag.TryGetValue<bool>(out bool allowed) && !allowed) return false;
-        }
-        return Within(count, rule, "minProperties", "maxProperties");
-    }
+            if (rule["type"] is JsonArray types && !types.Any(type => MatchesType(value, Text(type)!)))
+                return $"{path} has the wrong JSON type.";
+            if (Text(rule["type"]) is { } typeName && !MatchesType(value, typeName))
+                return $"{path} must have JSON type {typeName}.";
+            if (rule.TryGetPropertyValue("const", out var constant) && !JsonElement.DeepEquals(value, JsonSerializer.SerializeToElement(constant)))
+                return $"{path} must match the declared constant.";
+            if (rule["enum"] is JsonArray values && !values.Any(option => MatchesEnum(value, option)))
+                return $"{path} is outside the allowed set.";
+            if (rule["anyOf"] is JsonArray any && !any.OfType<JsonObject>().Any(branch => Check(value, branch, path) is null))
+                return $"{path} must match one of the declared alternatives.";
+            if (rule["allOf"] is JsonArray all)
+                foreach (var branch in all.OfType<JsonObject>())
+                    if (Check(value, branch, path) is { } error) return error;
+            if (rule["oneOf"] is JsonArray one && one.OfType<JsonObject>().Count(branch => Check(value, branch, path) is null) != 1)
+                return $"{path} must match exactly one alternative.";
+            if (rule["not"] is JsonObject negated && Check(value, negated, path) is null)
+                return $"{path} matches an excluded value.";
 
-    private bool MatchesArray(JsonElement value, JsonObject rule)
-    {
-        if (!Within(value.GetArrayLength(), rule, "minItems", "maxItems")) return false;
-        if (rule["items"] is JsonObject itemRule && !value.EnumerateArray().All(item => Matches(item, itemRule))) return false;
-        if (rule["uniqueItems"] is JsonValueNode flag && flag.TryGetValue<bool>(out bool unique) && unique)
-        {
-            var seen = new List<JsonElement>();
-            foreach (var item in value.EnumerateArray())
+            return value.ValueKind switch
             {
-                foreach (var previous in seen)
+                JsonValueKind.Object => CheckObject(value, rule, path),
+                JsonValueKind.Array => CheckArray(value, rule, path),
+                JsonValueKind.String => CheckString(value.GetString()!, rule, path),
+                JsonValueKind.Number when !MatchesNumber(value, rule) => $"{path} violates a numeric constraint.",
+                _ => null
+            };
+        }
+
+        private bool MatchesEnum(JsonElement value, JsonNode? option)
+        {
+            CheckBudget();
+            return JsonElement.DeepEquals(value, JsonSerializer.SerializeToElement(option));
+        }
+
+        private static string Field(string path, string name) =>
+            name.Length is > 0 and <= 64 && name.All(c => char.IsLetterOrDigit(c) || c is '_' or '-')
+                ? $"{path}.{name}" : $"{path}.*";
+
+        private string? CheckObject(JsonElement value, JsonObject rule, string path)
+        {
+            if (rule["required"] is JsonArray required)
+            {
+                foreach (var name in required)
                 {
                     CheckBudget();
-                    if (JsonElement.DeepEquals(previous, item)) return false;
+                    string key = Text(name)!;
+                    if (!value.TryGetProperty(key, out _)) return $"{Field(path, key)} is required.";
                 }
-                seen.Add(item);
             }
+            int count = 0;
+            foreach (var property in value.EnumerateObject())
+            {
+                CheckBudget();
+                count++;
+                if ((rule["properties"] as JsonObject)?[property.Name] is JsonObject field)
+                {
+                    if (Check(property.Value, field, Field(path, property.Name)) is { } error) return error;
+                }
+                else if (rule["additionalProperties"] is JsonObject additional)
+                {
+                    if (Check(property.Value, additional, $"{path}.*") is { } error) return error;
+                }
+                else if (rule["additionalProperties"] is JsonValueNode flag && flag.TryGetValue<bool>(out bool allowed) && !allowed)
+                    return $"{path} contains an unexpected property.";
+            }
+            return Within(count, rule, "minProperties", "maxProperties") ? null : $"{path} has the wrong number of properties.";
         }
-        return true;
-    }
 
-    private bool MatchesString(string value, JsonObject rule)
-    {
-        int length = 0;
-        foreach (var rune in value.EnumerateRunes()) length++;
-        if (!Within(length, rule, "minLength", "maxLength")) return false;
-        if (Text(rule["pattern"]) is not { } pattern) return true;
-        try { return Regex.IsMatch(value, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100)); }
-        catch (RegexMatchTimeoutException) { throw new BasicException(span, "Inference JSON schema pattern exceeded its evaluation limit."); }
+        private string? CheckArray(JsonElement value, JsonObject rule, string path)
+        {
+            if (!Within(value.GetArrayLength(), rule, "minItems", "maxItems")) return $"{path} has the wrong number of items.";
+            if (rule["items"] is JsonObject itemRule)
+            {
+                int index = 0;
+                foreach (var item in value.EnumerateArray())
+                    if (Check(item, itemRule, $"{path}[{index++}]") is { } error) return error;
+            }
+            if (rule["uniqueItems"] is JsonValueNode flag && flag.TryGetValue<bool>(out bool unique) && unique)
+            {
+                var seen = new List<JsonElement>();
+                foreach (var item in value.EnumerateArray())
+                {
+                    foreach (var previous in seen)
+                    {
+                        CheckBudget();
+                        if (JsonElement.DeepEquals(previous, item)) return $"{path} must contain unique items.";
+                    }
+                    seen.Add(item);
+                }
+            }
+            return null;
+        }
+
+        private string? CheckString(string value, JsonObject rule, string path)
+        {
+            int length = 0;
+            foreach (var rune in value.EnumerateRunes()) length++;
+            if (!Within(length, rule, "minLength", "maxLength")) return $"{path} has an invalid string length.";
+            if (Text(rule["pattern"]) is not { } pattern) return null;
+            try
+            {
+                return Regex.IsMatch(value, pattern, RegexOptions.CultureInvariant, TimeSpan.FromMilliseconds(100))
+                    ? null : $"{path} does not match the required pattern.";
+            }
+            catch (RegexMatchTimeoutException) { throw new BasicException(span, "JSON schema pattern exceeded its evaluation limit."); }
+        }
     }
 
     private static bool Within(int size, JsonObject rule, string min, string max) =>

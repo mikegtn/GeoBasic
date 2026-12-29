@@ -30,13 +30,27 @@ dotnet src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll serve examples/http-api
 
 The host compiles a `.bas` application and links its imports once at startup, or reads an existing `.blc`. It starts one worker process to discover the routes and adds workers on demand, up to four. Each worker verifies the same application once and handles one request at a time. **Restart the host after changing the application or any of its imports.** Recompile a `.blc` first if its source or imports have changed.
 
-Each HTTP operation, tool listing or tool call starts a fresh GeoBasic execution. The program rebuilds its router and closures. Variables, environment overrides, input, output, exit code and native resources belong to that execution. A second `ReadLine()` reaches the end of the request. For data that must survive a request, use a file or database.
+Each operation that reaches GeoBasic starts a fresh execution. The program rebuilds its router and closures. Variables, environment overrides, input, output, exit code and native resources belong to that execution. A second `ReadLine()` reaches the end of the request. For data that must survive a request, use a file or database.
 
 Serve only applications you trust. Workers run with your account's permissions in the application's directory. Successive requests can share a process. Files, database changes and other external effects can outlive a request, even if it times out. The host never retries a failed operation.
 
 The host accepts four concurrent requests and returns `503` when all four slots are in use. Bodies are limited to 64 KiB and application output to 262,144 characters. Ordinary HTTP requests have a ten-second deadline. MCP allows ten seconds to receive one request, ten seconds for the handler and two additional seconds to report a timeout on the response stream.
 
 If a client disconnects or a handler times out, the host stops that worker and its child processes. Other workers continue. An ordinary HTTP handler timeout returns `504`. An application error, non-zero exit or invalid response returns `502` and retires the worker. The host also retires a worker if a cancelled `Wait` sender is still running when the program finishes.
+
+## Rate limits
+
+By default, one caller can make 120 requests per minute and the whole host can accept 1,200. Set these environment variables before starting either command to change the limits.
+
+| Setting | Default | Allowed values |
+| --- | ---: | ---: |
+| `GEOBASIC_HTTP_RATE_LIMIT` | 120 requests per caller | 1 to 1,000,000 |
+| `GEOBASIC_HTTP_GLOBAL_RATE_LIMIT` | 1,200 requests per host | 1 to 1,000,000 |
+| `GEOBASIC_HTTP_RATE_WINDOW_SECONDS` | 60 seconds | 1 to 3,600 |
+
+The host counts every request before authentication, including discovery, failed sign-ins and requests made after a caller has used their allowance. After authorisation, protected HTTP and MCP requests share an allowance keyed by the verified `sub`. Changing tokens or routes keeps the same allowance. Public requests share an allowance by direct peer address. The host ignores forwarded addresses, so clients behind a gateway share its public allowance.
+
+Each counter uses a fixed window. The host rejects excess requests immediately with HTTP `429`, a JSON error and a `Retry-After` header in seconds. Wait for that interval before retrying. A rejected request takes no worker slot. The four-request concurrency limit still returns `503`. Limits apply to one running host and reset on restart. Use the gateway to enforce limits across several hosts.
 
 ## Registering routes and tools
 
@@ -63,7 +77,7 @@ Print JsonText(app.Dispatch(ParseJson(ReadLine())))
 
 - `Map(method, path, handler)` registers a public route. Its handler receives an empty subject.
 - `MapProtected(method, path, scope, handler)` requires one OAuth scope. The handler receives the verified subject separately from the JSON body.
-- `Tool(name, description, inputSchema, handler)` registers a tool under the MCP resource's `mcp:tools` scope. The router checks for an object, required keys and unexpected keys when `additionalProperties` is false. The function checks values, including types and formats. The router does not implement full JSON Schema validation.
+- `Tool(name, description, inputSchema, handler)` registers a tool under the MCP resource's `mcp:tools` scope. The host [validates arguments against the declared schema](#tool-input-schemas) before invoking the registered function.
 - `Dispatch(request)` invokes the selected function with the parsed JSON body or tool arguments and the subject. Return `HttpApi.Response(200, body)` on success or `HttpApi.ErrorResponse(400, message)` for bad input. The HTTP host also accepts other response statuses from 200 to 599.
 
 Register each method and path pair once. A path can have different scopes for different methods. Paths are case-insensitive literals with a leading slash, such as `/v1/greeting`. Use ASCII letters, digits, dots, hyphens, underscores and tildes within segments. Omit the trailing slash except for the root. The host reserves `/mcp`, its descendants and the OAuth metadata path. Tool names must be unique.
@@ -111,11 +125,30 @@ The host supports stateless Streamable HTTP. It accepts POST requests, including
 
 Use 24-hour `HH:mm` times. An earlier arrival means the following day. Equal times give zero minutes. Both tools return structured content and its JSON text equivalent. Bad arguments produce a tool result with `isError` set. An unknown tool produces JSON-RPC error `-32602`.
 
+## Tool input schemas
+
+The host validates every `tools/call` against the same input schema it advertises through `tools/list`, even when a client calls a tool without listing it first. Omitted arguments become `{}`. For example, `{"name":42}` fails the string constraint on `greet`. The caller receives a [tool error](https://modelcontextprotocol.io/specification/2026-07-28/server/tools#error-handling) with `isError` set and a diagnostic identifying `$.name`. The diagnostic omits submitted values. The function never runs.
+
+Use an object schema with `"type":"object"`. GeoBasic supports a bounded subset of [JSON Schema 2020-12](https://modelcontextprotocol.io/specification/2026-07-28/basic#json-schema-usage). Omit `$schema` or specify `https://json-schema.org/draft/2020-12/schema`.
+
+| Applies to | Supported constraints |
+| --- | --- |
+| Values | JSON types, type unions, `enum`, `const`, `allOf`, `anyOf`, `oneOf`, `not` |
+| Objects | Nested `properties`, `required`, Boolean or schema-valued `additionalProperties`, `minProperties`, `maxProperties` |
+| Arrays | `items`, `uniqueItems`, `minItems`, `maxItems` |
+| Strings | `minLength` and `maxLength` in Unicode code points, `pattern` using culture-independent .NET regular expressions |
+| Numbers | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` with exact decimal comparisons |
+| Reusable definitions | Non-recursive local `$ref` pointers to schema objects, including `$defs` |
+
+Unsupported constraints, malformed rules, remote references and recursive references prevent startup for tools registered with the bundled `HttpApi`. No external schema is fetched. Each expanded schema is limited to 1 MiB, 4,000 nodes and 32 levels of nesting. Patterns are limited to 1,024 characters and 100 ms per match. Validation stops after one million checks per call.
+
+Keep business rules in the function. A function also used as an ordinary HTTP route must check its HTTP inputs separately. Running the program directly with `geobasic run` bypasses the host's authentication, rate limits and schema validation.
+
 ## Host and program contract
 
 The host sends one UTF-8 JSON line to standard input. The envelope contains `method`, `path`, `query`, `contentType` and a string `body`. On protected routes it also contains `identity.subject` and `identity.scopes` from the validated token. The host keeps the bearer token out of the envelope. Print one JSON object containing an integer `status` and JSON `body`, then exit with zero.
 
-Before opening its listener, the host runs the program once with method `routes/list`, an empty path and body `"{}"`. `Router.Dispatch` answers this internal request automatically, without invoking any handlers. Hand-written programs must also answer it. A program with only MCP tools can return an empty array of routes.
+Before opening its listener, the host runs the program once with method `routes/list`, an empty path, body `"{}"` and `"includeTools":true`. `Router.Dispatch` answers this internal request with `routes` and `tools` arrays, without invoking any handlers. Hand-written programs must also answer it. A program with only MCP tools can return an empty array of routes.
 
 ```json
 {"status":200,"body":{"routes":[{"method":"GET","path":"/identity","scope":"identity:read"}]}}
@@ -123,7 +156,9 @@ Before opening its listener, the host runs the program once with method `routes/
 
 Use `"scope":""` for public routes. Invalid, duplicate or reserved routes stop startup. Keep registration deterministic because the host reads the access policies once and the program builds a router for each request. The host matches the method and path, checks the registered policy and passes the canonical route to GeoBasic. The module checks the required scope again before invoking the handler.
 
-For `/mcp` the SDK handles protocol negotiation and framing. The program receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. [Function references](../prototypes/routine-values.md#registering-mcp-tools) stay inside the GeoBasic process. Listings expose only tool metadata.
+For `/mcp` the SDK handles protocol negotiation and framing. The host uses the startup `tools` array for authenticated listings and validation. A valid call reaches the program as `tools/call` with `name` and `arguments` in the body. [Function references](../prototypes/routine-values.md#registering-mcp-tools) stay inside the GeoBasic process.
+
+Older compiled applications and hand-written dispatchers may omit the `tools` array, as in the response above. The host then requests `tools/list` with body `{}` and the current caller's verified identity for each listing and before each call. Lookup, validation and execution share one ten-second deadline. An invalid declaration produces a protocol error and prevents the call. Recompile with the bundled module to use startup validation and avoid this additional lookup.
 
 ## Verification
 
@@ -134,6 +169,7 @@ python -m pip install cryptography "mcp==2.4.1"
 python tests/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/workers.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
+python tests/http/hardening.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
 The tests run `serve` in an isolated directory with an empty user module store. They also run a [second application](../tests/http/alternate.bas) with different routes, a different HTTP scope and its own MCP tool. To exercise both native commands with source and bytecode, put the 0.51 launchers on the path and run these commands in PowerShell from the repository root.
@@ -144,6 +180,8 @@ foreach ($name in 'geobasic', 'geobasic-cs') {
     $runtime = (Get-Command $name -CommandType Application).Source
     & $runtime compile examples/http-api.bas "$build/$name.blc"
     python tests/http/workers.py --runtime $runtime
+    python tests/http/hardening.py --runtime $runtime
+    python tests/http/hardening.py --runtime $runtime --compiled
     foreach ($suite in 'smoke', 'mcp_smoke') {
         python "tests/http/$suite.py" --runtime $runtime
         python "tests/http/$suite.py" --runtime $runtime --program "$build/$name.blc"

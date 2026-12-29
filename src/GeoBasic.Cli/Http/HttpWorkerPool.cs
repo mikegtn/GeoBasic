@@ -181,4 +181,5 @@ internal sealed class HttpWorkerPool(string program) : IDisposable
 }
 
 internal sealed record RequestEnvelope(string Method, string? Path, string? Query, string ContentType, string Body,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RequestIdentity? Identity);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RequestIdentity? Identity,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IncludeTools = false);

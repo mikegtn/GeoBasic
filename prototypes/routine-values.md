@@ -26,7 +26,7 @@ app.Tool("greet", greetingHelp, greeting, greetingHandler)
 app.Tool("journey_minutes", journeyHelp, journey, AddressOf JourneyMinutes As HttpApi.Handler)
 ```
 
-The router stores each description alongside its handler. Listing tools reads only the descriptions and schemas. On a call, the router checks the argument names and invokes the registered function with the arguments and the verified subject. Each route can require its own scope. The host checks the caller's token before the function runs.
+The router stores each description alongside its handler. Listing tools exposes only metadata. On a call, the host validates the caller's token and checks the arguments against the [registered input schema](../docs/http-server.md#tool-input-schemas). The router invokes the registered function with the arguments and the verified subject. Each route can require its own scope.
 
 Changing the unused `subject` parameter of `JourneyMinutes` from String to Integer makes both compilers reject its registration with `Function 'JourneyMinutes' does not match delegate signature 'HttpApi.Handler'.` The error points to the binding even though the function body still type-checks.
 
