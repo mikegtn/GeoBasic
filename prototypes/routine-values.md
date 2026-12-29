@@ -16,7 +16,7 @@ Changing the declared result of `PlatformCount` to String makes the binding fail
 
 ## Registering MCP tools
 
-The [HTTP sample](http/api.bas) registers each tool before the caller's arguments and identity are available. In 0.50 each tool needed a class whose only member was an `Invoke` method. Both registrations now name the function directly.
+The [HTTP sample](http/api.bas) builds the same registry for listings and calls. A listing needs each tool's schema and description, while a call also needs its implementation. The original sample used a separate class for each tool with a single `Invoke` method. Both registrations now name the function directly.
 
 ```basic
 Delegate Function ToolHandler(arguments As JsonValue, subject As String) As JsonValue
@@ -27,7 +27,9 @@ tools.Add(New RegisteredTool("journey_minutes", journeyHelp, journey, AddressOf 
 
 Listing tools reads the descriptions and schemas without running either function. On a call, `RegisteredTool.CallTool` checks the supplied keys, then calls `Me.handler.Invoke(arguments, subject)`. The host still supplies the verified subject separately. The HTTP greeting route calls the same `Greet` function directly.
 
-The two classes have disappeared from the program's source. Both compilers generate a stateless forwarding class for each function and signature pair in a source unit. This preserves the existing call checks and object semantics. It still costs an allocation when a reference is created and an extra method call when it runs.
+Changing the unused `subject` parameter of `JourneyMinutes` from String to Integer makes both compilers reject its registration with `Function 'JourneyMinutes' does not match delegate signature 'ToolHandler'.` The error points to the binding even though the function body still type-checks.
+
+Both compilers generate a stateless forwarding class for each function and signature pair in a source unit. This preserves the existing call checks and object semantics. It still costs an allocation when a reference is created and an extra method call when it runs.
 
 ## Closure scope for a later version
 
