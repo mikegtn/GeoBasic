@@ -32,7 +32,9 @@ Serve only applications you trust. Each HTTP operation, tool listing or tool cal
 
 Both commands ship with `modules/HttpApi.blc`. Keep the `modules` directory beside the commands when moving a portable installation. `geobasic query-modules` lists `HttpApi` as `packaged`. The normal [module search order](language-specification.md#8-modules-and-source-files) applies. A local module or a copy in your user store takes precedence.
 
-This complete application uses the same function reference for a protected HTTP route and an MCP tool.
+The [sample application](../examples/http-api.bas) calls `MakeGreeting` to create an `HttpApi.Handler`. Its [closure](language-specification.md#closures) keeps a copy of the salutation after `MakeGreeting` returns. The router passes in the request arguments and verified subject on each call. Set `GEOBASIC_HTTP_GREETING` to `Croeso` before starting the server and both `POST /v1/greeting` and the `greet` tool will return `Croeso, Mike!` for Mike. The default is `Hello`. This setting belongs to the sample application.
+
+The `journey_minutes` tool uses a named function because it needs only its arguments. This shorter application shows how to register a named function for both a protected HTTP route and an MCP tool.
 
 ```basic
 Import HttpApi

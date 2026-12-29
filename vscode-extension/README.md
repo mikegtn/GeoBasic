@@ -31,6 +31,8 @@ GeoBasic 0.42 also provides `CheckFile(path)` and `CompileFile(sourcePath, outpu
 
 The editor infers straightforward declarations, such as `Dim train = New Train()` and `Dim values = numbers.Append(4)`. Completion is based on a lexical index of live source and validated declaration metadata from compiled modules. Named imports prefer local compiled `.blc` files, then local source, then the central module store. Quoted imports select the exact file requested. Modules installed through `geobasic install-module` appear in Import completion and expose their compiled declarations, member help and signatures without source files. Updates and removals are reflected when completion is requested. Compiled modules and their imported dependencies can provide completion, hover help and signatures without their original source files. Incomplete or invalid imported files may be reported by the runtime in the Problems panel. Complex expression inference remains limited.
 
+For GeoBasic 0.51 development builds, the editor recognises `Delegate Function`, `AddressOf` and anonymous functions. Inside `Function(zones) Captures(rate As Integer) As Fare`, it takes the type of `zones` from `Fare.Invoke` and shows `rate` as a read-only copy. Other locals from the enclosing routine stay outside the completion list. Type a dot after a function value for `Invoke` and its argument hints.
+
 Routines that accept a first argument can also be called using receiver syntax. Type a dot after a known receiver to see compatible routines, including shortened array names. The receiver is omitted from the displayed parameter list.
 
 ```basic

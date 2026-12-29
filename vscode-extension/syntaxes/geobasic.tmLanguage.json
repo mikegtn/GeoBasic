@@ -74,6 +74,10 @@
       "match": "(?i)\\bAddressOf\\b(?=\\s+[\\p{L}_][\\p{L}\\p{N}_]*(?:\\s*\\.\\s*[\\p{L}_][\\p{L}\\p{N}_]*)?\\s+As\\b)"
     },
     {
+      "name": "storage.modifier.captures.geobasic",
+      "match": "(?i)\\bCaptures\\b(?=\\s*\\([^()]*\\)\\s+As\\s+[\\p{L}_])"
+    },
+    {
       "match": "(?i)\\b(Sub|Function)\\s+([\\p{L}_][\\p{L}\\p{N}_]*)\\s*(?=\\()",
       "captures": {
         "1": {

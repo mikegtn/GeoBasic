@@ -8,18 +8,20 @@ Function Echo(input As JsonValue, subject As String) As JsonValue
     Return HttpApi.Response(200, input)
 End Function
 
-Function Greet(arguments As JsonValue, subject As String) As JsonValue
-    Dim name As String
-    Try
-        name = JsonString(JsonGet(arguments, "name"))
-        If Trim(name) = "" Then
-            Throw "A name is required."
-        End If
-    Catch problem
-        Return HttpApi.ErrorResponse(400, "The request body must be a JSON object with a non-blank string name.")
-    End Try
-    Dim body = JsonSet(JsonObject(), "message", JsonFromString("Hello, " & name & "!"))
-    Return HttpApi.Response(200, JsonSet(body, "subject", JsonFromString(subject)))
+Function MakeGreeting(salutation As String) As HttpApi.Handler
+    Return Function(arguments, subject) Captures(salutation As String) As HttpApi.Handler
+        Dim name As String
+        Try
+            name = JsonString(JsonGet(arguments, "name"))
+            If Trim(name) = "" Then
+                Throw "A name is required."
+            End If
+        Catch problem
+            Return HttpApi.ErrorResponse(400, "The request body must be a JSON object with a non-blank string name.")
+        End Try
+        Dim body = JsonSet(JsonObject(), "message", JsonFromString(salutation & ", " & name & "!"))
+        Return HttpApi.Response(200, JsonSet(body, "subject", JsonFromString(subject)))
+    End Function
 End Function
 
 Function ClockMinutes(text As String) As Integer
@@ -44,7 +46,7 @@ Function JourneyMinutes(arguments As JsonValue, subject As String) As JsonValue
 End Function
 
 Dim app = New HttpApi.Router()
-Dim greetingHandler = AddressOf Greet As HttpApi.Handler
+Dim greetingHandler = MakeGreeting(Environment("GEOBASIC_HTTP_GREETING", "Hello"))
 app.Map("GET", "/health", AddressOf Health As HttpApi.Handler)
 app.Map("POST", "/echo", AddressOf Echo As HttpApi.Handler)
 app.MapProtected("POST", "/v1/greeting", "greeting:write", greetingHandler)

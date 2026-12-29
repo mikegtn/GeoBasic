@@ -375,7 +375,7 @@ internal static class BytecodeFile
             else if (info.Type == typeof(Expr))
                 SetDerivedTypes(info, typeof(LiteralExpr), typeof(NameExpr), typeof(MemberExpr), typeof(CallExpr),
                     typeof(NewExpr), typeof(UnaryExpr), typeof(BinaryExpr), typeof(NewArrayExpr), typeof(IndexExpr),
-                    typeof(BaseExpr), typeof(CastExpr), typeof(BuiltinNameExpr), typeof(FunctionRefExpr));
+                    typeof(BaseExpr), typeof(CastExpr), typeof(BuiltinNameExpr), typeof(FunctionRefExpr), typeof(ClosureExpr));
             else if (info.Type == typeof(MemberDecl))
                 SetDerivedTypes(info, typeof(FieldDecl), typeof(PropertyDecl), typeof(RoutineDecl));
         });
@@ -603,6 +603,7 @@ internal static class BytecodeFile
 [JsonSerializable(typeof(BaseExpr))]
 [JsonSerializable(typeof(CastExpr))]
 [JsonSerializable(typeof(FunctionRefExpr))]
+[JsonSerializable(typeof(ClosureExpr))]
 [JsonSerializable(typeof(BuiltinNameExpr))]
 [JsonSerializable(typeof(FieldDecl))]
 [JsonSerializable(typeof(PropertyDecl))]

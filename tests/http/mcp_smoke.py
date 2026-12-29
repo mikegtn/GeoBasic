@@ -47,6 +47,11 @@ async def exercise_http(origin, issuer):
                    'Accept': 'application/json, text/event-stream'}
         response = await http.post(origin + '/v1/greeting', headers=headers, json={'name': 'Mike'})
         assert response.status_code == 401
+        response = await http.post(origin + '/v1/greeting', json={'name': 'Mike'},
+                                   headers={'Authorization': 'Bearer ' + issuer.token()})
+        assert response.status_code == 200
+        assert response.json() == {'message': 'Croeso, Mike!', 'subject': 'user-123'}, response.text
+        print('PASS captured greeting through the authenticated HTTP route')
         response = await http.post(url, headers={**headers, 'Origin': 'https://foreign.example'}, json={})
         assert response.status_code == 403
         response = await http.post(url, headers={**headers, 'Origin': origin}, content=b'{}')
@@ -151,7 +156,7 @@ async def exercise_client(issuer, version_text):
             assert tools['greet'].input_schema['required'] == ['name']
             assert tools['journey_minutes'].input_schema['required'] == ['departure', 'arrival']
             cases = [
-                ('greet', {'name': 'Siân'}, {'message': 'Hello, Siân!', 'subject': 'mcp-smoke'}),
+                ('greet', {'name': 'Siân'}, {'message': 'Croeso, Siân!', 'subject': 'mcp-smoke'}),
                 ('journey_minutes', {'departure': '23:55', 'arrival': '00:20'}, {'minutes': 25, 'nextDay': True}),
                 ('journey_minutes', {'departure': '09:01', 'arrival': '10:00'}, {'minutes': 59, 'nextDay': False}),
                 ('journey_minutes', {'departure': '00:00', 'arrival': '00:00'}, {'minutes': 0, 'nextDay': False}),
@@ -189,7 +194,7 @@ def smoke(runtime, program):
             with run_host(runtime, program, issuer, public_resource=public) as origin:
                 exercise_public_resource(origin, issuer, public)
             exercise_timeout(runtime, issuer, build)
-            with run_host(runtime, program, issuer) as origin:
+            with run_host(runtime, program, issuer, greeting='Croeso') as origin:
                 issuer.mcp_resource = origin + '/mcp'
                 asyncio.run(exercise_http(origin, issuer))
                 asyncio.run(exercise_client(issuer, version))

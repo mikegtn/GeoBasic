@@ -365,6 +365,15 @@ Module CompilerArtifact
             result.Text = ReadText(node, "TypeName")
             Return result
         End If
+        If kind = "ClosureExpr" Then
+            result.Text = ReadText(node, "TypeName")
+            result.Closure = New CompilerSyntax.ClosureBody()
+            result.Closure.Parameters = ReadStrings(JsonGet(node, "Parameters"))
+            result.Closure.Captures = New List(Of CompilerSyntax.Parameter)()
+            ReadParameters(JsonGet(node, "Captures"), result.Closure.Captures)
+            result.Closure.Body = ReadStatements(JsonGet(node, "Body"))
+            Return result
+        End If
         If kind = "CastExpr" Then
             result.Text = ReadText(node, "TypeName")
             result.Left = ReadExpression(JsonGet(node, "Value"))
@@ -498,17 +507,20 @@ Module CompilerArtifact
         Return virtualKind
     End Function
 
+    Sub ReadParameters(parameters As JsonValue, result As List(Of CompilerSyntax.Parameter))
+        RequireArray(parameters)
+        For index As Integer = 0 To JsonLength(parameters) - 1
+            Dim parameterNode = JsonAt(parameters, index)
+            result.Add(New CompilerSyntax.Parameter(ReadText(parameterNode, "Name"), ReadText(parameterNode, "TypeName"), ReadSpan(parameterNode)))
+        Next index
+    End Sub
+
     Function ReadRoutine(node As JsonValue) As CompilerSyntax.Routine
         Dim result = New CompilerSyntax.Routine(ReadText(node, "Name"), ReadSpan(node))
         result.Access = ReadAccess(node)
         result.VirtualKind = ReadVirtualKind(node)
         result.ReturnType = ReadOptionalText(node, "ReturnType")
-        Dim parameters = JsonGet(node, "Parameters")
-        RequireArray(parameters)
-        For index As Integer = 0 To JsonLength(parameters) - 1
-            Dim parameterNode = JsonAt(parameters, index)
-            result.Parameters.Add(New CompilerSyntax.Parameter(ReadText(parameterNode, "Name"), ReadText(parameterNode, "TypeName"), ReadSpan(parameterNode)))
-        Next index
+        ReadParameters(JsonGet(node, "Parameters"), result.Parameters)
         result.Body = ReadStatements(JsonGet(node, "Body"))
         result.TypeParameters = ReadTypeParameters(node)
         result.TypeConstraints = ReadTypeConstraints(node)

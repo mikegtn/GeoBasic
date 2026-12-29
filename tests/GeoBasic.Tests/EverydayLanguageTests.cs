@@ -795,6 +795,27 @@ internal static class EverydayLanguageTests
             """, "True\n20\ncalled\n21\n50\n42");
 
         CheckProgram("""
+            Delegate Function Describe(amount As Integer) As String
+            Function MakeLabel(prefix As String) As Describe
+                Dim suffix = " each"
+                Dim label = Function(count) Captures(prefix As String, suffix As String) As Describe
+                    Dim text = prefix & ToStr(count)
+                    Return text & suffix
+                End Function
+                prefix = "changed"
+                suffix = ""
+                Return label
+            End Function
+            Dim adult = MakeLabel("Adult ")
+            Dim child = MakeLabel("Child ")
+            Dim saved = adult
+            Print adult <> child
+            Print adult = saved
+            Print child.Invoke(3)
+            Print saved.Invoke(2)
+            """, "True\nTrue\nChild 3 each\nAdult 2 each");
+
+        CheckProgram("""
             Delegate Function Probe() As Boolean
             Function Exists() As Boolean
                 Return FileExists("test.txt")
@@ -825,6 +846,14 @@ internal static class EverydayLanguageTests
         Reject(declarations + "Delegate Function Other(x As Integer) As Integer\nDim f As Other = AddressOf PlusOne As Transform",
             "Other", 6);
 
+        const string closure = declarations + "Dim rate = 2\nDim f = Function(x) Captures(rate As Integer) As Transform\n";
+        Reject(closure + "rate = x\nReturn rate\nEnd Function", "read-only", 7);
+        Reject(closure + "Rate += x\nReturn rate\nEnd Function", "read-only", 7);
+        Reject(closure + "For rate = 1 To 3\nNext rate\nReturn x\nEnd Function", "read-only", 7);
+        Reject(closure + "Return x\nEnd Function\nPrint f.Invoke(True)", "Integer", 9);
+        Reject(declarations + "Dim f = Function(x) Captures(later As Integer) As Transform\nReturn x\nEnd Function\nDim later = 1",
+            "requires a visible variable", 5);
+
         using var output = new StringWriter();
         using var session = new BasicSession(output);
         session.Submit(declarations);
@@ -832,9 +861,23 @@ internal static class EverydayLanguageTests
         session.Submit("Dim g = AddressOf plusone As transform\nPrint g.Invoke(f.Invoke(40))");
         ExpectError(() => session.Submit("Dim missing = AddressOf Unknown As Transform"), "named non-generic Function", 1);
         session.Submit("Print f.Invoke(9)");
+        session.Submit("Dim factor = 3");
+        session.Submit("""
+            Dim scale = Function(value) Captures(factor As Integer) As Transform
+                Return value * factor
+            End Function
+            """);
+        session.Submit("factor = 8");
+        // Both Function expressions start at the same line and column in separate submissions.
+        session.Submit("""
+            Dim shift = Function(value) Captures(factor As Integer) As Transform
+                Return value + factor
+            End Function
+            """);
+        session.Submit("Print scale.Invoke(4)\nPrint shift.Invoke(5)");
         session.Reset();
         ExpectError(() => session.Submit("Dim f = AddressOf PlusOne As Transform"), "AddressOf", 1);
-        CheckOutput(output, "42\n10");
+        CheckOutput(output, "42\n10\n12\n13");
     }
 
     private static void CheckProgram(string program, string expected)

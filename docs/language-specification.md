@@ -48,7 +48,7 @@ Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses th
 
 Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`. Text that begins with `$` can show values, as in `$"Platform {number}"`. Programs can read the arguments given on the command line, set their exit code, and run other programs with RunProgram. The library gains random values, number formats, rounding to decimal places, conversion between UTC and named time zones, and ValueOr, which replaces an optional value that is Nothing. Watch can include subdirectories. The command line gains `geobasic --version`.
 
-Version 0.51 introduces [typed references to named functions](#named-function-references).
+Version 0.51 introduces [typed references to named functions](#named-function-references) and [closures with explicit scalar captures](#closures).
 
 ## 1. Source text
 
@@ -584,6 +584,35 @@ The target must be a non-generic top-level Function declared in the program or a
 
 References can be passed, returned and stored in fields, arrays and collections. Each evaluation of `AddressOf` creates a distinct object. Copying a reference preserves its identity. The default value is `Nothing`. Calling through `Nothing` raises the ordinary runtime error for a missing receiver. Each invocation enters the forwarding method and the target function, and the usual call depth, transaction and asynchronous execution rules apply.
 
+### Closures
+
+A `Function` expression creates a value with a [delegate signature](#named-function-references). Its body runs when the caller invokes the value. The names in the first pair of parentheses take their types, in order, from the signature's `Invoke` parameters. The signature also supplies the result type. The ordinary rules for a Function body apply, including the requirement to return a value on every reachable path.
+
+```basic
+Delegate Function Fare(zones As Integer) As Integer
+
+Function MakeFare(rate As Integer) As Fare
+    Return Function(zones) Captures(rate As Integer) As Fare
+        Return zones * rate
+    End Function
+End Function
+
+Dim adult = MakeFare(120)
+Dim child = MakeFare(60)
+Print child.Invoke(3)
+Print adult.Invoke(3)
+```
+
+The two calls print `180` and `360`. Each evaluation of the expression creates a distinct object and copies the listed values at that point. Reassigning an outer variable leaves earlier copies unchanged. A closure created in a loop keeps that iteration's value. Copies remain available for as long as the closure is reachable, including after the enclosing routine returns. Copying the function reference preserves its identity.
+
+`Captures` is required. Use `Captures()` for an empty list. Each entry names a visible variable or parameter and gives the type of the copy. The permitted types are `Integer`, `Integer?`, `Double`, `Boolean`, `String`, `String?`, `DateTime` and `Duration`. Normal assignment conversions apply, so an Integer can supply a Double capture. Parameter and capture names must be unique under case-insensitive comparison.
+
+Each captured name is read-only inside the function. Assignment, shorthand assignment and use as an existing `For` counter are errors. A nested closure must explicitly capture any value it needs from the enclosing function. A named routine or file-level constant remains available under the ordinary name resolution rules. A constant cannot be listed as a capture.
+
+There is no implicit access to enclosing locals, `Me` or `MyBase`. To retain a scalar field or property, first read it into a local and capture that local. Objects, records, arrays and collections cannot be captured. They may still be supplied as arguments where the signature permits them. A generic routine may create a closure, but the closure body cannot use a type parameter of the enclosing routine or class.
+
+The enclosing expression may continue immediately after `End Function`, for example with `.Invoke(3)` or the closing parenthesis of a call that accepts the function as an argument.
+
 ### Receiver-style routine calls
 
 A call can pass its first argument before a dot. For example, `text.Len()` is equivalent to `Len(text)`, and `numbers.Append(42)` is equivalent to `ArrayAppend(numbers, 42)`. A receiver-style call evaluates its receiver once, before evaluating the remaining arguments in order. The call uses the routine's existing parameter types, conversions, return type, side effects and error behaviour.
@@ -1015,7 +1044,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 The following EBNF describes version 0.51 in development. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
 
-Delegate begins a declaration when followed by Function. AddressOf begins a function reference when followed by an identifier. Both words remain available as identifiers elsewhere.
+Delegate begins a declaration when followed by Function. AddressOf begins a function reference when followed by an identifier. Captures introduces the capture list of an anonymous Function. All three words remain available as identifiers elsewhere.
 
 ```ebnf
 program       = ( ordinaryProgram | module ), EOF ;
@@ -1111,9 +1140,11 @@ sum           = product, { ( "+" | "-" ), product } ;
 product       = unary, { ( "*" | "/" | "\" | "Mod" ), unary } ;
 unary         = ( "+" | "-" | "Not" ), unary | postfix ;
 postfix       = primary, { "." , ( identifier | "New" ) | [ typeArguments ], arguments | index } ;
-primary       = literal | identifier | "Me" | "MyBase" | functionReference
+primary       = literal | identifier | "Me" | "MyBase" | functionReference | closure
               | "New", qualifiedName, [ typeArguments ], ( arguments | index ) | cast | "(", expression, ")" ;
 functionReference = "AddressOf", qualifiedName, "As", qualifiedName ;
+closure       = "Function", "(", [ identifier, { ",", identifier } ], ")",
+                "Captures", parameters, "As", qualifiedName, EOL, block, "End", "Function" ;
 cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;

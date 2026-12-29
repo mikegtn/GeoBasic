@@ -114,6 +114,121 @@ test('named function references expose Invoke for local and module delegate sign
     assert.ok(!operator.test('Print AddressOf And True'));
 });
 
+test('closures infer Invoke and isolate parameters, captures and locals from the enclosing routine', () => {
+    const source = ls.parseDocument([
+        'Delegate Function Calculator(x As Integer, y As Integer) As Integer',
+        'Function Run(rate As Integer, outside As String) As Integer',
+        '    Dim label = "fare"',
+        "    Dim fn = Function(amount, other) Captures(rate As Integer, label As String) As Calculator ' deferred",
+        '        Dim total = amount + other',
+        '        Print label',
+        '        Return total * rate',
+        '    End Function',
+        '    Dim result = fn.Invoke(1, 2)',
+        '    Print outside',
+        '    Return result',
+        'End Function',
+        'Print Run(3, "sample")'
+    ].join('\n'), entryPath);
+    const hover = (line, name) => ls.hoverSymbol(source, [source], line, name);
+    assert.equal(hover(5, 'amount').type, 'Integer');
+    assert.equal(hover(5, 'other').type, 'Integer');
+    assert.equal(hover(5, 'label').type, 'String');
+    assert.match(hover(5, 'rate').description, /read-only/i);
+    assert.equal(hover(5, 'outside'), undefined);
+    assert.equal(hover(9, 'outside').type, 'String');
+    for (const name of ['amount', 'other', 'total']) assert.equal(hover(9, name), undefined);
+    assert.equal(hover(9, 'fn').type, 'Calculator');
+    assert.equal(hover(9, 'result').type, 'Integer');
+    assert.deepEqual(ls.signatureAt(source, [source], 8, 'fn.Invoke(').symbol.parameters, ['x As Integer', 'y As Integer']);
+    assert.equal(hover(12, 'result'), undefined);
+});
+
+test('a closure invoked on its closing line infers the result of the member chain', () => {
+    const source = ls.parseDocument([
+        'Delegate Function Reader() As Integer',
+        'Dim answer = Function() Captures() As Reader',
+        '    Return 42',
+        "End Function.Invoke() ' used immediately",
+        'Delegate Function Words() As String[]',
+        'Dim count = Function() Captures() As Words',
+        '    Return Split("red blue", " ")',
+        'End Function.Invoke().Length',
+        'Print answer + count'
+    ].join('\n'), entryPath);
+    assert.equal(ls.hoverSymbol(source, [source], 8, 'answer').type, 'Integer');
+    assert.equal(ls.hoverSymbol(source, [source], 8, 'count').type, 'Integer');
+    assert.ok(!names(ls.completionSymbols(source, [source], 8, 'Print answer.')).includes('Invoke'));
+});
+
+test('returned and inline closures use qualified signatures and hide outer loop variables', () => {
+    const api = ls.parseDocument([
+        'Module HttpApi',
+        'Delegate Function Handler(input As JsonValue, subject As String) As JsonValue',
+        'End Module'
+    ].join('\n'), path.resolve('HttpApi.bas'));
+    const source = ls.parseDocument([
+        'Import HttpApi',
+        'Function Create() As HttpApi.Handler',
+        '    Return Function(data, user) Captures() As HttpApi.Handler',
+        '        Return data',
+        '    End Function',
+        'End Function',
+        'Dim app As HttpApi.Router',
+        'For i As Integer = 1 To 2',
+        '    app.Map("GET", "/", Function(body, who) Captures() As HttpApi.Handler',
+        '        Dim reply = body',
+        '        Return reply',
+        '    End Function)',
+        '    Print i',
+        'Next i'
+    ].join('\n'), entryPath);
+    const hover = (line, name) => ls.hoverSymbol(source, [source, api], line, name);
+    assert.equal(hover(3, 'data').type, 'JsonValue');
+    assert.equal(hover(3, 'user').type, 'String');
+    assert.equal(hover(10, 'reply').type, 'JsonValue');
+    assert.equal(hover(10, 'who').type, 'String');
+    assert.equal(hover(10, 'i'), undefined);
+    assert.equal(hover(12, 'i').type, 'Integer');
+    assert.equal(hover(12, 'reply'), undefined);
+});
+
+test('a closure passed in a For Each expression has its own scope before the loop body', () => {
+    const source = ls.parseDocument([
+        'Delegate Function Reader() As Integer',
+        'Function ReadAll(rate As Integer) As Integer',
+        '    For Each item In Collect(Function() Captures(rate As Integer) As Reader',
+        '        Dim total = rate',
+        '        Return total',
+        '    End Function)',
+        '        Print item',
+        '    Next item',
+        '    Return rate',
+        'End Function'
+    ].join('\n'), entryPath);
+    const visible = line => names(ls.completionSymbols(source, [source], line, 'Print '));
+    assert.ok(!visible(4).includes('item'));
+    assert.ok(visible(6).includes('item'));
+    assert.ok(!visible(6).includes('total'));
+    assert.ok(visible(8).includes('rate'));
+});
+
+test('Captures is contextual and closure headers start an indented block', () => {
+    const { patterns } = require('../syntaxes/geobasic.tmLanguage.json');
+    const rule = patterns.find(pattern => pattern.name === 'storage.modifier.captures.geobasic');
+    const modifier = new RegExp(rule.match.slice(4), 'iu');
+    assert.ok(modifier.test('Function() captures() As Reader'));
+    assert.ok(!modifier.test('Dim Captures = 42'));
+    assert.ok(!modifier.test('Print Captures(42)'));
+    const { increaseIndentPattern } = require('../language-configuration.json').indentationRules;
+    const indent = new RegExp(increaseIndentPattern);
+    assert.ok(indent.test('    Dim fn = Function() Captures() As Reader'));
+    assert.ok(indent.test('    Return function(x) captures(n As Integer) As Calculator'));
+    assert.ok(indent.test('    app.Map("GET", "/", Function(body, who) Captures() As HttpApi.Handler'));
+    assert.ok(!indent.test('Print "Function() Captures() As Reader"'));
+    assert.ok(!indent.test("' Function() Captures() As Reader"));
+});
+
 test('typed JSON signatures and result members resolve source and compiled module types', () => {
     const compiled = ls.parseDocument([
         'Module Models',

@@ -239,7 +239,7 @@ public sealed class Parser
                 interfaces.Add(ParseInterface());
             else if (AtPair("Delegate", "Function"))
                 interfaces.Add(ParseDelegate());
-            else if (At("Sub") || At("Function"))
+            else if (At("Sub") || At("Function") && !AtPair("Function", "("))
                 routines.Add(ParseRoutine(Access.Public, false));
             else if (AtConstant())
                 constants.Add(ParseConstant());
@@ -542,15 +542,8 @@ public sealed class Parser
         return new PropertyDecl(name.Text, access, type, readOnly, getter, setter, start.Span);
     }
 
-    private RoutineDecl ParseRoutine(Access access, bool inClass, bool signatureOnly = false)
+    private IReadOnlyList<Parameter> ParseParameters()
     {
-        Token start = Take();
-        bool isFunction = IsToken(start, "Function");
-        Token name = inClass && !isFunction && At("New") ? Take() : Identifier();
-        var (typeParameters, typeConstraints) = ParseTypeParameters();
-        if (typeParameters is not null && IsToken(name, "New"))
-            throw new BasicException(name.Span, "A constructor cannot declare generic type parameters.");
-
         Expect("(");
         var parameters = new List<Parameter>();
 
@@ -567,6 +560,19 @@ public sealed class Parser
         }
 
         Expect(")");
+        return parameters;
+    }
+
+    private RoutineDecl ParseRoutine(Access access, bool inClass, bool signatureOnly = false)
+    {
+        Token start = Take();
+        bool isFunction = IsToken(start, "Function");
+        Token name = inClass && !isFunction && At("New") ? Take() : Identifier();
+        var (typeParameters, typeConstraints) = ParseTypeParameters();
+        if (typeParameters is not null && IsToken(name, "New"))
+            throw new BasicException(name.Span, "A constructor cannot declare generic type parameters.");
+
+        var parameters = ParseParameters();
         string? returnType = null;
         if (isFunction)
         {
@@ -1176,6 +1182,29 @@ public sealed class Parser
 
     private bool AtTextPiece() => Current.Kind is TokenKind.TextMiddle or TokenKind.TextEnd;
 
+    private ClosureExpr ParseClosure(SourceSpan span)
+    {
+        Expect("(");
+        var parameters = new List<string>();
+        if (!At(")"))
+        {
+            do
+                parameters.Add(Identifier().Text);
+            while (Match(","));
+        }
+        Expect(")");
+        Expect("Captures");
+        var captures = ParseParameters();
+        Expect("As");
+        string typeName = ParseQualifiedName();
+        EndLine();
+        var body = ParseBlock(() => AtPair("End", "Function"), "End Function");
+        // The enclosing expression may continue with a member call or another argument.
+        Expect("End");
+        Expect("Function");
+        return new ClosureExpr(parameters, captures, typeName, body, span);
+    }
+
     private Expr ParsePrimary()
     {
         Token token = Current;
@@ -1205,6 +1234,8 @@ public sealed class Parser
             return new NameExpr(token.Text, token.Span);
         if (Match("MyBase"))
             return new BaseExpr(token.Span);
+        if (Match("Function"))
+            return ParseClosure(token.Span);
 
         if (At("AddressOf") && IsIdentifier(tokens[position + 1]))
         {

@@ -103,6 +103,11 @@ def main():
     Function DefaultTransform() As Transform
         Return AddressOf Scale As Transform
     End Function
+    Function AddOffset(offset As Integer) As Transform
+        Return Function(value) Captures(offset As Integer) As Transform
+            Return value + offset
+        End Function
+    End Function
 End Module
 """, encoding="utf-8")
         module = module_source.with_suffix(".blc")
@@ -133,6 +138,8 @@ Select Case scaled
     Case Else
         Print "Unexpected scale"
 End Select
+Dim adjust = FixtureShared.AddOffset(2)
+Print adjust.Invoke(scaled)
 Print ReadLine()
 ''', encoding="utf-8")
         program = program_source.with_suffix(".blc")
@@ -145,10 +152,10 @@ Print ReadLine()
         assert program.read_bytes() == reference_program.read_bytes()
         run(self_hosted, "check", reference_program, **kwargs)
         run(reference, "check", program, **kwargs)
-        expected = ["12", "Bath"]
+        expected = ["12", "14", "Bath"]
         for executable, artifact in ((self_hosted, reference_program), (reference, program)):
             assert run(executable, "run", artifact, stdin="Bath\n", **kwargs).stdout.splitlines() == expected
-        print("Compiled-only module import, named function reference, default output, check and cross-runtime execution verified")
+        print("Compiled-only module import, named function, closure, default output, check and cross-runtime execution verified")
 
         invalid = working / "Invalid.bas"
         invalid.write_text("Print 1e+\n", encoding="utf-8")

@@ -523,6 +523,8 @@ Module CompilerLinker
         Private KnownModules As Dictionary(Of String, SourceUnit)
         Private Builtins As CompilerLibrary.Catalog
         Private PendingReferences As Dictionary(Of String, CompilerSyntax.Expression)
+        Private PendingClosures As Dictionary(Of String, CompilerSyntax.Expression)
+        Private ClosureDepth As Integer
         Private LocalEnums As Dictionary(Of String, Boolean)
         Private ActiveTypes As List(Of String)
         Private RewrittenTypes As Dictionary(Of String, String)
@@ -612,6 +614,10 @@ Module CompilerLinker
                 Return CompilerSemantic.FormatType(definition, arguments.ToArray())
             End If
             If Me.ActiveTypes.Contains(CompilerSyntax.NameKey(name)) Then
+                ' The generated class has no enclosing generic scope.
+                If Me.ClosureDepth > 0 Then
+                    CompilerSyntax.Fail(span, "An anonymous Function cannot use enclosing type parameter '" & name & "'.")
+                End If
                 Return name
             End If
             Dim separator = InStr(name, ".")
@@ -746,6 +752,11 @@ Module CompilerLinker
             If Me.PendingReferences <> Nothing Then
                 For Each pair In Me.PendingReferences
                     Me.Unit.Tree.Classes.Add(Me.FunctionAdapter(pair.Value))
+                Next pair
+            End If
+            If Me.PendingClosures <> Nothing Then
+                For Each pair In Me.PendingClosures
+                    Me.Unit.Tree.Classes.Add(Me.ClosureAdapter(pair.Value))
                 Next pair
             End If
         End Sub
@@ -1035,6 +1046,7 @@ Module CompilerLinker
                     Me.RewriteCallee(statement.Value, locals)
                 End If
                 If statement.Target.Kind = "NameExpr" Then
+                    Me.CheckReceiver(statement.Target)
                     statement.Target.Text = Me.Qualify(statement.Target.Text)
                 Else
                     Me.RewriteExpression(statement.Target, locals)
@@ -1087,9 +1099,17 @@ Module CompilerLinker
             End If
         End Sub
 
+        ' Check the source receiver before qualifying names, including in a compiled module.
+        Private Sub CheckReceiver(node As CompilerSyntax.Expression)
+            If Me.ClosureDepth > 0 And (node.Kind = "BaseExpr" Or (node.Kind = "NameExpr" And CompilerSyntax.NameKey(node.Text) = "ME")) Then
+                CompilerSyntax.Fail(node.Span, "An anonymous Function cannot use Me or MyBase.")
+            End If
+        End Sub
+
         Private Sub RewriteMember(expression As CompilerSyntax.Expression, locals As LocalNames)
             Dim receiver = expression.Left
             If receiver.Kind = "NameExpr" Then
+                Me.CheckReceiver(receiver)
                 If Me.UseConstant(receiver, locals) Then
                     Return
                 End If
@@ -1144,6 +1164,7 @@ Module CompilerLinker
         End Sub
 
         Private Sub RewriteCallee(callee As CompilerSyntax.Expression, locals As LocalNames)
+            Me.CheckReceiver(callee)
             If callee.Kind = "MemberExpr" And callee.Left.Kind = "NameExpr" Then
                 Dim qualifier = CompilerSyntax.NameKey(callee.Left.Text)
                 If Not locals.Contains(qualifier) And Me.KnownModules.ContainsKey(qualifier) And Me.KnownModules[qualifier].Bundled Then
@@ -1171,6 +1192,14 @@ Module CompilerLinker
             End If
         End Sub
 
+        Private Sub ConstructAdapter(expression As CompilerSyntax.Expression, adapter As String, typeName As String)
+            expression.Kind = "CastExpr"
+            expression.Text = typeName
+            expression.Left = New CompilerSyntax.Expression("NewExpr", expression.Span)
+            expression.Left.Text = adapter
+            expression.Left.Arguments = New List(Of CompilerSyntax.Expression)()
+        End Sub
+
         Private Sub RewriteFunctionReference(expression As CompilerSyntax.Expression, locals As LocalNames)
             Dim target = expression.ReferenceTarget
             Dim separator = InStr(target, ".")
@@ -1183,19 +1212,15 @@ Module CompilerLinker
                 End If
                 Me.RequireModule(qualifier, expression.Span)
             End If
-            Dim typeName = Me.RewriteType(expression.Text, expression.Span)
-            If Me.ActiveTypes.Contains(CompilerSyntax.NameKey(typeName)) Then
-                CompilerSyntax.Fail(expression.Span, "AddressOf requires a delegate signature, found '" & typeName & "'.")
+            If Me.ActiveTypes.Contains(CompilerSyntax.NameKey(expression.Text)) Then
+                CompilerSyntax.Fail(expression.Span, "AddressOf requires a delegate signature, found '" & expression.Text & "'.")
             End If
+            Dim typeName = Me.RewriteType(expression.Text, expression.Span)
 
             ' Each evaluation constructs a fresh object, sharing only its generated class.
             Dim adapter = Me.Qualify("$ref$" & Replace(target, ".", "#") & "$" & Replace(typeName, ".", "#"))
-            expression.Kind = "CastExpr"
             expression.ReferenceTarget = target
-            expression.Text = typeName
-            expression.Left = New CompilerSyntax.Expression("NewExpr", expression.Span)
-            expression.Left.Text = adapter
-            expression.Left.Arguments = New List(Of CompilerSyntax.Expression)()
+            Me.ConstructAdapter(expression, adapter, typeName)
             If Me.PendingReferences = Nothing Then
                 Me.PendingReferences = New Dictionary(Of String, CompilerSyntax.Expression)()
             End If
@@ -1203,6 +1228,62 @@ Module CompilerLinker
             If Not Me.PendingReferences.ContainsKey(key) Then
                 Me.PendingReferences.Add(key, expression)
             End If
+        End Sub
+
+        Private Sub RewriteClosure(expression As CompilerSyntax.Expression, locals As LocalNames)
+            Dim span = expression.Span
+            If Me.ActiveTypes.Contains(CompilerSyntax.NameKey(expression.Text)) Then
+                CompilerSyntax.Fail(span, "Anonymous Function requires a delegate signature, found '" & expression.Text & "'.")
+            End If
+            Dim typeName = Me.RewriteType(expression.Text, span)
+
+            ' Only the listed names cross into the body. Ordinary file-level names still resolve.
+            Dim scope = New LocalNames()
+            For Each name In expression.Closure.Parameters
+                If scope.Contains(CompilerSyntax.NameKey(name)) Then
+                    CompilerSyntax.Fail(span, "Duplicate closure parameter '" & name & "'.")
+                End If
+                scope.Add(name)
+            Next name
+            Dim scalars = "|INTEGER|INTEGER?|DOUBLE|STRING|STRING?|BOOLEAN|DATETIME|DURATION|"
+            For Each capture In expression.Closure.Captures
+                Dim key = CompilerSyntax.NameKey(capture.Name)
+                If scope.Contains(key) Then
+                    CompilerSyntax.Fail(capture.Span, "Duplicate closure parameter or capture '" & capture.Name & "'.")
+                End If
+                If Not locals.Contains(key) Or locals.HasConstant(key) Or key = "ME" Then
+                    CompilerSyntax.Fail(capture.Span, "Closure capture '" & capture.Name & "' requires a visible variable or parameter.")
+                End If
+                If InStr(scalars, "|" & CompilerSyntax.NameKey(capture.TypeName) & "|") = 0 Then
+                    CompilerSyntax.Fail(capture.Span, "Closure capture '" & capture.Name & "' requires a scalar type.")
+                End If
+                scope.Add(capture.Name)
+            Next capture
+
+            ' Reserve the name before visiting any nested closures.
+            If Me.PendingClosures = Nothing Then
+                Me.PendingClosures = New Dictionary(Of String, CompilerSyntax.Expression)()
+            End If
+            Dim stem = Me.Qualify(CompilerSyntax.ClosureClassPrefix & ToStr(span.Line) & "$" & ToStr(span.Column))
+            Dim adapter = stem
+            Dim suffix = 1
+            While Me.PendingClosures.ContainsKey(adapter)
+                adapter = stem & "$" & ToStr(suffix)
+                suffix += 1
+            End While
+            Me.PendingClosures.Add(adapter, expression)
+            Me.ConstructAdapter(expression, adapter, typeName)
+            For Each capture In expression.Closure.Captures
+                Dim argument = New CompilerSyntax.Expression("NameExpr", capture.Span)
+                argument.Text = capture.Name
+                expression.Left.Arguments.Add(argument)
+            Next capture
+            Me.ClosureDepth += 1
+            Try
+                Me.RewriteStatements(expression.Closure.Body, scope)
+            Finally
+                Me.ClosureDepth -= 1
+            End Try
         End Sub
 
         Private Function ReferenceOwner(name As String) As SourceUnit
@@ -1279,9 +1360,71 @@ Module CompilerLinker
             Return adapter
         End Function
 
+        Private Function CaptureField(capture As CompilerSyntax.Parameter) As CompilerSyntax.Expression
+            Dim member = New CompilerSyntax.Expression("MemberExpr", capture.Span)
+            member.Left = New CompilerSyntax.Expression("NameExpr", capture.Span)
+            member.Left.Text = "Me"
+            member.Text = CompilerSyntax.CaptureFieldPrefix & capture.Name
+            Return member
+        End Function
+
+        Private Function ClosureAdapter(reference As CompilerSyntax.Expression) As CompilerSyntax.ClassDeclaration
+            Dim span = reference.Span
+            Dim closure = reference.Closure
+            Dim signature = Me.DelegateSignature(reference.Text)
+            If signature = Nothing Then
+                CompilerSyntax.Fail(span, "Anonymous Function requires a delegate signature, found '" & reference.Text & "'.")
+            End If
+            If closure.Parameters.Count <> signature.Parameters.Count Then
+                Dim noun = " parameters"
+                If signature.Parameters.Count = 1 Then
+                    noun = " parameter"
+                End If
+                CompilerSyntax.Fail(span, "Anonymous Function expects " & ToStr(signature.Parameters.Count) & noun & " for delegate signature '" & reference.Text & "', but received " & ToStr(closure.Parameters.Count) & ".")
+            End If
+
+            Dim adapter = New CompilerSyntax.ClassDeclaration(reference.Left.Text, span)
+            adapter.Interfaces.Add(reference.Text)
+            Dim constructor = New CompilerSyntax.ClassMember()
+            constructor.Method = New CompilerSyntax.Routine("New", span)
+            constructor.Method.Parameters = closure.Captures
+            Dim invoke = New CompilerSyntax.ClassMember()
+            invoke.Method = New CompilerSyntax.Routine("Invoke", span)
+            invoke.Method.ReturnType = signature.ReturnType
+            For index As Integer = 0 To closure.Parameters.Count - 1
+                invoke.Method.Parameters.Add(New CompilerSyntax.Parameter(closure.Parameters[index], signature.Parameters[index].TypeName, span))
+            Next index
+
+            ' The constructor copies each value once. Invoke reads it into a read-only local.
+            For Each capture In closure.Captures
+                Dim member = New CompilerSyntax.ClassMember()
+                member.Field = New CompilerSyntax.FieldDeclaration(CompilerSyntax.CaptureFieldPrefix & capture.Name, capture.TypeName, 1, capture.Span)
+                adapter.Members.Add(member)
+                Dim assignment = New CompilerSyntax.Statement("AssignStmt", capture.Span)
+                assignment.Target = Me.CaptureField(capture)
+                assignment.Value = New CompilerSyntax.Expression("NameExpr", capture.Span)
+                assignment.Value.Text = capture.Name
+                constructor.Method.Body.Add(assignment)
+                Dim local = New CompilerSyntax.Statement("DimStmt", capture.Span)
+                local.Name = capture.Name
+                local.DeclaredType = capture.TypeName
+                local.Value = Me.CaptureField(capture)
+                invoke.Method.Body.Add(local)
+            Next capture
+            For Each statement In closure.Body
+                invoke.Method.Body.Add(statement)
+            Next statement
+            adapter.Members.Add(constructor)
+            adapter.Members.Add(invoke)
+            Return adapter
+        End Function
+
         Private Sub RewriteExpression(expression As CompilerSyntax.Expression, locals As LocalNames)
             If expression = Nothing Then
                 Return
+            End If
+            If Me.ClosureDepth > 0 Then
+                Me.CheckReceiver(expression)
             End If
             If expression.Kind = "MemberExpr" Then
                 Me.RewriteMember(expression, locals)
@@ -1293,6 +1436,10 @@ Module CompilerLinker
             End If
             If expression.Kind = "FunctionRefExpr" Then
                 Me.RewriteFunctionReference(expression, locals)
+                Return
+            End If
+            If expression.Kind = "ClosureExpr" Then
+                Me.RewriteClosure(expression, locals)
                 Return
             End If
             ' A compiled module can name a native routine without an import that the linker would see.
