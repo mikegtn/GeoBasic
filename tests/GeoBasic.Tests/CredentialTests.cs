@@ -19,6 +19,7 @@ internal static class CredentialTests
 
     internal static void Run()
     {
+        if (OperatingSystem.IsMacOS()) MacKeychainTests.CheckRouting();
         TypesAndImports();
         RoundTrip();
         NamesAndSizes();
@@ -75,7 +76,8 @@ internal static class CredentialTests
     private static void NamesAndSizes()
     {
         using var substitute = CredentialLibrary.Substitute(new MemoryStore());
-        foreach (string name in new[] { "", " a", "a ", "a\nb", "a\0b", new string('a', 129) })
+        // Invalid UTF-16 would otherwise alias a real account containing the replacement character.
+        foreach (string name in new[] { "", " a", "a ", "a\nb", "a\0b", "a\ud800", new string('a', 129) })
         {
             Reject(() => Invoke("Read", name), "name");
             Reject(() => Invoke("Save", name, "secret"), "name");
@@ -171,8 +173,16 @@ internal static class CredentialTests
         Reject(() => ModuleLinker.Link(new ModuleLoadResult(entry, [unit]), new HashSet<string> { "Snoop" }, []), "Only a program can use Credentials");
     }
 
-    /// <summary>Uses the real store of the signed-in user, with a name of its own that it removes afterwards.</summary>
+    /// <summary>Uses a private keychain on macOS and a temporary name in the user's store elsewhere.</summary>
     internal static void RealStore()
+    {
+        if (OperatingSystem.IsMacOS())
+            InDirectory(MacKeychainTests.Run);
+        else
+            StoreLifecycle();
+    }
+
+    internal static void StoreLifecycle()
     {
         string name = "GeoBasic test " + Guid.NewGuid().ToString("N");
         try

@@ -1,7 +1,7 @@
 #requires -Version 7.0
 [CmdletBinding()]
 param(
-    [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64')]
+    [ValidateSet('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'osx-x64', 'osx-arm64')]
     [string]$Runtime = [System.Runtime.InteropServices.RuntimeInformation]::RuntimeIdentifier,
     [string]$OutputDirectory,
     [string]$ArtifactsDirectory,
@@ -66,6 +66,11 @@ foreach ($variant in $variants) {
     $executable = Join-Path $publish $executableName
     if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Publish did not create $executableName." }
     & (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $executable -Runtime $Runtime
+    if ($IsMacOS -and $Runtime.StartsWith('osx-')) {
+        # Keep the SDK's ad hoc signature intact when distributing the template.
+        & /usr/bin/codesign --verify --strict $executable
+        if ($LASTEXITCODE -ne 0) { throw "Invalid macOS code signature on $executableName." }
+    }
     # The two single-file commands share the ordinary compiled GeoBasic library.
     $module = Join-Path $publish 'modules/HttpApi.blc'
     if (!(Test-Path -LiteralPath $module -PathType Leaf)) { throw 'Publish did not produce modules/HttpApi.blc.' }
@@ -87,7 +92,8 @@ foreach ($variant in $variants) {
     Copy-Item -LiteralPath $module -Destination $moduleDirectory -Force
     Copy-Item -LiteralPath $executable -Destination $destination -Force
     if (!$IsWindows) {
-        & chmod 755 -- $destination
+        # This is an absolute path. BSD chmod treats "--" after the mode as a filename.
+        & chmod 755 $destination
         if ($LASTEXITCODE -ne 0) { throw "Unable to mark $destination executable." }
     }
     Write-Host "Published $destination"

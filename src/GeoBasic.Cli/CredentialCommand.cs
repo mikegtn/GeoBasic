@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using GeoBasic.Core;
 
@@ -23,7 +24,8 @@ internal static class CredentialCommand
         else
         {
             string prompt = $"Secret for {name} (not shown): ";
-            secret = OperatingSystem.IsWindows() ? ReadHidden(prompt, output) : ReadHiddenOnTerminal(prompt);
+            secret = OperatingSystem.IsWindows() ? ReadHidden(prompt, output) :
+                OperatingSystem.IsMacOS() ? ReadHiddenOnMac(prompt) : ReadHiddenOnTerminal(prompt);
         }
         if (string.IsNullOrEmpty(secret))
             throw new CredentialStoreException("No secret was given, so nothing was saved.");
@@ -69,4 +71,30 @@ internal static class CredentialCommand
 
     [DllImport("libc.so.6")]
     private static extern nint getpass([MarshalAs(UnmanagedType.LPUTF8Str)] string prompt);
+
+    // On macOS the terminal line discipline limits canonical input to 1,024 bytes.
+    // Reject a full line rather than risk saving a truncated password.
+    private static string? ReadHiddenOnMac(string prompt)
+    {
+        const int RequireTerminal = 0x02; // RPP_REQUIRE_TTY, with echo off by default
+        byte[] typed = new byte[1024];
+        // Distinguish the terminator written by readpassphrase from an input NUL.
+        Array.Fill(typed, (byte)0xff);
+        try
+        {
+            if (readpassphrase(prompt, typed, (nuint)typed.Length, RequireTerminal) == 0) return null;
+            int length = Array.LastIndexOf(typed, (byte)0);
+            if (length <= 0) return null;
+            if (length == typed.Length - 1)
+                throw new CredentialStoreException("The secret fills the macOS terminal input buffer. Use redirected standard input for long secrets. Nothing was saved.");
+            var secret = new UTF8Encoding(false, true).GetString(typed, 0, length);
+            return secret.Any(char.IsControl) ? null : secret;
+        }
+        catch (DecoderFallbackException) { throw new CredentialStoreException("The credential is not valid text."); }
+        finally { CryptographicOperations.ZeroMemory(typed); }
+    }
+
+    [DllImport("/usr/lib/libSystem.B.dylib")]
+    private static extern nint readpassphrase([MarshalAs(UnmanagedType.LPUTF8Str)] string prompt,
+        [In, Out] byte[] buffer, nuint size, int flags);
 }

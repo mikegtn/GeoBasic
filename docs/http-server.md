@@ -162,7 +162,7 @@ Older compiled applications and hand-written dispatchers may omit the `tools` ar
 
 ## Verification
 
-From the repository root, use a Python virtual environment and point `--directory` at the extracted package containing both commands and `modules/HttpApi.blc`. Use the runtime identifier for the machine running the tests. [GitHub Actions](../.github/workflows/http-conformance.yml) runs these checks on native `win-x64`, `win-arm64`, `linux-x64` and `linux-arm64` runners.
+From the repository root, use a Python virtual environment and point `--directory` at the extracted package containing both commands and `modules/HttpApi.blc`. Use the runtime identifier for the machine running the tests. GitHub Actions runs these checks on native [Windows and Linux](../.github/workflows/http-conformance.yml) and [macOS](../.github/workflows/macos-conformance.yml) runners for both x64 and Arm64. The Mac identifiers are `osx-x64` and `osx-arm64`.
 
 ```sh
 python -m pip install -r tests/http/requirements.txt

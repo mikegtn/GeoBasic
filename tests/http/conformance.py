@@ -18,12 +18,14 @@ HERE = Path(__file__).resolve().parent
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--directory', type=Path, required=True, help='Extracted portable or VSIX runtime directory')
-    parser.add_argument('--rid', required=True, choices=('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64', 'vsix'))
+    parser.add_argument('--rid', required=True, choices=('win-x64', 'win-arm64', 'linux-x64', 'linux-arm64',
+                                                        'osx-x64', 'osx-arm64', 'vsix'))
     args = parser.parse_args()
     if not __debug__ or os.environ.get('PYTHONOPTIMIZE'):
         parser.error('The conformance tests require Python assertions')
     directory = args.directory.resolve(strict=True)
-    if args.rid != 'vsix' and platform.system() != ('Windows' if args.rid.startswith('win-') else 'Linux'):
+    systems = {'win': 'Windows', 'linux': 'Linux', 'osx': 'Darwin'}
+    if args.rid != 'vsix' and platform.system() != systems[args.rid.split('-')[0]]:
         parser.error('Run this suite on the target operating system')
     extension = '.dll' if args.rid == 'vsix' else '.exe' if os.name == 'nt' else ''
     print(f'{args.rid} on {platform.system()} {platform.machine()}, Python {platform.python_version()}, MCP {version("mcp")}')

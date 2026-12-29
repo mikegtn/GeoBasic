@@ -2463,7 +2463,7 @@ Map.Project, map property reads, Layer, CoordinateToScreen, ScreenToCoordinate a
 
 ### Optional Credentials module
 
-`Import Credentials` lets a program keep passwords, keys and saved sign-ins in the credential store of the operating system, instead of in its source or in an ordinary file. The module is available from version 0.47. It uses Windows Credential Manager on Windows and the Secret Service, such as GNOME Keyring, on Linux. The same program works on both.
+`Import Credentials` lets a program keep passwords, keys and saved sign-ins in the credential store of the operating system, instead of in its source or in an ordinary file. The module is available from version 0.47. It uses Windows Credential Manager on Windows and the Secret Service, such as GNOME Keyring, on Linux. From 0.51, macOS stores generic passwords under the service `uk.geoshade.GeoBasic` in the signed-in user's default file-based keychain. Credential names identify accounts within that service.
 
 | Routine | Arguments | Result | Meaning |
 | --- | --- | --- | --- |
@@ -2482,7 +2482,7 @@ End If
 
 The `geobasic save-credential <name>` command asks for a secret without showing it, and saves it for programs to read. If its input is redirected, it reads the first line instead. It does not accept the secret as an argument, because shells keep a history of commands.
 
-A name has between 1 and 128 characters, with no spaces at either end and no control characters. Names are case-insensitive. A secret can have up to 2,560 bytes of UTF-8 text and cannot contain character code 0. The size limit is that of Windows, and applies on every system.
+A name has between 1 and 128 characters, with no spaces at either end and no control characters. Names are case-insensitive. A secret can have up to 2,560 bytes of UTF-8 text and cannot contain character code 0. The size limit is that of Windows, and applies on every system. The interactive macOS prompt rejects lines of 1,023 bytes or more to avoid saving truncated input. Use redirected standard input or `Credentials.Save` for longer values.
 
 Secrets belong to the user who is signed in to the computer. The operating system encrypts them on disk and keeps them from other users. It does not keep them from other programs that the same user runs, including other GeoBasic programs. All GeoBasic programs share one set of names, so choose a name that says which program or service it is for.
 
@@ -2492,6 +2492,7 @@ Read, Save and Remove raise an exception if the store cannot be used. They never
 
 - **Linux without a desktop session.** Servers and containers often have no Secret Service, or one that nobody has unlocked. The libsecret library must also be installed. On a desktop, the system may ask the user to unlock the store, and the program waits for the answer.
 - **Windows over SSH.** Windows does not provide Credential Manager to network sessions or to some services.
+- **macOS Keychain.** A locked or unavailable default keychain raises an error. Unlock it in Keychain Access. macOS may require the user's permission for another executable to access a saved item. A session without an interactive desktop may be unable to obtain permission.
 
 On such systems, supply the secret in another way, such as an environment variable that the program reads with [Environment](#environment-variables). The three routines are external operations, so they cannot be used inside a Transaction.
 
@@ -2950,7 +2951,9 @@ Compiled modules and source modules can coexist in a dependency graph and call e
 
 `geobasic link <program.blc> [output] [--rid RID] [--template PATH]` validates a compiled program and embeds the versioned bytecode payload in a matching self-contained GeoBasic native launcher. The launcher retains the embedded program and its complete linked dependency graph within one file, and executes it directly on process startup. Standard input, output and error streams have their ordinary meaning. The program receives all of its command-line arguments (0.48). A program ending normally returns exit status zero or the code given to SetExitCode, and an unhandled language error returns a nonzero status. Compiled module artifacts are rejected.
 
-The current linker supports Windows PE and Linux ELF launcher templates. The selected native binary determines the target platform and architecture. The linker validates the payload format and integrity before publishing the executable, and the embedded program is verified again during execution. External data files and platform toolkit installations remain external resources. The linked program may be deployed through platform installers without requiring a separate GeoBasic installation.
+The linker supports Windows PE, Linux ELF and, from 0.51, single-architecture macOS Mach-O launcher templates for Apple silicon (`osx-arm64`) and Intel (`osx-x64`). The selected native binary determines the target platform and architecture. The linker validates the payload format and integrity before publishing the executable, and the embedded program is verified again during execution. External data files and platform toolkit installations remain external resources. The linked program may be deployed through platform installers without requiring a separate GeoBasic installation.
+
+For macOS the linker writes the bytecode after the .NET bundle manifest, updates the Mach-O string table and link-edit segment, and applies an ad hoc signature covering the completed program. This works when linking on another operating system. The signature carries no publisher identity. Apply any distribution signature after linking.
 
 ### Compiled module symbols
 

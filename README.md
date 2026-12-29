@@ -184,6 +184,22 @@ dotnet build tests/milestone_benchmarks/spreadsheet/SpreadsheetBenchmarks.csproj
 python tests/benchmark_spreadsheet_crosslang.py --baseline path/to/baseline/GeoBasic.Tests.exe --runtime path/to/current/GeoBasic.Tests.exe --csharp path/to/SpreadsheetReference.exe
 ```
 
+## Build on macOS
+
+The 0.51 development branch supports Apple silicon (`osx-arm64`) and Intel (`osx-x64`). With the [.NET 10 SDK](https://learn.microsoft.com/en-us/dotnet/core/install/macos) installed, run `dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas` from the repository root.
+
+For both compiler commands and a self-contained launcher, install PowerShell 7 and run these commands in Terminal. The script selects the architecture of the running .NET host. Use a native shell on Apple silicon.
+
+```sh
+pwsh -NoProfile -File scripts/Publish-Standalone.ps1 -OutputDirectory "$PWD/artifacts/mac"
+./artifacts/mac/geobasic compile examples/counter.bas artifacts/counter.blc
+./artifacts/mac/geobasic link artifacts/counter.blc artifacts/counter
+./artifacts/counter
+codesign --verify --strict artifacts/counter
+```
+
+The [macOS tests](.github/workflows/macos-conformance.yml) build and unpack a portable archive on each architecture. They check both compilers, linked applications, Keychain access, HTTP and MCP. Optional graphical toolkits require a separate installation.
+
 ## Distribute standalone programs
 
 Use the self-contained GeoBasic executable supplied with the Windows installer, or publish one for the target platform. The linker validates an ordinary compiled program, embeds its complete bytecode and creates a native executable containing the .NET runtime and GeoBasic. The resulting program can run without GeoBasic, a separately installed .NET runtime or its original source and module files.
@@ -200,11 +216,13 @@ The linker accepts an explicit runtime identifier and launcher template:
 geobasic link counter.blc counter --rid linux-x64 --template /path/to/linux-x64/geobasic
 ```
 
-A matching self-contained GeoBasic launcher must exist for the selected target. Windows PE and Linux ELF executables are supported. A self-contained CLI can link for its own platform without a separate template. For additional targets, publish GeoBasic with the .NET SDK and specify the launcher using `--template` or place it in `linker-templates/<rid>/` alongside the CLI. The optional `GEOBASIC_LINKER_TEMPLATES` environment variable selects a template directory. The output defaults to the program's filename stem with the target's executable extension. A Linux executable created on Windows may need executable permission after transfer (chmod +x).
+A matching self-contained GeoBasic launcher must exist for the selected target. The linker accepts Windows PE, Linux ELF and single-architecture macOS Mach-O executables. A self-contained CLI can link for its own platform without a separate template. For additional targets, publish GeoBasic with the .NET SDK and specify the launcher using `--template` or place it in `linker-templates/<rid>/` alongside the CLI. The optional `GEOBASIC_LINKER_TEMPLATES` environment variable selects a template directory. The output defaults to the program's filename stem with the target's executable extension. Linux and macOS executables created on Windows may need executable permission after transfer (`chmod +x`).
 
 ```powershell
 dotnet publish src/GeoBasic.Cli -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false -o native/win-x64
 ```
+
+For example, `geobasic link counter.blc counter --rid osx-arm64 --template /path/to/osx-arm64/geobasic` creates an Apple silicon program. The linker applies a fresh ad hoc signature for local execution. The template's signing identity does not transfer to the program. For wider distribution, apply your own Developer ID signature to the finished executable and follow [Apple's notarisation guidance](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution).
 
 The repository's `scripts/Publish-Standalone.ps1` also collects the dependency licence notices alongside each template. Include these notices when distributing linked applications.
 
@@ -1379,7 +1397,7 @@ Run `examples/map-viewer.bas` from the repository root and enter Windows, Tk, GT
 
 ## Keep secrets out of programs
 
-Import the bundled `Credentials` module to keep passwords, keys and saved sign-ins in Windows Credential Manager or the Linux Secret Service. First save the secret. The command asks for it without showing it:
+Import the bundled `Credentials` module to keep passwords, keys and saved sign-ins in Windows Credential Manager, the Linux Secret Service or the macOS Keychain. The following command prompts for the secret with terminal echo disabled.
 
 ```powershell
 geobasic save-credential "Timetable service"
@@ -1394,6 +1412,8 @@ Dim key = Credentials.Read("Timetable service")    ' Nothing if it isn't saved
 ```
 
 `Credentials.Save` and `Credentials.Remove` let a program keep a value that changes, such as a sign-in that is renewed on each run. Other programs that you run can read the same secrets. Imported modules cannot use `Credentials`, so your program decides which secrets to pass to them. A Linux server without a desktop session usually has no credential store, and the routines then raise an error. Use [`Environment`](#settings-and-secrets) there.
+
+On macOS, GeoBasic uses the signed-in user's default keychain. Unlock it before saving or reading credentials. macOS may ask for permission when a different executable accesses an existing item. GeoBasic reports a failure if access is denied.
 
 See the [credentials example](examples/credentials.bas) and the [Credentials module specification](docs/language-specification.md#optional-credentials-module).
 

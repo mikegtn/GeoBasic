@@ -3,6 +3,8 @@
 On Linux each case runs in a private D-Bus session with its own home folder, so the user's
 keyring is never touched. It needs dbus-run-session, gnome-keyring-daemon and secret-tool.
 On Windows it uses Windows Credential Manager with a random name and removes the entry.
+On macOS this script checks the terminal prompt without saving anything. Run GeoBasic.Tests
+with --credential-store for the native lifecycle in a disposable private keychain.
 """
 
 import argparse
@@ -44,23 +46,36 @@ def run(command, stdin="", env=None, code=0):
 def typed(command, keys, env):
     """Run a command on a terminal of its own, type the keys once it asks, and return everything it displayed."""
     import pty
+    import select
+    import signal
+    import termios
     process, terminal = pty.fork()
     if process == 0:
         os.execvpe(command[0], command, {**env, "TERM": "xterm"})
     screen = b""
     sent = False
-    while True:
-        try:
-            block = os.read(terminal, 4096)
-        except OSError:
-            break
-        if not block:
-            break
-        screen += block
-        if not sent and b"not shown" in screen:
-            os.write(terminal, keys.encode())
-            sent = True
-    os.waitpid(process, 0)
+    try:
+        while True:
+            if not select.select([terminal], [], [], 30)[0]:
+                raise TimeoutError("save-credential did not complete its prompt")
+            try:
+                block = os.read(terminal, 4096)
+            except OSError:
+                break
+            if not block:
+                break
+            screen += block
+            if not sent and b"not shown" in screen:
+                if termios.tcgetattr(terminal)[3] & termios.ECHO:
+                    raise AssertionError("save-credential left terminal echo enabled")
+                os.write(terminal, keys.encode())
+                sent = True
+    except BaseException:
+        os.kill(process, signal.SIGKILL)
+        raise
+    finally:
+        os.close(terminal)
+        os.waitpid(process, 0)
     return screen.decode("utf-8", "replace")
 
 
@@ -162,6 +177,14 @@ def main():
         print("PASS save-credential refuses a missing or bad name, a secret argument and an empty secret")
         if os.name == "nt":
             windows(runtime, directory)
+        elif sys.platform == "darwin":
+            # Both responses must fail validation before opening any keychain.
+            name = f"GeoBasic prompt test {uuid.uuid4().hex}"
+            for response in ("\r", "sentinel\0suffix\r"):
+                screen = typed([*runtime, "save-credential", name], response, os.environ)
+                assert f"Secret for {name} (not shown):" in screen and "nothing was saved" in screen
+                assert "sentinel" not in screen and "suffix" not in screen
+            print("PASS macOS terminal echo, blank input and embedded NUL rejection")
         else:
             linux(runtime, directory, directory)
 

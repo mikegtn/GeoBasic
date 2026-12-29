@@ -1,0 +1,99 @@
+name: macOS conformance
+
+on:
+  workflow_dispatch:
+  push:
+    paths: &paths
+      - '.github/workflows/macos-conformance.yml'
+      - 'src/**'
+      - 'compiler/**'
+      - 'scripts/**'
+      - 'installer/licenses/**'
+      - 'tests/**'
+      - 'examples/**'
+      - 'GeoBasic.sln'
+  pull_request:
+    paths: *paths
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    name: Native macOS (${{ matrix.rid }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-26
+            rid: osx-arm64
+            arch: arm64
+            machine: arm64
+          - os: macos-26-intel
+            rid: osx-x64
+            arch: x64
+            machine: x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      RID: ${{ matrix.rid }}
+      PYTHONDONTWRITEBYTECODE: '1'
+      PYTHONUNBUFFERED: '1'
+      PYTHONUTF8: '1'
+      NO_PROXY: 127.0.0.1,localhost
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+          architecture: ${{ matrix.arch }}
+      - name: Confirm native architecture and build the solution
+        run: |
+          test "$(uname -m)" = "${{ matrix.machine }}"
+          test "$(sysctl -in sysctl.proc_translated)" != 1
+          test "$(python -c 'import platform; print(platform.machine())')" = "${{ matrix.machine }}"
+          test "$(dotnet --info | awk '/^ *RID:/ {print $2}')" = "$RID"
+          echo "GEOBASIC_MODULE_STORE=$RUNNER_TEMP/test-modules" >> "$GITHUB_ENV"
+          dotnet build GeoBasic.sln -c Release
+      - name: Exercise source, bytecode and a disposable macOS Keychain
+        run: |
+          tests=tests/GeoBasic.Tests/bin/Release/net10.0/GeoBasic.Tests.dll
+          dotnet "$tests" --credentials-conformance
+          dotnet "$tests" --credential-store
+          dotnet "$tests" --everyday-language
+          dotnet "$tests" --everyday-library
+      - name: Publish the two compiler commands and package the portable build
+        run: |
+          python tests/portable_packaging_test.py
+          pwsh -NoProfile -File scripts/Publish-Standalone.ps1 -Runtime "$RID" \
+            -OutputDirectory "$RUNNER_TEMP/templates/$RID" -ArtifactsDirectory "$RUNNER_TEMP/build"
+          python scripts/package_portable.py --templates "$RUNNER_TEMP/templates" \
+            --output "$RUNNER_TEMP/packages" --version ci --rid "$RID"
+          mkdir "$RUNNER_TEMP/native"
+          tar -xzf "$RUNNER_TEMP/packages/GeoBasic-ci-$RID.tar.gz" -C "$RUNNER_TEMP/native"
+      - name: Verify both compilers, signatures and standalone execution
+        run: |
+          cli="$RUNNER_TEMP/native/geobasic"
+          for command in "$cli" "$cli-cs"; do
+            codesign --verify --strict "$command"
+            python tests/native_bundle_conformance.py --runtime "$command" --rid "$RID"
+            python tests/macos_linker_conformance.py --runtime "$command" --template "$command" --rid "$RID"
+          done
+          python tests/credential_store_test.py --runtime "$cli"
+          python tests/dual_compiler_conformance.py --self-hosted "$cli" --reference "$cli-cs"
+          python tests/linker_conformance.py --runtime "$cli"
+          python tests/compiler_conformance.py --runtime "$cli-cs"
+      - name: Exercise HTTP and MCP from the extracted package
+        run: |
+          python -m venv "$RUNNER_TEMP/client"
+          client="$RUNNER_TEMP/client/bin/python"
+          "$client" -m pip install --disable-pip-version-check -r tests/http/requirements.txt
+          "$client" tests/http/conformance.py --directory "$RUNNER_TEMP/native" --rid "$RID"

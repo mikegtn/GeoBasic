@@ -13,6 +13,7 @@ internal static class StandaloneLinker
     private const int DigestLength = 32;
     private static readonly string[] SupportedRids = [
         "win-x64", "win-arm64", "win-x86",
+        "osx-arm64", "osx-x64",
         "linux-x64", "linux-arm64", "linux-arm",
         "linux-musl-x64", "linux-musl-arm64", "linux-musl-arm"
     ];
@@ -22,7 +23,7 @@ internal static class StandaloneLinker
     {
         exitCode = 0;
         string? process = Environment.ProcessPath;
-        if (process is null || !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux()))
+        if (process is null || !(OperatingSystem.IsWindows() || OperatingSystem.IsLinux() || OperatingSystem.IsMacOS()))
             return false;
 
         byte[] bytecode;
@@ -107,6 +108,7 @@ internal static class StandaloneLinker
             {
                 host.CopyTemplate(source, file);
                 WritePayload(file, bytecode);
+                host.FinishImage(file);
                 file.Flush(flushToDisk: true);
             }
             if (!windows && !OperatingSystem.IsWindows())

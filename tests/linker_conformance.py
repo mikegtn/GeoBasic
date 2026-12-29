@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 EXPECTED = ["Hello Bristol", "13", "#FF112233", "1", "True", "Bristol"]
@@ -63,6 +64,17 @@ def assert_program(executable, directory, environment, *arguments):
     result = run(executable, *arguments, cwd=directory, stdin="Bristol\n", environment=environment)
     if result != EXPECTED or (directory / "result.txt").read_text(encoding="utf-8-sig") != "Bristol":
         raise AssertionError(f"Incorrect standalone output: {result}")
+
+
+def write_damaged(path, data):
+    path.write_bytes(data)
+    if os.name != "nt":
+        path.chmod(0o755)
+    if sys.platform == "darwin":
+        # macOS checks the outer signature before GeoBasic can diagnose the
+        # damaged inner bytecode. Sign only this deliberately broken fixture.
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", "--timestamp=none",
+                        "--identifier", "geobasic.test.damaged", path], check=True, timeout=30)
 
 
 def sign_windows(paths, thumbprint):
@@ -188,13 +200,15 @@ def main():
             raise AssertionError("Missing linked program marker.")
         linked_bytes[marker + 16 + 4 + 4 + 32] ^= 1
         damaged = root / ("damaged" + suffix)
-        damaged.write_bytes(linked_bytes)
-        if os.name != "nt":
-            damaged.chmod(0o755)
+        write_damaged(damaged, linked_bytes)
         run(damaged, "--help", cwd=working, code=2, diagnostic="checksum", environment=isolated)
         linked_bytes = bytearray(linked.read_bytes())
-        linked_bytes[-1] ^= 1
-        damaged.write_bytes(linked_bytes)
+        footer = linked_bytes.rfind(b"GB-END-PROGRAM!!")
+        if footer < 0:
+            raise AssertionError("Missing linked program footer.")
+        linked_bytes[footer] ^= 1
+        damaged = root / ("damaged-footer" + suffix)
+        write_damaged(damaged, linked_bytes)
         run(damaged, cwd=working, code=2, diagnostic="footer", environment=isolated)
         print("PASS damaged standalone payload and footer detection")
 

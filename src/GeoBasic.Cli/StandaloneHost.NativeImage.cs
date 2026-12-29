@@ -13,7 +13,9 @@ internal sealed partial class StandaloneHost
             return ReadPeImage(stream);
         if (header.SequenceEqual("\u007fELF"u8))
             return ReadElfImage(stream);
-        throw InvalidHost("The executable must be a Windows PE or Linux ELF image.");
+        if (System.Buffers.Binary.BinaryPrimitives.ReadUInt32LittleEndian(header) == 0xfeedfacf)
+            return ReadMachImage(stream);
+        throw InvalidHost("The executable must be a Windows PE, Linux ELF or 64-bit macOS Mach-O image.");
     }
 
     private static NativeImage ReadPeImage(Stream stream)
