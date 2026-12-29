@@ -909,7 +909,7 @@ Class mapping uses public readable members for serialisation and public writable
 
 ## MCP servers
 
-To host tools written in GeoBasic, see the [0.51 Streamable HTTP prototype](prototypes/http/README.md). It includes OAuth discovery, two BASIC tools and an independent Python client test.
+The 0.51 [HttpApi module](prototypes/http/HttpApi.bas) registers HTTP routes and MCP tools with typed references to GeoBasic functions. The [Streamable HTTP prototype](prototypes/http/README.md) uses one greeting handler for both. It includes OAuth discovery and an independent Python client test.
 
 `MCPServer` connects to a remote HTTP or HTTPS Model Context Protocol server. It exposes server-advertised tools, prompts and resources through typed metadata and supports direct named tool invocations.
 

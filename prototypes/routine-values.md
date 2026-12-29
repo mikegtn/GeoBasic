@@ -16,18 +16,19 @@ Changing the declared result of `PlatformCount` to String makes the binding fail
 
 ## Registering MCP tools
 
-The [HTTP sample](http/api.bas) builds the same registry for listings and calls. A listing needs each tool's schema and description, while a call also needs its implementation. The original sample used a separate class for each tool with a single `Invoke` method. Both registrations now name the function directly.
+The [HTTP sample](http/api.bas) shares a single reference to `Greet` between an HTTP route and an MCP tool. The [HttpApi module](http/HttpApi.bas) defines the signature as `Delegate Function Handler(input As JsonValue, subject As String) As JsonValue`.
 
 ```basic
-Delegate Function ToolHandler(arguments As JsonValue, subject As String) As JsonValue
-
-tools.Add(New RegisteredTool("greet", greetingHelp, greeting, AddressOf Greet As ToolHandler))
-tools.Add(New RegisteredTool("journey_minutes", journeyHelp, journey, AddressOf JourneyMinutes As ToolHandler))
+Dim app = New HttpApi.Router()
+Dim greetingHandler = AddressOf Greet As HttpApi.Handler
+app.MapProtected("POST", "/v1/greeting", "greeting:write", greetingHandler)
+app.Tool("greet", greetingHelp, greeting, greetingHandler)
+app.Tool("journey_minutes", journeyHelp, journey, AddressOf JourneyMinutes As HttpApi.Handler)
 ```
 
-Listing tools reads the descriptions and schemas without running either function. On a call, `RegisteredTool.CallTool` checks the supplied keys, then calls `Me.handler.Invoke(arguments, subject)`. The host still supplies the verified subject separately. The HTTP greeting route calls the same `Greet` function directly.
+The router stores each description alongside its handler. Listing tools reads only the descriptions and schemas. On a call, the router checks the argument names and invokes the registered function with the arguments and the verified subject. Each route can require its own scope. The host checks the caller's token before the function runs.
 
-Changing the unused `subject` parameter of `JourneyMinutes` from String to Integer makes both compilers reject its registration with `Function 'JourneyMinutes' does not match delegate signature 'ToolHandler'.` The error points to the binding even though the function body still type-checks.
+Changing the unused `subject` parameter of `JourneyMinutes` from String to Integer makes both compilers reject its registration with `Function 'JourneyMinutes' does not match delegate signature 'HttpApi.Handler'.` The error points to the binding even though the function body still type-checks.
 
 Both compilers generate a stateless forwarding class for each function and signature pair in a source unit. This preserves the existing call checks and object semantics. It still costs an allocation when a reference is created and an extra method call when it runs.
 

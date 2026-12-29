@@ -8,10 +8,9 @@ using Microsoft.IdentityModel.Tokens;
 
 internal sealed record HttpAuthentication(Uri Authority, string Audience, Uri? PublicResource)
 {
-    public const string GreetingPolicy = "Greeting";
+    public const string ApiPolicy = "HttpApi";
     public const string McpPolicy = "Mcp";
     public const string MetadataPath = "/.well-known/oauth-protected-resource/mcp";
-    private const string GreetingScope = "greeting:write";
     private const string McpScope = "mcp:tools";
 
     public static HttpAuthentication? FromEnvironment()
@@ -69,24 +68,28 @@ internal sealed record HttpAuthentication(Uri Authority, string Audience, Uri? P
     public void AddServices(IServiceCollection services)
     {
         services.AddAuthentication()
-            .AddJwtBearer(GreetingPolicy, options => ConfigureBearer(options, Audience, GreetingScope))
+            .AddJwtBearer(ApiPolicy, options => ConfigureBearer(options, Audience))
             .AddJwtBearer(McpPolicy);
         services.AddOptions<JwtBearerOptions>(McpPolicy).Configure<IServer>((options, server) =>
         {
             var resource = Resource(server);
-            ConfigureBearer(options, resource.AbsoluteUri, McpScope, new Uri(resource, MetadataPath));
+            ConfigureBearer(options, resource.AbsoluteUri, new Uri(resource, MetadataPath));
         });
         var policies = services.AddAuthorizationBuilder();
-        AddPolicy(GreetingPolicy, GreetingScope);
-        AddPolicy(McpPolicy, McpScope);
+        AddPolicy(ApiPolicy);
+        AddPolicy(McpPolicy);
 
-        void AddPolicy(string scheme, string scope) => policies.AddPolicy(scheme, policy => policy
+        void AddPolicy(string scheme) => policies.AddPolicy(scheme, policy => policy
             .AddAuthenticationSchemes(scheme)
             .RequireAuthenticatedUser()
-            .RequireAssertion(context => Scopes(context.User).Contains(scope, StringComparer.Ordinal)));
+            .RequireAssertion(context => context.Resource is HttpContext http &&
+                Scopes(context.User).Contains(RequiredScope(scheme, http), StringComparer.Ordinal)));
     }
 
-    private void ConfigureBearer(JwtBearerOptions options, string audience, string scope, Uri? metadata = null)
+    private static string RequiredScope(string scheme, HttpContext context) =>
+        scheme == McpPolicy ? McpScope : HttpRoute.For(context).Scope;
+
+    private void ConfigureBearer(JwtBearerOptions options, string audience, Uri? metadata = null)
     {
         options.Authority = Authority.AbsoluteUri;
         options.RequireHttpsMetadata = Authority.Scheme == Uri.UriSchemeHttps;
@@ -109,9 +112,9 @@ internal sealed record HttpAuthentication(Uri Authority, string Audience, Uri? P
             RequireExpirationTime = true,
             ClockSkew = TimeSpan.FromSeconds(30)
         };
-        string required = $"scope=\"{scope}\"";
-        if (metadata is not null)
-            required += $", resource_metadata=\"{metadata.AbsoluteUri}\"";
+        string Challenge(string scheme, HttpContext context) =>
+            $"scope=\"{RequiredScope(scheme, context)}\"" +
+            (metadata is null ? "" : $", resource_metadata=\"{metadata.AbsoluteUri}\"");
         options.Events = new JwtBearerEvents
         {
             OnTokenValidated = context =>
@@ -132,12 +135,13 @@ internal sealed record HttpAuthentication(Uri Authority, string Audience, Uri? P
                 context.HandleResponse();
                 context.Response.StatusCode = StatusCodes.Status401Unauthorized;
                 var error = context.AuthenticateFailure is null ? "" : "error=\"invalid_token\", ";
-                context.Response.Headers.WWWAuthenticate = $"Bearer {error}{required}";
+                context.Response.Headers.WWWAuthenticate = $"Bearer {error}{Challenge(context.Scheme.Name, context.HttpContext)}";
                 return Task.CompletedTask;
             },
             OnForbidden = context =>
             {
-                context.Response.Headers.WWWAuthenticate = $"Bearer error=\"insufficient_scope\", {required}";
+                context.Response.Headers.WWWAuthenticate =
+                    $"Bearer error=\"insufficient_scope\", {Challenge(context.Scheme.Name, context.HttpContext)}";
                 return Task.CompletedTask;
             }
         };

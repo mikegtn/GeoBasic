@@ -1,6 +1,6 @@
 # GeoBasic HTTP and MCP prototype
 
-The 0.51 development host uses ASP.NET Core and the official C# MCP SDK. The [GeoBasic program](api.bas) supplies both tool definitions and their implementations. Its source uses typed function references, so build the 0.51 runtime from this checkout with the .NET 10 SDK. The host prints its loopback address on startup. Omit the port to use a free one.
+The [GeoBasic program](api.bas) registers HTTP routes and MCP tools with the [HttpApi module](HttpApi.bas). The ASP.NET Core host validates access tokens and handles Streamable HTTP with the official C# MCP SDK. Build the 0.51 runtime from this checkout with the .NET 10 SDK to use typed function references. The host prints its loopback address on startup. Omit the port to use a free one.
 
 ```sh
 dotnet build src/GeoBasic.Cli -c Release
@@ -11,9 +11,37 @@ dotnet run --project prototypes/http -- "$PWD/src/GeoBasic.Cli/bin/Release/net10
 
 Use a local handler you trust. Each HTTP operation, tool listing or tool call that reaches BASIC runs in its own process. The host accepts four concurrent requests and limits bodies to 64 KiB. An ordinary HTTP request has a ten-second deadline. MCP allows ten seconds to receive one request, ten seconds for the handler and two additional seconds to report a timeout on the response stream.
 
+## Registering routes and tools
+
+Place `HttpApi.bas` or its compiled `HttpApi.blc` beside the application. `Import HttpApi` prefers the compiled module if both are present. This example uses the same function reference for a protected HTTP route and an MCP tool.
+
+```basic
+Import HttpApi
+
+Function WhoAmI(input As JsonValue, subject As String) As JsonValue
+    Return HttpApi.Response(200, JsonSet(JsonObject(), "caller", JsonFromString(subject)))
+End Function
+
+Dim app = New HttpApi.Router()
+Dim who = AddressOf WhoAmI As HttpApi.Handler
+app.MapProtected("GET", "/identity", "identity:read", who)
+Dim schema = ParseJson("{""type"":""object"",""additionalProperties"":false}")
+app.Tool("who_am_i", "Return the authenticated caller.", schema, who)
+Print JsonText(app.Dispatch(ParseJson(ReadLine())))
+```
+
+- `Map(method, path, handler)` registers a public route. Its handler receives an empty subject.
+- `MapProtected(method, path, scope, handler)` requires one OAuth scope. The handler receives the verified subject separately from the JSON body.
+- `Tool(name, description, inputSchema, handler)` registers a tool under the MCP resource's `mcp:tools` scope. The router checks for an object, required keys and unexpected keys when `additionalProperties` is false. The function checks values, including types and formats. The router does not implement full JSON Schema validation.
+- `Dispatch(request)` invokes the selected function with the parsed JSON body or tool arguments and the subject. Return `HttpApi.Response(200, body)` on success or `HttpApi.ErrorResponse(400, message)` for bad input. The HTTP host also accepts other response statuses from 200 to 599.
+
+Register each method and path pair once. A path can have different scopes for different methods. Paths are case-insensitive literals with a leading slash, such as `/v1/greeting`. Use ASCII letters, digits, dots, hyphens, underscores and tildes within segments. Omit the trailing slash except for the root. The host reserves `/mcp`, its descendants and the OAuth metadata path. Tool names must be unique.
+
+Send a JSON body with `Content-Type: application/json` for POST, PUT and PATCH. An empty or malformed JSON body returns `400`. A bodyless GET supplies JSON null. The host returns `404` for an unknown path, `405` with an `Allow` header for an unsupported method and `415` for a non-JSON media type, including on `/echo`.
+
 ## Authentication
 
-Set `GEOBASIC_HTTP_AUTHORITY` to the HTTPS issuer URL of an OpenID Connect provider and `GEOBASIC_HTTP_AUDIENCE` to the greeting API's access-token audience. ASP.NET Core obtains signing keys from discovery and checks the signature, issuer, audience, lifetime and a non-blank string `sub`. Supply the required scope in `scope` or `scp`.
+Set `GEOBASIC_HTTP_AUTHORITY` to the HTTPS issuer URL of an OpenID Connect provider and `GEOBASIC_HTTP_AUDIENCE` to the access-token audience shared by the application's protected HTTP routes. ASP.NET Core obtains signing keys from discovery and checks the signature, issuer, audience, lifetime and a non-blank string `sub`. Supply the required scope in `scope` or `scp`.
 
 | Endpoint | Token audience | Required scope |
 | --- | --- | --- |
@@ -52,13 +80,19 @@ The host supports stateless Streamable HTTP. It accepts POST requests, including
 
 Use 24-hour `HH:mm` times. An earlier arrival means the following day. Equal times give zero minutes. Both tools return structured content and its JSON text equivalent. Bad arguments produce a tool result with `isError` set. An unknown tool produces JSON-RPC error `-32602`.
 
-## The GeoBasic handler
+## Host and program contract
 
-The host sends one UTF-8 JSON line to standard input. Read it with `ParseJson(ReadLine())`. The envelope contains `method`, `path`, `query`, `contentType` and a string `body`. On protected routes it also contains `identity.subject` and `identity.scopes` from the validated token. The host keeps the bearer token out of the envelope.
+The host sends one UTF-8 JSON line to standard input. The envelope contains `method`, `path`, `query`, `contentType` and a string `body`. On protected routes it also contains `identity.subject` and `identity.scopes` from the validated token. The host keeps the bearer token out of the envelope. Print one JSON object containing an integer `status` and JSON `body`, then exit with zero.
 
-For `/mcp` the SDK handles protocol negotiation and framing. The handler receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. Print one JSON object containing an integer `status` and JSON `body`, then exit with zero.
+Before opening its listener, the host runs the program once with method `routes/list`, an empty path and body `"{}"`. `Router.Dispatch` answers this internal request automatically, without invoking any handlers. Hand-written programs must also answer it. A program with only MCP tools can return an empty array of routes.
 
-[`ToolRegistry`](../routine-values.md#registering-mcp-tools) stores a typed reference to `Greet` or `JourneyMinutes` with each tool's description and schema. Both implement `Delegate Function ToolHandler(arguments As JsonValue, subject As String) As JsonValue`. The greeting route also calls `Greet` directly.
+```json
+{"status":200,"body":{"routes":[{"method":"GET","path":"/identity","scope":"identity:read"}]}}
+```
+
+Use `"scope":""` for public routes. Invalid, duplicate or reserved routes stop startup. **Restart the host after changing routes or scopes.** Keep registration deterministic because each child process builds its own router. The host matches the method and path, checks the registered policy and passes the canonical route to GeoBasic. The module checks the required scope again before invoking the handler.
+
+For `/mcp` the SDK handles protocol negotiation and framing. The program receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. [Function references](../routine-values.md#registering-mcp-tools) stay inside the GeoBasic process. Listings expose only tool metadata.
 
 ## Verification
 
@@ -70,14 +104,18 @@ python prototypes/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/g
 python prototypes/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
-The source run uses the shared runtime's reference frontend. To test bytecode from each compiler, run these commands in PowerShell from the repository root.
+Both tests also run a [second application](tests/alternate.bas) with different routes, a different HTTP scope and its own MCP tool. To exercise a compiled module without its source, run these commands in PowerShell from the repository root. Each compiler builds the sample against the same stand-alone module.
 
 ```powershell
 $runtime = 'src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll'
 $build = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
-dotnet $runtime compile prototypes/http/api.bas "$build/reference.blc"
+dotnet $runtime compile prototypes/http/HttpApi.bas "$build/HttpApi.blc"
+Copy-Item prototypes/http/api.bas "$build/api.bas"
+dotnet $runtime compile "$build/api.bas" "$build/reference.blc"
 dotnet $runtime compile compiler/main.bas "$build/compiler.blc"
-@('prototypes/http/api.bas', "$build/self.blc") | dotnet $runtime run "$build/compiler.blc"
-python prototypes/http/mcp_smoke.py --runtime $runtime --program "$build/reference.blc"
-python prototypes/http/mcp_smoke.py --runtime $runtime --program "$build/self.blc"
+@("$build/api.bas", "$build/self.blc") | dotnet $runtime run "$build/compiler.blc"
+foreach ($name in 'reference', 'self') {
+    python prototypes/http/smoke.py --runtime $runtime --program "$build/$name.blc"
+    python prototypes/http/mcp_smoke.py --runtime $runtime --program "$build/$name.blc"
+}
 ```

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import queue
 import secrets
+import shutil
 import subprocess
 from tempfile import TemporaryDirectory
 import threading
@@ -123,31 +124,87 @@ def build_host(build):
     return Path(build) / 'GeoBasic.HttpPrototype.dll'
 
 
-def smoke(runtime):
-    root = Path(__file__).resolve().parent
+ALTERNATE = Path(__file__).with_name('tests') / 'alternate.bas'
+
+
+def smoke(runtime, program):
     with TemporaryDirectory(prefix='geobasic-http-') as build:
         host_dll = build_host(build)
-        sample = (root / 'api.bas').read_text(encoding='utf-8-sig')
-        fixture = Path(build) / 'fixture.bas'
-        fixture.write_text(sample.replace('    Case Else', """    Case "GET /overflow"
-        For item As Integer = 1 To 10000
-            Print "Simulated handler diagnostics that exceed the output limit."
-        Next item
-    Case Else"""), encoding='utf-8')
         runtime = Path(runtime).resolve()
+        exercise_compiled_module(runtime, Path(build))
+        exercise_invalid_routes(host_dll, runtime, build)
         with TestIssuer().serve() as issuer:
-            with run_host(host_dll, runtime, fixture) as origin:
+            with run_host(host_dll, runtime, program) as origin:
                 exercise_public_routes(origin)
                 expect(origin, '/v1/greeting', 503, value={'name': 'Mike'}, token=issuer.token(),
                        case='missing authority and audience fail closed')
-            with run_host(host_dll, runtime, fixture, issuer) as origin:
+            with run_host(host_dll, runtime, program, issuer) as origin:
                 exercise_authenticated_greeting(origin, issuer)
+            with run_host(host_dll, runtime, ALTERNATE, issuer) as origin:
+                exercise_alternate(origin, issuer)
+
+
+def exercise_compiled_module(runtime, build):
+    # Resolve Import HttpApi with only the compiled module beside the application.
+    cli = ['dotnet', runtime] if runtime.suffix.lower() == '.dll' else [runtime]
+    root = Path(__file__).resolve().parent
+    subprocess.run([*cli, 'compile', root / 'HttpApi.bas', build / 'HttpApi.blc'], check=True, timeout=30)
+    program = build / 'api.bas'
+    shutil.copyfile(root / 'api.bas', program)
+
+    def dispatch(method, path, body, **extra):
+        request = {'method': method, 'path': path, 'body': json.dumps(body), **extra}
+        result = subprocess.run([*cli, 'run', program], input=json.dumps(request) + '\n',
+                                text=True, stdout=subprocess.PIPE, check=True, timeout=15)
+        return json.loads(result.stdout)
+
+    routes = dispatch('routes/list', '', {})
+    assert routes == {'status': 200, 'body': {'routes': [
+        {'method': 'GET', 'path': '/health', 'scope': ''},
+        {'method': 'POST', 'path': '/echo', 'scope': ''},
+        {'method': 'POST', 'path': '/v1/greeting', 'scope': 'greeting:write'},
+    ]}}, routes
+    identity = {'subject': 'test', 'scopes': ['greeting:write']}
+    greeting = {'name': 'Mike', 'identity': identity}
+    assert dispatch('POST', '/v1/greeting', greeting)['status'] == 500
+    assert dispatch('tools/list', '/mcp', {}, identity=identity)['status'] == 500
+    reply = dispatch('POST', '/v1/greeting', greeting, identity=identity)
+    assert reply == {'status': 200, 'body': {'message': 'Hello, Mike!', 'subject': 'test'}}, reply
+    print('PASS compiled HttpApi import, route metadata and identity checks inside GeoBasic')
+
+
+def host_environment():
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GEOBASIC_HTTP_')}
+    env['Kestrel__Endpoints__Ambient__Url'] = 'http://127.0.0.1:0'
+    return env
+
+
+def exercise_invalid_routes(host, runtime, build):
+    # A hand-written handler can bypass the module. Validate its policies before listening.
+    program = Path(build) / 'invalid.bas'
+    route = {'method': 'GET', 'path': '/identity', 'scope': 'identity:read'}
+    reserved = 'Reserved or duplicate HTTP route'
+    invalid = 'Invalid HTTP method'
+    for routes, error in [
+        ([route, {**route, 'path': '/IDENTITY', 'scope': ''}], reserved),
+        ([{**route, 'path': '/MCP'}], reserved),
+        ([{**route, 'path': '/.well-known/oauth-protected-resource/mcp'}], reserved),
+        ([{**route, 'path': '/{name}'}], invalid),
+        ([{**route, 'scope': 'one two'}], invalid),
+        ([{'method': 'GET', 'path': '/missing-scope'}], invalid),
+    ]:
+        reply = json.dumps({'status': 200, 'body': {'routes': routes}}).replace('"', '""')
+        program.write_text(f'Dim request = ReadLine()\nPrint "{reply}"\n', encoding='utf-8')
+        result = subprocess.run(['dotnet', host, runtime, program], env=host_environment(),
+                                text=True, capture_output=True, timeout=15)
+        assert result.returncode == 2 and error in result.stderr, (routes, result)
+        assert 'Listening on ' not in result.stdout
+    print('PASS rejected duplicate, reserved and invalid routes before listening')
 
 
 @contextmanager
 def run_host(host_dll, runtime, program, issuer=None, *, public_resource=None):
-    env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GEOBASIC_HTTP_')}
-    env['Kestrel__Endpoints__Ambient__Url'] = 'http://127.0.0.1:0'
+    env = host_environment()
     if issuer:
         env.update({
             'GEOBASIC_HTTP_AUTHORITY': issuer.origin,
@@ -193,12 +250,12 @@ def run_host(host_dll, runtime, program, issuer=None, *, public_resource=None):
 
 
 def expect(origin, path, status, *, value=None, raw_body=None, token=None,
-           content_type='application/json', body=None, case=None):
+           content_type='application/json', body=None, case=None, method=None):
     data = json.dumps(value).encode('utf-8') if value is not None else raw_body
     headers = {'Content-Type': content_type}
     if token is not None:
         headers['Authorization'] = 'Bearer ' + token
-    request = Request(origin + path, data=data, headers=headers)
+    request = Request(origin + path, data=data, headers=headers, method=method)
     try:
         response = urlopen(request, timeout=10)
     except HTTPError as error:
@@ -218,11 +275,31 @@ def exercise_public_routes(origin):
     expect(origin, '/health', 200, body={'status': 'ok'})
     echo = {'word': 'Cwmbrân', 'quotes': '"\n'}
     expect(origin, '/echo', 200, value=echo, body=echo)
+    expect(origin, '/echo', 415, value=echo, content_type='text/plain')
     expect(origin, '/missing', 404, body={'error': 'Route not found'})
     expect(origin, '/echo', 413, value={'value': 'a' * 66000})
-    expect(origin, '/overflow', 502, body={'error': 'The GeoBasic handler did not produce a valid response.'})
-    expect(origin, '/health', 200, body={'status': 'ok'})
+    expect(origin, '/echo', 400, raw_body=b'', body={'error': 'The request body is not valid JSON.'})
+    expect(origin, '/echo', 400, raw_body=b'{', body={'error': 'The request body is not valid JSON.'})
     print('PASS loopback GeoBasic HTTP requests and responses')
+
+
+def exercise_alternate(origin, issuer):
+    # The same path has a public POST and a protected GET supplied by a different program.
+    expect(origin, '/v1/greeting', 404, value={})
+    expect(origin, '/routes/list', 404)
+    methods = expect(origin, '/identity', 405, method='DELETE')['Allow']
+    assert set(methods.split(', ')) == {'GET', 'POST'}, methods
+    expect(origin, '/identity', 200, value={'subject': 'forged'}, body={'caller': ''})
+    expect(origin, '/identity', 401)
+    expect(origin, '/IDENTITY/', 401)
+    denied = expect(origin, '/identity', 403, token=issuer.token())
+    assert 'scope="identity:read"' in denied['WWW-Authenticate']
+    token = issuer.token(scope='identity:read')
+    expect(origin, '/identity', 200, token=token, body={'caller': 'user-123'})
+    expect(origin, '/IDENTITY/', 200, token=token, body={'caller': 'user-123'})
+    expect(origin, '/overflow', 502, body={'error': 'The GeoBasic handler did not produce a valid response.'})
+    expect(origin, '/identity', 200, token=token, body={'caller': 'user-123'})
+    print('PASS second GeoBasic router, per-method scopes, identity isolation and output limit recovery')
 
 
 def exercise_authenticated_greeting(origin, issuer):
@@ -232,7 +309,7 @@ def exercise_authenticated_greeting(origin, issuer):
     valid_token = issuer.token()
     expect(origin, '/health', 200, body={'status': 'ok'})
     expect(origin, '/echo', 200, value=greeting, body=greeting)
-    assert expect(origin, path, 405).get('Allow') == 'POST'
+    assert expect(origin, path, 405, body={'error': 'Use POST for this endpoint.'}).get('Allow') == 'POST'
     expect(origin, path, 200, value=greeting, token=valid_token, body=expected)
     expect(origin, path, 200, value=greeting, token=issuer.token(scope=None, scp='greeting:write'),
            body=expected, case='scp claim grants the required scope')
@@ -277,4 +354,6 @@ def exercise_authenticated_greeting(origin, issuer):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--runtime', required=True, help='Path to the geobasic executable or DLL')
-    smoke(parser.parse_args().runtime)
+    parser.add_argument('--program', type=Path, default=Path(__file__).with_name('api.bas'))
+    args = parser.parse_args()
+    smoke(args.runtime, args.program.resolve())

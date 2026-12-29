@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using Microsoft.AspNetCore.Http.Features;
 
 const int MaximumBody = 64 * 1024;
 const int MaximumOutput = 256 * 1024;
@@ -38,6 +39,23 @@ catch (ArgumentException error)
     return 2;
 }
 
+// Ask the trusted program for its policies before accepting any network traffic.
+HttpRoute[] routes;
+try
+{
+    using var deadline = new CancellationTokenSource(timeLimit);
+    var (status, body) = await RunHandler(new RequestEnvelope("routes/list", "", "", "application/json", "{}", null), deadline.Token);
+    if (status != 200)
+        throw new InvalidOperationException("The program must respond to routes/list.");
+    routes = HttpRoute.Read(body);
+}
+catch (Exception error) when (error is IOException or JsonException or InvalidOperationException or
+                              OperationCanceledException or System.ComponentModel.Win32Exception)
+{
+    Console.Error.WriteLine($"Cannot load GeoBasic routes. {error.Message}");
+    return 2;
+}
+
 var builder = WebApplication.CreateSlimBuilder();
 // This prototype owns its listeners. Ambient Kestrel configuration can add endpoints to Listen().
 builder.Configuration.Sources.Clear();
@@ -60,11 +78,9 @@ builder.WebHost.ConfigureKestrel(options =>
 await using var app = builder.Build();
 using var slots = new SemaphoreSlim(4);
 
-const string GreetingPath = "/v1/greeting";
 app.UseRouting();
 if (authentication is null)
 {
-    app.MapPost(GreetingPath, context => Fail(context, 503, "Greeting authentication is not configured."));
     app.Map("/mcp", context => Fail(context, 503, "MCP authentication is not configured."));
     app.MapGet(HttpAuthentication.MetadataPath, context => Fail(context, 503, "MCP authentication is not configured."));
 }
@@ -81,40 +97,45 @@ else
     });
     app.UseAuthentication();
     app.UseAuthorization();
-    app.MapPost(GreetingPath, HandleGreeting).RequireAuthorization(HttpAuthentication.GreetingPolicy);
     app.MapGet(HttpAuthentication.MetadataPath, authentication.Metadata);
     app.MapMcp("/mcp").RequireAuthorization(HttpAuthentication.McpPolicy);
     // The SDK's JSON endpoint drops out of routing for a missing or unsupported content type.
     app.Map("/mcp", context => HttpMethods.IsPost(context.Request.Method)
         ? Fail(context, 415, "Send an application/json request.")
-        : PostRequired(context)).WithOrder(1).RequireAuthorization(HttpAuthentication.McpPolicy);
+        : MethodNotAllowed(context, ["POST"])).WithOrder(1).RequireAuthorization(HttpAuthentication.McpPolicy);
 }
 
 app.Use(LimitRequests);
-app.Map(GreetingPath, PostRequired).WithOrder(1);
-app.MapFallback("/{**path}", context => Dispatch(context));
+foreach (var path in routes.GroupBy(route => route.Path, StringComparer.OrdinalIgnoreCase))
+{
+    foreach (var route in path)
+    {
+        var endpoint = app.MapMethods(route.Path, [route.Method], Dispatch).WithMetadata(route);
+        if (route.Scope.Length != 0 && authentication is not null)
+            endpoint.RequireAuthorization(HttpAuthentication.ApiPolicy);
+    }
+    var allowed = path.Select(route => route.Method).ToArray();
+    app.Map(path.Key, context => MethodNotAllowed(context, allowed)).WithOrder(1);
+}
 
 await app.StartAsync();
 Console.WriteLine($"Listening on {app.Urls.Single()}");
 await app.WaitForShutdownAsync();
 return 0;
 
-static Task PostRequired(HttpContext context)
+static Task MethodNotAllowed(HttpContext context, string[] allowed)
 {
-    context.Response.Headers.Allow = "POST";
-    return Fail(context, 405, "Use POST for this endpoint.");
-}
-
-Task HandleGreeting(HttpContext context)
-{
-    if (!context.Request.HasJsonContentType())
-        return Fail(context, 415, "Send the request body as JSON.");
-
-    return Dispatch(context, HttpAuthentication.IdentityFor(context.User));
+    context.Response.Headers.Allow = string.Join(", ", allowed);
+    return Fail(context, 405, $"Use {string.Join(" or ", allowed)} for this endpoint.");
 }
 
 async Task LimitRequests(HttpContext context, RequestDelegate next)
 {
+    if (context.GetEndpoint() is null)
+    {
+        await Fail(context, 404, "Route not found");
+        return;
+    }
     var disconnected = context.RequestAborted;
     if (!await slots.WaitAsync(0, disconnected))
     {
@@ -172,13 +193,31 @@ async Task LimitRequests(HttpContext context, RequestDelegate next)
     }
 }
 
-async Task Dispatch(HttpContext context, RequestIdentity? identity = null)
+async Task Dispatch(HttpContext context)
 {
+    var route = HttpRoute.For(context);
+    RequestIdentity? identity = null;
+    if (route.Scope.Length != 0)
+    {
+        if (authentication is null)
+        {
+            await Fail(context, 503, "HTTP authentication is not configured.");
+            return;
+        }
+        identity = HttpAuthentication.IdentityFor(context.User);
+    }
+    if ((route.Method is "POST" or "PUT" or "PATCH" ||
+         context.Features.Get<IHttpRequestBodyDetectionFeature>()?.CanHaveBody == true) &&
+        !context.Request.HasJsonContentType())
+    {
+        await Fail(context, 415, "Send the request body as JSON.");
+        return;
+    }
     using var input = new StreamReader(context.Request.Body, new UTF8Encoding(false, true),
         detectEncodingFromByteOrderMarks: false, leaveOpen: true);
     var envelope = new RequestEnvelope(
-        context.Request.Method,
-        identity is null ? context.Request.Path.Value : GreetingPath,
+        route.Method,
+        route.Path,
         context.Request.QueryString.Value,
         context.Request.ContentType ?? "",
         await input.ReadToEndAsync(context.RequestAborted),

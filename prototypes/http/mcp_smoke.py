@@ -10,7 +10,7 @@ import httpx2
 from mcp import Client, MCPError
 from mcp.client.oauth import InMemoryOAuthStore, OAuthApp, RegisteredClient, ServerSettings, client_credentials
 
-from smoke import TestIssuer, build_host, run_host
+from smoke import ALTERNATE, TestIssuer, build_host, run_host
 
 
 async def exercise_http(origin, issuer):
@@ -78,14 +78,18 @@ def exercise_public_resource(origin, issuer, public_resource):
 def exercise_timeout(host, runtime, issuer, build):
     # Program exit waits for the watch. This holds a handler open without a busy loop.
     fixture = Path(build) / 'timeout.bas'
-    fixture.write_text("""Sub Changed(path As String)
+    fixture.write_text('''Sub Changed(path As String)
 End Sub
-Dim request = ParseJson(ReadLine())
-If JsonString(JsonGet(request, "method")) = "tools/list" Then
-    Watch("timeout.bas", Changed, Seconds(20))
+Dim method = JsonString(JsonGet(ParseJson(ReadLine()), "method"))
+If method = "routes/list" Then
+    Print "{""status"":200,""body"":{""routes"":[{""method"":""GET"",""path"":""/health"",""scope"":""""}]}}"
+Else
+    If method = "tools/list" Then
+        Watch("timeout.bas", Changed, Seconds(20))
+    End If
+    Print "{""status"":200,""body"":{""tools"":[]}}"
 End If
-Print "{""status"":200,""body"":{""tools"":[]}}"
-""", encoding='utf-8')
+''', encoding='utf-8')
 
     def slow_upload():
         yield b'{"jsonrpc":"2.0",'
@@ -107,7 +111,7 @@ Print "{""status"":200,""body"":{""tools"":[]}}"
     print('PASS slow upload, complete MCP timeout error and handler recovery')
 
 
-async def exercise_client(issuer):
+async def discover(issuer):
     url = issuer.mcp_resource
     registration = RegisteredClient(issuer=issuer.origin, client_id='mcp-smoke', client_secret=issuer.client_secret)
     settings = ServerSettings(client=registration, grant=client_credentials, scopes=['mcp:tools'])
@@ -117,13 +121,31 @@ async def exercise_client(issuer):
     assert discovery.resource == url and discovery.scopes == ('mcp:tools',)
     assert discovery.authorization_server.issuer == issuer.origin
     assert discovery.authorization_server.token_endpoint == issuer.origin + '/token'
+    return auth
+
+
+async def exercise_alternate(issuer):
+    auth = await discover(issuer)
+    async with Client(issuer.mcp_resource, auth=auth) as client:
+        tools = (await client.list_tools()).tools
+        assert [tool.name for tool in tools] == ['who_am_i']
+        result = await client.call_tool('who_am_i', {})
+        assert not result.is_error and result.structured_content == {'caller': 'mcp-smoke'}, result
+        assert (await client.call_tool('who_am_i', {'subject': 'forged'})).is_error
+    print('PASS independent Python client with the second GeoBasic tool registry')
+
+
+async def exercise_client(issuer):
+    url = issuer.mcp_resource
+    auth = await discover(issuer)
 
     for mode, version in [('auto', '2026-07-28'), ('legacy', '2025-11-25')]:
         async with Client(url, auth=auth, mode=mode) as client:
             assert client.protocol_version == version
             assert client.server_capabilities.tools is not None
-            tools = {tool.name: tool for tool in (await client.list_tools()).tools}
-            assert set(tools) == {'greet', 'journey_minutes'}
+            listed = (await client.list_tools()).tools
+            assert [tool.name for tool in listed] == ['greet', 'journey_minutes']
+            tools = {tool.name: tool for tool in listed}
             assert tools['greet'].input_schema['required'] == ['name']
             assert tools['journey_minutes'].input_schema['required'] == ['departure', 'arrival']
             cases = [
@@ -138,6 +160,7 @@ async def exercise_client(issuer):
                 assert json.loads(result.content[0].text) == expected
             for name, arguments in [
                 ('greet', {'name': ' '}),
+                ('greet', {}),
                 ('greet', {'name': 'Mike', 'subject': 'spoof'}),
                 ('journey_minutes', {'departure': '24:00', 'arrival': '00:00'}),
                 ('journey_minutes', {'departure': 1234}),
@@ -167,6 +190,9 @@ def smoke(runtime, program):
                 issuer.mcp_resource = origin + '/mcp'
                 asyncio.run(exercise_http(origin, issuer))
                 asyncio.run(exercise_client(issuer))
+            with run_host(host, runtime, ALTERNATE, issuer) as origin:
+                issuer.mcp_resource = origin + '/mcp'
+                asyncio.run(exercise_alternate(issuer))
 
 
 if __name__ == '__main__':
