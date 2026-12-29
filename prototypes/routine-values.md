@@ -1,6 +1,6 @@
 # Named functions and closures
 
-The [example](routine-values.bas) compares an immediate call with a function passed to its consumer. Run it with a 0.51 development build.
+The [example](routine-values.bas) compares an immediate call with a function passed to its consumer. Run it with GeoBasic 0.51.
 
     geobasic run prototypes/routine-values.bas
 

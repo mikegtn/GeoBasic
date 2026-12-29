@@ -44,7 +44,7 @@ jobs:
             rid: osx-x64
             arch: x64
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         shell: pwsh
@@ -78,12 +78,14 @@ jobs:
         run: |
           $rid = '${{ matrix.rid }}'
           $output = "$env:RUNNER_TEMP/packages"
-          python scripts/package_portable.py --templates "$env:RUNNER_TEMP/templates" --output $output --version ci --rid $rid
+          [xml]$project = Get-Content src/GeoBasic.Cli/GeoBasic.Cli.csproj -Raw
+          $version = $project.SelectSingleNode('/Project/PropertyGroup/Version').InnerText
+          python scripts/package_portable.py --templates "$env:RUNNER_TEMP/templates" --output $output --version $version --rid $rid
           if ($LASTEXITCODE) { throw 'Unable to package the native distribution.' }
           if ($IsWindows) {
-              python -m zipfile -e "$output/GeoBasic-ci-$rid.zip" "$env:RUNNER_TEMP/native"
+              python -m zipfile -e "$output/GeoBasic-$version-$rid.zip" "$env:RUNNER_TEMP/native"
           } else {
-              python -m tarfile -e "$output/GeoBasic-ci-$rid.tar.gz" "$env:RUNNER_TEMP/native"
+              python -m tarfile -e "$output/GeoBasic-$version-$rid.tar.gz" "$env:RUNNER_TEMP/native"
           }
           if ($LASTEXITCODE) { throw 'Unable to extract the native distribution.' }
       - name: Install the independent Python client
@@ -99,3 +101,12 @@ jobs:
         run: |
           & $env:TEST_PYTHON tests/http/conformance.py --directory "$env:RUNNER_TEMP/native" --rid '${{ matrix.rid }}'
           if ($LASTEXITCODE) { throw 'HTTP and MCP conformance failed.' }
+      - name: Retain the tested archive for release
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-build]'))
+        uses: actions/upload-artifact@v7
+        with:
+          name: portable-${{ matrix.rid }}
+          path: ${{ runner.temp }}/packages/GeoBasic-*-${{ matrix.rid }}.*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3

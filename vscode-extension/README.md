@@ -4,15 +4,15 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 
 ## Installation
 
-Install Visual Studio Code 1.85 or later and the .NET 10 runtime. The 0.51 development DLLs also need ASP.NET Core Runtime 10 for all commands, including checking and debugging. The .NET 10 SDK includes both runtimes. The self-contained portable and MSIX commands include their own runtimes.
+Install Visual Studio Code 1.85 or later and the .NET 10 runtime. The 0.51 DLLs also need ASP.NET Core Runtime 10 for all commands, including checking and debugging. The .NET 10 SDK includes both runtimes. The self-contained portable and MSIX commands include their own runtimes.
 
 In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.41.0.vsix
+code --install-extension .\geobasic-0.42.0.vsix
 ```
 
-Version 0.41.0 bundles both GeoBasic 0.50.0 compilers. The default is `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted compiler for source checking and compilation. The included `runtime/geobasic-cs.dll` uses the C# reference compiler. To select the reference compiler or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an Arm64 machine, use the native Arm64 .NET runtime. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
+Version 0.42.0 bundles both GeoBasic 0.51.0 compilers. The default is `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted compiler for source checking and compilation. The included `runtime/geobasic-cs.dll` uses the C# reference compiler. To select the reference compiler or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an Arm64 machine, use the native Arm64 .NET runtime. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
 
 ## Editing and running
 
@@ -31,7 +31,7 @@ GeoBasic 0.42 also provides `CheckFile(path)` and `CompileFile(sourcePath, outpu
 
 The editor infers straightforward declarations, such as `Dim train = New Train()` and `Dim values = numbers.Append(4)`. Completion is based on a lexical index of live source and validated declaration metadata from compiled modules. Named imports prefer local compiled `.blc` files, then local source, then the central module store. Quoted imports select the exact file requested. Modules installed through `geobasic install-module` appear in Import completion and expose their compiled declarations, member help and signatures without source files. Updates and removals are reflected when completion is requested. Compiled modules and their imported dependencies can provide completion, hover help and signatures without their original source files. Incomplete or invalid imported files may be reported by the runtime in the Problems panel. Complex expression inference remains limited.
 
-For GeoBasic 0.51 development builds, the editor recognises `Delegate Function`, `AddressOf` and anonymous functions. Inside `Function(zones) Captures(rate As Integer) As Fare`, it takes the type of `zones` from `Fare.Invoke` and shows `rate` as a read-only copy. Other locals from the enclosing routine stay outside the completion list. Type a dot after a function value for `Invoke` and its argument hints.
+For GeoBasic 0.51, the editor recognises `Delegate Function`, `AddressOf` and anonymous functions. Inside `Function(zones) Captures(rate As Integer) As Fare`, it takes the type of `zones` from `Fare.Invoke` and shows `rate` as a read-only copy. Other locals from the enclosing routine stay outside the completion list. Type a dot after a function value for `Invoke` and its argument hints.
 
 Routines that accept a first argument can also be called using receiver syntax. Type a dot after a known receiver to see compatible routines, including shortened array names. The receiver is omitted from the displayed parameter list.
 
@@ -231,7 +231,7 @@ From the GeoBasic repository root, run the editor tests and build the VSIX.
 Push-Location vscode-extension
 npm test
 Pop-Location
-./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.50.0/editor
+./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.51.0/editor
 ```
 
 The build packages the verified three-stage bootstrap in the default compiler and includes the separate C# reference compiler. The extension uses Node's built-in modules and the VS Code Extension API.

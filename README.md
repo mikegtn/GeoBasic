@@ -2,7 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.50.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.50.0) for Windows or Linux on x64 and Arm64. The release includes both compiler executables, portable runtimes, Windows MSIX installers, the tenth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.51.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.51.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the HttpApi module. The release also includes Windows MSIX installers, the VS Code extension, the eleventh edition of the GeoBook, the GeoBasic language skill and an installation guide.
+
+[GeoBasic 0.51](docs/0.51-release-notes.md) adds [typed function references and closures](#function-references-and-closures-in-051), [HTTP and MCP services](docs/http-server.md) and native macOS commands for Apple silicon and Intel.
 
 [GeoBasic 0.50](docs/0.50-release-notes.md) improves compiler performance. The self-hosted compiler can lex and parse eligible source imports in parallel, with cooperative cancellation in native worker routines.
 
@@ -27,7 +29,7 @@ geobasic run main.blc
 
 ## Run locally
 
-Install the .NET 10 SDK and use the following commands from the project's root. The 0.51 development DLLs need both .NET Runtime 10 and ASP.NET Core Runtime 10, which the SDK includes. Native packages include their own runtimes. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
+Install the .NET 10 SDK and use the following commands from the project's root. The 0.51 DLLs need both .NET Runtime 10 and ASP.NET Core Runtime 10, which the SDK includes. Native packages include their own runtimes. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
 
 ```powershell
 dotnet build GeoBasic.sln
@@ -186,7 +188,7 @@ python tests/benchmark_spreadsheet_crosslang.py --baseline path/to/baseline/GeoB
 
 ## Build on macOS
 
-The 0.51 development branch supports Apple silicon (`osx-arm64`) and Intel (`osx-x64`). With the [.NET 10 SDK](https://learn.microsoft.com/en-us/dotnet/core/install/macos) installed, run `dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas` from the repository root.
+GeoBasic 0.51 supports Apple silicon (`osx-arm64`) and Intel (`osx-x64`). With the [.NET 10 SDK](https://learn.microsoft.com/en-us/dotnet/core/install/macos) installed, run `dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas` from the repository root.
 
 For both compiler commands and a self-contained launcher, install PowerShell 7 and run these commands in Terminal. The script selects the architecture of the running .NET host. Use a native shell on Apple silicon.
 
@@ -313,7 +315,7 @@ geobasic run environment.bas
 
 On Linux with Bash, use `read -rs TIMETABLE_KEY && export TIMETABLE_KEY`. A terminal or editor that is already open does not see variables you add in Windows Settings, so restart it, including VS Code. Programs started from the same terminal and modules your program imports can read these variables too. See the [environment example](examples/environment.bas). To keep a secret between runs on your own computer, see [Keep secrets out of programs](#keep-secrets-out-of-programs).
 
-## Function references and closures in 0.51 development
+## Function references and closures in 0.51
 
 Use a function reference when the caller will supply the arguments later. For example, a timetable program can choose how to format a delay before it reads the next train.
 
@@ -942,7 +944,7 @@ Class mapping uses public readable members for serialisation and public writable
 
 ## MCP servers
 
-In 0.51 development, [`geobasic serve`](docs/http-server.md) runs an HTTP and MCP application from source or compiled bytecode. The [sample](examples/http-api.bas) registers one closure for both a protected HTTP route and the `greet` tool. Set `GEOBASIC_HTTP_GREETING` before starting the server to change the default greeting from `Hello`.
+In GeoBasic 0.51, [`geobasic serve`](docs/http-server.md) runs an HTTP and MCP application from source or compiled bytecode. The [sample](examples/http-api.bas) registers one closure for both a protected HTTP route and the `greet` tool. Set `GEOBASIC_HTTP_GREETING` before starting the server to change the default greeting from `Hello`.
 
 ```sh
 geobasic serve examples/http-api.bas --port 8080
@@ -1428,11 +1430,11 @@ Build and package the extension from the repository root with .NET 10, Node.js a
 Push-Location vscode-extension
 npm test
 Pop-Location
-./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.50.0/editor
-code --install-extension artifacts/geobasic-0.50.0/editor/geobasic-0.41.0.vsix
+./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.51.0/editor
+code --install-extension artifacts/geobasic-0.51.0/editor/geobasic-0.42.0.vsix
 ```
 
-The extension runs its included GeoBasic DLLs with `dotnet`. For 0.51 development builds, install the [required runtimes](#run-locally) or select a self-contained command in the extension settings. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
+The extension runs its included GeoBasic DLLs with `dotnet`. For 0.51, install the [required runtimes](#run-locally) or select a self-contained command in the extension settings. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
 A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path. Its `args` array supplies the words that `Arguments()` returns.
 
@@ -1473,9 +1475,9 @@ Use `RegexMatch` to find the first regular expression match and read its numbere
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.50](docs/GeoBook-0.50.pdf) is the revised tenth edition of the language handbook. It covers the 0.49 language additions and the 0.50 compiler and runtime changes. Chapter 5, pages 27–28, shows how to install and use [JsonUtils](docs/json-utils.md). The separate [Appendix A](docs/GeoBook-0.50-Appendix-A.pdf) lists all seven functions in sections A.77 and A.78.
+[The GeoBook 0.51](docs/GeoBook-0.51.pdf) is the eleventh edition of the language handbook. It covers function references, explicit captures, HTTP routing, MCP tools and macOS deployment. Chapter 5 also shows how to install and use [JsonUtils](docs/json-utils.md). The separate [Appendix A](docs/GeoBook-0.51-Appendix-A.pdf) includes all seven JsonUtils functions and the HttpApi reference.
 
-Previous editions for [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+Previous editions for [0.50](docs/GeoBook-0.50.pdf), [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 

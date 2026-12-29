@@ -1,8 +1,8 @@
 # Serving HTTP and MCP applications
 
-In 0.51 development, `geobasic serve` runs a GeoBasic application on `127.0.0.1`. The [example](../examples/http-api.bas) registers two public routes, a protected greeting route and two MCP tools with the [HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas). The command validates access tokens and handles Streamable HTTP with ASP.NET Core and the official C# MCP SDK.
+In GeoBasic 0.51, `geobasic serve` runs a GeoBasic application on `127.0.0.1`. The [example](../examples/http-api.bas) registers two public routes, a protected greeting route and two MCP tools with the [HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas). The command validates access tokens and handles Streamable HTTP with ASP.NET Core and the official C# MCP SDK.
 
-Run the example from the repository root with a 0.51 development build. The command prints its listening address. Use Ctrl+C to stop it.
+Run the example from the repository root with GeoBasic 0.51. The command prints its listening address. Use Ctrl+C to stop it.
 
 ```sh
 geobasic serve examples/http-api.bas --port 8080
