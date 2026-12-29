@@ -165,9 +165,12 @@ public sealed class Parser
         return ParseTypeName();
     }
 
-    private string ParseQualifiedName()
+    private string ParseQualifiedName(bool allowPostfixCall = false)
     {
         var name = Identifier().Text;
+        if (allowPostfixCall && At(".") && position + 2 < tokens.Count &&
+            IsIdentifier(tokens[position + 1]) && IsToken(tokens[position + 2], "("))
+            return name;
         return Match(".") ? name + "." + Identifier().Text : name;
     }
 
@@ -1208,7 +1211,7 @@ public sealed class Parser
             Take();
             var target = ParseQualifiedName();
             Expect("As");
-            return new FunctionRefExpr(target, ParseQualifiedName(), token.Span);
+            return new FunctionRefExpr(target, ParseQualifiedName(allowPostfixCall: true), token.Span);
         }
 
         if (Match("Cast") || Match("TryCast"))

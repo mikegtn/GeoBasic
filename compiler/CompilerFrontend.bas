@@ -486,8 +486,14 @@ Module CompilerFrontend
             Me.EndLine()
         End Sub
 
-        Private Function ParseQualifiedName() As String
+        Private Function ParseQualifiedName(allowPostfixCall As Boolean) As String
             Dim name = Me.Identifier().Text
+            If allowPostfixCall And Me.At(".") And Me.Position + 2 < Me.Tokens.Count Then
+                Dim member = Me.Tokens[Me.Position + 1]
+                If member.Kind = "Word" And Not IsReservedKey(member.Key) And Me.Tokens[Me.Position + 2].Key = "(" Then
+                    Return name
+                End If
+            End If
             If Me.Match(".") Then
                 name = name & "." & Me.Identifier().Text
             End If
@@ -495,7 +501,7 @@ Module CompilerFrontend
         End Function
 
         Private Function ParseConstructedTypeName() As String
-            Dim name = Me.ParseQualifiedName()
+            Dim name = Me.ParseQualifiedName(False)
             If Me.AtPair("(", "OF") Then
                 Dim arguments = Me.ParseTypeArguments()
                 name = name & "(Of " & Join(arguments.ToArray(), ",") & ")"
@@ -1698,9 +1704,9 @@ Module CompilerFrontend
                 If following.Kind = "Word" And Not IsReservedKey(following.Key) Then
                     Me.Advance()
                     Dim reference = New CompilerSyntax.Expression("FunctionRefExpr", currentToken.Span)
-                    reference.ReferenceTarget = Me.ParseQualifiedName()
+                    reference.ReferenceTarget = Me.ParseQualifiedName(False)
                     Me.ExpectKeyword("AS", "As")
-                    reference.Text = Me.ParseQualifiedName()
+                    reference.Text = Me.ParseQualifiedName(True)
                     Return reference
                 End If
             End If

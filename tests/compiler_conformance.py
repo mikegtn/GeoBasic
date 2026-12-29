@@ -571,10 +571,11 @@ Dim deferred = Pick()
 Dim initial = AddressOf Start As Supplier
 Print "ready"
 Print Apply(AddressOf increment As transform, deferred.Invoke(initial.Invoke()))
+Print AddressOf Start As Supplier.Invoke()
 Dim Delegate = 4
 Dim AddressOf = True
 Print AddressOf And Delegate = 4
-""", ["ready", "increment", "increment", "42", "True"])
+""", ["ready", "increment", "increment", "42", "40", "True"])
 
     module = directory / "FixtureActions.bas"
     module.write_text("""Module FixtureActions
@@ -599,11 +600,12 @@ Dim formatter = FixtureActions.Formatter()
 Print formatter.Invoke("ticket", 2)
 formatter = AddressOf FixtureActions.Describe As FixtureActions.FormatValue
 Print formatter.Invoke("seat", 3)
+Print AddressOf FixtureActions.Describe As FixtureActions.FormatValue.Invoke("pass", 1)
 Dim predicate = FixtureActions.Filter()
 Print predicate.Invoke(RegexMatch("Bath", "B"))
 Print predicate.Invoke(Nothing)
 """
-    expected = ["ticket x 2", "seat x 3", "True", "False"]
+    expected = ["ticket x 2", "seat x 3", "pass x 1", "True", "False"]
     compare(runtime, compilers, directory, "source-function-module", program, expected)
     compiled = module.with_suffix(".blc")
     invoke(runtime, "compile", module, compiled)
@@ -621,6 +623,9 @@ End Function
 """
     target_error = "AddressOf requires a named non-generic Function"
     signature_error = "does not match delegate signature"
+    # No final newline. A trailing dot leaves no second token for the member-call lookahead.
+    same_rejection(runtime, compilers, directory, "function-ref-trailing-dot",
+                   preamble + "Dim f = AddressOf PlusOne As Transform.", "Expected an identifier")
     for name, source, diagnostic in [
         ("wrong-arity", "Delegate Function Pair(a As Integer, b As Integer) As Integer\nDim f = AddressOf PlusOne As Pair", signature_error),
         ("wrong-parameter", "Function Round(x As Double) As Integer\nReturn 1\nEnd Function\nDim f = AddressOf Round As Transform", signature_error),

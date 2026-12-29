@@ -791,7 +791,8 @@ internal static class EverydayLanguageTests
             Print saved.Invoke(20)
             saved = AddressOf doubleit As transform
             Print saved.Invoke(25)
-            """, "True\n20\ncalled\n21\n50");
+            Print AddressOf DoubleIt As Transform.Invoke(21)
+            """, "True\n20\ncalled\n21\n50\n42");
 
         CheckProgram("""
             Delegate Function Probe() As Boolean
@@ -816,6 +817,7 @@ internal static class EverydayLanguageTests
             """ + "\n";
         Reject(declarations + "Dim f = AddressOf Missing As Transform", "named non-generic Function", 5);
         Reject(declarations + "Dim f = AddressOf PlusOne As String", "delegate signature", 5);
+        Reject(declarations + "Dim f = AddressOf PlusOne As Transform.", "identifier", 5);
         Reject(declarations + "Dim f As Transform = PlusOne", "Unknown variable", 5);
         Reject(declarations + "Dim f As Transform = PlusOne(2)", "Transform", 5);
         Reject(declarations + "Dim f = AddressOf PlusOne As Transform\nPrint f.Invoke()", "expects 1", 6);
