@@ -1,0 +1,4 @@
+{
+  "version": "1.0.0",
+  "description": "Pretty-print JSON, build and resolve JSON Pointers, and apply JSON Merge Patch to nested objects."
+}
