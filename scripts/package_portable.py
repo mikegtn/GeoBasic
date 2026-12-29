@@ -22,6 +22,7 @@ def expected_files(template, rid):
     extension = ".exe" if rid.startswith("win-") else ""
     files = {name + extension: template / (name + extension)
              for name in ("geobasic", "geobasic-cs")}
+    files["modules/HttpApi.blc"] = template / "modules" / "HttpApi.blc"
     notices = template / "Notices"
     files.update({path.relative_to(template).as_posix(): path
                   for path in sorted(notices.rglob("*")) if path.is_file()})

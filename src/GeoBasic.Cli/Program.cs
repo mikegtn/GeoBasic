@@ -27,6 +27,8 @@ if (args.Length == 0 || (args.Length == 1 && args[0] is "--help" or "-h"))
         Usage:
           {{commandName}} run <file.bas|file.blc> [arguments]
                                              Check and execute a BASIC program with the shared runtime
+          {{commandName}} serve <file.bas|file.blc> [--port PORT]
+                                             Serve an HTTP and MCP application on loopback
           {{commandName}} check <file.bas|file.blc>  Check source or verify compiled bytecode without running it
           {{commandName}} compile <file.bas> [file.blc]  Compile a program or module to bytecode
           {{commandName}} link <program.blc> [output] [--rid RID] [--template PATH]
@@ -58,9 +60,10 @@ bool runCommand = args.Length >= 2 && args[0] == "run";
 bool fileCommand = args.Length == 2 && (args[0] is "check" or "disassemble" or "symbols");
 bool compileCommand = args.Length is 2 or 3 && args[0] == "compile";
 bool linkCommand = args[0] == "link";
+bool serveCommand = args[0] == "serve";
 bool moduleCommand = ModuleCommands.IsCommand(args[0]);
 bool credentialCommand = args[0] == "save-credential";
-if (!runCommand && !fileCommand && !compileCommand && !linkCommand && !moduleCommand && !credentialCommand)
+if (!runCommand && !fileCommand && !compileCommand && !linkCommand && !serveCommand && !moduleCommand && !credentialCommand)
 {
     Console.Error.WriteLine($"Invalid GeoBasic command or arguments. Run {commandName} --help for usage.");
     return 2;
@@ -69,6 +72,8 @@ if (!runCommand && !fileCommand && !compileCommand && !linkCommand && !moduleCom
 var filename = args.Length < 2 ? args[0] : args[1] == "-" ? "<stdin>" : args[1];
 try
 {
+    if (serveCommand)
+        return await ServeCommand.ExecuteAsync(args[1..], commandName);
     if (linkCommand)
         return StandaloneLinker.Link(args, Console.Out);
     if (moduleCommand)

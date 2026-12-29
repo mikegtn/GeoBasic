@@ -39,6 +39,7 @@ $variants = switch ($Compiler) {
     'Both' { 'SelfHosted'; 'Reference' }
     default { $Compiler }
 }
+$firstModuleHash = $null
 foreach ($variant in $variants) {
     $commandName = if ($variant -eq 'SelfHosted') { 'geobasic' } else { 'geobasic-cs' }
     $build = Join-Path $ArtifactsDirectory $variant
@@ -65,14 +66,25 @@ foreach ($variant in $variants) {
     $executable = Join-Path $publish $executableName
     if (!(Test-Path -LiteralPath $executable -PathType Leaf)) { throw "Publish did not create $executableName." }
     & (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $executable -Runtime $Runtime
+    # The two single-file commands share the ordinary compiled GeoBasic library.
+    $module = Join-Path $publish 'modules/HttpApi.blc'
+    if (!(Test-Path -LiteralPath $module -PathType Leaf)) { throw 'Publish did not produce modules/HttpApi.blc.' }
     $sidecars = @(Get-ChildItem -LiteralPath $publish -Recurse -File | Where-Object {
-        $_.FullName -ne $executable -and $_.Extension -ne '.pdb'
+        $_.FullName -ne $executable -and $_.FullName -ne $module -and $_.Extension -ne '.pdb'
     })
     if ($sidecars.Count -ne 0) {
         throw "Single-file publish left unexpected files: $($sidecars.Name -join ', ')"
     }
 
     $destination = Join-Path $OutputDirectory $executableName
+    $moduleDirectory = Join-Path $OutputDirectory 'modules'
+    New-Item -ItemType Directory -Path $moduleDirectory -Force | Out-Null
+    $moduleHash = (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash
+    if ($firstModuleHash -and $moduleHash -ne $firstModuleHash) {
+        throw 'The two launchers have different copies of the HttpApi module.'
+    }
+    $firstModuleHash = $moduleHash
+    Copy-Item -LiteralPath $module -Destination $moduleDirectory -Force
     Copy-Item -LiteralPath $executable -Destination $destination -Force
     if (!$IsWindows) {
         & chmod 755 -- $destination

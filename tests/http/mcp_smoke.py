@@ -3,6 +3,7 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
+import subprocess
 from tempfile import TemporaryDirectory
 import time
 
@@ -10,7 +11,7 @@ import httpx2
 from mcp import Client, MCPError
 from mcp.client.oauth import InMemoryOAuthStore, OAuthApp, RegisteredClient, ServerSettings, client_credentials
 
-from smoke import ALTERNATE, TestIssuer, build_host, run_host
+from smoke import SAMPLE, TestIssuer, cli, run_host, stage_applications
 
 
 async def exercise_http(origin, issuer):
@@ -75,7 +76,7 @@ def exercise_public_resource(origin, issuer, public_resource):
     print('PASS explicit public MCP resource, challenge and audience')
 
 
-def exercise_timeout(host, runtime, issuer, build):
+def exercise_timeout(runtime, issuer, build):
     # Program exit waits for the watch. This holds a handler open without a busy loop.
     fixture = Path(build) / 'timeout.bas'
     fixture.write_text('''Sub Changed(path As String)
@@ -96,7 +97,7 @@ End If
         time.sleep(3)  # Longer than the two seconds reserved for sending the error.
         yield b'"id":42,"method":"tools/list"}'
 
-    with run_host(host, runtime, fixture, issuer) as origin, httpx2.Client(timeout=18, trust_env=False) as http:
+    with run_host(runtime, fixture, issuer) as origin, httpx2.Client(timeout=18, trust_env=False) as http:
         url = origin + '/mcp'
         headers = {'Authorization': 'Bearer ' + issuer.token(aud=url, scope='mcp:tools'),
                    'Accept': 'application/json, text/event-stream', 'Content-Type': 'application/json',
@@ -135,13 +136,14 @@ async def exercise_alternate(issuer):
     print('PASS independent Python client with the second GeoBasic tool registry')
 
 
-async def exercise_client(issuer):
+async def exercise_client(issuer, version_text):
     url = issuer.mcp_resource
     auth = await discover(issuer)
 
     for mode, version in [('auto', '2026-07-28'), ('legacy', '2025-11-25')]:
         async with Client(url, auth=auth, mode=mode) as client:
             assert client.protocol_version == version
+            assert client.server_info.version == version_text, client.server_info
             assert client.server_capabilities.tools is not None
             listed = (await client.list_tools()).tools
             assert [tool.name for tool in listed] == ['greet', 'journey_minutes']
@@ -177,20 +179,21 @@ async def exercise_client(issuer):
 
 
 def smoke(runtime, program):
+    version = subprocess.check_output([*cli(runtime), '--version'], text=True).strip().removeprefix('GeoBasic ')
     with TemporaryDirectory(prefix='geobasic-mcp-') as build:
-        host = build_host(build)
-        with run_host(host, runtime, program) as origin:
+        program, alternate = stage_applications(build, program)
+        with run_host(runtime, program) as origin:
             assert httpx2.post(origin + '/mcp', json={}, trust_env=False).status_code == 503
         with TestIssuer().serve() as issuer:
             public = 'https://api.example.test/mcp'
-            with run_host(host, runtime, program, issuer, public_resource=public) as origin:
+            with run_host(runtime, program, issuer, public_resource=public) as origin:
                 exercise_public_resource(origin, issuer, public)
-            exercise_timeout(host, runtime, issuer, build)
-            with run_host(host, runtime, program, issuer) as origin:
+            exercise_timeout(runtime, issuer, build)
+            with run_host(runtime, program, issuer) as origin:
                 issuer.mcp_resource = origin + '/mcp'
                 asyncio.run(exercise_http(origin, issuer))
-                asyncio.run(exercise_client(issuer))
-            with run_host(host, runtime, ALTERNATE, issuer) as origin:
+                asyncio.run(exercise_client(issuer, version))
+            with run_host(runtime, alternate, issuer) as origin:
                 issuer.mcp_resource = origin + '/mcp'
                 asyncio.run(exercise_alternate(issuer))
 
@@ -198,7 +201,7 @@ def smoke(runtime, program):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--runtime', type=Path, required=True, help='Path to a GeoBasic executable or DLL')
-    parser.add_argument('--program', type=Path, default=Path(__file__).with_name('api.bas'),
-                        help='Use the compiled sample instead of api.bas')
+    parser.add_argument('--program', type=Path, default=SAMPLE,
+                        help='Use a compiled copy of the HTTP sample')
     args = parser.parse_args()
     smoke(args.runtime.resolve(), args.program.resolve())

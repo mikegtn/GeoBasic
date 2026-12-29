@@ -1,7 +1,10 @@
 using System.Text.Json;
+using Microsoft.Extensions.DependencyInjection;
 using ModelContextProtocol;
 using ModelContextProtocol.AspNetCore;
 using ModelContextProtocol.Protocol;
+
+namespace GeoBasic.Cli;
 
 internal static class McpTools
 {
@@ -10,7 +13,7 @@ internal static class McpTools
     {
         services.AddMcpServer(options =>
         {
-            options.ServerInfo = new Implementation { Name = "GeoBasic", Version = "0.51.0-dev" };
+            options.ServerInfo = new Implementation { Name = "GeoBasic", Version = CommandVersion.Text };
         })
         .WithHttpTransport(options => options.SessionMode = HttpServerSessionMode.Stateless)
         .WithListToolsHandler(async (request, cancellation) =>

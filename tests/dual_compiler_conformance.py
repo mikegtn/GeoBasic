@@ -56,6 +56,23 @@ def main():
             assert run(executable, "--version", **kwargs).stdout.splitlines() == [self_help[0]]
         print("Both compiler identities and versions verified")
 
+        http_source = Path(__file__).resolve().parents[1] / "examples" / "http-api.bas"
+        application = working / "http application.bas"
+        application.write_bytes(http_source.read_bytes())
+        http_artifacts = []
+        for executable in (self_hosted, reference):
+            assert " serve " in run(executable, "--help", **kwargs).stdout
+            assert "HttpApi\tpackaged\t" in run(executable, "query-modules", **kwargs).stdout
+            module_path = executable.parent / "modules" / "HttpApi.blc"
+            disassembly = run(executable, "disassemble", module_path, **kwargs).stdout
+            assert "  ; HttpApi.bas:" in disassembly and "/HttpApi.bas:" not in disassembly.replace("\\", "/")
+            run(executable, "check", application, **kwargs)
+            artifact = working / (executable.name + "-http.blc")
+            run(executable, "compile", application, artifact, **kwargs)
+            http_artifacts.append(artifact.read_bytes())
+        assert http_artifacts[0] == http_artifacts[1]
+        print("Both compilers found the packaged HttpApi module and produced identical applications")
+
         command_source = working / "command.bas"
         command_source.write_text(COMMAND_PROGRAM, encoding="utf-8")
         given = ["Bath Spa", "", "--help", "-", "é"]

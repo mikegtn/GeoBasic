@@ -16,7 +16,7 @@ Changing the declared result of `PlatformCount` to String makes the binding fail
 
 ## Registering MCP tools
 
-The [HTTP sample](http/api.bas) shares a single reference to `Greet` between an HTTP route and an MCP tool. The [HttpApi module](http/HttpApi.bas) defines the signature as `Delegate Function Handler(input As JsonValue, subject As String) As JsonValue`.
+The [HTTP sample](../examples/http-api.bas) shares a single reference to `Greet` between an HTTP route and an MCP tool. The [packaged HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas) defines the signature as `Delegate Function Handler(input As JsonValue, subject As String) As JsonValue`.
 
 ```basic
 Dim app = New HttpApi.Router()
@@ -34,9 +34,13 @@ Both compilers generate a stateless forwarding class for each function and signa
 
 ## Closure scope for a later version
 
-Neither MCP tool needs to retain a local variable. A useful test for a future closure would be a factory that returns a fare calculator with its own discount rate. Create two calculators, let the factory return, then call them in either order. Each should retain its own rate.
+Neither MCP tool needs to retain a local variable. A closure would help if a factory needed to return several handlers with the same code and different settings. For example, two fare calculators could retain different discounts after the factory returns. A [served application](../docs/http-server.md#host-and-program-contract) builds its router in a fresh process for each operation. Any captured setting would last only for that process. A counter shared across requests needs separate storage.
 
-The smallest experiment would keep the declared delegate signature and allow a function body to retain explicitly selected, read-only values. Before choosing syntax, settle these questions.
+The first experiment should keep the existing delegate signature and `.Invoke`. Start with explicitly selected, read-only copies of scalar locals and parameters. Both compilers already generate a class for a function reference. They could add constructor arguments and private fields to that class, then compile the function body against those fields. This would let us test the idea with existing objects and bytecode. No syntax has been chosen.
+
+The first acceptance test would return two calculators, change the original rate and call the calculators in either order. Each must retain its original rate. A loop must capture the value for each iteration. Both compilers must reject writes to captured values and produce interchangeable compiled modules which work without their sources.
+
+Further decisions would widen the scope.
 
 - **Lifetime.** What keeps a captured value alive after the defining call returns, and when can the runtime release it? A bound instance method would also retain its receiver. Treat receiver binding as a separate decision.
 - **Mutation.** Copying a record and copying an object reference have different effects in GeoBasic. Decide what should happen when a caller reassigns a variable, mutates a referenced object or creates several functions in a loop. Shared writable variables would need their own rules.

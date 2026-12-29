@@ -27,7 +27,7 @@ geobasic run main.blc
 
 ## Run locally
 
-Install the .NET 10 SDK and use the following commands from the project's root. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
+Install the .NET 10 SDK and use the following commands from the project's root. The 0.51 development DLLs need both .NET Runtime 10 and ASP.NET Core Runtime 10, which the SDK includes. Native packages include their own runtimes. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
 
 ```powershell
 dotnet build GeoBasic.sln
@@ -909,7 +909,13 @@ Class mapping uses public readable members for serialisation and public writable
 
 ## MCP servers
 
-The 0.51 [HttpApi module](prototypes/http/HttpApi.bas) registers HTTP routes and MCP tools with typed references to GeoBasic functions. The [Streamable HTTP prototype](prototypes/http/README.md) uses one greeting handler for both. It includes OAuth discovery and an independent Python client test.
+In 0.51 development, [`geobasic serve`](docs/http-server.md) runs an HTTP and MCP application from source or compiled bytecode. The [sample](examples/http-api.bas) uses one typed reference to its greeting function for both a protected HTTP route and an MCP tool.
+
+```sh
+geobasic serve examples/http-api.bas --port 8080
+```
+
+The command listens on `127.0.0.1`. Try `GET /health` first. The [server guide](docs/http-server.md#authentication) explains how to enable authenticated routes, OAuth discovery and Streamable HTTP. Both commands ship with [HttpApi](src/GeoBasic.Cli/modules/HttpApi.bas) in the `modules` directory. An application only needs `Import HttpApi`.
 
 `MCPServer` connects to a remote HTTP or HTTPS Model Context Protocol server. It exposes server-advertised tools, prompts and resources through typed metadata and supports direct named tool invocations.
 
@@ -1390,7 +1396,7 @@ Pop-Location
 code --install-extension vscode-extension/geobasic-0.40.0.vsix
 ```
 
-The packaged extension uses the included GeoBasic runtime through the installed .NET 10 runtime. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
+The extension runs its included GeoBasic DLLs with `dotnet`. For 0.51 development builds, install the [required runtimes](#run-locally) or select a self-contained command in the extension settings. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
 A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path. Its `args` array supplies the words that `Arguments()` returns.
 

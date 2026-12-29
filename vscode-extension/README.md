@@ -4,7 +4,9 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 
 ## Installation
 
-Install Visual Studio Code 1.85 or later and the .NET 10 runtime. In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
+Install Visual Studio Code 1.85 or later and the .NET 10 runtime. The 0.51 development DLLs also need ASP.NET Core Runtime 10 for all commands, including checking and debugging. The .NET 10 SDK includes both runtimes. The self-contained portable and MSIX commands include their own runtimes.
+
+In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
 code --install-extension .\geobasic-0.40.0.vsix

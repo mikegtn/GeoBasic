@@ -8,8 +8,11 @@ Module Compiler
 
     Sub Compile(sourcePath As String, outputPath As String)
         Dim source = FullPath(sourcePath)
-        Dim output = FullPath(outputPath)
+        CompileWithSourceName(source, FullPath(outputPath), source)
+    End Sub
 
+    ' Keep import resolution on disk while allowing a distributed library to use a portable diagnostic name.
+    Sub CompileWithSourceName(source As String, output As String, sourceName As String)
         If LCase(Right(source, 4)) <> ".bas" Then
             Throw "Compilation requires a .bas source file."
         End If
@@ -17,7 +20,7 @@ Module Compiler
             Throw "Compiled output must have a .blc extension."
         End If
 
-        Dim entry = CompilerFrontend.ParseUnit(ReadText(source), source)
+        Dim entry = CompilerFrontend.ParseUnit(ReadText(source), sourceName)
         Dim moduleName = entry.ModuleName
         If moduleName = "" Then
             CompilerBackend.WriteProgram(LinkChecked(entry, source), output)

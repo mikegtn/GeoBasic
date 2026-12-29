@@ -2895,6 +2895,12 @@ The compile command accepts a .bas source file and an optional .blc output path.
 
 For an ordinary entry program the compiler links the entire dependency graph, including source and compiled modules, into a self-contained compiled program. Execution of that program requires the GeoBasic runtime and its bytecode file. The program's source and imported source or compiled module files are unnecessary at execution time. Ordinary application data files accessed by the program are still required. The compiled representation preserves object-oriented dispatch, constructors, properties, lexical scopes, control flow, value types, interfaces, arrays, temporal operations and standard library calls.
 
+### Serving HTTP and MCP applications
+
+In 0.51 development, `geobasic serve <program.bas|program.blc> [--port PORT]` runs a trusted application on IPv4 loopback. The reference command `geobasic-cs` accepts the same arguments. Omitting the port or specifying zero requests a free port. An explicit port must be between 1 and 65535.
+
+`Import HttpApi` resolves the [packaged GeoBasic module](../src/GeoBasic.Cli/modules/HttpApi.bas) through the ordinary module search order. An application registers public and protected routes and MCP tools with typed `HttpApi.Handler` references. The host reads the route policies before it listens. It authenticates protected requests, then runs the program in a fresh process for each operation. A compiled application includes its imported modules. See the [server guide](http-server.md) for the request format, authentication settings and examples.
+
 ### Compiling and importing a module
 
 Given a named module declared in Vehicles.bas, compile it using the same command.

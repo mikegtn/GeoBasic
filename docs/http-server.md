@@ -1,19 +1,38 @@
-# GeoBasic HTTP and MCP prototype
+# Serving HTTP and MCP applications
 
-The [GeoBasic program](api.bas) registers HTTP routes and MCP tools with the [HttpApi module](HttpApi.bas). The ASP.NET Core host validates access tokens and handles Streamable HTTP with the official C# MCP SDK. Build the 0.51 runtime from this checkout with the .NET 10 SDK to use typed function references. The host prints its loopback address on startup. Omit the port to use a free one.
+In 0.51 development, `geobasic serve` runs a GeoBasic application on `127.0.0.1`. The [example](../examples/http-api.bas) registers two public routes, a protected greeting route and two MCP tools with the [HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas). The command validates access tokens and handles Streamable HTTP with ASP.NET Core and the official C# MCP SDK.
+
+Run the example from the repository root with a 0.51 development build. The command prints its listening address. Use Ctrl+C to stop it.
+
+```sh
+geobasic serve examples/http-api.bas --port 8080
+```
+
+From another terminal, run `curl http://127.0.0.1:8080/health`. The response is `{"status":"ok"}`. Stop the first server before reusing its port. Omit `--port`, or specify `--port 0`, to request a free port.
+
+Both `geobasic` and `geobasic-cs` can serve a compiled application. Compilation links the imported modules into the application, so you can move the resulting file to another directory without the source or module files.
+
+```sh
+geobasic compile examples/http-api.bas application.blc
+geobasic serve application.blc --port 8080
+```
+
+For a source checkout, use the .NET 10 SDK. It provides the ASP.NET Core Runtime 10 required by the framework-dependent commands. The native portable and MSIX builds include their runtimes.
 
 ```sh
 dotnet build src/GeoBasic.Cli -c Release
-dotnet run --project prototypes/http -- "$PWD/src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll" "$PWD/prototypes/http/api.bas" 8080
+dotnet src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll serve examples/http-api.bas --port 8080
 ```
 
 `GET /health` and `POST /echo` are public. `POST /v1/greeting` and the Streamable HTTP endpoint at `/mcp` require authentication. Both return `503` until the host has an authority and API audience.
 
-Use a local handler you trust. Each HTTP operation, tool listing or tool call that reaches BASIC runs in its own process. The host accepts four concurrent requests and limits bodies to 64 KiB. An ordinary HTTP request has a ten-second deadline. MCP allows ten seconds to receive one request, ten seconds for the handler and two additional seconds to report a timeout on the response stream.
+Serve only applications you trust. Each HTTP operation, tool listing or tool call that reaches BASIC runs in its own process with your account's permissions and the application's directory as its working directory. Store any data needed across requests separately. The host accepts four concurrent requests and limits bodies to 64 KiB. An ordinary HTTP request has a ten-second deadline. MCP allows ten seconds to receive one request, ten seconds for the handler and two additional seconds to report a timeout on the response stream.
 
 ## Registering routes and tools
 
-Place `HttpApi.bas` or its compiled `HttpApi.blc` beside the application. `Import HttpApi` prefers the compiled module if both are present. This example uses the same function reference for a protected HTTP route and an MCP tool.
+Both commands ship with `modules/HttpApi.blc`. Keep the `modules` directory beside the commands when moving a portable installation. `geobasic query-modules` lists `HttpApi` as `packaged`. The normal [module search order](language-specification.md#8-modules-and-source-files) applies. A local module or a copy in your user store takes precedence.
+
+This complete application uses the same function reference for a protected HTTP route and an MCP tool.
 
 ```basic
 Import HttpApi
@@ -51,7 +70,7 @@ Set `GEOBASIC_HTTP_AUTHORITY` to the HTTPS issuer URL of an OpenID Connect provi
 ```sh
 export GEOBASIC_HTTP_AUTHORITY=https://issuer.example
 export GEOBASIC_HTTP_AUDIENCE=https://api.example/geobasic
-dotnet run --project prototypes/http -- "$PWD/src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll" "$PWD/prototypes/http/api.bas" 8080
+geobasic serve examples/http-api.bas --port 8080
 ```
 
 With `ACCESS_TOKEN` set to a token issued for the greeting API, call the loopback host from the same computer.
@@ -92,7 +111,7 @@ Before opening its listener, the host runs the program once with method `routes/
 
 Use `"scope":""` for public routes. Invalid, duplicate or reserved routes stop startup. **Restart the host after changing routes or scopes.** Keep registration deterministic because each child process builds its own router. The host matches the method and path, checks the registered policy and passes the canonical route to GeoBasic. The module checks the required scope again before invoking the handler.
 
-For `/mcp` the SDK handles protocol negotiation and framing. The program receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. [Function references](../routine-values.md#registering-mcp-tools) stay inside the GeoBasic process. Listings expose only tool metadata.
+For `/mcp` the SDK handles protocol negotiation and framing. The program receives `tools/list` with body `{}` or `tools/call` with `name` and `arguments` in the body. [Function references](../prototypes/routine-values.md#registering-mcp-tools) stay inside the GeoBasic process. Listings expose only tool metadata.
 
 ## Verification
 
@@ -100,22 +119,20 @@ Run the tests in a Python virtual environment. Each starts an isolated loopback 
 
 ```sh
 python -m pip install cryptography "mcp==2.4.1"
-python prototypes/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
-python prototypes/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
+python tests/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
+python tests/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
-Both tests also run a [second application](tests/alternate.bas) with different routes, a different HTTP scope and its own MCP tool. To exercise a compiled module without its source, run these commands in PowerShell from the repository root. Each compiler builds the sample against the same stand-alone module.
+The tests run `serve` in an isolated directory with an empty user module store. They also run a [second application](../tests/http/alternate.bas) with different routes, a different HTTP scope and its own MCP tool. To exercise both native commands with source and bytecode, put the 0.51 launchers on the path and run these commands in PowerShell from the repository root.
 
 ```powershell
-$runtime = 'src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll'
 $build = New-Item -ItemType Directory -Path (Join-Path $env:TEMP ([guid]::NewGuid()))
-dotnet $runtime compile prototypes/http/HttpApi.bas "$build/HttpApi.blc"
-Copy-Item prototypes/http/api.bas "$build/api.bas"
-dotnet $runtime compile "$build/api.bas" "$build/reference.blc"
-dotnet $runtime compile compiler/main.bas "$build/compiler.blc"
-@("$build/api.bas", "$build/self.blc") | dotnet $runtime run "$build/compiler.blc"
-foreach ($name in 'reference', 'self') {
-    python prototypes/http/smoke.py --runtime $runtime --program "$build/$name.blc"
-    python prototypes/http/mcp_smoke.py --runtime $runtime --program "$build/$name.blc"
+foreach ($name in 'geobasic', 'geobasic-cs') {
+    $runtime = (Get-Command $name -CommandType Application).Source
+    & $runtime compile examples/http-api.bas "$build/$name.blc"
+    foreach ($suite in 'smoke', 'mcp_smoke') {
+        python "tests/http/$suite.py" --runtime $runtime
+        python "tests/http/$suite.py" --runtime $runtime --program "$build/$name.blc"
+    }
 }
 ```

@@ -10,6 +10,12 @@ Map libraries. Windows registers both command-line execution aliases.
 Both commands share the interpreter, bytecode format, module store and standalone
 executable linker.
 
+In 0.51 development, both commands also support [`serve`](../docs/http-server.md)
+for HTTP and MCP applications. The installer and portable packages include
+`modules/HttpApi.blc`. Keep the `modules` directory beside the portable commands
+so that `Import HttpApi` works when checking, compiling or serving source.
+Compiled applications already include their imported code.
+
 ## Installing the local build
 
 The locally built MSIX is signed by the project development certificate.

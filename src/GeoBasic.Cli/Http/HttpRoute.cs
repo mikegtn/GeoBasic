@@ -1,4 +1,7 @@
 using System.Text.Json;
+using Microsoft.AspNetCore.Http;
+
+namespace GeoBasic.Cli;
 
 // Only literal paths and a single OAuth scope cross the startup boundary.
 // Handler references and application dispatch stay in the GeoBasic program.

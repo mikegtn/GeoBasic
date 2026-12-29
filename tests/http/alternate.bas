@@ -1,4 +1,4 @@
-Import "../HttpApi.bas"
+Import HttpApi
 
 Function WhoAmI(input As JsonValue, subject As String) As JsonValue
     Return HttpApi.Response(200, JsonSet(JsonObject(), "caller", JsonFromString(subject)))

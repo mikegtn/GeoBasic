@@ -1,4 +1,4 @@
-"""Exercises the loopback HTTP prototype and bearer authentication with GeoBasic."""
+"""Exercise geobasic serve and bearer authentication over loopback HTTP."""
 import argparse
 import base64
 from contextlib import contextmanager
@@ -117,45 +117,71 @@ class TestIssuer:
         return (message + b'.' + b64url(signature)).decode('ascii')
 
 
-def build_host(build):
-    root = Path(__file__).resolve().parent
-    subprocess.run(['dotnet', 'build', str(root / 'GeoBasic.HttpPrototype.csproj'),
-                    '-o', build, '--artifacts-path', str(Path(build) / 'artifacts')], check=True)
-    return Path(build) / 'GeoBasic.HttpPrototype.dll'
+SAMPLE = Path(__file__).resolve().parents[2] / 'examples' / 'http-api.bas'
 
 
-ALTERNATE = Path(__file__).with_name('tests') / 'alternate.bas'
+def cli(runtime):
+    return ['dotnet', runtime] if runtime.suffix.lower() == '.dll' else [runtime]
+
+
+def stage_applications(build, program):
+    # Only the entry file travels with the sample, even for a precompiled application.
+    app = Path(build) / ('test application' + program.suffix)
+    alternate = Path(build) / 'alternate.bas'
+    shutil.copyfile(program, app)
+    shutil.copyfile(Path(__file__).with_name('alternate.bas'), alternate)
+    # Running from another project's directory must not load its ASP.NET settings.
+    (Path(build) / 'appsettings.json').write_text('not JSON', encoding='utf-8')
+    return app, alternate
 
 
 def smoke(runtime, program):
     with TemporaryDirectory(prefix='geobasic-http-') as build:
-        host_dll = build_host(build)
         runtime = Path(runtime).resolve()
-        exercise_compiled_module(runtime, Path(build))
-        exercise_invalid_routes(host_dll, runtime, build)
+        program, alternate = stage_applications(build, program)
+        exercise_command(runtime, program)
+        exercise_compiled_module(runtime, program)
+        exercise_invalid_routes(runtime, build)
         with TestIssuer().serve() as issuer:
-            with run_host(host_dll, runtime, program) as origin:
+            with run_host(runtime, program) as origin:
                 exercise_public_routes(origin)
                 expect(origin, '/v1/greeting', 503, value={'name': 'Mike'}, token=issuer.token(),
                        case='missing authority and audience fail closed')
-            with run_host(host_dll, runtime, program, issuer) as origin:
+            with run_host(runtime, program, issuer, port=0) as origin:
                 exercise_authenticated_greeting(origin, issuer)
-            with run_host(host_dll, runtime, ALTERNATE, issuer) as origin:
+            with run_host(runtime, alternate, issuer) as origin:
                 exercise_alternate(origin, issuer)
 
 
-def exercise_compiled_module(runtime, build):
-    # Resolve Import HttpApi with only the compiled module beside the application.
-    cli = ['dotnet', runtime] if runtime.suffix.lower() == '.dll' else [runtime]
-    root = Path(__file__).resolve().parent
-    subprocess.run([*cli, 'compile', root / 'HttpApi.bas', build / 'HttpApi.blc'], check=True, timeout=30)
-    program = build / 'api.bas'
-    shutil.copyfile(root / 'api.bas', program)
+def exercise_command(runtime, program):
+    def invoke(*args):
+        return subprocess.run([*cli(runtime), *args], env=host_environment(program),
+                              capture_output=True, text=True, timeout=15)
 
+    assert ' serve ' in invoke('--help').stdout
+    help_result = invoke('serve', '--help')
+    assert help_result.returncode == 0 and '--port' in help_result.stdout
+    for args in [[], ['-'], ['absent.bas'], ['app.txt'], [program, '--port'], [program, '--port', 'bogus'],
+                 [program, '--port', '-1'], [program, '--port', '65536'], [program, '--unknown']]:
+        result = invoke('serve', *args)
+        assert result.returncode == 2 and result.stderr and 'Listening on ' not in result.stdout, (args, result)
+    modules = json.loads(invoke('query-modules', '--json').stdout)['modules']
+    api, = [item for item in modules if item['name'] == 'HttpApi']
+    assert api['kind'] == 'packaged' and not api['error'], api
+    invalid = program.parent / 'invalid.blc'
+    invalid.write_bytes(b'broken')
+    for path in [api['path'], invalid]:
+        result = invoke('serve', path)
+        assert result.returncode == 2 and 'Cannot load GeoBasic routes.' in result.stderr, result
+        assert 'Listening on ' not in result.stdout
+    print('PASS serve help, argument validation and packaged HttpApi module')
+
+
+def exercise_compiled_module(runtime, program):
     def dispatch(method, path, body, **extra):
         request = {'method': method, 'path': path, 'body': json.dumps(body), **extra}
-        result = subprocess.run([*cli, 'run', program], input=json.dumps(request) + '\n',
-                                text=True, stdout=subprocess.PIPE, check=True, timeout=15)
+        result = subprocess.run([*cli(runtime), 'run', program], input=json.dumps(request) + '\n',
+                                env=host_environment(program), text=True, stdout=subprocess.PIPE, check=True, timeout=15)
         return json.loads(result.stdout)
 
     routes = dispatch('routes/list', '', {})
@@ -170,16 +196,17 @@ def exercise_compiled_module(runtime, build):
     assert dispatch('tools/list', '/mcp', {}, identity=identity)['status'] == 500
     reply = dispatch('POST', '/v1/greeting', greeting, identity=identity)
     assert reply == {'status': 200, 'body': {'message': 'Hello, Mike!', 'subject': 'test'}}, reply
-    print('PASS compiled HttpApi import, route metadata and identity checks inside GeoBasic')
+    print('PASS packaged HttpApi import, route metadata and identity checks inside GeoBasic')
 
 
-def host_environment():
+def host_environment(program):
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith('GEOBASIC_HTTP_')}
+    env['GEOBASIC_MODULE_STORE'] = str(program.parent.resolve() / 'empty-store')
     env['Kestrel__Endpoints__Ambient__Url'] = 'http://127.0.0.1:0'
     return env
 
 
-def exercise_invalid_routes(host, runtime, build):
+def exercise_invalid_routes(runtime, build):
     # A hand-written handler can bypass the module. Validate its policies before listening.
     program = Path(build) / 'invalid.bas'
     route = {'method': 'GET', 'path': '/identity', 'scope': 'identity:read'}
@@ -195,7 +222,7 @@ def exercise_invalid_routes(host, runtime, build):
     ]:
         reply = json.dumps({'status': 200, 'body': {'routes': routes}}).replace('"', '""')
         program.write_text(f'Dim request = ReadLine()\nPrint "{reply}"\n', encoding='utf-8')
-        result = subprocess.run(['dotnet', host, runtime, program], env=host_environment(),
+        result = subprocess.run([*cli(runtime), 'serve', program], env=host_environment(program),
                                 text=True, capture_output=True, timeout=15)
         assert result.returncode == 2 and error in result.stderr, (routes, result)
         assert 'Listening on ' not in result.stdout
@@ -203,8 +230,8 @@ def exercise_invalid_routes(host, runtime, build):
 
 
 @contextmanager
-def run_host(host_dll, runtime, program, issuer=None, *, public_resource=None):
-    env = host_environment()
+def run_host(runtime, program, issuer=None, *, public_resource=None, port=None):
+    env = host_environment(program)
     if issuer:
         env.update({
             'GEOBASIC_HTTP_AUTHORITY': issuer.origin,
@@ -213,10 +240,11 @@ def run_host(host_dll, runtime, program, issuer=None, *, public_resource=None):
         })
     if public_resource:
         env['GEOBASIC_HTTP_MCP_RESOURCE'] = public_resource
+    options = [] if port is None else ['--port', str(port)]
     host = subprocess.Popen(
-        ['dotnet', str(host_dll), str(runtime), str(program)],
+        [*cli(runtime), 'serve', program, *options],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding='utf-8',
-        env=env,
+        env=env, cwd=program.parent,
     )
     lines = queue.Queue()
 
@@ -354,6 +382,6 @@ def exercise_authenticated_greeting(origin, issuer):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('--runtime', required=True, help='Path to the geobasic executable or DLL')
-    parser.add_argument('--program', type=Path, default=Path(__file__).with_name('api.bas'))
+    parser.add_argument('--program', type=Path, default=SAMPLE)
     args = parser.parse_args()
     smoke(args.runtime, args.program.resolve())
