@@ -31,6 +31,9 @@ internal sealed record HttpRoute(string Method, string Path, string Scope, bool 
                 !seen.Add($"{route.Method} {route.Path}"))
                 throw new InvalidOperationException($"Reserved or duplicate HTTP route {route.Method} {route.Path}.");
         }
+        if (routes.Any(route => route.Page) &&
+            routes.Any(route => route.Path.Equals(PageUpdates.Path, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Reserved page resource {PageUpdates.Path}.");
         return routes;
     }
 

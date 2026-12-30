@@ -1,5 +1,7 @@
 """Check HTML routing and the departure board against the specified GeoBasic command."""
 import argparse
+import base64
+import hashlib
 from html.parser import HTMLParser
 from pathlib import Path
 import shutil
@@ -12,9 +14,10 @@ from smoke import TestIssuer, cli, expect, host_environment, run_host
 
 HERE = Path(__file__).resolve().parent
 EXAMPLES = HERE.parents[1] / "examples"
+SCRIPT = "/_geobasic/updates.js"
 
 
-def html(origin, path, status=200, token=None):
+def html(origin, path, status=200, token=None, integrity=None):
     headers = {"Authorization": "Bearer " + token} if token else {}
     try:
         response = urlopen(Request(origin + path, headers=headers), timeout=15)
@@ -25,7 +28,13 @@ def html(origin, path, status=200, token=None):
         assert response.status == status, (path, status, response.status, page[:300])
         assert response.headers["Content-Type"].lower() == "text/html; charset=utf-8"
         assert response.headers["X-Content-Type-Options"] == "nosniff"
-        assert "form-action 'self'" in response.headers["Content-Security-Policy"]
+        policy = response.headers["Content-Security-Policy"]
+        assert "form-action 'self'" in policy
+        if integrity:
+            assert f"script-src '{integrity}'" in policy and "connect-src 'self'" in policy
+            assert page.count("<script ") == 1 and f'integrity="{integrity}"' in page
+        else:
+            assert "<script " not in page and "script-src" not in policy and "connect-src" not in policy
         assert page.startswith("<!doctype html>") and page.endswith("</html>")
         return page
 
@@ -40,7 +49,7 @@ def check_routes(runtime, program):
         expect(origin, "/private?service=A", 401)
         expect(origin, "/private?service=A", 403, token=issuer.token(scope="other"))
         assert "user-123|A</p>" in html(origin, "/private?service=A", token=issuer.token())
-        for invalid in ("/wrong", "/page?service=bad"):
+        for invalid in ("/wrong", "/wrong-updates", "/page?service=bad", "/page?service=incomplete"):
             expect(origin, invalid, 502, body={"error": "The GeoBasic handler did not produce a valid response."})
         assert "|new</p>" in html(origin, "/page?service=new")
     print("PASS HTML opt-in, decoded queries, JSON errors, authentication and invalid response recovery")
@@ -75,7 +84,8 @@ class Board(HTMLParser):
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
-        assert tag != "script"
+        if tag == "script":
+            assert attrs["src"] == SCRIPT and "defer" in attrs
         if tag == "form":
             self.form = attrs
         if tag == "input" and attrs.get("name") == "service":
@@ -89,24 +99,48 @@ class Board(HTMLParser):
 
 def check_board(runtime, program):
     with run_host(runtime, program) as origin:
-        empty = Board(html(origin, "/board"))
+        expect(origin, "/departure?service=1A23", 200,
+               body={"text": "Bath via Bristol at 10:20", "platform": "Platform 4"})
+        with urlopen(origin + SCRIPT, timeout=10) as response:
+            assert response.headers.get_content_type() == "text/javascript"
+            assert response.headers["X-Content-Type-Options"] == "nosniff"
+            script = response.read()
+            assert script == (HERE.parents[1] / "src/GeoBasic.Cli/Http/updates.js").read_bytes()
+            digest = "sha256-" + base64.b64encode(hashlib.sha256(script).digest()).decode()
+        expect(origin, SCRIPT, 405, method="POST")
+        expect(origin, "/_geobasic/board.xml", 404)
+        expect(origin, "/departure", 400, body={"error": "Choose one service to see its departure."})
+        expect(origin, "/departure?service=1A23&service=1B07", 400)
+        expect(origin, "/departure?service=missing", 404,
+               body={"error": "No departure found for “missing”. Choose a service below."})
+        expect(origin, "/departure?%73ervice=1%4207", 200,
+               body={"text": "Taunton at 10:25", "platform": "Platform 1"})
+        expect(origin, "/departure", 405, method="POST")
+
+        def board_page(path, status=200):
+            return html(origin, path, status, integrity=digest)
+
+        empty = Board(board_page("/board"))
         assert empty.codes == ["1A23", "1B07"] and not empty.checked
         assert empty.form["method"].lower() == "get" and empty.form["action"] == "/board"
+        assert empty.form["data-gb-get"] == "/departure" and empty.form["data-gb-target"] == "departure"
         for code, platform in [("1A23", "4"), ("1B07", "1")]:
-            board = Board(html(origin, "/board?service=" + code))
+            board = Board(board_page("/board?service=" + code))
             assert board.checked == [code]
             assert "Platform " + platform in " ".join(board.text)
         expect(origin, "/board", 405, method="POST")
-        html(origin, "/board?service=", 400)
-        html(origin, "/board?service=1A23&service=1B07", 400)
+        board_page("/board?service=", 400)
+        board_page("/board?service=1A23&service=1B07", 400)
         for invalid in ("%00", "%1F", "%EF%BF%BE", "%EF%BF%BF"):
-            html(origin, "/board?service=" + invalid, 400)
-        Board(html(origin, "/board?service=%3Cscript%3E", 404))
-        assert not Board(html(origin, "/board")).checked
+            board_page("/board?service=" + invalid, 400)
+        Board(board_page("/board?service=%3Cscript%3E", 404))
+        assert not Board(board_page("/board")).checked
         # Data lives beside the application and is read afresh for every request.
         change = program.parent / "change.xml"
         change.write_text(change.read_text(encoding="utf-8").replace(">4<", ">7<"), encoding="utf-8")
-        assert "Platform 7" in " ".join(Board(html(origin, "/board?service=1A23")).text)
+        assert "Platform 7" in " ".join(Board(board_page("/board?service=1A23")).text)
+        expect(origin, "/departure?service=1A23", 200,
+               body={"text": "Bath via Bristol at 10:20", "platform": "Platform 7"})
     print("PASS departure board GET, choices, errors, isolation and XML refresh")
 
 

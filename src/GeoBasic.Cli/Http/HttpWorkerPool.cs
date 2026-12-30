@@ -153,11 +153,20 @@ internal sealed class HttpWorkerPool(string program) : IDisposable
                 throw new InvalidOperationException("The handler response requires status and body members.");
             // Only registered page routes receive queryValues. A JSON handler,
             // MCP tool or startup reply cannot opt into browser interpretation.
-            bool html = json.RootElement.TryGetProperty("format", out var format);
-            if (html && (request.QueryValues is null || format.ValueKind != JsonValueKind.String ||
-                         format.GetString() != "html" || body.ValueKind != JsonValueKind.String))
-                throw new InvalidOperationException("Invalid handler response format or HTML body.");
-            return (new HttpReply(statusCode, body.Clone()) { IsHtml = html }, response.Kind == HttpWorker.Kind.Data);
+            var format = ReplyFormat.Json;
+            if (json.RootElement.TryGetProperty("format", out var declared))
+            {
+                if (request.QueryValues is null || declared.ValueKind != JsonValueKind.String ||
+                    body.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException("Invalid handler response format or HTML body.");
+                format = declared.GetString() switch
+                {
+                    "html" => ReplyFormat.Html,
+                    "html-updates" => ReplyFormat.HtmlWithUpdates,
+                    _ => throw new InvalidOperationException("Unsupported handler response format.")
+                };
+            }
+            return (new HttpReply(statusCode, body.Clone()) { Format = format }, response.Kind == HttpWorker.Kind.Data);
         }
 
         public void Stop()
@@ -191,7 +200,9 @@ internal sealed record RequestEnvelope(string Method, string? Path, string? Quer
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IncludeTools = false,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, List<string>>? QueryValues = null);
 
+internal enum ReplyFormat { Json, Html, HtmlWithUpdates }
+
 internal sealed record HttpReply(int Status, JsonElement Body)
 {
-    public bool IsHtml { get; init; }
+    public ReplyFormat Format { get; init; }
 }

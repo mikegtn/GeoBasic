@@ -12,6 +12,8 @@ on:
       - 'examples/http-api.bas'
       - 'examples/departure-board.bas'
       - 'examples/departure-board.xml'
+      - 'examples/packing-list.bas'
+      - 'examples/packing-list.xml'
       - 'examples/ui-canvas-designer.bas'
       - 'examples/ui-designer-document.bas'
       - 'examples/xml-board.bas'
@@ -115,7 +117,7 @@ jobs:
         run: |
           & $env:TEST_PYTHON tests/http/conformance.py --directory "$env:RUNNER_TEMP/native" --rid '${{ matrix.rid }}'
           if ($LASTEXITCODE) { throw 'HTTP and MCP conformance failed.' }
-      - name: Submit the departure board form in Chromium with scripting disabled
+      - name: Submit both example forms in Chromium with and without JavaScript
         if: matrix.rid == 'win-x64'
         run: |
           & $env:TEST_PYTHON -m pip install --disable-pip-version-check playwright==1.65.1
@@ -123,7 +125,7 @@ jobs:
           & $env:TEST_PYTHON -m playwright install --only-shell chromium
           if ($LASTEXITCODE) { throw 'Unable to install Chromium.' }
           & $env:TEST_PYTHON tests/http/board_browser.py "$env:RUNNER_TEMP/native/geobasic.exe" "$env:RUNNER_TEMP/native/geobasic-cs.exe"
-          if ($LASTEXITCODE) { throw 'Departure board browser checks failed.' }
+          if ($LASTEXITCODE) { throw 'Browser form checks failed.' }
       - name: Retain the tested archive for release
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-build]'))
         uses: actions/upload-artifact@v7

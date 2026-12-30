@@ -2943,7 +2943,9 @@ For an ordinary entry program the compiler links the entire dependency graph, in
 
 ### Serving HTTP and MCP applications
 
-The 0.52 development build adds [server-rendered pages](http-server.md#serving-an-html-page). `HttpApi.Router.MapPage(path, handler)` registers a GET handler. `MapProtectedPage(path, scope, handler)` requires the existing OAuth checks. The first argument of the `HttpApi.Handler` is a JSON object of decoded query names and string arrays. `HttpApi.QueryValues(query, name)` returns the values in submission order or an empty array. The second argument remains the verified subject or an empty string. `Xml.RenderHtml(doc)` renders a trusted [XML template](xml.md#rendering-a-page). The application must explicitly return `HttpApi.HtmlResponse(status, markup)` to send HTML. Ordinary routes and MCP retain their JSON contract.
+The 0.52 development build adds [server-rendered pages](http-server.md#serving-an-html-page). `HttpApi.Router.MapPage(path, handler)` registers a GET handler. `MapProtectedPage(path, scope, handler)` requires the existing OAuth checks. The first argument of the `HttpApi.Handler` is a JSON object of decoded query names and string arrays. `HttpApi.QueryValues(query, name)` returns the values in submission order or an empty array. The second argument remains the verified subject or an empty string.
+
+`Xml.RenderHtml(doc)` renders a trusted [XML template](xml.md#rendering-a-page). A page handler sends HTML explicitly with `HttpApi.HtmlResponse(status, markup)` or `HttpApi.HtmlWithUpdates(status, markup)`. The latter adds the host's [browser script](http-server.md#updating-part-of-a-page) to a complete page. A GET form can name a same-origin JSON endpoint in `data-gb-get` and an output ID in `data-gb-target`. Its action remains the full-page fallback. Ordinary routes and MCP retain their JSON contract.
 
 In GeoBasic 0.51, `geobasic serve <program.bas|program.blc> [--port PORT]` runs a trusted application on IPv4 loopback. The reference command `geobasic-cs` accepts the same arguments. Omitting the port or specifying zero requests a free port. An explicit port must be between 1 and 65535.
 

@@ -34,7 +34,7 @@ Use the 0.52 development build for [the departure board](../examples/departure-b
 geobasic serve examples/departure-board.bas --port 8080
 ```
 
-Select **Bath via Bristol at 10:20** and press **Show departure**. The browser requests [`/board?service=1A23`](http://127.0.0.1:8080/board?service=1A23). The new page shows **Platform 4** and keeps Bath selected. Bookmark the URL or choose **Taunton at 10:25** to see platform 1. The form uses an ordinary GET and works with JavaScript disabled.
+Select **Bath via Bristol at 10:20** and press **Show departure**. The result shows **Platform 4** and keeps Bath selected. With JavaScript enabled, the browser requests [`/departure?service=1A23`](http://127.0.0.1:8080/departure?service=1A23) and updates the result in place. With scripting disabled the form requests [`/board?service=1A23`](http://127.0.0.1:8080/board?service=1A23) and loads a complete page. Either way you can bookmark the same board URL. Choose **Taunton at 10:25** to see platform 1.
 
 Each request reads [board.xml](../examples/board.xml) and applies [change.xml](../examples/change.xml) to the train named in the amendment, in memory. The [file example](../examples/xml-board.bas) saves the same change to disk. The page handler loads a fresh [template](../examples/departure-board.xml), fills it with `Xml.Node` objects and calls [`Xml.RenderHtml`](xml.md#rendering-a-page). This keeps each passenger's selection local to one request.
 
@@ -71,6 +71,39 @@ Print JsonText(app.Dispatch(ParseJson(ReadLine())))
 The first argument is a JSON object. `HttpApi.QueryValues(query, name)` returns a `String[]` in submission order. Names are case-sensitive. A missing name gives an empty array. `?service=` gives one empty string. For `?stop=Bath+Spa&stop=Bristol%20Temple%20Meads` the two values are `Bath Spa` and `Bristol Temple Meads`. The host decodes them once.
 
 The board treats an empty or repeated selection as `400` and an unknown service as `404`. Both pages retain the form. `HttpApi.Response` and `HttpApi.ErrorResponse` still send JSON, including on page routes. Authentication failures, timeouts, rate limits and other host errors keep their existing JSON responses.
+
+### Updating part of a page
+
+Start with a working GET form. Keep its `action` as the address of the full page. Add `data-gb-get` for the JSON endpoint and `data-gb-target` for the ID of an `output` element. The [packing list](../examples/packing-list.bas) uses this [template](../examples/packing-list.xml).
+
+```xml
+<form method="get" action="/packing" data-gb-get="/count" data-gb-target="summary">
+  <fieldset id="choices"><legend>In my bag</legend></fieldset>
+  <button type="submit">Check packing</button>
+  <output id="summary" aria-live="polite" aria-atomic="true"/>
+</form>
+```
+
+1. Register both GET handlers with `MapPage` so both receive the same decoded query values. Apply the same access policy to both routes. The browser helper does not supply a bearer token.
+2. Return `HttpApi.HtmlWithUpdates(status, Xml.RenderHtml(page))` from the full-page handler. The host adds its [fixed script](../src/GeoBasic.Cli/Http/updates.js) before the closing `body` tag. Keep the template free of scripts.
+3. Return `HttpApi.Response(200, body)` from the other handler. An object such as `{"text":"2 of 3 items packed"}` supplies the output text. The packing list uses repeated `item` values and calls the same `Summary` function in both handlers.
+
+Run `geobasic serve examples/packing-list.bas --port 8080` and open [the packing list](http://127.0.0.1:8080/packing). Keep `packing-list.xml` beside the program when compiling or moving it.
+
+For more than one value, put an element with `data-gb-field` inside the output for each string in the JSON object. The [departure board](../examples/departure-board.xml) uses two.
+
+```xml
+<output id="departure" hidden="hidden" aria-live="polite" aria-atomic="true">
+  <span data-gb-field="text"></span>
+  <strong data-gb-field="platform"></strong>
+</output>
+```
+
+The common `Lookup` function supplies `{"text":"Bath via Bristol at 10:20","platform":"Platform 4"}`. The helper assigns each string through `textContent`. It leaves focus on the control, marks the output busy while waiting and announces the result through the live region. Only the newest submission for that output can change the result or bookmark. Each success replaces the current history entry with the full-page URL.
+
+Use `HttpApi.ErrorResponse` with `400` or `404` for an invalid choice. The first field shows the error, other fields clear and the output acquires `data-gb-error` for styling. A failed connection, unexpected reply or server error displays a retry message. The next submission uses the form's original action. A missing or blocked helper leaves native form submission available from the outset.
+
+The helper supports same-origin GET forms with text values. File uploads and submit buttons that override the form action, method or target keep their native behaviour. Use trusted templates and keep both handlers read-only.
 
 ## Workers and request isolation
 
@@ -202,7 +235,9 @@ Before opening its listener, the host runs the program once with method `routes/
 
 Use `"scope":""` for public routes. Invalid, duplicate or reserved routes stop startup. Keep registration deterministic because the host reads the access policies once and the program builds a router for each request. The host matches the method and path, checks the registered policy and passes the canonical route to GeoBasic. The module checks the required scope again before invoking the handler.
 
-A page declares `"page":true` on a GET route at startup. Only these routes receive `queryValues` alongside the original raw `query`. Only these routes may reply with `"format":"html"` and a string `body`. The host writes that string as `text/html; charset=utf-8`, with caching, content sniffing, scripts and framing disabled. The worker rejects an unsupported format, an HTML reply from a JSON handler or a non-string HTML body. The host returns `502` in each case. Omitting `format` keeps the JSON contract.
+A page declares `"page":true` on a GET route at startup. Only these routes receive `queryValues` alongside the original raw `query`. Only these routes may reply with `"format":"html"` or `"format":"html-updates"` and a string `body`. The host writes `text/html; charset=utf-8` with caching, content sniffing and framing disabled. Ordinary `HtmlResponse` pages disallow scripts. The worker rejects an unsupported format, an HTML reply from a JSON handler or a non-string HTML body. The host returns `502` in each case. Omitting `format` keeps the JSON contract.
+
+Applications with page routes reserve `GET /_geobasic/updates.js`. The command embeds this one resource and exposes no directory of application files. For `HtmlWithUpdates` only, the host permits same-origin requests and pins the script to the SHA-256 digest of those embedded bytes in both the integrity attribute and the [content security policy](https://www.w3.org/TR/CSP3/#external-hash). A complete page with a closing `</body>` is required.
 
 For `/mcp` the SDK handles protocol negotiation and framing. The host uses the startup `tools` array for authenticated listings and validation. A valid call reaches the program as `tools/call` with `name` and `arguments` in the body. [Function references](../prototypes/routine-values.md#registering-mcp-tools) stay inside the GeoBasic process.
 
@@ -236,9 +271,9 @@ python tests/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/ge
 python tests/http/hardening.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 ```
 
-### Testing the form in Chromium
+### Testing the forms in Chromium
 
-The HTTP suite checks the page responses on each platform. The Windows x64 job also runs the [Chromium test](../tests/http/board_browser.py) with both commands against source and bytecode with JavaScript disabled. It exercises native form validation, keyboard input, bookmarked URLs, mobile layout and escaped error text. After installing the HTTP test dependencies, run the following commands with your runtime paths. Omit `.exe` on Linux and macOS.
+The HTTP suite checks the page responses on each platform. The Windows x64 job also runs the [Chromium test](../tests/http/board_browser.py) on both examples, with both commands, from source and bytecode, with JavaScript on and off. It checks native form validation, keyboard input, the live region in the accessibility tree, bookmarked URLs, mobile layout, late replies, untrusted text and recovery after a failed request or missing script. After installing the HTTP test dependencies, run the following commands with your runtime paths. Omit `.exe` on Linux and macOS.
 
 ```sh
 python -m pip install playwright==1.65.1

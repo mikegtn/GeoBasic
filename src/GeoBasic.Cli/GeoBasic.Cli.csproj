@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <ProjectReference Include="../GeoBasic.Core/GeoBasic.Core.csproj" />
+    <EmbeddedResource Include="Http/updates.js" LogicalName="GeoBasic.Http.updates.js" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />

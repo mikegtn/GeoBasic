@@ -1,0 +1,23 @@
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Packing list</title>
+  <style>
+    body { font:1.15rem/1.6 system-ui; margin:3rem auto; padding:0 1rem; max-width:26rem; color:#103b37 }
+    label,output { display:block; margin:.5rem }
+    fieldset { border:1px solid #bacbc4; border-radius:.5rem }
+    button { background:#ffbd41; color:inherit; padding:.5rem 1rem; margin:1rem 0; border:0;
+             border-radius:.4rem; cursor:pointer; font:inherit }
+    output[data-gb-error] { color:#803719 }
+  </style>
+</head>
+<body>
+  <h1>Packing list</h1>
+  <form method="get" action="/packing" data-gb-get="/count" data-gb-target="summary">
+    <fieldset id="choices"><legend>In my bag</legend></fieldset>
+    <button type="submit">Check packing</button>
+    <output id="summary" aria-live="polite" aria-atomic="true"/>
+  </form>
+</body>
+</html>

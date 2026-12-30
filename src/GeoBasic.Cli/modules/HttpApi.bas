@@ -15,6 +15,10 @@ Module HttpApi
         Return JsonSet(Response(status, JsonFromString(markup)), "format", JsonFromString("html"))
     End Function
 
+    Function HtmlWithUpdates(status As Integer, markup As String) As JsonValue
+        Return JsonSet(Response(status, JsonFromString(markup)), "format", JsonFromString("html-updates"))
+    End Function
+
     Function QueryValues(query As JsonValue, name As String) As String[]
         If Not ArrayContains(JsonKeys(query), name) Then
             Return New String[0]

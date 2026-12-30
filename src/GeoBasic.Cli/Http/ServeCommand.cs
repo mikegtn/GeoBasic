@@ -126,6 +126,11 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
 
         app.Use(limits.CheckCaller);
         app.Use((context, next) => LimitRequests(context, next, slots));
+        if (routes.Any(route => route.Page))
+        {
+            app.MapGet(PageUpdates.Path, PageUpdates.ServeScript);
+            app.Map(PageUpdates.Path, context => MethodNotAllowed(context, ["GET"])).WithOrder(1);
+        }
         foreach (var path in routes.GroupBy(route => route.Path, StringComparer.OrdinalIgnoreCase))
         {
             foreach (var route in path)
@@ -248,14 +253,19 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
         context.Response.StatusCode = reply.Status;
         if (reply.Status is 204 or 304 || HttpMethods.IsHead(context.Request.Method))
             return;
-        if (reply.IsHtml)
+        if (reply.Format != ReplyFormat.Json)
         {
+            var markup = reply.Body.GetString()!;
+            bool updates = reply.Format == ReplyFormat.HtmlWithUpdates;
+            if (updates)
+                markup = PageUpdates.IncludeScript(markup);
             context.Response.ContentType = "text/html; charset=utf-8";
             context.Response.Headers.XContentTypeOptions = "nosniff";
             context.Response.Headers.CacheControl = "no-store";
             context.Response.Headers.ContentSecurityPolicy =
-                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
-            await context.Response.WriteAsync(reply.Body.GetString()!, context.RequestAborted);
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
+                + (updates ? PageUpdates.Policy : "");
+            await context.Response.WriteAsync(markup, context.RequestAborted);
             return;
         }
         await context.Response.WriteAsJsonAsync(reply.Body, cancellationToken: context.RequestAborted);

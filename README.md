@@ -2,7 +2,7 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-**In development for 0.52.** [Import Xml](docs/xml.md) reads and writes flat files as native dictionaries and more complex documents as ordered trees. The [Canvas Designer](#canvas-designer) edits layouts with that tree. The [departure board](docs/http-server.md#serving-an-html-page) uses it to serve a complete HTML page with a working form. See the [0.52 roadmap](docs/0.52-development-plan.md).
+**In development for 0.52.** [Import Xml](docs/xml.md) reads and writes flat files as native dictionaries and more complex documents as ordered trees. The [Canvas Designer](#canvas-designer) edits layouts with that tree. The [departure board](docs/http-server.md#serving-an-html-page) and [packing list](examples/packing-list.bas) use the same [browser script](docs/http-server.md#updating-part-of-a-page) to update one result in place. Both forms also work with JavaScript disabled. See the [0.52 roadmap](docs/0.52-development-plan.md).
 
 Download [GeoBasic 0.51.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.51.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the HttpApi module. The release also includes Windows MSIX installers, the VS Code extension, the eleventh edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
@@ -956,7 +956,7 @@ The command listens on `127.0.0.1`. Try `GET /health` first. Up to four [persist
 
 The host [limits requests](docs/http-server.md#rate-limits) per caller and across the server. It [checks each MCP call](docs/http-server.md#tool-input-schemas) against the tool's advertised input schema before running the function. The [server guide](docs/http-server.md#authentication) explains how to enable authenticated routes, OAuth discovery and Streamable HTTP.
 
-With a 0.52 development build, run `geobasic serve examples/departure-board.bas --port 8080` and open [the departure board](http://127.0.0.1:8080/board). Select **Bath via Bristol at 10:20** and press **Show departure**. The [GeoBasic handler](examples/departure-board.bas) reads the timetable, applies the platform change and returns a page showing platform 4. The [XML file example](examples/xml-board.bas) writes the same amendment to disk.
+With a 0.52 development build, run `geobasic serve examples/departure-board.bas --port 8080` and open [the departure board](http://127.0.0.1:8080/board). Select **Bath via Bristol at 10:20** and press **Show departure**. The [GeoBasic handler](examples/departure-board.bas) reads the timetable and applies the platform change. The board shows platform 4 and you can bookmark the result. The [XML file example](examples/xml-board.bas) writes the same amendment to disk.
 
 `MCPServer` connects to a remote HTTP or HTTPS Model Context Protocol server. It exposes server-advertised tools, prompts and resources through typed metadata and supports direct named tool invocations.
 

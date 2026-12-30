@@ -22,7 +22,8 @@
              justify-content:space-between; font-size:23px; font-weight:600; overflow-wrap:anywhere }
     output[hidden] { display:none }
     output strong { color:var(--amber); font-size:30px; letter-spacing:-.03em; white-space:nowrap }
-    output.error { font-size:18px; background:#803719 }
+    output[data-gb-error] { font-size:18px; background:#803719 }
+    output strong:empty { display:none }
     .choices { padding:28px 35px 32px; border:1px solid var(--line); border-top:0; border-radius:inherit }
     fieldset { margin:0; padding:0; min-inline-size:0; border:none }
     legend { padding:0; margin-bottom:15px; font-weight:700; font-size:21px; letter-spacing:-.4px }
@@ -129,8 +130,11 @@
         <path d="M0 224Q88 178 162 203T333 224Z" fill="#1a5345"/>
       </svg>
     </div>
-    <form method="get" action="/board">
-      <output id="departure" hidden="hidden" aria-live="polite"></output>
+    <form method="get" action="/board" data-gb-get="/departure" data-gb-target="departure">
+      <output id="departure" hidden="hidden" aria-live="polite" aria-atomic="true">
+        <span id="journey" data-gb-field="text"></span>
+        <strong id="platform" data-gb-field="platform"></strong>
+      </output>
       <div class="choices">
         <fieldset id="services">
           <legend>Select a service</legend>

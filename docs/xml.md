@@ -86,7 +86,7 @@ The reader rejects DTDs and disables external resolution. Malformed XML includes
 
 ## Rendering a page
 
-`Xml.RenderHtml(doc)` writes a complete HTML document from a trusted, well-formed XML template. The root must be `html`. Use `SetText` for passenger data and assign ordinary attributes through the dictionary. Pass the result to [`HttpApi.HtmlResponse`](http-server.md#serving-an-html-page).
+`Xml.RenderHtml(doc)` writes a complete HTML document from a trusted, well-formed XML template. The root must be `html`. Use `SetText` for passenger data and assign ordinary attributes through the dictionary. Pass the result to [`HttpApi.HtmlResponse`](http-server.md#serving-an-html-page). For [partial page updates](http-server.md#updating-part-of-a-page), use `HttpApi.HtmlWithUpdates` instead. The host adds its browser script after rendering, so the template stays script-free.
 
 ```basic
 Import Xml
