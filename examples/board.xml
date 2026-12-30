@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<board>
+  <service id="1A23" platform="2">Bath <via>via Bristol</via> at 10:20</service>
+  <service id="1B07" platform="1">Taunton at 10:25</service>
+</board>

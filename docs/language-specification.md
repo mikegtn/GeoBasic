@@ -1881,6 +1881,20 @@ CsvTable is an immutable reference type containing rectangular text fields. Rows
 
 An append to a zero-column parsed empty table establishes its width using the first nonempty row. A table created with a known width retains that width in memory even before rows are added; a serialised empty CSV has no rows from which to infer width. CsvAppendRow and CsvSetCell return new immutable table values. CsvTable variables default to Nothing, and operations on a Nothing table produce runtime errors.
 
+### XML documents
+
+In the 0.52 development build, `Import Xml` resolves the [packaged GeoBasic module](../src/GeoBasic.Cli/modules/Xml.bas). `Xml.LoadDictionary` and `Xml.ParseDictionary` return a case-sensitive `Dictionary(Of String, String)` for a root containing distinct, plain text fields. They reject structures the dictionary cannot represent. `Xml.Load` and `Xml.Parse` return an `Xml.Document` with ordered children and native attribute dictionaries. `Xml.IndexBy` maps attribute values to the original `Xml.Node` objects. See [Editing XML](xml.md) for the editing operations and file format.
+
+Three runtime routines provide the XML reader and writer used by the module. The event list has type `List(Of Dictionary(Of String, String))`. Each dictionary records `#kind`, optional `#name` and `#value` fields and any element attributes. `Element` and `End` delimit elements. `Text`, `Comment`, `ProcessingInstruction` and `Declaration` preserve the order of other content.
+
+| Routine | Arguments | Result |
+| --- | --- | --- |
+| `XmlParseEvents` | XML text as `String` | Event list |
+| `XmlReadEvents` | File path as `String` | Event list |
+| `XmlEventsText` | Event list and `Boolean` indentation flag | XML text as `String` |
+
+The reader disallows DTDs and external resolution. Both directions limit documents to 64 nested elements, 50,000 nodes and attributes combined, and 1,000,000 characters. `XmlReadEvents` is an external operation and cannot run in a `Transaction`. In-memory parsing and serialisation are permitted.
+
 ### JSON values
 
 JsonValue is an immutable reference type representing a JSON object, array, string, number, Boolean or null. JSON object keys are case-sensitive. Duplicate keys within an object are rejected. JsonNull creates a valid JSON null value, which is distinct from a Nothing reference. The JSON parser rejects malformed JSON, invalid Unicode and excessive nesting.

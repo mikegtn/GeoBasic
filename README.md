@@ -2,6 +2,8 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
+**In development for 0.52.** [Import Xml](docs/xml.md) reads and writes flat files as native dictionaries and more complex documents as ordered trees. The [departure board example](examples/xml-board.bas) uses both. The [Canvas Designer](#canvas-designer) now uses the same module for its layouts. See the [0.52 roadmap](docs/0.52-development-plan.md).
+
 Download [GeoBasic 0.51.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.51.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the HttpApi module. The release also includes Windows MSIX installers, the VS Code extension, the eleventh edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
 [GeoBasic 0.51](docs/0.51-release-notes.md) adds [typed function references and closures](#function-references-and-closures-in-051), [HTTP and MCP services](docs/http-server.md) and native macOS commands for Apple silicon and Intel.
@@ -1162,7 +1164,7 @@ dotnet run --project src/GeoBasic.Cli -- run examples/ui-responsive.bas
 
 ### Canvas Designer
 
-Run the [Canvas Designer](examples/ui-canvas-designer.bas) with a 0.49 compiler and runtime.
+Run the [Canvas Designer](examples/ui-canvas-designer.bas) from this branch with the 0.52 development runtime and its packaged [Xml module](docs/xml.md).
 
 ```powershell
 geobasic run examples/ui-canvas-designer.bas

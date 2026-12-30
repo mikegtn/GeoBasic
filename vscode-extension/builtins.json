@@ -1821,5 +1821,36 @@
     "type": "T",
     "description": "Deserialises JSON text or a JsonValue to the explicitly specified type T, including nested objects, records and collections. A non-null class instance requires an accessible parameterless constructor.",
     "category": "JSON values"
+  },
+  {
+    "name": "XmlParseEvents",
+    "kind": "routine",
+    "parameters": [
+      "markup As String"
+    ],
+    "type": "List(Of Dictionary(Of String, String))",
+    "description": "Reads ordered XML events from text. Use Xml.Parse for an editable document.",
+    "category": "XML"
+  },
+  {
+    "name": "XmlReadEvents",
+    "kind": "routine",
+    "parameters": [
+      "path As String"
+    ],
+    "type": "List(Of Dictionary(Of String, String))",
+    "description": "Reads ordered XML events from a file using its XML encoding. Use Xml.Load for an editable document.",
+    "category": "XML"
+  },
+  {
+    "name": "XmlEventsText",
+    "kind": "routine",
+    "parameters": [
+      "events As List(Of Dictionary(Of String, String))",
+      "indent As Boolean"
+    ],
+    "type": "String",
+    "description": "Validates and writes XML events to text. Use Xml.Serialize to write an editable document.",
+    "category": "XML"
   }
 ]

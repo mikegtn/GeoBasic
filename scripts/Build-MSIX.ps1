@@ -59,12 +59,14 @@ if (!$TemplateDirectory) {
 $template = Join-Path $TemplateDirectory 'geobasic.exe'
 $referenceTemplate = Join-Path $TemplateDirectory 'geobasic-cs.exe'
 $httpApi = Join-Path $TemplateDirectory 'modules/HttpApi.blc'
+$xmlModule = Join-Path $TemplateDirectory 'modules/Xml.blc'
 $notices = Join-Path $TemplateDirectory 'Notices'
 if (!(Test-Path -LiteralPath $template -PathType Leaf) -or
     !(Test-Path -LiteralPath $referenceTemplate -PathType Leaf) -or
     !(Test-Path -LiteralPath $httpApi -PathType Leaf) -or
+    !(Test-Path -LiteralPath $xmlModule -PathType Leaf) -or
     !(Test-Path -LiteralPath $notices -PathType Container)) {
-    throw 'The template directory must contain both compilers, modules/HttpApi.blc and Notices from Publish-Standalone.ps1.'
+    throw 'The template directory must contain both compilers, modules/HttpApi.blc, modules/Xml.blc and Notices from Publish-Standalone.ps1.'
 }
 foreach ($executable in @($template, $referenceTemplate)) {
     & (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $executable -Runtime $Runtime
@@ -115,7 +117,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $template -Destination (Join-Path $stage 'geobasic.exe')
 Copy-Item -LiteralPath $referenceTemplate -Destination (Join-Path $stage 'geobasic-cs.exe')
 New-Item -ItemType Directory -Path (Join-Path $stage 'modules') -Force | Out-Null
-Copy-Item -LiteralPath $httpApi -Destination (Join-Path $stage 'modules/HttpApi.blc')
+Copy-Item -LiteralPath $httpApi,$xmlModule -Destination (Join-Path $stage 'modules')
 Copy-Item -LiteralPath $notices -Destination (Join-Path $stage 'Notices') -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'installer/msix/Assets') -Destination $stage -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'installer/README.md') -Destination (Join-Path $stage 'README.md')
@@ -206,8 +208,11 @@ $stagedReferenceHash = (Get-FileHash -LiteralPath $stagedReferenceExe -Algorithm
 $unpackedReferenceExe = Join-Path $unpacked 'geobasic-cs.exe'
 $unpackedReferenceHash = (Get-FileHash -LiteralPath $unpackedReferenceExe -Algorithm SHA256).Hash
 if ($stagedReferenceHash -ne $unpackedReferenceHash) { throw 'The packaged reference launcher differs from the published executable.' }
-if ((Get-FileHash -LiteralPath (Join-Path $unpacked 'modules/HttpApi.blc')).Hash -ne (Get-FileHash -LiteralPath $httpApi).Hash) {
-    throw 'The packaged HttpApi module differs from the published module.'
+foreach ($module in @($httpApi, $xmlModule)) {
+    $moduleName = Split-Path -Leaf $module
+    if ((Get-FileHash -LiteralPath (Join-Path $unpacked "modules/$moduleName")).Hash -ne (Get-FileHash -LiteralPath $module).Hash) {
+        throw "The packaged $moduleName differs from the published module."
+    }
 }
 & (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $unpackedReferenceExe -Runtime $Runtime
 [xml]$unpackedManifest = Get-Content -LiteralPath (Join-Path $unpacked 'AppxManifest.xml') -Raw
@@ -261,7 +266,7 @@ End Module
         if ($LASTEXITCODE -ne 0) { throw 'Packaged module installation failed.' }
         $modules = & $unpackedExe query-modules | Out-String
         if ($LASTEXITCODE -ne 0 -or $modules -notmatch 'PackageProof' -or $modules -notmatch 'Math' -or
-            $modules -notmatch 'HttpApi\s+packaged') {
+            $modules -notmatch 'HttpApi\s+packaged' -or $modules -notmatch 'Xml\s+packaged') {
             throw 'Packaged module query failed.'
         }
         $programSource = Join-Path $program 'main.bas'
@@ -311,6 +316,7 @@ $receipt = [ordered]@{
     bytes = (Get-Item -LiteralPath $package).Length
     executableSha256 = $unpackedHash
     referenceExecutableSha256 = $unpackedReferenceHash
+    xmlSha256 = (Get-FileHash -LiteralPath (Join-Path $unpacked 'modules/Xml.blc')).Hash
     httpApiSha256 = (Get-FileHash -LiteralPath (Join-Path $unpacked 'modules/HttpApi.blc')).Hash
     publisher = $certificate.Subject
     signerThumbprint = $certificate.Thumbprint

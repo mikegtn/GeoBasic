@@ -10,6 +10,13 @@ on:
       - 'src/GeoBasic.Core/**'
       - 'scripts/**'
       - 'examples/http-api.bas'
+      - 'examples/ui-canvas-designer.bas'
+      - 'examples/ui-designer-document.bas'
+      - 'examples/xml-board.bas'
+      - 'examples/board.xml'
+      - 'examples/change.xml'
+      - 'tests/xml/**'
+      - 'tests/xml_module_test.py'
       - 'tests/http/**'
       - 'tests/native_bundle_conformance.py'
   pull_request:
@@ -88,6 +95,11 @@ jobs:
               python -m tarfile -e "$output/GeoBasic-$version-$rid.tar.gz" "$env:RUNNER_TEMP/native"
           }
           if ($LASTEXITCODE) { throw 'Unable to extract the native distribution.' }
+      - name: Check the packaged Xml module and Canvas Designer with both compilers
+        run: |
+          $ext = if ($IsWindows) { '.exe' } else { '' }
+          python tests/xml_module_test.py "$env:RUNNER_TEMP/native/geobasic$ext" "$env:RUNNER_TEMP/native/geobasic-cs$ext"
+          if ($LASTEXITCODE) { throw 'XML and Designer checks failed.' }
       - name: Install the independent Python client
         run: |
           # The Windows Arm64 image already includes Python.

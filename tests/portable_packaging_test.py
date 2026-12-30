@@ -98,6 +98,7 @@ class PortablePackaging(unittest.TestCase):
         template = self.root / "osx-arm64"
         (template / "modules").mkdir(parents=True)
         (template / "modules/HttpApi.blc").write_bytes(b"module")
+        (template / "modules/Xml.blc").write_bytes(b"xml module")
         (template / "Notices").mkdir()
         for name in ("THIRD-PARTY-NOTICES.txt", "DOTNET-LICENSE.TXT"):
             (template / "Notices" / name).write_bytes(b"notice")
@@ -112,6 +113,7 @@ class PortablePackaging(unittest.TestCase):
                 self.assertEqual(archive.getmember(name).mode, 0o755)
                 self.assertEqual(archive.extractfile(name).read(), (template / name).read_bytes())
             self.assertEqual(archive.extractfile("modules/HttpApi.blc").read(), b"module")
+            self.assertEqual(archive.extractfile("modules/Xml.blc").read(), b"xml module")
         with zipfile.ZipFile(self.root / "GeoBasic-test-dependency-notices.zip") as archive:
             self.assertEqual(archive.read("osx-arm64/Notices/THIRD-PARTY-NOTICES.txt"), b"notice")
 

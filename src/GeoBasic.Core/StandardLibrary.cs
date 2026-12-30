@@ -55,6 +55,9 @@ internal static class StandardLibrary
         ["RandomDouble"] = new("Double"),
         ["RandomBytes"] = new("BinaryData", "Integer"),
         ["ReadLine"] = new("String"),
+        ["XmlParseEvents"] = new(XmlEvents.EventList, "String"),
+        ["XmlReadEvents"] = new(XmlEvents.EventList, "String"),
+        ["XmlEventsText"] = new("String", XmlEvents.EventList, "Boolean"),
         ["ReadText"] = new("String", "String"),
         ["WriteText"] = new("Void", "String", "String"),
         ["FileExists"] = new("Boolean", "String"),
@@ -81,7 +84,7 @@ internal static class StandardLibrary
     internal static bool IsExternalOperation(string name)
     {
         string operation = name.ToUpperInvariant();
-        return operation is "READLINE" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
+        return operation is "READLINE" or "XMLREADEVENTS" or "READTEXT" or "WRITETEXT" or "FILEEXISTS" or "READBINARY" or
             "CHECKFILE" or "COMPILEFILE" or "MODULEFILE" or "SETEXITCODE" or "SETENVIRONMENT" ||
             ProgramLibrary.IsBuiltIn(name) || StructuredFileLibrary.IsExternalOperation(operation) || FileSystemLibrary.IsExternalOperation(operation) ||
             (HttpLibrary.IsBuiltIn(name) && operation is not ("HTTPBASICAUTH" or "HTTPBEARERAUTH")) ||
@@ -242,6 +245,9 @@ internal static class StandardLibrary
                 "FLOOR" => Math.Floor(Number(arguments[0])),
                 "CEILING" => Math.Ceiling(Number(arguments[0])),
                 "READLINE" => input.ReadLine() ?? throw new BasicException(span, "ReadLine reached the end of input."),
+                "XMLPARSEEVENTS" => XmlEvents.Parse(Text(arguments[0]), span, cancellationToken),
+                "XMLREADEVENTS" => XmlEvents.Read(Text(arguments[0]), span, cancellationToken),
+                "XMLEVENTSTEXT" => XmlEvents.Render((BasicList?)arguments[0], (bool)arguments[1]!, span, cancellationToken),
                 "READTEXT" => File.ReadAllText(Text(arguments[0]), Utf8),
                 "WRITETEXT" => WriteText(Text(arguments[0]), Text(arguments[1])),
                 "FILEEXISTS" => File.Exists(Text(arguments[0])),
