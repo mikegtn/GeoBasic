@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Http.Features;
+using Microsoft.AspNetCore.WebUtilities;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -241,11 +242,37 @@ internal sealed class ServeCommand(HttpWorkerPool handler, HttpAuthentication? a
             context.Request.QueryString.Value,
             context.Request.ContentType ?? "",
             await input.ReadToEndAsync(context.RequestAborted),
-            identity);
-        var (status, body) = await handler.InvokeAsync(envelope, context.RequestAborted);
-        context.Response.StatusCode = status;
-        if (status is not (204 or 304) && !HttpMethods.IsHead(context.Request.Method))
-            await context.Response.WriteAsJsonAsync(body, cancellationToken: context.RequestAborted);
+            identity,
+            QueryValues: route.Page ? DecodeQuery(context.Request.QueryString) : null);
+        var reply = await handler.InvokeAsync(envelope, context.RequestAborted);
+        context.Response.StatusCode = reply.Status;
+        if (reply.Status is 204 or 304 || HttpMethods.IsHead(context.Request.Method))
+            return;
+        if (reply.IsHtml)
+        {
+            context.Response.ContentType = "text/html; charset=utf-8";
+            context.Response.Headers.XContentTypeOptions = "nosniff";
+            context.Response.Headers.CacheControl = "no-store";
+            context.Response.Headers.ContentSecurityPolicy =
+                "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+            await context.Response.WriteAsync(reply.Body.GetString()!, context.RequestAborted);
+            return;
+        }
+        await context.Response.WriteAsJsonAsync(reply.Body, cancellationToken: context.RequestAborted);
+    }
+
+    private static Dictionary<string, List<string>> DecodeQuery(QueryString query)
+    {
+        // Form names are case-sensitive. Keep repeated values in submission order.
+        var values = new Dictionary<string, List<string>>(StringComparer.Ordinal);
+        foreach (var pair in new QueryStringEnumerable(query.Value))
+        {
+            string key = pair.DecodeName().ToString();
+            if (!values.TryGetValue(key, out var list))
+                values.Add(key, list = []);
+            list.Add(pair.DecodeValue().ToString());
+        }
+        return values;
     }
 
     private static Task Fail(HttpContext context, int status, string message)

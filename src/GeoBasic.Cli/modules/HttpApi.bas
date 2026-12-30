@@ -1,4 +1,4 @@
-' JSON routing for the GeoBasic HTTP host. Only the host can supply an identity.
+' Routing for the GeoBasic HTTP host. Only the host can supply an identity.
 Module HttpApi
     Delegate Function Handler(input As JsonValue, subject As String) As JsonValue
 
@@ -9,6 +9,17 @@ Module HttpApi
 
     Function ErrorResponse(status As Integer, message As String) As JsonValue
         Return Response(status, JsonSet(JsonObject(), "error", JsonFromString(message)))
+    End Function
+
+    Function HtmlResponse(status As Integer, markup As String) As JsonValue
+        Return JsonSet(Response(status, JsonFromString(markup)), "format", JsonFromString("html"))
+    End Function
+
+    Function QueryValues(query As JsonValue, name As String) As String[]
+        If Not ArrayContains(JsonKeys(query), name) Then
+            Return New String[0]
+        End If
+        Return JsonDeserialize(Of String[])(JsonGet(query, name))
     End Function
 
     Class Registration
@@ -34,17 +45,29 @@ Module HttpApi
         End Sub
 
         Public Sub Map(method As String, path As String, action As Handler)
-            Me.AddRoute(method, path, "", action)
+            Me.AddRoute(method, path, "", action, False)
         End Sub
 
         Public Sub MapProtected(method As String, path As String, scope As String, action As Handler)
+            Me.AddProtectedRoute(method, path, scope, action, False)
+        End Sub
+
+        Public Sub MapPage(path As String, action As Handler)
+            Me.AddRoute("GET", path, "", action, True)
+        End Sub
+
+        Public Sub MapProtectedPage(path As String, scope As String, action As Handler)
+            Me.AddProtectedRoute("GET", path, scope, action, True)
+        End Sub
+
+        Private Sub AddProtectedRoute(method As String, path As String, scope As String, action As Handler, page As Boolean)
             If Trim(scope) = "" Then
                 Throw "A protected route requires a scope."
             End If
-            Me.AddRoute(method, path, scope, action)
+            Me.AddRoute(method, path, scope, action, page)
         End Sub
 
-        Private Sub AddRoute(method As String, path As String, scope As String, action As Handler)
+        Private Sub AddRoute(method As String, path As String, scope As String, action As Handler, page As Boolean)
             Dim verb = UCase(method)
             Dim key = verb & " " & LCase(path)
             If Me.routes.ContainsKey(key) Then
@@ -53,6 +76,9 @@ Module HttpApi
             Dim route = JsonSet(JsonObject(), "method", JsonFromString(verb))
             route = JsonSet(route, "path", JsonFromString(path))
             route = JsonSet(route, "scope", JsonFromString(scope))
+            If page Then
+                route = JsonSet(route, "page", JsonFromBool(True))
+            End If
             Me.routes.Add(key, New Registration(route, action))
         End Sub
 
@@ -177,6 +203,9 @@ Module HttpApi
             End Try
             If mcp Then
                 Return Me.CallTool(body, subject)
+            End If
+            If ArrayContains(JsonKeys(route.Definition), "page") Then
+                Return route.Action.Invoke(JsonGet(request, "queryValues"), subject)
             End If
             Return route.Action.Invoke(body, subject)
         End Function

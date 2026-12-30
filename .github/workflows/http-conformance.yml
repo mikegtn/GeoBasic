@@ -10,6 +10,8 @@ on:
       - 'src/GeoBasic.Core/**'
       - 'scripts/**'
       - 'examples/http-api.bas'
+      - 'examples/departure-board.bas'
+      - 'examples/departure-board.xml'
       - 'examples/ui-canvas-designer.bas'
       - 'examples/ui-designer-document.bas'
       - 'examples/xml-board.bas'
@@ -109,10 +111,19 @@ jobs:
           & $python -m pip install --disable-pip-version-check -r tests/http/requirements.txt
           if ($LASTEXITCODE) { throw 'Unable to install the MCP client.' }
           "TEST_PYTHON=$python" >> $env:GITHUB_ENV
-      - name: Verify HTTP, OAuth, MCP, schema checks, rate limits and worker isolation
+      - name: Verify HTTP, HTML pages, OAuth, MCP, schema checks, rate limits and worker isolation
         run: |
           & $env:TEST_PYTHON tests/http/conformance.py --directory "$env:RUNNER_TEMP/native" --rid '${{ matrix.rid }}'
           if ($LASTEXITCODE) { throw 'HTTP and MCP conformance failed.' }
+      - name: Submit the departure board form in Chromium with scripting disabled
+        if: matrix.rid == 'win-x64'
+        run: |
+          & $env:TEST_PYTHON -m pip install --disable-pip-version-check playwright==1.65.1
+          if ($LASTEXITCODE) { throw 'Unable to install Playwright.' }
+          & $env:TEST_PYTHON -m playwright install --only-shell chromium
+          if ($LASTEXITCODE) { throw 'Unable to install Chromium.' }
+          & $env:TEST_PYTHON tests/http/board_browser.py "$env:RUNNER_TEMP/native/geobasic.exe" "$env:RUNNER_TEMP/native/geobasic-cs.exe"
+          if ($LASTEXITCODE) { throw 'Departure board browser checks failed.' }
       - name: Retain the tested archive for release
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-build]'))
         uses: actions/upload-artifact@v7

@@ -56,6 +56,7 @@ Xml.Save(board, "amended.xml")
 | Operation | Effect |
 | --- | --- |
 | `Xml.Find(parent, name)` | First matching direct child element or `Nothing` |
+| `Xml.FindById(root, id)` | First element with the exact `id` attribute value, checking the root and then its descendants in document order. Returns `Nothing` if absent. |
 | `Xml.Elements(parent, name)` | All matching direct child elements in order |
 | `Xml.IndexBy(parent, name, attribute)` | A dictionary of those elements keyed by the attribute value. A missing attribute or duplicate key raises an error. |
 | `node.Text()` | Concatenates descendant text in document order |
@@ -82,6 +83,23 @@ An index records the keys at the time it was built. Editing `trains["1A23"].Attr
 `Xml.Load` detects the input encoding. `Xml.Save(doc, path)` first validates and serialises the document, then writes a temporary file in the same directory and replaces the destination. The writer uses UTF-8 and updates any XML declaration. Invalid edits leave the previous file intact.
 
 The reader rejects DTDs and disables external resolution. Malformed XML includes the line and column when the reader supplies them. Input and output each have a limit of 1,000,000 characters, 50,000 nodes and attributes combined, and 64 nested elements. String operations work inside `Transaction`. File operations must run outside it.
+
+## Rendering a page
+
+`Xml.RenderHtml(doc)` writes a complete HTML document from a trusted, well-formed XML template. The root must be `html`. Use `SetText` for passenger data and assign ordinary attributes through the dictionary. Pass the result to [`HttpApi.HtmlResponse`](http-server.md#serving-an-html-page).
+
+```basic
+Import Xml
+
+Dim page = Xml.Parse("<html><head><title>Departures</title></head><body><output id=""departure""/></body></html>")
+Dim result = Xml.FindById(page.Root, "departure")
+result.SetText("Bath & Bristol")
+Print Xml.RenderHtml(page)
+```
+
+The writer checks the XML tree and its limits before emitting `<!doctype html>`. It follows [HTML closing rules](https://html.spec.whatwg.org/multipage/syntax.html#void-elements). For example, `<br/>` becomes `<br>` and `<output/>` becomes `<output></output>`. A void element with children and attributes that differ only in case are errors. The writer escapes text and quoted attribute values and leaves template comments out of the response. XML saving rules are unchanged.
+
+Keep element names, attribute names, CSS and URLs under application control. Escaping preserves text inside its HTML context. It cannot make a user-supplied URL, event handler or stylesheet safe. The writer accepts plain text in `title` and `textarea` and trusted CSS without a literal `<` in `style`. It rejects scripts and unsupported raw text elements. Use `Xml.Load` for well-formed templates only. General HTML parsing and sanitisation are outside this module's scope.
 
 ## The Canvas Designer
 

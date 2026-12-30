@@ -343,6 +343,21 @@ Module Xml
         Return Nothing
     End Function
 
+    Function FindById(root As Node, id As String) As Node
+        If root.Kind = "Element" And root.Attribute("id") = id Then
+            Return root
+        End If
+        For Each child In root.Children
+            If child.Kind = "Element" Then
+                Dim found = FindById(child, id)
+                If found <> Nothing Then
+                    Return found
+                End If
+            End If
+        Next child
+        Return Nothing
+    End Function
+
     Function IndexBy(parent As Node, name As String, attribute As String) As Dictionary(Of String, Node)
         Dim result = New Dictionary(Of String, Node)()
         For Each child In Elements(parent, name)
@@ -408,6 +423,100 @@ Module Xml
 
     Function Serialize(doc As Document) As String
         Return Render(doc, False)
+    End Function
+
+    ' Templates and their CSS are application code. Put data in text nodes
+    ' and ordinary attributes. HTML has different closing rules from XML.
+    Class HtmlWriter
+        Private parts As List(Of String)
+        Private length As Integer
+
+        Private Sub Write(value As String)
+            Me.length += Len(value)
+            If Me.length > 1000000 Then
+                Throw "HTML exceeds 1000000 characters."
+            End If
+            Me.parts.Add(value)
+        End Sub
+
+        Private Function Escape(value As String) As String
+            Dim escaped = Replace(value, "&", "&amp;")
+            escaped = Replace(escaped, "<", "&lt;")
+            escaped = Replace(escaped, ">", "&gt;")
+            Return Replace(escaped, CharFromCode(13), "&#13;")
+        End Function
+
+        Private Sub WriteElement(item As Node)
+            Dim tag = LCase(item.Name)
+            Select Case tag
+                Case "script", "noscript", "iframe", "xmp", "noembed", "noframes", "plaintext"
+                    Throw "Unsupported HTML element " & tag
+            End Select
+            Me.Write("<" & item.Name)
+            Dim seen = New Dictionary(Of String, Boolean)()
+            For Each pair In item.Attributes
+                Dim key = LCase(pair.Key)
+                If seen.ContainsKey(key) Then
+                    Throw "Duplicate HTML attribute " & key
+                End If
+                seen.Add(key, True)
+                Dim value = Replace(Me.Escape(pair.Value), """", "&quot;")
+                Me.Write(" " & pair.Key & "=""" & value & """")
+            Next pair
+            Me.Write(">")
+            Select Case tag
+                Case "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"
+                    If item.ChildCount <> 0 Then
+                        Throw "HTML void element " & tag & " cannot have children."
+                    End If
+                    Return
+            End Select
+
+            For Each child In item.Children
+                If tag = "style" Or tag = "title" Or tag = "textarea" Then
+                    If child.Kind <> "Text" Then
+                        Throw tag & " requires plain text."
+                    End If
+                End If
+                Select Case child.Kind
+                    Case "Element"
+                        Me.WriteElement(child)
+                    Case "Text"
+                        If tag = "style" Then
+                            ' HTML reads style as raw text. Never allow an end tag in CSS.
+                            If InStr(child.Value, "<") > 0 Then
+                                Throw "A style block cannot contain a less-than sign."
+                            End If
+                            Me.Write(child.Value)
+                        Else
+                            Me.Write(Me.Escape(child.Value))
+                        End If
+                    Case "Comment"
+                        ' Template comments stay on the server.
+                    Case Else
+                        Throw "Unsupported HTML content " & child.Kind
+                End Select
+            Next child
+            Me.Write("</" & item.Name & ">")
+        End Sub
+
+        Public Function RenderPage(doc As Document) As String
+            ' Reuse XML validation for edited names, structure, characters and limits.
+            Serialize(doc)
+            If LCase(doc.Root.Name) <> "html" Then
+                Throw "An HTML page needs an html root."
+            End If
+            Me.parts = New List(Of String)()
+            Me.length = 0
+            Me.Write("<!doctype html>" & CharFromCode(10))
+            Me.WriteElement(doc.Root)
+            Return Join(Me.parts.ToArray(), "")
+        End Function
+    End Class
+
+    Function RenderHtml(doc As Document) As String
+        Dim writer = New HtmlWriter()
+        Return writer.RenderPage(doc)
     End Function
 
     ' Render a subtree without changing its owner or attributes.

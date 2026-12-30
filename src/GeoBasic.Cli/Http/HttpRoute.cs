@@ -3,9 +3,9 @@ using Microsoft.AspNetCore.Http;
 
 namespace GeoBasic.Cli;
 
-// Only literal paths and a single OAuth scope cross the startup boundary.
+// Pin the literal path, OAuth scope and permission to serve HTML at startup.
 // Handler references and application dispatch stay in the GeoBasic program.
-internal sealed record HttpRoute(string Method, string Path, string Scope)
+internal sealed record HttpRoute(string Method, string Path, string Scope, bool Page = false)
 {
     public static HttpRoute[] Read(JsonElement body)
     {
@@ -22,6 +22,9 @@ internal sealed record HttpRoute(string Method, string Path, string Scope)
                 route.Path.Any(c => !char.IsAsciiLetterOrDigit(c) && c is not ('/' or '_' or '-' or '.' or '~')) ||
                 route.Scope is null || route.Scope.Any(c => c is < '!' or > '~' or '"' or '\\'))
                 throw new InvalidOperationException("Invalid HTTP method, literal route path or OAuth scope.");
+
+            if (route.Page && route.Method != "GET")
+                throw new InvalidOperationException("A page must use GET.");
 
             if (new PathString(route.Path).StartsWithSegments("/mcp") ||
                 route.Path.Equals(HttpAuthentication.MetadataPath, StringComparison.OrdinalIgnoreCase) ||

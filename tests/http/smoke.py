@@ -218,6 +218,7 @@ def exercise_invalid_routes(runtime, build):
         ([{**route, 'path': '/.well-known/oauth-protected-resource/mcp'}], reserved),
         ([{**route, 'path': '/{name}'}], invalid),
         ([{**route, 'scope': 'one two'}], invalid),
+        ([{**route, 'method': 'POST', 'page': True}], 'A page must use GET.'),
         ([{'method': 'GET', 'path': '/missing-scope'}], invalid),
     ]:
         reply = json.dumps({'status': 200, 'body': {'routes': routes}}).replace('"', '""')

@@ -29,8 +29,9 @@ def main():
         parser.error('Run this suite on the target operating system')
     extension = '.dll' if args.rid == 'vsix' else '.exe' if os.name == 'nt' else ''
     print(f'{args.rid} on {platform.system()} {platform.machine()}, Python {platform.python_version()}, MCP {version("mcp")}')
-    if not (directory / 'modules' / 'HttpApi.blc').is_file():
-        raise SystemExit('The distribution is missing modules/HttpApi.blc')
+    for module in ('HttpApi', 'Xml'):
+        if not (directory / 'modules' / f'{module}.blc').is_file():
+            raise SystemExit(f'The distribution is missing modules/{module}.blc')
 
     failures = []
     with TemporaryDirectory(prefix='GeoBasic HTTP release ') as tmp:
@@ -59,6 +60,7 @@ def main():
                 option = ['--program', output] if compiled else []
                 kind = 'bytecode' if compiled else 'source'
                 cases.extend([('smoke', kind, option), ('mcp_smoke', kind, option),
+                              ('pages', kind, ['--compiled'] if compiled else []),
                               ('hardening', kind, ['--compiled'] if compiled else [])])
             for suite, kind, extra in cases:
                 label = f'{runtime.name} {suite} {kind}'
@@ -71,7 +73,7 @@ def main():
                     failures.append(label)
     if failures:
         raise SystemExit('Failed checks: ' + ', '.join(failures))
-    print(f'PASS {args.rid} HTTP and MCP with both commands, source and bytecode')
+    print(f'PASS {args.rid} HTTP, HTML pages and MCP with both commands, source and bytecode')
 
 
 if __name__ == '__main__':

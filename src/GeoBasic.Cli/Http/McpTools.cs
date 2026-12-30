@@ -9,7 +9,7 @@ namespace GeoBasic.Cli;
 internal static class McpTools
 {
     public static void AddGeoBasicMcp(this IServiceCollection services,
-        Func<RequestEnvelope, CancellationToken, Task<(int Status, JsonElement Body)>> runHandler, TimeSpan timeLimit,
+        Func<RequestEnvelope, CancellationToken, Task<HttpReply>> runHandler, TimeSpan timeLimit,
         McpToolCatalog? registered)
     {
         services.AddMcpServer(options =>
