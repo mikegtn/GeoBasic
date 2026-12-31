@@ -1,0 +1,151 @@
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1"/>
+  <title>Departures · GeoBasic Rail</title>
+  <link rel="icon" href="data:,"/>
+  <style><![CDATA[
+    :root { color-scheme:light; --ink:#103b37; --amber:#ffbd41; --line:#d6dfd9 }
+    * { box-sizing:border-box }
+    body { margin:0; color:var(--ink); background:#f6f5ed; font:17px/1.45 "Segoe UI",Arial,sans-serif }
+    header,main { width:min(920px,90%); margin:auto }
+    header,.brand,.sample,button,output,label { display:flex; align-items:center }
+    header { height:85px; justify-content:space-between; border-bottom:1px solid #cbd6cd }
+    .brand { gap:11px; font-size:22px; font-weight:750; letter-spacing:-.8px }
+    .sample { gap:8px; font-size:14px; color:#43615a }
+    .hero { position:relative; display:flex; flex-direction:column; justify-content:center; height:235px; isolation:isolate }
+    .landscape { position:absolute; right:0; bottom:0; width:61%; z-index:-1 }
+    h1 { margin:0; font-size:clamp(46px,5.6vw,68px); line-height:1.08; letter-spacing:-.055em }
+    p { margin:12px 0 0; color:#43615a }
+    form { background:white; border-radius:0 0 18px 18px; box-shadow:0 8px 22px #0f332e0b; margin-bottom:38px }
+    output { min-height:90px; padding:21px 36px; background:var(--ink); color:white; gap:16px;
+             justify-content:space-between; font-size:23px; font-weight:600; overflow-wrap:anywhere }
+    output[hidden] { display:none }
+    output strong { color:var(--amber); font-size:30px; letter-spacing:-.03em; white-space:nowrap }
+    output[data-gb-error] { font-size:18px; background:#803719 }
+    output strong:empty { display:none }
+    .choices { padding:28px 35px 32px; border:1px solid var(--line); border-top:0; border-radius:inherit }
+    fieldset { margin:0; padding:0; min-inline-size:0; border:none }
+    legend { padding:0; margin-bottom:15px; font-weight:700; font-size:21px; letter-spacing:-.4px }
+    label { cursor:pointer; gap:16px; border-radius:10px; padding:17px 20px; font-weight:600;
+            border:1px solid #cad6d1; background:white; font-size:18px }
+    label + label { margin-top:10px }
+    label:hover { border-color:#337466 }
+    label:has(:checked) { background:#edf6ee; border-color:#206956; box-shadow:inset 0 0 0 1px #206956 }
+    input { flex:none; width:21px; height:21px; accent-color:#176a56; margin:0 }
+    .code { margin-left:auto; font:600 15px/1.25 Consolas,monospace; letter-spacing:.08em; color:#4b6961 }
+    button { margin-top:22px; justify-content:center; gap:26px; border:none; border-radius:9px; padding:15px 23px;
+             font:inherit; font-weight:700; color:var(--ink); background:var(--amber); cursor:pointer }
+    button:hover { background:#ffcd64 }
+    :focus-visible { outline:3px solid #0364b9; outline-offset:4px }
+    @media (max-width:760px) {
+      header { height:70px }
+      .hero { height:200px; justify-content:flex-start; padding-top:35px }
+      .hero p { max-width:42%; margin-top:9px }
+      output { padding:17px 22px; font-size:19px }
+      output strong { font-size:24px }
+      .choices { padding:22px }
+    }
+    @media (max-width:580px) {
+      .brand { font-size:18px; gap:7px }
+      .brand svg { width:32px }
+      .sample { font-size:12px }
+      .sample svg { display:none }
+      .hero { height:auto; padding-top:24px }
+      .hero p { max-width:none; font-size:16px }
+      .landscape { position:static; width:100%; margin-top:-5px }
+      output { align-items:flex-start; flex-direction:column; gap:3px; min-height:auto; font-size:16px; padding:15px 18px }
+      output strong { font-size:26px }
+      .choices { padding:18px 15px 20px }
+      legend { font-size:19px; margin-bottom:12px }
+      label { font-size:16px; gap:11px; padding:15px 12px }
+      .code { font-size:13px }
+      button { width:100%; margin-top:17px }
+    }
+  ]]></style>
+</head>
+<body>
+  <header>
+    <div class="brand">
+      <svg aria-hidden="true" width="39" height="39" viewBox="0 0 40 40">
+        <rect width="40" height="40" rx="11" fill="#103b37"/>
+        <g fill="none" stroke="#ffbd41" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="10" y="7" width="20" height="21" rx="5"/>
+          <path d="M11 19H29M20 8V18M15 28L11 33M25 28L29 33M14 31H26M15 23.5H16M24 23.5H25"/>
+        </g>
+      </svg>
+      GeoBasic Rail
+    </div>
+    <div class="sample">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6">
+        <circle cx="10" cy="10" r="8"/><path d="M10 6V10L13 12" stroke-linecap="round"/>
+      </svg>
+      Sample timetable
+    </div>
+  </header>
+  <main>
+    <div class="hero">
+      <h1>Departures</h1>
+      <p>Check the platform for your train.</p>
+      <svg class="landscape" aria-hidden="true" viewBox="0 0 560 224" fill="none">
+        <defs>
+          <pattern id="windows" x="0" y="104" width="13" height="20" patternUnits="userSpaceOnUse">
+            <rect width="10" height="8" rx="1.5" fill="#103b37"/>
+          </pattern>
+          <pattern id="arches" x="1" y="127" width="63" height="100" patternUnits="userSpaceOnUse">
+            <path d="M0 0H63V100H55V43A24 24 0 0 0 7 43V100H0Z" fill="#42695e"/>
+            <path d="M1 100V44A30 30 0 0 1 61 44V100" stroke="#719085" stroke-width="3"/>
+            <path d="M7 98V43A24 24 0 0 1 48 26Q14 18 14 49V98Z" fill="#193e39"/>
+          </pattern>
+        </defs>
+        <circle cx="399" cy="82" r="61" fill="#ffbf47"/>
+        <path d="M203 59Q209 49 224 50Q240 26 264 49Q285 45 292 59ZM431 65Q436 54 450 55Q465 36 485 54Q509 49 518 65Z" fill="#fff"/>
+        <path d="M301 31q6 -1 11 5q3 -6 10 -7M320 45q6 -2 10 3q3 -6 9 -7" stroke="#305c50" stroke-width="2" stroke-linecap="round"/>
+        <path d="M8 221Q77 152 140 148Q253 55 310 92Q361 106 410 80Q507 61 560 94V224H8" fill="#c6d8bc"/>
+        <path d="M74 224Q152 124 235 135Q320 169 413 113Q505 73 560 82V224Z" fill="#91b7a0"/>
+        <path d="M120 224Q238 124 370 191Q464 124 560 123V224Z" fill="#639780"/>
+        <path d="M292 224Q391 192 560 175V224Z" fill="#f4c259"/>
+        <path d="M90 130H560V224H90Z" fill="url(#arches)"/>
+        <path d="M90 132H560" stroke="#103b37" stroke-width="8"/>
+        <path d="M155 126H175M203 126H219M241 126H259M305 126H321M346 126H364M410 126H426M451 126H469M515 126H531" stroke="#142f32" stroke-width="5" stroke-linecap="round"/>
+        <path d="M96 130H560" stroke="#e7b962" stroke-width="2"/>
+        <g fill="#f9f2da" stroke="#143f39" stroke-width="2">
+          <path d="M228 124H150Q133 124 144 115L162 102Q166 99 177 99H228Z"/>
+          <rect x="230" y="99" width="103" height="25" rx="2"/>
+          <rect x="335" y="99" width="103" height="25" rx="2"/>
+          <rect x="440" y="99" width="103" height="25" rx="2"/>
+        </g>
+        <path d="M152 111L166 102H175V111Z" fill="#163e3a"/>
+        <path d="M148 115H542V120H143Q141 119 148 115" fill="#ed703e"/>
+        <path d="M141 117L150 111H156L153 123H145Q138 123 141 117" fill="#ffbd41"/>
+        <path d="M182 102H220V113H182ZM234 102H325V113H234ZM338 102H430V113H338ZM442 102H534V113H442Z" fill="url(#windows)"/>
+        <path d="M229 102V124M334 102V124M439 102V124" stroke="#153f39" stroke-width="3"/>
+        <path d="M51 223Q113 158 199 179Q240 187 320 224" fill="#8cb66a"/>
+        <path d="M0 224Q73 174 137 197Q226 218 271 224ZM343 224Q462 154 560 166V224Z" fill="#336f5b"/>
+        <path d="M392 224Q486 179 560 190V224Z" fill="#1b5148"/>
+        <g fill="#17493f">
+          <path d="M72 185L90 136L108 185ZM101 181L120 119L139 181ZM482 183L499 124L516 183ZM508 182L531 107L554 182Z"/>
+          <path d="M90 181V201M120 175V200M499 170V201M531 166V195" stroke="#17493f" stroke-width="5"/>
+        </g>
+        <path d="M0 224Q88 178 162 203T333 224Z" fill="#1a5345"/>
+      </svg>
+    </div>
+    <form method="get" action="/board" data-gb-get="/departure" data-gb-target="departure">
+      <output id="departure" hidden="hidden" aria-live="polite" aria-atomic="true">
+        <span id="journey" data-gb-field="text"></span>
+        <strong id="platform" data-gb-field="platform"></strong>
+      </output>
+      <div class="choices">
+        <fieldset id="services">
+          <legend>Select a service</legend>
+        </fieldset>
+        <button type="submit">Show departure
+          <svg aria-hidden="true" width="19" height="19" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M2 10H17M11 4L17 10L11 16"/>
+          </svg>
+        </button>
+      </div>
+    </form>
+  </main>
+</body>
+</html>

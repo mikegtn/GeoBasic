@@ -66,6 +66,8 @@ Module CompilerLibrary
             Me.Register("CSVROWS CSVCOLUMNS", "Integer|NullableCsv")
             Me.Register("CSVCELL", "String|NullableCsv|Integer|Integer")
             Me.Register("CSVROW", "String[]|NullableCsv|Integer")
+            Me.Register("XMLPARSEEVENTS XMLREADEVENTS", "List(Of Dictionary(Of String,String))|String")
+            Me.Register("XMLEVENTSTEXT", "String|List(Of Dictionary(Of String,String))|Boolean")
             Me.Register("PARSEJSON READJSON JSONFROMSTRING", "JsonValue|String")
             Me.Register("WRITEJSON", "Void|String|NullableJson")
             Me.Register("JSONTEXT JSONKIND JSONSTRING", "String|NullableJson")

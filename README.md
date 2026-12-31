@@ -2,7 +2,9 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-Download [GeoBasic 0.51.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.51.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the HttpApi module. The release also includes Windows MSIX installers, the VS Code extension, the eleventh edition of the GeoBook, the GeoBasic language skill and an installation guide.
+In [GeoBasic 0.52](docs/0.52-release-notes.md), [Import Xml](docs/xml.md) reads and writes flat XML files as native dictionaries and more complex documents as ordered trees. The [Canvas Designer](#canvas-designer) edits layouts with that tree. The [departure board](docs/http-server.md#serving-an-html-page) and [packing list](examples/packing-list.bas) use the same [browser script](docs/http-server.md#updating-part-of-a-page) to update one result in place. Both forms also work with JavaScript disabled. See the [0.52 roadmap](docs/0.52-development-plan.md).
+
+Download [GeoBasic 0.52.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.52.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the Xml and HttpApi modules. The release also includes Windows MSIX installers, the VS Code extension, the twelfth edition of the GeoBook, the GeoBasic language skill and an installation guide.
 
 [GeoBasic 0.51](docs/0.51-release-notes.md) adds [typed function references and closures](#function-references-and-closures-in-051), [HTTP and MCP services](docs/http-server.md) and native macOS commands for Apple silicon and Intel.
 
@@ -29,7 +31,7 @@ geobasic run main.blc
 
 ## Run locally
 
-Install the .NET 10 SDK and use the following commands from the project's root. The 0.51 DLLs need both .NET Runtime 10 and ASP.NET Core Runtime 10, which the SDK includes. Native packages include their own runtimes. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
+Install the .NET 10 SDK and use the following commands from the project's root. The 0.52 DLLs need both .NET Runtime 10 and ASP.NET Core Runtime 10, which the SDK includes. Native packages include their own runtimes. Ordinary source-tree builds use the reference compiler for bootstrapping. See [compiler development and release builds](compiler/README.md) for the self-hosted command.
 
 ```powershell
 dotnet build GeoBasic.sln
@@ -188,7 +190,7 @@ python tests/benchmark_spreadsheet_crosslang.py --baseline path/to/baseline/GeoB
 
 ## Build on macOS
 
-GeoBasic 0.51 supports Apple silicon (`osx-arm64`) and Intel (`osx-x64`). With the [.NET 10 SDK](https://learn.microsoft.com/en-us/dotnet/core/install/macos) installed, run `dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas` from the repository root.
+GeoBasic 0.52 supports Apple silicon (`osx-arm64`) and Intel (`osx-x64`). With the [.NET 10 SDK](https://learn.microsoft.com/en-us/dotnet/core/install/macos) installed, run `dotnet run --project src/GeoBasic.Cli -- run examples/counter.bas` from the repository root.
 
 For both compiler commands and a self-contained launcher, install PowerShell 7 and run these commands in Terminal. The script selects the architecture of the running .NET host. Use a native shell on Apple silicon.
 
@@ -944,7 +946,7 @@ Class mapping uses public readable members for serialisation and public writable
 
 ## MCP servers
 
-In GeoBasic 0.51, [`geobasic serve`](docs/http-server.md) runs an HTTP and MCP application from source or compiled bytecode. The [sample](examples/http-api.bas) registers one closure for both a protected HTTP route and the `greet` tool. Set `GEOBASIC_HTTP_GREETING` before starting the server to change the default greeting from `Hello`.
+In GeoBasic 0.52, [`geobasic serve`](docs/http-server.md) runs an HTTP and MCP application from source or compiled bytecode. The [sample](examples/http-api.bas) registers one closure for both a protected HTTP route and the `greet` tool. Set `GEOBASIC_HTTP_GREETING` before starting the server to change the default greeting from `Hello`.
 
 ```sh
 geobasic serve examples/http-api.bas --port 8080
@@ -953,6 +955,8 @@ geobasic serve examples/http-api.bas --port 8080
 The command listens on `127.0.0.1`. Try `GET /health` first. Up to four [persistent workers](docs/http-server.md#workers-and-request-isolation) run handlers with fresh GeoBasic state. Restart the host to pick up code changes. Both commands ship with [HttpApi](src/GeoBasic.Cli/modules/HttpApi.bas) in the `modules` directory. An application only needs `Import HttpApi`.
 
 The host [limits requests](docs/http-server.md#rate-limits) per caller and across the server. It [checks each MCP call](docs/http-server.md#tool-input-schemas) against the tool's advertised input schema before running the function. The [server guide](docs/http-server.md#authentication) explains how to enable authenticated routes, OAuth discovery and Streamable HTTP.
+
+Run `geobasic serve examples/departure-board.bas --port 8080` and open [the departure board](http://127.0.0.1:8080/board). Select **Bath via Bristol at 10:20** and press **Show departure**. The [GeoBasic handler](examples/departure-board.bas) reads the timetable and applies the platform change. The board shows platform 4 and you can bookmark the result. The [XML file example](examples/xml-board.bas) writes the same amendment to disk.
 
 `MCPServer` connects to a remote HTTP or HTTPS Model Context Protocol server. It exposes server-advertised tools, prompts and resources through typed metadata and supports direct named tool invocations.
 
@@ -1162,7 +1166,7 @@ dotnet run --project src/GeoBasic.Cli -- run examples/ui-responsive.bas
 
 ### Canvas Designer
 
-Run the [Canvas Designer](examples/ui-canvas-designer.bas) with a 0.49 compiler and runtime.
+Run the [Canvas Designer](examples/ui-canvas-designer.bas) with the 0.52 runtime and its packaged [Xml module](docs/xml.md).
 
 ```powershell
 geobasic run examples/ui-canvas-designer.bas
@@ -1430,11 +1434,11 @@ Build and package the extension from the repository root with .NET 10, Node.js a
 Push-Location vscode-extension
 npm test
 Pop-Location
-./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.51.0/editor
-code --install-extension artifacts/geobasic-0.51.0/editor/geobasic-0.42.0.vsix
+./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.52.0/editor
+code --install-extension artifacts/geobasic-0.52.0/editor/geobasic-0.43.0.vsix
 ```
 
-The extension runs its included GeoBasic DLLs with `dotnet`. For 0.51, install the [required runtimes](#run-locally) or select a self-contained command in the extension settings. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
+The extension runs its included GeoBasic DLLs with `dotnet`. For 0.52, install the [required runtimes](#run-locally) or select a self-contained command in the extension settings. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
 
 A debug launch can target either `.bas` source or a compiled `.blc` program, including imported source and bytecode modules. Keep the original source files available when debugging compiled code. For programs that call `ReadLine()`, supply lines through the launch configuration's `input` array or `inputFile` path. Its `args` array supplies the words that `Arguments()` returns.
 
@@ -1475,9 +1479,9 @@ Use `RegexMatch` to find the first regular expression match and read its numbere
 
 The [language specification](docs/language-specification.md) defines the grammar and behaviour and identifies planned extensions.
 
-[The GeoBook 0.51](docs/GeoBook-0.51.pdf) is the eleventh edition of the language handbook. It covers function references, explicit captures, HTTP routing, MCP tools and macOS deployment. Chapter 5 also shows how to install and use [JsonUtils](docs/json-utils.md). The separate [Appendix A](docs/GeoBook-0.51-Appendix-A.pdf) includes all seven JsonUtils functions and the HttpApi reference.
+[The GeoBook 0.52](docs/GeoBook-0.52.pdf) is the twelfth edition of the language handbook. Chapter 5 uses a departure board to show how to edit XML, serve HTML and update one part of a page. The separate [Appendix A](docs/GeoBook-0.52-Appendix-A.pdf) includes the Xml and HttpApi interfaces alongside the standard library and [JsonUtils](docs/json-utils.md).
 
-Previous editions for [0.50](docs/GeoBook-0.50.pdf), [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
+Previous editions for [0.51](docs/GeoBook-0.51.pdf), [0.50](docs/GeoBook-0.50.pdf), [0.48](docs/GeoBook-0.48.pdf), [0.47](docs/GeoBook-0.47.pdf), [0.46](docs/GeoBook-0.46.pdf), [0.45](docs/GeoBook-0.45.pdf), [0.44](docs/GeoBook-0.44.pdf), [0.43](docs/GeoBook-0.43.pdf), [0.42](docs/GeoBook-0.42.pdf) and [0.40](docs/GeoBook-0.40.pdf) remain available.
 
 ## Project layout
 

@@ -1,8 +1,8 @@
 # Serving HTTP and MCP applications
 
-In GeoBasic 0.51, `geobasic serve` runs a GeoBasic application on `127.0.0.1`. The [example](../examples/http-api.bas) registers two public routes, a protected greeting route and two MCP tools with the [HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas). The command validates access tokens and handles Streamable HTTP with ASP.NET Core and the official C# MCP SDK.
+In GeoBasic 0.52, `geobasic serve` runs a GeoBasic application on `127.0.0.1`. The [example](../examples/http-api.bas) registers two public routes, a protected greeting route and two MCP tools with the [HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas). The command validates access tokens and handles Streamable HTTP with ASP.NET Core and the official C# MCP SDK.
 
-Run the example from the repository root with GeoBasic 0.51. The command prints its listening address. Use Ctrl+C to stop it.
+Run the example from the repository root with GeoBasic 0.52. The command prints its listening address. Use Ctrl+C to stop it.
 
 ```sh
 geobasic serve examples/http-api.bas --port 8080
@@ -25,6 +25,85 @@ dotnet src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll serve examples/http-api
 ```
 
 `GET /health` and `POST /echo` are public. `POST /v1/greeting` and the Streamable HTTP endpoint at `/mcp` require authentication. Both return `503` until the host has an authority and API audience.
+
+## Serving an HTML page
+
+Use GeoBasic 0.52 for [the departure board](../examples/departure-board.bas). Run from the repository root and open [the board](http://127.0.0.1:8080/board).
+
+```sh
+geobasic serve examples/departure-board.bas --port 8080
+```
+
+Select **Bath via Bristol at 10:20** and press **Show departure**. The result shows **Platform 4** and keeps Bath selected. With JavaScript enabled, the browser requests [`/departure?service=1A23`](http://127.0.0.1:8080/departure?service=1A23) and updates the result in place. With scripting disabled the form requests [`/board?service=1A23`](http://127.0.0.1:8080/board?service=1A23) and loads a complete page. Either way you can bookmark the same board URL. Choose **Taunton at 10:25** to see platform 1.
+
+Each request reads [board.xml](../examples/board.xml) and applies [change.xml](../examples/change.xml) to the train named in the amendment, in memory. The [file example](../examples/xml-board.bas) saves the same change to disk. The page handler loads a fresh [template](../examples/departure-board.xml), fills it with `Xml.Node` objects and calls [`Xml.RenderHtml`](xml.md#rendering-a-page). This keeps each passenger's selection local to one request.
+
+Stop the server before reusing its port. To run the compiled application, keep the three XML files beside the `.blc`. Both commands use the application's directory when reading data files.
+
+```sh
+geobasic-cs compile examples/departure-board.bas examples/departure-board.blc
+geobasic-cs serve examples/departure-board.blc --port 8080
+```
+
+### Registering a page
+
+This smaller example shows how to serve a complete page from one file.
+
+```basic
+Import HttpApi
+Import Xml
+
+Function Enquiry(query As JsonValue, subject As String) As JsonValue
+    Dim page = Xml.Parse("<html><head><title>Enquiry</title></head><body><p id=""answer""/></body></html>")
+    Dim answer = Xml.FindById(page.Root, "answer")
+    Dim services = HttpApi.QueryValues(query, "service")
+    answer.SetText("Services requested " & ToStr(services.Length))
+    Return HttpApi.HtmlResponse(200, Xml.RenderHtml(page))
+End Function
+
+Dim app = New HttpApi.Router()
+app.MapPage("/enquiry", AddressOf Enquiry As HttpApi.Handler)
+Print JsonText(app.Dispatch(ParseJson(ReadLine())))
+```
+
+`MapPage(path, handler)` registers a public GET. Use `MapProtectedPage(path, scope, handler)` for a GET that requires a bearer token. The second argument to the handler is the verified subject on a protected route and an empty string on a public one.
+
+The first argument is a JSON object. `HttpApi.QueryValues(query, name)` returns a `String[]` in submission order. Names are case-sensitive. A missing name gives an empty array. `?service=` gives one empty string. For `?stop=Bath+Spa&stop=Bristol%20Temple%20Meads` the two values are `Bath Spa` and `Bristol Temple Meads`. The host decodes them once.
+
+The board treats an empty or repeated selection as `400` and an unknown service as `404`. Both pages retain the form. `HttpApi.Response` and `HttpApi.ErrorResponse` still send JSON, including on page routes. Authentication failures, timeouts, rate limits and other host errors keep their existing JSON responses.
+
+### Updating part of a page
+
+Start with a working GET form. Keep its `action` as the address of the full page. Add `data-gb-get` for the JSON endpoint and `data-gb-target` for the ID of an `output` element. The [packing list](../examples/packing-list.bas) uses this [template](../examples/packing-list.xml).
+
+```xml
+<form method="get" action="/packing" data-gb-get="/count" data-gb-target="summary">
+  <fieldset id="choices"><legend>In my bag</legend></fieldset>
+  <button type="submit">Check packing</button>
+  <output id="summary" aria-live="polite" aria-atomic="true"/>
+</form>
+```
+
+1. Register both GET handlers with `MapPage` so both receive the same decoded query values. Apply the same access policy to both routes. The browser helper does not supply a bearer token.
+2. Return `HttpApi.HtmlWithUpdates(status, Xml.RenderHtml(page))` from the full-page handler. The host adds its [fixed script](../src/GeoBasic.Cli/Http/updates.js) before the closing `body` tag. Keep the template free of scripts.
+3. Return `HttpApi.Response(200, body)` from the other handler. An object such as `{"text":"2 of 3 items packed"}` supplies the output text. The packing list uses repeated `item` values and calls the same `Summary` function in both handlers.
+
+Run `geobasic serve examples/packing-list.bas --port 8080` and open [the packing list](http://127.0.0.1:8080/packing). Keep `packing-list.xml` beside the program when compiling or moving it.
+
+For more than one value, put an element with `data-gb-field` inside the output for each string in the JSON object. The [departure board](../examples/departure-board.xml) uses two.
+
+```xml
+<output id="departure" hidden="hidden" aria-live="polite" aria-atomic="true">
+  <span data-gb-field="text"></span>
+  <strong data-gb-field="platform"></strong>
+</output>
+```
+
+The common `Lookup` function supplies `{"text":"Bath via Bristol at 10:20","platform":"Platform 4"}`. The helper assigns each string through `textContent`. It leaves focus on the control, marks the output busy while waiting and announces the result through the live region. Only the newest submission for that output can change the result or bookmark. Each success replaces the current history entry with the full-page URL.
+
+Use `HttpApi.ErrorResponse` with `400` or `404` for an invalid choice. The first field shows the error, other fields clear and the output acquires `data-gb-error` for styling. A failed connection, unexpected reply or server error displays a retry message. The next submission uses the form's original action. A missing or blocked helper leaves native form submission available from the outset.
+
+The helper supports same-origin GET forms with text values. File uploads and submit buttons that override the form action, method or target keep their native behaviour. Use trusted templates and keep both handlers read-only.
 
 ## Workers and request isolation
 
@@ -78,11 +157,11 @@ Print JsonText(app.Dispatch(ParseJson(ReadLine())))
 - `Map(method, path, handler)` registers a public route. Its handler receives an empty subject.
 - `MapProtected(method, path, scope, handler)` requires one OAuth scope. The handler receives the verified subject separately from the JSON body.
 - `Tool(name, description, inputSchema, handler)` registers a tool under the MCP resource's `mcp:tools` scope. The host [validates arguments against the declared schema](#tool-input-schemas) before invoking the registered function.
-- `Dispatch(request)` invokes the selected function with the parsed JSON body or tool arguments and the subject. Return `HttpApi.Response(200, body)` on success or `HttpApi.ErrorResponse(400, message)` for bad input. The HTTP host also accepts other response statuses from 200 to 599.
+- `Dispatch(request)` passes the subject and the input for the registered handler. The input is the parsed JSON body for an ordinary route, the decoded query object for a page or the arguments for a tool. Return `HttpApi.Response(200, body)` on success or `HttpApi.ErrorResponse(400, message)` for bad input. The HTTP host also accepts other response statuses from 200 to 599.
 
 Register each method and path pair once. A path can have different scopes for different methods. Paths are case-insensitive literals with a leading slash, such as `/v1/greeting`. Use ASCII letters, digits, dots, hyphens, underscores and tildes within segments. Omit the trailing slash except for the root. The host reserves `/mcp`, its descendants and the OAuth metadata path. Tool names must be unique.
 
-Send a JSON body with `Content-Type: application/json` for POST, PUT and PATCH. An empty or malformed JSON body returns `400`. A bodyless GET supplies JSON null. The host returns `404` for an unknown path, `405` with an `Allow` header for an unsupported method and `415` for a non-JSON media type, including on `/echo`.
+Send a JSON body with `Content-Type: application/json` for POST, PUT and PATCH. An empty or malformed JSON body returns `400`. A bodyless GET on an ordinary JSON route supplies JSON null. The host returns `404` for an unknown path, `405` with an `Allow` header for an unsupported method and `415` for a non-JSON media type, including on `/echo`.
 
 ## Authentication
 
@@ -156,6 +235,10 @@ Before opening its listener, the host runs the program once with method `routes/
 
 Use `"scope":""` for public routes. Invalid, duplicate or reserved routes stop startup. Keep registration deterministic because the host reads the access policies once and the program builds a router for each request. The host matches the method and path, checks the registered policy and passes the canonical route to GeoBasic. The module checks the required scope again before invoking the handler.
 
+A page declares `"page":true` on a GET route at startup. Only these routes receive `queryValues` alongside the original raw `query`. Only these routes may reply with `"format":"html"` or `"format":"html-updates"` and a string `body`. The host writes `text/html; charset=utf-8` with caching, content sniffing and framing disabled. Ordinary `HtmlResponse` pages disallow scripts. The worker rejects an unsupported format, an HTML reply from a JSON handler or a non-string HTML body. The host returns `502` in each case. Omitting `format` keeps the JSON contract.
+
+Applications with page routes reserve `GET /_geobasic/updates.js`. The command embeds this one resource and exposes no directory of application files. For `HtmlWithUpdates` only, the host permits same-origin requests and pins the script to the SHA-256 digest of those embedded bytes in both the integrity attribute and the [content security policy](https://www.w3.org/TR/CSP3/#external-hash). A complete page with a closing `</body>` is required.
+
 For `/mcp` the SDK handles protocol negotiation and framing. The host uses the startup `tools` array for authenticated listings and validation. A valid call reaches the program as `tools/call` with `name` and `arguments` in the body. [Function references](../prototypes/routine-values.md#registering-mcp-tools) stay inside the GeoBasic process.
 
 Older compiled applications and hand-written dispatchers may omit the `tools` array, as in the response above. The host then requests `tools/list` with body `{}` and the current caller's verified identity for each listing and before each call. Lookup, validation and execution share one ten-second deadline. An invalid declaration produces a protocol error and prevents the call. Recompile with the bundled module to use startup validation and avoid this additional lookup.
@@ -186,6 +269,16 @@ python tests/http/smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobas
 python tests/http/workers.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/mcp_smoke.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
 python tests/http/hardening.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll
+```
+
+### Testing the forms in Chromium
+
+Each of the six native jobs checks the page responses and runs the [Chromium test](../tests/http/board_browser.py) on both examples, with both commands, from source and bytecode, with JavaScript on and off. It checks native form validation, keyboard input, the live region in the accessibility tree, bookmarked URLs, mobile layout, late replies, untrusted text and recovery after a failed request or missing script. After installing the HTTP test dependencies, run the following commands with your runtime paths. Omit `.exe` on Linux and macOS.
+
+```sh
+python -m pip install playwright==1.65.1
+python -m playwright install --only-shell chromium
+python tests/http/board_browser.py path/to/geobasic.exe path/to/geobasic-cs.exe --screenshots artifacts/board
 ```
 
 ## Measuring worker reuse

@@ -18,7 +18,7 @@ internal sealed class HttpWorkerPool(string program) : IDisposable
     // must run exactly the program that supplied those policies, even if the files change.
     private readonly Lazy<Task<byte[]>> image = new(() => Task.Run(() => BasicEngine.ReadProgramImage(program)));
 
-    internal async Task<(int Status, JsonElement Body)> InvokeAsync(RequestEnvelope request, CancellationToken cancellation)
+    internal async Task<HttpReply> InvokeAsync(RequestEnvelope request, CancellationToken cancellation)
     {
         using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellation, stopping.Token);
         var token = lifetime.Token;
@@ -52,7 +52,7 @@ internal sealed class HttpWorkerPool(string program) : IDisposable
             var result = await exchange.WaitAsync(token);
             token.ThrowIfCancellationRequested();
             reusable = result.Reusable;
-            return (result.Status, result.Body);
+            return result.Reply;
         }
         catch (Exception error) when (token.IsCancellationRequested)
         {
@@ -130,7 +130,7 @@ internal sealed class HttpWorkerPool(string program) : IDisposable
             catch (Exception error) when (error is IOException or ObjectDisposedException) { }
         }
 
-        public async Task<(int Status, JsonElement Body, bool Reusable)> ExchangeAsync(byte[] image, RequestEnvelope request)
+        public async Task<(HttpReply Reply, bool Reusable)> ExchangeAsync(byte[] image, RequestEnvelope request)
         {
             if (!loaded)
             {
@@ -151,7 +151,22 @@ internal sealed class HttpWorkerPool(string program) : IDisposable
                 !status.TryGetInt32(out int statusCode) || statusCode is < 200 or > 599 ||
                 !json.RootElement.TryGetProperty("body", out var body))
                 throw new InvalidOperationException("The handler response requires status and body members.");
-            return (statusCode, body.Clone(), response.Kind == HttpWorker.Kind.Data);
+            // Only registered page routes receive queryValues. A JSON handler,
+            // MCP tool or startup reply cannot opt into browser interpretation.
+            var format = ReplyFormat.Json;
+            if (json.RootElement.TryGetProperty("format", out var declared))
+            {
+                if (request.QueryValues is null || declared.ValueKind != JsonValueKind.String ||
+                    body.ValueKind != JsonValueKind.String)
+                    throw new InvalidOperationException("Invalid handler response format or HTML body.");
+                format = declared.GetString() switch
+                {
+                    "html" => ReplyFormat.Html,
+                    "html-updates" => ReplyFormat.HtmlWithUpdates,
+                    _ => throw new InvalidOperationException("Unsupported handler response format.")
+                };
+            }
+            return (new HttpReply(statusCode, body.Clone()) { Format = format }, response.Kind == HttpWorker.Kind.Data);
         }
 
         public void Stop()
@@ -182,4 +197,12 @@ internal sealed class HttpWorkerPool(string program) : IDisposable
 
 internal sealed record RequestEnvelope(string Method, string? Path, string? Query, string ContentType, string Body,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] RequestIdentity? Identity,
-    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IncludeTools = false);
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)] bool IncludeTools = false,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] Dictionary<string, List<string>>? QueryValues = null);
+
+internal enum ReplyFormat { Json, Html, HtmlWithUpdates }
+
+internal sealed record HttpReply(int Status, JsonElement Body)
+{
+    public ReplyFormat Format { get; init; }
+}

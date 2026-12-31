@@ -1,6 +1,6 @@
 # GeoBasic language specification
 
-**Language version 0.51**
+**Language version 0.52**
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -48,7 +48,9 @@ Version 0.47 adds URL encoding and decoding of text, and gives HTTP responses th
 
 Version 0.48 adds ElseIf clauses, Exit and Continue for loops, named constants with Const, and shorthand assignment with `+=`, `-=`, `*=`, `/=` and `&=`. Text that begins with `$` can show values, as in `$"Platform {number}"`. Programs can read the arguments given on the command line, set their exit code, and run other programs with RunProgram. The library gains random values, number formats, rounding to decimal places, conversion between UTC and named time zones, and ValueOr, which replaces an optional value that is Nothing. Watch can include subdirectories. The command line gains `geobasic --version`.
 
-Version 0.51 introduces [typed references to named functions](#named-function-references) and [closures with explicit scalar captures](#closures).
+Version 0.52 adds [editable XML documents and dictionaries](xml.md) and [HTML pages with optional partial updates](http-server.md#serving-an-html-page). The Canvas Designer edits the same XML tree.
+
+Version 0.51 introduced [typed references to named functions](#named-function-references) and [closures with explicit scalar captures](#closures).
 
 ## 1. Source text
 
@@ -1042,7 +1044,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.51. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
+The following EBNF describes version 0.52. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
 
 Delegate begins a declaration when followed by Function. AddressOf begins a function reference when followed by an identifier. Captures introduces the capture list of an anonymous Function. All three words remain available as identifiers elsewhere.
 
@@ -1880,6 +1882,20 @@ CsvTable is an immutable reference type containing rectangular text fields. Rows
 | CsvRow | (CsvTable, Integer) → String[] | Returns a copy of a row |
 
 An append to a zero-column parsed empty table establishes its width using the first nonempty row. A table created with a known width retains that width in memory even before rows are added; a serialised empty CSV has no rows from which to infer width. CsvAppendRow and CsvSetCell return new immutable table values. CsvTable variables default to Nothing, and operations on a Nothing table produce runtime errors.
+
+### XML documents
+
+In GeoBasic 0.52, `Import Xml` resolves the [packaged GeoBasic module](../src/GeoBasic.Cli/modules/Xml.bas). `Xml.LoadDictionary` and `Xml.ParseDictionary` return a case-sensitive `Dictionary(Of String, String)` for a root containing distinct, plain text fields. They reject structures the dictionary cannot represent. `Xml.Load` and `Xml.Parse` return an `Xml.Document` with ordered children and native attribute dictionaries. `Xml.IndexBy` maps attribute values to the original `Xml.Node` objects. See [Editing XML](xml.md) for the editing operations and file format.
+
+Three runtime routines provide the XML reader and writer used by the module. The event list has type `List(Of Dictionary(Of String, String))`. Each dictionary records `#kind`, optional `#name` and `#value` fields and any element attributes. `Element` and `End` delimit elements. `Text`, `Comment`, `ProcessingInstruction` and `Declaration` preserve the order of other content.
+
+| Routine | Arguments | Result |
+| --- | --- | --- |
+| `XmlParseEvents` | XML text as `String` | Event list |
+| `XmlReadEvents` | File path as `String` | Event list |
+| `XmlEventsText` | Event list and `Boolean` indentation flag | XML text as `String` |
+
+The reader disallows DTDs and external resolution. Both directions limit documents to 64 nested elements, 50,000 nodes and attributes combined, and 1,000,000 characters. `XmlReadEvents` is an external operation and cannot run in a `Transaction`. In-memory parsing and serialisation are permitted.
 
 ### JSON values
 
@@ -2929,7 +2945,11 @@ For an ordinary entry program the compiler links the entire dependency graph, in
 
 ### Serving HTTP and MCP applications
 
-In GeoBasic 0.51, `geobasic serve <program.bas|program.blc> [--port PORT]` runs a trusted application on IPv4 loopback. The reference command `geobasic-cs` accepts the same arguments. Omitting the port or specifying zero requests a free port. An explicit port must be between 1 and 65535.
+GeoBasic 0.52 adds [server-rendered pages](http-server.md#serving-an-html-page). `HttpApi.Router.MapPage(path, handler)` registers a GET handler. `MapProtectedPage(path, scope, handler)` requires the existing OAuth checks. The first argument of the `HttpApi.Handler` is a JSON object of decoded query names and string arrays. `HttpApi.QueryValues(query, name)` returns the values in submission order or an empty array. The second argument remains the verified subject or an empty string.
+
+`Xml.RenderHtml(doc)` renders a trusted [XML template](xml.md#rendering-a-page). A page handler sends HTML explicitly with `HttpApi.HtmlResponse(status, markup)` or `HttpApi.HtmlWithUpdates(status, markup)`. The latter adds the host's [browser script](http-server.md#updating-part-of-a-page) to a complete page. A GET form can name a same-origin JSON endpoint in `data-gb-get` and an output ID in `data-gb-target`. Its action remains the full-page fallback. Ordinary routes and MCP retain their JSON contract.
+
+In GeoBasic 0.52, `geobasic serve <program.bas|program.blc> [--port PORT]` runs a trusted application on IPv4 loopback. The reference command `geobasic-cs` accepts the same arguments. Omitting the port or specifying zero requests a free port. An explicit port must be between 1 and 65535.
 
 `Import HttpApi` resolves the [packaged GeoBasic module](../src/GeoBasic.Cli/modules/HttpApi.bas) through the ordinary module search order. An application registers public and protected routes and MCP tools with typed `HttpApi.Handler` references. The host loads the application, route policies and tool declarations before it listens. It applies [rate limits](http-server.md#rate-limits), authenticates protected requests and [validates MCP tool arguments](http-server.md#tool-input-schemas) before calling a handler.
 
@@ -3094,3 +3114,5 @@ Version 0.49 adds RegexMatch, RegexReplace and GlobMatch, and reserves RegexMatc
 The 0.49 source syntax and bytecode format 1 apply in version 0.50. Parallel lexing and parsing of eligible source imports preserve depth-first module resolution, import precedence and diagnostic order. Asynchronous workers can run eligible native routines with cooperative cancellation checks at routine entry and at loop headers.
 
 Version 0.51 adds `Delegate Function`, `AddressOf` and anonymous functions with explicit `Captures` without reserving new words. Fully linked programs use existing interface, object creation, cast and call instructions in bytecode format 1. A compiled module that contains a function reference or closure retains its expression in its metadata for binding at import. Reading that module requires a 0.51 compiler and runtime.
+
+Version 0.52 keeps bytecode format 1. Programs that use `XmlParseEvents`, `XmlReadEvents` or `XmlEventsText` require the 0.52 runtime. Use the matching packaged `Xml` and `HttpApi` modules when compiling. Recompile a service to link the new page handlers and serve it with the 0.52 host. Keep XML data files and templates with the application.

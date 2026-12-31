@@ -4,22 +4,28 @@ This extension provides editing, IntelliSense and source-level debugging for Geo
 
 ## Installation
 
-Install Visual Studio Code 1.85 or later and the .NET 10 runtime. The 0.51 DLLs also need ASP.NET Core Runtime 10 for all commands, including checking and debugging. The .NET 10 SDK includes both runtimes. The self-contained portable and MSIX commands include their own runtimes.
+Install Visual Studio Code 1.85 or later and the .NET 10 runtime. The 0.52 DLLs also need ASP.NET Core Runtime 10 for all commands, including checking and debugging. The .NET 10 SDK includes both runtimes. The self-contained portable and MSIX commands include their own runtimes.
 
 In VS Code, choose **Extensions: Install from VSIX...** in the Command Palette and select the packaged GeoBasic VSIX. Alternatively, use:
 
 ```powershell
-code --install-extension .\geobasic-0.42.0.vsix
+code --install-extension .\geobasic-0.43.0.vsix
 ```
 
-Version 0.42.0 bundles both GeoBasic 0.51.0 compilers. The default is `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted compiler for source checking and compilation. The included `runtime/geobasic-cs.dll` uses the C# reference compiler. To select the reference compiler or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an Arm64 machine, use the native Arm64 .NET runtime. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
+Version 0.43.0 bundles both GeoBasic 0.52.0 compilers. The default is `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted compiler for source checking and compilation. The included `runtime/geobasic-cs.dll` uses the C# reference compiler. To select the reference compiler or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an Arm64 machine, use the native Arm64 .NET runtime. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
+
+## XML and web pages in GeoBasic 0.52
+
+The extension bundles `Xml.blc` and `HttpApi.blc` with both compilers. In an empty file, type `xmlfields` for a dictionary edit or `xmlpage` for a GET handler. The page snippet expects an HTML document written as well-formed XML in `page.xml` beside the program. Type `Xml.` for the module members and `HttpApi.` for page and service routines. To run an application that answers browser requests, use `serve` in the integrated terminal. **Run Active File** is for ordinary programs.
+
+From a GeoBasic checkout, run `geobasic serve examples/departure-board.bas --port 8080` with the 0.52 command. Open [the board](http://127.0.0.1:8080/board), select a train and press **Show departure**. The [page guide](https://github.com/mikegtn/GeoBasic/blob/v0.52.0/docs/http-server.md#updating-part-of-a-page) explains how to use the same browser script with another form.
 
 ## Editing and running
 
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, all 184 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 190 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Colours, completion and hover help for the expressions inside text such as `$"Platform {number}"` (GeoBasic 0.48).
@@ -27,7 +33,7 @@ Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 - **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
 - **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
 
-GeoBasic 0.42 also provides `CheckFile(path)` and `CompileFile(sourcePath, outputPath)` for checking and compiling programs from GeoBasic code. Both routines have completion and signature help. The [graphical compiler example](https://github.com/mikegtn/GeoBasic/blob/v0.42.0/examples/compiler-gui.bas) uses them from a native window.
+GeoBasic 0.42 also provides `CheckFile(path)` and `CompileFile(sourcePath, outputPath)` for checking and compiling programs from GeoBasic code. Both routines have completion and signature help. The [graphical compiler example](https://github.com/mikegtn/GeoBasic/blob/v0.43.0/examples/compiler-gui.bas) uses them from a native window.
 
 The editor infers straightforward declarations, such as `Dim train = New Train()` and `Dim values = numbers.Append(4)`. Completion is based on a lexical index of live source and validated declaration metadata from compiled modules. Named imports prefer local compiled `.blc` files, then local source, then the central module store. Quoted imports select the exact file requested. Modules installed through `geobasic install-module` appear in Import completion and expose their compiled declarations, member help and signatures without source files. Updates and removals are reflected when completion is requested. Compiled modules and their imported dependencies can provide completion, hover help and signatures without their original source files. Incomplete or invalid imported files may be reported by the runtime in the Problems panel. Complex expression inference remains limited.
 
@@ -231,7 +237,7 @@ From the GeoBasic repository root, run the editor tests and build the VSIX.
 Push-Location vscode-extension
 npm test
 Pop-Location
-./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.51.0/editor
+./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.52.0/editor
 ```
 
 The build packages the verified three-stage bootstrap in the default compiler and includes the separate C# reference compiler. The extension uses Node's built-in modules and the VS Code Extension API.

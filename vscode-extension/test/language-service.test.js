@@ -64,9 +64,10 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 187);
+    assert.equal(builtinList.length, 190);
     for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
+        'XmlParseEvents', 'XmlReadEvents', 'XmlEventsText',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
         'BinaryByte', 'BinaryInt32', 'BinaryInt64', 'BinaryDouble', 'BinaryUtf8', 'BinaryConcat', 'BinaryPack', 'BinarySha256',
         'BinaryByteAt', 'BinaryInt32At', 'BinarySlice', 'BinaryUtf8Text', 'BinaryEquals', 'InStrAny', 'InStrNotAny', 'URLEncode', 'URLDecode', 'ModuleFile', 'Environment', 'SetEnvironment',
@@ -1930,4 +1931,33 @@ test('RunProgram describes its result and Watch its option for subdirectories', 
     assert.match(words('storage.type.geobasic'), /\|ProgramResult\|/);
     assert.match(words('support.function.builtin.geobasic'), /\|RunProgram\|/);
     assert.match(words('support.function.builtin.geobasic'), /\|SetEnvironment\|/);
+});
+
+test('XML and HTTP snippets use members from the packaged module sources', () => {
+    const snippets = Object.values(require('../snippets/geobasic.json'));
+    const modules = ['Xml', 'HttpApi'].map(name => {
+        const source = path.resolve(__dirname, '../../src/GeoBasic.Cli/modules', name + '.bas');
+        return ls.parseDocument(require('node:fs').readFileSync(source, 'utf8'), source);
+    });
+    for (const prefix of ['xmlfields', 'xmlpage']) {
+        const snippet = snippets.find(item => item.prefix === prefix);
+        assert.ok(snippet, prefix);
+        const lines = snippet.body.map(line => line.replace(/\$\{\d+:([^}]+)\}/g, '$1').replace('$0', ''));
+        const program = ls.parseDocument(lines.join('\n'), entryPath);
+        // Match extension.js when a module is found outside the document directory.
+        for (const item of program.imports) {
+            item.resolvedPath = modules.find(doc => doc.name === item.name).fileName;
+        }
+        const expected = prefix === 'xmlfields'
+            ? { Xml: ['LoadDictionary', 'SaveDictionary'] }
+            : { Xml: ['Load', 'RenderHtml'], HttpApi: ['HtmlResponse', 'Router'] };
+        for (const [module, members] of Object.entries(expected)) {
+            assert.ok(lines.includes('Import ' + module));
+            const symbols = names(ls.completionSymbols(program, [program, ...modules], lines.length - 1, module + '.'));
+            for (const member of members) {
+                assert.ok(lines.some(line => line.includes(module + '.' + member)), member);
+                assert.ok(symbols.includes(member), member);
+            }
+        }
+    }
 });

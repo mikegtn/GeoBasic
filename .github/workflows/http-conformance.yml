@@ -10,6 +10,17 @@ on:
       - 'src/GeoBasic.Core/**'
       - 'scripts/**'
       - 'examples/http-api.bas'
+      - 'examples/departure-board.bas'
+      - 'examples/departure-board.xml'
+      - 'examples/packing-list.bas'
+      - 'examples/packing-list.xml'
+      - 'examples/ui-canvas-designer.bas'
+      - 'examples/ui-designer-document.bas'
+      - 'examples/xml-board.bas'
+      - 'examples/board.xml'
+      - 'examples/change.xml'
+      - 'tests/xml/**'
+      - 'tests/xml_module_test.py'
       - 'tests/http/**'
       - 'tests/native_bundle_conformance.py'
   pull_request:
@@ -75,6 +86,7 @@ jobs:
           python-version: '3.14'
           architecture: ${{ matrix.arch }}
       - name: Package, verify and extract the native distribution
+        id: distribution
         run: |
           $rid = '${{ matrix.rid }}'
           $output = "$env:RUNNER_TEMP/packages"
@@ -88,7 +100,15 @@ jobs:
               python -m tarfile -e "$output/GeoBasic-$version-$rid.tar.gz" "$env:RUNNER_TEMP/native"
           }
           if ($LASTEXITCODE) { throw 'Unable to extract the native distribution.' }
+      - name: Check the packaged Xml module and Canvas Designer with both compilers
+        run: |
+          $ext = if ($IsWindows) { '.exe' } else { '' }
+          python tests/xml_module_test.py "$env:RUNNER_TEMP/native/geobasic$ext" "$env:RUNNER_TEMP/native/geobasic-cs$ext"
+          if ($LASTEXITCODE) { throw 'XML and Designer checks failed.' }
+      # Run each suite even if a different set of checks failed on this runner.
       - name: Install the independent Python client
+        id: client
+        if: "!cancelled() && steps.distribution.outcome == 'success'"
         run: |
           # The Windows Arm64 image already includes Python.
           python -m venv "$env:RUNNER_TEMP/client"
@@ -97,10 +117,23 @@ jobs:
           & $python -m pip install --disable-pip-version-check -r tests/http/requirements.txt
           if ($LASTEXITCODE) { throw 'Unable to install the MCP client.' }
           "TEST_PYTHON=$python" >> $env:GITHUB_ENV
-      - name: Verify HTTP, OAuth, MCP, schema checks, rate limits and worker isolation
+      - name: Verify HTTP, HTML pages, OAuth, MCP, schema checks, rate limits and worker isolation
+        if: "!cancelled() && steps.client.outcome == 'success'"
         run: |
           & $env:TEST_PYTHON tests/http/conformance.py --directory "$env:RUNNER_TEMP/native" --rid '${{ matrix.rid }}'
           if ($LASTEXITCODE) { throw 'HTTP and MCP conformance failed.' }
+      - name: Submit both example forms in Chromium with and without JavaScript
+        if: "!cancelled() && steps.client.outcome == 'success'"
+        run: |
+          & $env:TEST_PYTHON -m pip install --disable-pip-version-check playwright==1.65.1
+          if ($LASTEXITCODE) { throw 'Unable to install Playwright.' }
+          $options = @('--only-shell', 'chromium')
+          if ($IsLinux) { $options += '--with-deps' }
+          & $env:TEST_PYTHON -m playwright install @options
+          if ($LASTEXITCODE) { throw 'Unable to install Chromium.' }
+          $ext = if ($IsWindows) { '.exe' } else { '' }
+          & $env:TEST_PYTHON tests/http/board_browser.py "$env:RUNNER_TEMP/native/geobasic$ext" "$env:RUNNER_TEMP/native/geobasic-cs$ext"
+          if ($LASTEXITCODE) { throw 'Browser form checks failed.' }
       - name: Retain the tested archive for release
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[release-build]'))
         uses: actions/upload-artifact@v7

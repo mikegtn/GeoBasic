@@ -3,9 +3,9 @@ using Microsoft.AspNetCore.Http;
 
 namespace GeoBasic.Cli;
 
-// Only literal paths and a single OAuth scope cross the startup boundary.
+// Pin the literal path, OAuth scope and permission to serve HTML at startup.
 // Handler references and application dispatch stay in the GeoBasic program.
-internal sealed record HttpRoute(string Method, string Path, string Scope)
+internal sealed record HttpRoute(string Method, string Path, string Scope, bool Page = false)
 {
     public static HttpRoute[] Read(JsonElement body)
     {
@@ -23,11 +23,17 @@ internal sealed record HttpRoute(string Method, string Path, string Scope)
                 route.Scope is null || route.Scope.Any(c => c is < '!' or > '~' or '"' or '\\'))
                 throw new InvalidOperationException("Invalid HTTP method, literal route path or OAuth scope.");
 
+            if (route.Page && route.Method != "GET")
+                throw new InvalidOperationException("A page must use GET.");
+
             if (new PathString(route.Path).StartsWithSegments("/mcp") ||
                 route.Path.Equals(HttpAuthentication.MetadataPath, StringComparison.OrdinalIgnoreCase) ||
                 !seen.Add($"{route.Method} {route.Path}"))
                 throw new InvalidOperationException($"Reserved or duplicate HTTP route {route.Method} {route.Path}.");
         }
+        if (routes.Any(route => route.Page) &&
+            routes.Any(route => route.Path.Equals(PageUpdates.Path, StringComparison.OrdinalIgnoreCase)))
+            throw new InvalidOperationException($"Reserved page resource {PageUpdates.Path}.");
         return routes;
     }
 

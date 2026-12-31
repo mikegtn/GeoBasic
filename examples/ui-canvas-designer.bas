@@ -2,25 +2,26 @@
 ' Use the native outline and labelled controls to edit the layout by keyboard.
 ' Run with --self-test to check editing, layout markup and export without a display.
 Import "ui-designer-document.bas"
+Import Xml
 
 Class OutlineEntry
-    Public Item As UiDesignerDocument.Node
+    Public Item As Xml.Node
     Public Depth As Integer
 
-    Public Sub New(item As UiDesignerDocument.Node, depth As Integer)
+    Public Sub New(item As Xml.Node, depth As Integer)
         Me.Item = item
         Me.Depth = depth
     End Sub
 End Class
 
-Sub CollectOutline(node As UiDesignerDocument.Node, depth As Integer, entries As List(Of OutlineEntry))
+Sub CollectOutline(node As Xml.Node, depth As Integer, entries As List(Of OutlineEntry))
     entries.Add(New OutlineEntry(node, depth))
     For Each child In node.Children
         CollectOutline(child, depth + 1, entries)
     Next child
 End Sub
 
-Function Outline(root As UiDesignerDocument.Node) As List(Of OutlineEntry)
+Function Outline(root As Xml.Node) As List(Of OutlineEntry)
     Dim entries = New List(Of OutlineEntry)()
     CollectOutline(root, 0, entries)
     Return entries
@@ -68,7 +69,7 @@ Function EditorXml() As String
     Return xml & "</StackPanel></Window>"
 End Function
 
-Function ExampleLayout() As UiDesignerDocument.Node
+Function ExampleLayout() As Xml.Node
     Dim xml = "<Window Title=""Station enquiry"" Width=""715"" Height=""495"" Responsive=""True"" TrackResize=""True"">"
     xml &= "<MenuBar><Menu Text=""File""><MenuItem Name=""close"" Text=""Close preview""/></Menu></MenuBar>"
     xml &= "<StackPanel Spacing=""8""><StackPanel Name=""tools"" Orientation=""Horizontal"" Wrap=""True"" Spacing=""6"">"
@@ -141,10 +142,10 @@ Sub PreparePreview(element As UIElement, model As PreviewModel)
     Next child
 End Sub
 
-Function OpenPreview(root As UiDesignerDocument.Node, backend As String) As UIWindow
+Function OpenPreview(root As Xml.Node, backend As String) As UIWindow
     Dim preview = New UIWindow("Layout preview", backend)
     Try
-        preview.LoadXml(UiDesignerDocument.Markup(root, 0))
+        preview.LoadXml(UiDesignerDocument.Markup(root))
         preview.TrackResize = True
         preview.Title = "Preview - " & preview.Title
         PreparePreview(preview.Root, New PreviewModel())
@@ -165,31 +166,31 @@ Function BasicString(value As String) As String
     Return quote & escaped & quote
 End Function
 
-Function EventGuard(control As UiDesignerDocument.Node, parenthesised As Boolean) As String
+Function EventGuard(control As Xml.Node, parenthesised As Boolean) As String
     Dim kind = "Change"
-    Select Case control.Kind
+    Select Case control.Name
         Case "Button", "MenuItem", "Canvas"
             kind = "Click"
         Case "Window"
             Return "If event.Kind = ""Resize"" Then"
     End Select
-    Dim name = BasicString(control.Setting("Name", ""))
+    Dim name = BasicString(control.Attribute("Name").ValueOr(""))
     If parenthesised Then
         name = "(" & name & ")"
     End If
     Return "If event.Kind = " & BasicString(kind) & " And event.Name = " & name & " Then"
 End Function
 
-Function HasEvent(control As UiDesignerDocument.Node) As Boolean
-    If control.Kind = "Window" Then
-        Return LCase(control.Setting("TrackResize", "False")) = "true"
+Function HasEvent(control As Xml.Node) As Boolean
+    If control.Name = "Window" Then
+        Return LCase(control.Attribute("TrackResize").ValueOr("False")) = "true"
     End If
-    Return control.Setting("Name", "") <> "" And InStr("|Button|MenuItem|Canvas|CheckBox|ListBox|ComboBox|DataGrid|TextBox|", "|" & control.Kind & "|") > 0
+    Return control.Attribute("Name").ValueOr("") <> "" And InStr("|Button|MenuItem|Canvas|CheckBox|ListBox|ComboBox|DataGrid|TextBox|", "|" & control.Name & "|") > 0
 End Function
 
-Function EventStub(control As UiDesignerDocument.Node, newline As String) As String
+Function EventStub(control As Xml.Node, newline As String) As String
     Dim note = "Use event.Text to handle the new text."
-    Select Case control.Kind
+    Select Case control.Name
         Case "Button", "MenuItem"
             note = "Handle the click."
         Case "Canvas"
@@ -392,10 +393,10 @@ End Sub
 
 Class DesignerSession
     Public Window As UIWindow
-    Public Root As UiDesignerDocument.Node
-    Private Selected As UiDesignerDocument.Node
+    Public Root As Xml.Node
+    Private Selected As Xml.Node
     Private Entries As List(Of OutlineEntry)
-    Private Parents As List(Of UiDesignerDocument.Node)
+    Private Parents As List(Of Xml.Node)
     Private History As List(Of String)
     Private ForwardHistory As List(Of String)
     Private Overview As UICanvas
@@ -406,8 +407,8 @@ Class DesignerSession
     Private OriginalFile As BinaryData
     Private CurrentProperty As String
     Private OverviewStart As Integer
-    Private DragSource As UiDesignerDocument.Node
-    Private DropTarget As UiDesignerDocument.Node
+    Private DragSource As Xml.Node
+    Private DropTarget As Xml.Node
     Private DropPlacement As String
     Private DropProblem As String
 
@@ -422,11 +423,11 @@ Class DesignerSession
         Me.ResetDocument(UiDesignerDocument.NewLayout(), "", Nothing)
     End Sub
 
-    Public Sub ResetDocument(root As UiDesignerDocument.Node, path As String, original As BinaryData)
+    Public Sub ResetDocument(root As Xml.Node, path As String, original As BinaryData)
         Me.Root = root
         Me.Selected = root
         Me.Path = path
-        Me.SavedMarkup = UiDesignerDocument.Markup(root, 0)
+        Me.SavedMarkup = UiDesignerDocument.Markup(root)
         Me.OriginalFile = original
         Me.History = New List(Of String)()
         Me.ForwardHistory = New List(Of String)()
@@ -440,7 +441,7 @@ Class DesignerSession
     End Sub
 
     Private Sub Remember(before As String)
-        If before = UiDesignerDocument.Markup(Me.Root, 0) Then
+        If before = UiDesignerDocument.Markup(Me.Root) Then
             Return
         End If
         Me.History.Add(before)
@@ -460,10 +461,10 @@ Class DesignerSession
         If fromHistory.Count = 0 Then
             Return
         End If
-        Dim name = Me.Selected.Setting("Name", "")
+        Dim name = Me.Selected.Attribute("Name").ValueOr("")
         Dim at = fromHistory.Count - 1
         Dim root = UiDesignerDocument.ReadMarkup(fromHistory[at])
-        toHistory.Add(UiDesignerDocument.Markup(Me.Root, 0))
+        toHistory.Add(UiDesignerDocument.Markup(Me.Root))
         fromHistory.RemoveAt(at)
         Me.Root = root
         Me.Selected = UiDesignerDocument.Find(root, name)
@@ -478,23 +479,23 @@ Class DesignerSession
         End If
     End Sub
 
-    Private Sub SelectItem(node As UiDesignerDocument.Node)
+    Private Sub SelectItem(node As Xml.Node)
         Me.Selected = node
         Me.CurrentProperty = ""
         Me.DrawOutline()
-        Me.Status("Selected " & node.Caption() & ".")
+        Me.Status("Selected " & UiDesignerDocument.Caption(node) & ".")
     End Sub
 
     Private Sub DrawOutline()
         Me.Entries = Outline(Me.Root)
         Dim names = New List(Of String)()
         Dim destinations = New List(Of String)()
-        Me.Parents = New List(Of UiDesignerDocument.Node)()
+        Me.Parents = New List(Of Xml.Node)()
         Dim selectedIndex = 0
         For index As Integer = 0 To Me.Entries.Count - 1
             Dim entry = Me.Entries[index]
             Dim indent = UiDesignerDocument.Indent(entry.Depth)
-            Dim description = entry.Item.Caption()
+            Dim description = UiDesignerDocument.Caption(entry.Item)
             If entry.Depth > 0 Then
                 description = "- " & description
             End If
@@ -502,9 +503,9 @@ Class DesignerSession
             If entry.Item = Me.Selected Then
                 selectedIndex = index
             End If
-            If Me.Selected.Parent <> Nothing And entry.Item <> Me.Selected.Parent And Not UiDesignerDocument.ContainsNode(Me.Selected, entry.Item) And UiDesignerDocument.CanContain(entry.Item, Me.Selected.Kind) Then
+            If Me.Selected.Parent <> Nothing And entry.Item <> Me.Selected.Parent And Not Me.Selected.Contains(entry.Item) And UiDesignerDocument.CanContain(entry.Item, Me.Selected.Name) Then
                 Me.Parents.Add(entry.Item)
-                destinations.Add(indent & entry.Item.Caption())
+                destinations.Add(indent & UiDesignerDocument.Caption(entry.Item))
             End If
         Next index
 
@@ -520,9 +521,9 @@ Class DesignerSession
         Dim canMoveUp = False
         Dim canMoveDown = False
         If Me.Selected.Parent <> Nothing Then
-            Dim index = UiDesignerDocument.IndexOfChild(Me.Selected.Parent, Me.Selected)
+            Dim index = Me.Selected.Parent.IndexOfChild(Me.Selected)
             canMoveUp = index > 0
-            canMoveDown = index < Me.Selected.Parent.Children.Count - 1
+            canMoveDown = index < Me.Selected.Parent.ChildCount - 1
         End If
         Me.Window.Find("up").Enabled = canMoveUp
         Me.Window.Find("down").Enabled = canMoveDown
@@ -545,7 +546,7 @@ Class DesignerSession
     Private Sub ReadProperty()
         Dim key = Me.CurrentProperty
         Dim kind = UiDesignerDocument.PropertyKind(key)
-        Dim setting = Me.Selected.Setting(key, "")
+        Dim setting = Me.Selected.Attribute(key).ValueOr("")
         Dim label = key & " (" & LCase(kind) & ")"
         If Not Me.Selected.Attributes.ContainsKey(key) Then
             label &= " uses the default"
@@ -589,7 +590,7 @@ Class DesignerSession
 
     Private Function HasDraft() As Boolean
         Dim draft = Me.DraftValue()
-        Dim current = Me.Selected.Setting(Me.CurrentProperty, "")
+        Dim current = Me.Selected.Attribute(Me.CurrentProperty).ValueOr("")
         If Me.Window.Find("valueChoice").Visible Then
             Return LCase(draft) <> LCase(current)
         End If
@@ -597,10 +598,10 @@ Class DesignerSession
     End Function
 
     Public Sub ApplyProperty(unset As Boolean)
-        Dim before = UiDesignerDocument.Markup(Me.Root, 0)
+        Dim before = UiDesignerDocument.Markup(Me.Root)
         Dim key = Me.CurrentProperty
         Dim present = Me.Selected.Attributes.ContainsKey(key)
-        Dim previous = Me.Selected.Setting(key, "")
+        Dim previous = Me.Selected.Attribute(key).ValueOr("")
         Try
             Dim value = Me.DraftValue()
             If unset Or (Me.Window.Find("valueChoice").Visible And value = "") Then
@@ -608,7 +609,7 @@ Class DesignerSession
             Else
                 Me.Selected.Attributes[key] = UiDesignerDocument.NormalisedSetting(key, value)
             End If
-            UiDesignerDocument.Validate(UiDesignerDocument.Markup(Me.Root, 0))
+            UiDesignerDocument.Validate(UiDesignerDocument.Markup(Me.Root))
         Catch problem As Exception
             If present Then
                 Me.Selected.Attributes[key] = previous
@@ -619,7 +620,7 @@ Class DesignerSession
         End Try
         Me.Remember(before)
         Me.DrawOutline()
-        Me.Status("Applied " & key & " to " & Me.Selected.Caption() & ".")
+        Me.Status("Applied " & key & " to " & UiDesignerDocument.Caption(Me.Selected) & ".")
     End Sub
 
     Private Sub ApplyDraft()
@@ -712,7 +713,7 @@ Class DesignerSession
                     picture.DrawLine(x, marker, picture.Width - 8, marker, "#83ECC3", 4)
                 End If
             End If
-            Dim caption = entry.Item.Caption()
+            Dim caption = UiDesignerDocument.Caption(entry.Item)
             Dim limit = Max(5, (picture.Width - x - 28) \ 10)
             If Len(caption) > limit Then
                 Dim last = CharCode(Mid(caption, limit, 1))
@@ -769,9 +770,9 @@ Class DesignerSession
         Me.Status("Drag cancelled.")
     End Sub
 
-    Private Function DropZone(target As UiDesignerDocument.Node, event As UIEvent) As String
+    Private Function DropZone(target As Xml.Node, event As UIEvent) As String
         Dim y = (ValueOr(event.Y, 4) - 4) Mod 28
-        If target.Kind = "Window" Or UiDesignerDocument.IsLayout(target.Kind) Or target.Kind = "Menu" Or target.Kind = "MenuBar" Then
+        If target.Name = "Window" Or UiDesignerDocument.IsLayout(target.Name) Or target.Name = "Menu" Or target.Name = "MenuBar" Then
             If y >= 7 And y < 18 Then
                 Return "Inside"
             End If
@@ -783,7 +784,7 @@ Class DesignerSession
     End Function
 
     Private Sub PointAtDrop(event As UIEvent, index As Integer)
-        Dim target As UiDesignerDocument.Node
+        Dim target As Xml.Node
         Dim placement = ""
         If index >= 0 Then
             target = Me.Entries[index].Item
@@ -796,7 +797,7 @@ Class DesignerSession
         Me.DropPlacement = placement
         Me.DropProblem = UiDesignerDocument.DropProblem(Me.DragSource, target, placement)
         If Me.DropProblem = "" Then
-            Me.Status("Move " & Me.DragSource.Caption() & " " & LCase(placement) & " " & target.Caption() & ".")
+            Me.Status("Move " & UiDesignerDocument.Caption(Me.DragSource) & " " & LCase(placement) & " " & UiDesignerDocument.Caption(target) & ".")
         Else
             Me.Status(Me.DropProblem)
         End If
@@ -808,7 +809,7 @@ Class DesignerSession
         If source = Nothing Then
             Return
         End If
-        Dim target As UiDesignerDocument.Node
+        Dim target As Xml.Node
         Dim placement = ""
         If index >= 0 Then
             target = Me.Entries[index].Item
@@ -822,7 +823,7 @@ Class DesignerSession
             Return
         End If
         Me.ApplyDraft()
-        Dim before = UiDesignerDocument.Markup(Me.Root, 0)
+        Dim before = UiDesignerDocument.Markup(Me.Root)
         UiDesignerDocument.Drop(source, target, placement)
         Me.CompleteStructure(before, source)
     End Sub
@@ -838,7 +839,7 @@ Class DesignerSession
                 End If
             Case "Hover"
                 If index >= 0 Then
-                    Me.Window.ShowTooltip(event, Me.Entries[index].Item.Caption())
+                    Me.Window.ShowTooltip(event, UiDesignerDocument.Caption(Me.Entries[index].Item))
                 End If
             Case "KeyDown"
                 If event.Key = "Escape" Then
@@ -884,7 +885,7 @@ Class DesignerSession
     End Sub
 
     Private Sub EditStructure(action As String)
-        Dim destination As UiDesignerDocument.Node
+        Dim destination As Xml.Node
         If action = "reparent" Then
             Dim index = Me.Window.Find("parents").SelectedIndex
             If index < 0 Or index >= Me.Parents.Count Then
@@ -893,17 +894,17 @@ Class DesignerSession
             destination = Me.Parents[index]
         End If
         Me.ApplyDraft()
-        Dim before = UiDesignerDocument.Markup(Me.Root, 0)
+        Dim before = UiDesignerDocument.Markup(Me.Root)
         Dim nextSelection = Me.Selected
         Select Case action
             Case "addChild"
-                nextSelection = UiDesignerDocument.Add(Me.Root, Me.Selected, Me.Window.Find("kind").SelectedText, Me.Selected.Children.Count)
+                nextSelection = UiDesignerDocument.Add(Me.Root, Me.Selected, Me.Window.Find("kind").SelectedText, Me.Selected.ChildCount)
             Case "addSibling"
                 Dim parent = Me.Selected.Parent
                 If parent = Nothing Then
                     Throw "Select an element below the window to add a sibling."
                 End If
-                nextSelection = UiDesignerDocument.Add(Me.Root, parent, Me.Window.Find("kind").SelectedText, UiDesignerDocument.IndexOfChild(parent, Me.Selected) + 1)
+                nextSelection = UiDesignerDocument.Add(Me.Root, parent, Me.Window.Find("kind").SelectedText, parent.IndexOfChild(Me.Selected) + 1)
             Case "up"
                 UiDesignerDocument.Move(Me.Selected, -1)
             Case "down"
@@ -917,9 +918,9 @@ Class DesignerSession
         Me.CompleteStructure(before, nextSelection)
     End Sub
 
-    Private Sub CompleteStructure(before As String, nextSelection As UiDesignerDocument.Node)
+    Private Sub CompleteStructure(before As String, nextSelection As Xml.Node)
         Try
-            UiDesignerDocument.Validate(UiDesignerDocument.Markup(Me.Root, 0))
+            UiDesignerDocument.Validate(UiDesignerDocument.Markup(Me.Root))
         Catch problem As Exception
             Dim index = Me.Window.Find("outline").SelectedIndex
             Me.Root = UiDesignerDocument.ReadMarkup(before)
@@ -931,7 +932,7 @@ Class DesignerSession
     End Sub
 
     Private Function DiscardAllowed() As Boolean
-        If Not Me.HasDraft() And UiDesignerDocument.Markup(Me.Root, 0) = Me.SavedMarkup Then
+        If Not Me.HasDraft() And UiDesignerDocument.Markup(Me.Root) = Me.SavedMarkup Then
             Return True
         End If
         Return Me.Window.ShowDialog("Confirm", "Discard unsaved layout changes?", "Choose No to keep editing the current layout.") = "Yes"
@@ -939,7 +940,7 @@ Class DesignerSession
 
     Public Sub OpenPath(path As String)
         Dim source = ReadBinary(path)
-        Dim root = UiDesignerDocument.ReadMarkup(ReadText(path))
+        Dim root = UiDesignerDocument.LoadLayout(path)
         If Not BinaryEquals(ReadBinary(path), source) Then
             Throw "The XML file changed while it was being read. Open it again."
         End If
@@ -947,7 +948,7 @@ Class DesignerSession
         Me.Status("Opened " & FileName(path) & ".")
     End Sub
 
-    Private Sub Save(asNew As Boolean)
+    Public Sub Save(asNew As Boolean)
         Me.ApplyDraft()
         Dim path = Me.Path
         If path = "" Or asNew Then
@@ -964,7 +965,7 @@ Class DesignerSession
             End If
             path = FullPath(path)
         End If
-        Dim xml = UiDesignerDocument.Markup(Me.Root, 0)
+        Dim xml = UiDesignerDocument.Markup(Me.Root)
         UiDesignerDocument.Validate(xml)
         If Me.Path <> "" And path = Me.Path And Me.OriginalFile <> Nothing Then
             If Not FileExists(path) Or Not BinaryEquals(Me.OriginalFile, ReadBinary(path)) Then
@@ -1068,7 +1069,7 @@ Class DesignerSession
             Case "save", "saveAs"
                 Me.Save(event.Name = "saveAs")
             Case "export"
-                If Me.Path = "" Or Me.HasDraft() Or UiDesignerDocument.Markup(Me.Root, 0) <> Me.SavedMarkup Then
+                If Me.Path = "" Or Me.HasDraft() Or UiDesignerDocument.Markup(Me.Root) <> Me.SavedMarkup Then
                     Throw "Save the current XML layout before exporting a BASIC skeleton."
                 End If
                 SaveSkeleton(Me.Window, Me.Path, Outline(Me.Root))
@@ -1110,7 +1111,7 @@ Sub TestOutlineDrop()
     Dim one = UiDesignerDocument.Add(root, first, "Button", 0)
     Dim two = UiDesignerDocument.Add(root, first, "Button", 1)
     Dim leaf = UiDesignerDocument.Add(root, second, "Label", 0)
-    Dim baseline = UiDesignerDocument.Markup(root, 0)
+    Dim baseline = UiDesignerDocument.Markup(root)
     RequireDesigner(UiDesignerDocument.DropProblem(two, one, "Before") = "", "Allow dropping before a sibling.")
     RequireDesigner(UiDesignerDocument.DropProblem(one, two, "After") = "", "Allow dropping after a sibling.")
     RequireDesigner(UiDesignerDocument.DropProblem(one, second, "Inside") = "", "Allow dropping into a suitable parent.")
@@ -1120,21 +1121,21 @@ Sub TestOutlineDrop()
     RequireDesigner(UiDesignerDocument.DropProblem(one, leaf, "Inside") <> "", "Reject dropping into a leaf.")
     RequireDesigner(UiDesignerDocument.DropProblem(one, leaf, "Before") <> "", "Reject reordering across unlike parents.")
     RequireDesigner(UiDesignerDocument.DropProblem(one, Nothing, "Inside") <> "", "Reject drops beyond the outline.")
-    RequireDesigner(UiDesignerDocument.Markup(root, 0) = baseline, "Leave the original tree untouched while previewing a drop.")
+    RequireDesigner(UiDesignerDocument.Markup(root) = baseline, "Leave the original tree untouched while previewing a drop.")
     UiDesignerDocument.Drop(two, one, "Before")
     RequireDesigner(first.Children[0] = two, "Reorder by dropping before a sibling.")
     UiDesignerDocument.Drop(two, one, "After")
     RequireDesigner(first.Children[1] = two, "Reorder by dropping after a sibling.")
     UiDesignerDocument.Drop(two, second, "Inside")
-    RequireDesigner(second.Children[1] = two And first.Children.Count = 1 And two.Setting("Row", "") = "1", "Reparent using the existing grid placement rules.")
-    Dim afterMove = UiDesignerDocument.Markup(root, 0)
+    RequireDesigner(second.Children[1] = two And first.ChildCount = 1 And two.Attribute("Row").ValueOr("") = "1", "Reparent using the existing grid placement rules.")
+    Dim afterMove = UiDesignerDocument.Markup(root)
     Try
         UiDesignerDocument.Drop(second, two, "Inside")
         Throw "The drop should have been rejected."
     Catch problem As Exception
         RequireDesigner(InStr(problem.Message, "descendant") > 0, "Explain why a cyclic drop was rejected.")
     End Try
-    RequireDesigner(UiDesignerDocument.Markup(root, 0) = afterMove, "Preserve the tree after a rejected drop.")
+    RequireDesigner(UiDesignerDocument.Markup(root) = afterMove, "Preserve the tree after a rejected drop.")
     UiDesignerDocument.Validate(afterMove)
 End Sub
 
@@ -1163,10 +1164,48 @@ Sub TestInvalidSelectionDraft()
         field.Text = "900"
         outline.SelectedIndex = 1
         session.ChangeOutline(outline.SelectedIndex)
-        RequireDesigner(root.Setting("Width", "") = "900" And panel.Setting("Width", "") = "", "Apply the corrected draft to the original control.")
+        RequireDesigner(root.Attribute("Width").ValueOr("") = "900" And panel.Attribute("Width").ValueOr("") = "", "Apply the corrected draft to the original control.")
         RequireDesigner(outline.SelectedIndex = 1 And properties.SelectedText = "Name", "Select the new control after applying the corrected draft.")
     Finally
         session.Window.Close()
+    End Try
+End Sub
+
+Sub TestLayoutFile(original As String)
+    Dim session = New DesignerSession("Headless")
+    Dim path = CreateTempFile()
+    Try
+        WriteText(path, original)
+        Dim bytes = ReadBinary(path)
+        session.OpenPath(path)
+        session.Save(False)
+        RequireDesigner(BinaryEquals(bytes, ReadBinary(path)), "Keep the original bytes when a layout has not changed.")
+
+        Dim button = UiDesignerDocument.Find(session.Root, "legacy")
+        button.Attributes["Text"] = "Arrivals & departures"
+        session.Save(False)
+        session.OpenPath(path)
+        Dim grid = Xml.Find(session.Root, "Grid")
+        RequireDesigner(Xml.Find(grid, "Button").Attribute("Text") = "Arrivals & departures", "Reopen the edited XML from disk.")
+
+        Dim opened = session.Root
+        WriteText(path, "<Window><Unknown/></Window>")
+        Try
+            session.OpenPath(path)
+            Throw "An invalid control was accepted."
+        Catch invalidLayout As Exception
+            RequireDesigner(InStr(invalidLayout.Message, "Unknown") > 0 And session.Root = opened, "Keep the current layout if Open fails.")
+        End Try
+        Try
+            session.Save(False)
+            Throw "Save overwrote another editor's changes."
+        Catch externalEdit As Exception
+            RequireDesigner(InStr(externalEdit.Message, "changed on disk") > 0, "Protect changes made outside the Designer.")
+        End Try
+        RequireDesigner(ReadText(path) = "<Window><Unknown/></Window>", "Leave the external changes intact.")
+    Finally
+        session.Window.Close()
+        DeleteFile(path)
     End Try
 End Sub
 
@@ -1174,14 +1213,15 @@ Sub SelfTest()
     TestOutlineDrop()
     TestInvalidSelectionDraft()
     Dim xml = "<?xml version=""1.0""?><!-- retained if saved without edits --><Window Title=""Legacy &amp; Co"" Width=""680"" Height=""340""><Grid Width=""640"" Height=""288"" Spacing=""0""><Label Row=""0"" Column=""0"" Width=""160"" Height=""48"" /><Button Name=""legacy"" Text=""Open &#x1F686;"" Row=""0"" Column=""1"" Width=""160"" Height=""48"" /></Grid></Window>"
+    TestLayoutFile(xml)
     Dim legacy = UiDesignerDocument.ReadMarkup(xml)
-    RequireDesigner(legacy.Setting("Title", "") = "Legacy & Co", "Read a legacy title with XML entities.")
+    RequireDesigner(legacy.Attribute("Title").ValueOr("") = "Legacy & Co", "Read a legacy title with XML entities.")
     Dim oldGrid = legacy.Children[0]
-    RequireDesigner(oldGrid.Children.Count = 2 And oldGrid.Children[0].Setting("Name", "") = "", "Keep the legacy blank grid cell.")
+    RequireDesigner(oldGrid.ChildCount = 2 And oldGrid.Children[0].Attribute("Name").ValueOr("") = "", "Keep the legacy blank grid cell.")
     Dim priorButton = UiDesignerDocument.Find(legacy, "legacy")
-    RequireDesigner(priorButton.Setting("Text", "") = "Open 🚆" And priorButton.Setting("Column", "") = "1", "Read legacy text and coordinates.")
-    Dim legacyRoundTrip = UiDesignerDocument.ReadMarkup(UiDesignerDocument.Markup(legacy, 0))
-    RequireDesigner(UiDesignerDocument.Markup(legacyRoundTrip, 0) = UiDesignerDocument.Markup(legacy, 0), "Round-trip the legacy design.")
+    RequireDesigner(priorButton.Attribute("Text").ValueOr("") = "Open 🚆" And priorButton.Attribute("Column").ValueOr("") = "1", "Read legacy text and coordinates.")
+    Dim legacyRoundTrip = UiDesignerDocument.ReadMarkup(UiDesignerDocument.Markup(legacy))
+    RequireDesigner(UiDesignerDocument.Markup(legacyRoundTrip) = UiDesignerDocument.Markup(legacy), "Round-trip the legacy design.")
 
     Dim root = UiDesignerDocument.NewLayout()
     Dim panel = UiDesignerDocument.Add(root, root, "StackPanel", 0)
@@ -1191,23 +1231,23 @@ Sub SelfTest()
     grid.Attributes["Responsive"] = "False"
     Dim text = UiDesignerDocument.Add(root, panel, "TextBox", 0)
     Dim button = UiDesignerDocument.Add(root, panel, "Button", 1)
-    Dim originalName = button.Setting("Name", "")
+    Dim originalName = button.Attribute("Name").ValueOr("")
     UiDesignerDocument.Move(button, -1)
     RequireDesigner(panel.Children[0] = button, "Reorder siblings.")
     UiDesignerDocument.Reparent(grid, button)
-    RequireDesigner(grid.Children.Count = 1 And panel.Children.Count = 1 And button.Setting("Row", "") = "0", "Move a control into a grid.")
+    RequireDesigner(grid.ChildCount = 1 And panel.ChildCount = 1 And button.Attribute("Row").ValueOr("") = "0", "Move a control into a grid.")
     UiDesignerDocument.Remove(text)
-    RequireDesigner(panel.Children.Count = 0, "Remove a selected child.")
+    RequireDesigner(panel.ChildCount = 0, "Remove a selected child.")
     Try
         UiDesignerDocument.Attach(panel, root, 0)
         Throw "The move should not have succeeded."
     Catch problem As Exception
         RequireDesigner(InStr(problem.Message, "ancestors") > 0, "Diagnose a cyclic move.")
     End Try
-    Dim copy = UiDesignerDocument.ReadMarkup(UiDesignerDocument.Markup(root, 0))
+    Dim copy = UiDesignerDocument.ReadMarkup(UiDesignerDocument.Markup(root))
     RequireDesigner(Not copy.Children[0].Attributes.ContainsKey("Responsive"), "Preserve inherited Responsive.")
-    RequireDesigner(copy.Children[1].Setting("Responsive", "") = "False", "Preserve an explicit Responsive override.")
-    RequireDesigner(UiDesignerDocument.Find(copy, originalName).Parent.Kind = "Grid", "Keep a moved control in its new parent.")
+    RequireDesigner(copy.Children[1].Attribute("Responsive").ValueOr("") = "False", "Preserve an explicit Responsive override.")
+    RequireDesigner(UiDesignerDocument.Find(copy, originalName).Parent.Name = "Grid", "Keep a moved control in its new parent.")
     Try
         UiDesignerDocument.ReadMarkup("<Window><Grid Wrap=""True""/></Window>")
         Throw "Unsupported markup should not have loaded."
@@ -1221,11 +1261,11 @@ Sub SelfTest()
         RequireDesigner(session.Window.TrackResize And session.Window.Find("fileBar").Wrap, "Use wrapping and resize events in the editor.")
         session.Window.Find("value").Text = "Edited title"
         session.ApplyProperty(False)
-        RequireDesigner(session.Root.Setting("Title", "") = "Edited title", "Apply the typed inspector's property.")
+        RequireDesigner(session.Root.Attribute("Title").ValueOr("") = "Edited title", "Apply the typed inspector's property.")
         session.RestoreHistory(True)
-        RequireDesigner(session.Root.Setting("Title", "") = "Designed UI", "Undo the inspector edit.")
+        RequireDesigner(session.Root.Attribute("Title").ValueOr("") = "Designed UI", "Undo the inspector edit.")
         session.RestoreHistory(False)
-        RequireDesigner(session.Root.Setting("Title", "") = "Edited title", "Redo the inspector edit.")
+        RequireDesigner(session.Root.Attribute("Title").ValueOr("") = "Edited title", "Redo the inspector edit.")
         RequireDesigner(preview.TrackResize And preview.Find("tools").Wrap, "Use wrapping and resize events in the preview.")
         RequireDesigner(CsvRows(preview.Find("times").Data) = 2 And preview.Find("routes").Items.Length = 3, "Bind typed preview data.")
         RequireDesigner(preview.Find("map").Canvas <> Nothing, "Draw into a sample canvas.")
@@ -1251,7 +1291,7 @@ Sub SelfTest()
         Dim newButton = UiDesignerDocument.Add(previous, previous, "Button", 1)
         Dim merged = MergeSkeletonSource(oldSkeleton, Outline(previous)).ValueOr("")
         RequireDesigner(Left(merged, 1) = bom And InStr(merged, "Print ""existing handler""" & crlf) > 0, "Preserve the user's existing handler, UTF-8 marker and newlines.")
-        RequireDesigner(InStr(merged, newButton.Setting("Name", "")) > 0, "Insert the new event handler.")
+        RequireDesigner(InStr(merged, newButton.Attribute("Name").ValueOr("")) > 0, "Insert the new event handler.")
         RequireDesigner(MergeSkeletonSource(merged, Outline(previous)) = merged, "Repeat export without duplicating handlers.")
         RequireDesigner(MergeSkeletonSource("Print 1", Outline(previous)) = Nothing, "Leave unrelated BASIC source intact.")
         UiDesignerDocument.WriteAtomic(script, BinaryUtf8(merged))

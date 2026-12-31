@@ -2,4 +2,4 @@
 Import "../compiler/Compiler.bas"
 
 Dim paths = Arguments()
-Compiler.CompileWithSourceName(FullPath(paths[0]), FullPath(paths[1]), "HttpApi.bas")
+Compiler.CompileWithSourceName(FullPath(paths[0]), FullPath(paths[1]), FileName(paths[0]))

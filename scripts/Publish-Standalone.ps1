@@ -39,7 +39,8 @@ $variants = switch ($Compiler) {
     'Both' { 'SelfHosted'; 'Reference' }
     default { $Compiler }
 }
-$firstModuleHash = $null
+$moduleNames = @('HttpApi.blc', 'Xml.blc')
+$firstModuleHashes = @{}
 foreach ($variant in $variants) {
     $commandName = if ($variant -eq 'SelfHosted') { 'geobasic' } else { 'geobasic-cs' }
     $build = Join-Path $ArtifactsDirectory $variant
@@ -71,11 +72,14 @@ foreach ($variant in $variants) {
         & /usr/bin/codesign --verify --strict $executable
         if ($LASTEXITCODE -ne 0) { throw "Invalid macOS code signature on $executableName." }
     }
-    # The two single-file commands share the ordinary compiled GeoBasic library.
-    $module = Join-Path $publish 'modules/HttpApi.blc'
-    if (!(Test-Path -LiteralPath $module -PathType Leaf)) { throw 'Publish did not produce modules/HttpApi.blc.' }
+    # Only the expected packaged modules may accompany the native command.
+    $modules = foreach ($moduleName in $moduleNames) {
+        $module = Join-Path $publish "modules/$moduleName"
+        if (!(Test-Path -LiteralPath $module -PathType Leaf)) { throw "Publish did not produce modules/$moduleName." }
+        $module
+    }
     $sidecars = @(Get-ChildItem -LiteralPath $publish -Recurse -File | Where-Object {
-        $_.FullName -ne $executable -and $_.FullName -ne $module -and $_.Extension -ne '.pdb'
+        $_.FullName -ne $executable -and $_.FullName -notin $modules -and $_.Extension -ne '.pdb'
     })
     if ($sidecars.Count -ne 0) {
         throw "Single-file publish left unexpected files: $($sidecars.Name -join ', ')"
@@ -84,12 +88,15 @@ foreach ($variant in $variants) {
     $destination = Join-Path $OutputDirectory $executableName
     $moduleDirectory = Join-Path $OutputDirectory 'modules'
     New-Item -ItemType Directory -Path $moduleDirectory -Force | Out-Null
-    $moduleHash = (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash
-    if ($firstModuleHash -and $moduleHash -ne $firstModuleHash) {
-        throw 'The two launchers have different copies of the HttpApi module.'
+    foreach ($module in $modules) {
+        $moduleName = Split-Path -Leaf $module
+        $moduleHash = (Get-FileHash -LiteralPath $module -Algorithm SHA256).Hash
+        if ($firstModuleHashes.ContainsKey($moduleName) -and $moduleHash -ne $firstModuleHashes[$moduleName]) {
+            throw "The two launchers have different copies of $moduleName."
+        }
+        $firstModuleHashes[$moduleName] = $moduleHash
+        Copy-Item -LiteralPath $module -Destination $moduleDirectory -Force
     }
-    $firstModuleHash = $moduleHash
-    Copy-Item -LiteralPath $module -Destination $moduleDirectory -Force
     Copy-Item -LiteralPath $executable -Destination $destination -Force
     if (!$IsWindows) {
         # This is an absolute path. BSD chmod treats "--" after the mode as a filename.

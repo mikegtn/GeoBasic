@@ -1,2 +1,4 @@
 # Signatures cover the exact bytes of a module, so Git must not change its line endings.
 repository/modules/** -text
+# The browser integrity attribute covers the embedded script's exact bytes.
+src/GeoBasic.Cli/Http/updates.js text eol=lf

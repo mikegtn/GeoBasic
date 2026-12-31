@@ -8,40 +8,45 @@
     <GeoBasicCommandName Condition="'$(GeoBasicCommandName)' == ''">geobasic</GeoBasicCommandName>
     <AssemblyName>$(GeoBasicCommandName)</AssemblyName>
     <RootNamespace>GeoBasic.Cli</RootNamespace>
-    <Version>0.51.0</Version>
+    <Version>0.52.0</Version>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="../GeoBasic.Core/GeoBasic.Core.csproj" />
+    <EmbeddedResource Include="Http/updates.js" LogicalName="GeoBasic.Http.updates.js" />
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" Version="10.0.16" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" Version="2.5.0" />
   </ItemGroup>
 
-  <!-- Compile the library with a runnable host, including when publishing for another OS or CPU. -->
+  <!-- Compile the packaged libraries with a runnable host, also for cross-publish. -->
   <ItemGroup>
-    <HttpApiBuildSource Include="../../scripts/Build-HttpApi.bas;../../compiler/*.bas;modules/HttpApi.bas" />
+    <PackagedModule Include="modules/HttpApi.bas;modules/Xml.bas" />
+    <ModuleBuildSource Include="../../scripts/Build-PackagedModule.bas;../../compiler/*.bas" />
   </ItemGroup>
-  <Target Name="BuildHttpApi" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'"
-          Inputs="@(HttpApiBuildSource);$(TargetPath);$(TargetDir)GeoBasic.Core.dll" Outputs="$(TargetDir)modules/HttpApi.blc">
+  <Target Name="BuildPackagedModules" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'"
+          Inputs="@(PackagedModule);@(ModuleBuildSource);$(TargetPath);$(TargetDir)GeoBasic.Core.dll"
+          Outputs="@(PackagedModule->'$(TargetDir)modules/%(Filename).blc')">
     <PropertyGroup>
-      <_HttpApiCrossBuild Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'">true</_HttpApiCrossBuild>
-      <_HttpApiHost>$(IntermediateOutputPath)module-host</_HttpApiHost>
+      <_ModuleCrossBuild Condition="'$(RuntimeIdentifier)' != '' and '$(RuntimeIdentifier)' != '$(NETCoreSdkRuntimeIdentifier)'">true</_ModuleCrossBuild>
+      <_ModuleHost>$(IntermediateOutputPath)module-host</_ModuleHost>
     </PropertyGroup>
     <MakeDir Directories="$(TargetDir)modules" />
-    <Exec Condition="'$(_HttpApiCrossBuild)' != 'true'"
-          Command="dotnet &quot;$(TargetPath)&quot; run ../../scripts/Build-HttpApi.bas modules/HttpApi.bas &quot;$(TargetDir)modules/HttpApi.blc&quot;" />
-    <Exec Condition="'$(_HttpApiCrossBuild)' == 'true'"
-          Command="dotnet build &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -p:RuntimeIdentifier= --artifacts-path &quot;$(_HttpApiHost)/build&quot; -o &quot;$(_HttpApiHost)/out&quot; --nologo" />
-    <Copy Condition="'$(_HttpApiCrossBuild)' == 'true'" SourceFiles="$(_HttpApiHost)/out/modules/HttpApi.blc" DestinationFolder="$(TargetDir)modules" />
+    <Exec Condition="'$(_ModuleCrossBuild)' != 'true'"
+          Command="dotnet &quot;$(TargetPath)&quot; run ../../scripts/Build-PackagedModule.bas &quot;%(PackagedModule.Identity)&quot; &quot;$(TargetDir)modules/%(PackagedModule.Filename).blc&quot;" />
+    <Exec Condition="'$(_ModuleCrossBuild)' == 'true'"
+          Command="dotnet build &quot;$(MSBuildProjectFullPath)&quot; -c &quot;$(Configuration)&quot; -p:RuntimeIdentifier= --artifacts-path &quot;$(_ModuleHost)/build&quot; -o &quot;$(_ModuleHost)/out&quot; --nologo" />
+    <Copy Condition="'$(_ModuleCrossBuild)' == 'true'" SourceFiles="@(PackagedModule->'$(_ModuleHost)/out/modules/%(Filename).blc')" DestinationFolder="$(TargetDir)modules" />
     <ItemGroup>
-      <FileWrites Include="$(TargetDir)modules/HttpApi.blc" />
+      <FileWrites Include="@(PackagedModule->'$(TargetDir)modules/%(Filename).blc')" />
     </ItemGroup>
   </Target>
-  <Target Name="PublishHttpApi" BeforeTargets="ComputeFilesToPublish">
+  <Target Name="PublishPackagedModules" BeforeTargets="ComputeFilesToPublish">
     <ItemGroup>
-      <ResolvedFileToPublish Include="$(TargetDir)modules/HttpApi.blc" RelativePath="modules/HttpApi.blc"
-                             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true" />
+      <ResolvedFileToPublish Include="@(PackagedModule->'$(TargetDir)modules/%(Filename).blc')"
+                             CopyToPublishDirectory="PreserveNewest" ExcludeFromSingleFile="true">
+        <RelativePath>modules/%(Filename).blc</RelativePath>
+      </ResolvedFileToPublish>
     </ItemGroup>
   </Target>
 
