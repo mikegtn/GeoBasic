@@ -47,16 +47,21 @@ def assert_artifact_equal(actual, reference):
         )
 
 
-def compare(runtime, compilers, directory, name, source, expected, *, unordered=False, env=None):
+def compare(runtime, compilers, directory, name, source, expected, *, unordered_from=None, env=None):
+    def check_output(lines, *compiler):
+        detail = (name, *compiler, lines, expected)
+        if unordered_from is None:
+            assert lines == expected, detail
+        else:
+            assert lines[:unordered_from] == expected[:unordered_from], detail
+            assert sorted(lines[unordered_from:]) == sorted(expected[unordered_from:]), detail
+
     path = directory / f"{name}.bas"
     path.write_bytes(source.encode("utf-8"))
     reference = directory / f"{name}-reference.blc"
     invoke(runtime, "compile", path, reference, env=env)
     reference_output = invoke(runtime, "run", reference, env=env).stdout.splitlines()
-    if unordered:
-        assert sorted(reference_output) == sorted(expected), (name, reference_output, expected)
-    else:
-        assert reference_output == expected, (name, reference_output, expected)
+    check_output(reference_output)
     instructions = invoke(runtime, "disassemble", reference, env=env).stdout
 
     for index, compiler in enumerate(compilers):
@@ -64,10 +69,7 @@ def compare(runtime, compilers, directory, name, source, expected, *, unordered=
         compile_with(runtime, compiler, path, destination, env=env)
         invoke(runtime, "check", destination, env=env)
         actual_output = invoke(runtime, "run", destination, env=env).stdout.splitlines()
-        if unordered:
-            assert sorted(actual_output) == sorted(expected), (name, compiler, actual_output, expected)
-        else:
-            assert actual_output == expected, (name, compiler, actual_output, expected)
+        check_output(actual_output, compiler)
         actual_instructions = invoke(runtime, "disassemble", destination, env=env).stdout
         assert actual_instructions == instructions, (name, compiler, "instruction mismatch")
         assert_artifact_equal(destination, reference)
@@ -317,7 +319,7 @@ def language_parity(runtime, compilers, directory):
     compare(runtime, compilers, directory, "async", async_source, [
         "Main program continues", "Notification sent", "Completed without a value",
         "Result: 42", "Result: 42",
-    ], unordered=True)
+    ], unordered_from=0)
 
     (directory / "FixtureWatch.bas").write_text('''Module FixtureWatch
     Class Counter(Of T)
@@ -338,6 +340,7 @@ def language_parity(runtime, compilers, directory):
     End Sub
 End Module
 ''', encoding="utf-8")
+    # The method prints first. Each independent watch can then report in any order.
     compare(runtime, compilers, directory, "watch-binding", '''Import FixtureWatch
 Class Train
     Public Sub Watch(text As String)
@@ -352,7 +355,7 @@ counter.Begin(folder)
 FixtureWatch.Begin(folder)
 Watch(folder, FixtureWatch.Changed, 0.5)
 WriteText(folder.JoinPath("a.txt"), "1")
-''', ["method own", "generic a.txt", "module a.txt", "module a.txt", "module a.txt"])
+''', ["method own", "generic a.txt", "module a.txt", "module a.txt", "module a.txt"], unordered_from=1)
     for name, source, diagnostic in [
         ("watch-value", 'Print Watch(".", 1)', "Watch"),
         ("watch-arguments", 'Sub Changed(path As String)\nEnd Sub\n".".Watch(Changed, 1, True, 2)', "Watch expects"),
