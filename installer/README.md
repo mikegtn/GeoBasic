@@ -1,4 +1,4 @@
-# Installing GeoBasic 0.51.0
+# Installing GeoBasic 0.52.0
 
 ## Portable packages
 
@@ -6,11 +6,11 @@ Choose the archive for your operating system and processor. On Windows and Linux
 
 | Platform | x64 | Arm64 |
 | --- | --- | --- |
-| Windows | GeoBasic-0.51.0-win-x64.zip | GeoBasic-0.51.0-win-arm64.zip |
-| Linux | GeoBasic-0.51.0-linux-x64.tar.gz | GeoBasic-0.51.0-linux-arm64.tar.gz |
-| macOS | GeoBasic-0.51.0-osx-x64.tar.gz | GeoBasic-0.51.0-osx-arm64.tar.gz |
+| Windows | GeoBasic-0.52.0-win-x64.zip | GeoBasic-0.52.0-win-arm64.zip |
+| Linux | GeoBasic-0.52.0-linux-x64.tar.gz | GeoBasic-0.52.0-linux-arm64.tar.gz |
+| macOS | GeoBasic-0.52.0-osx-x64.tar.gz | GeoBasic-0.52.0-osx-arm64.tar.gz |
 
-Compare your download with SHA256SUMS.txt using `Get-FileHash`, `sha256sum` or `shasum -a 256`. On Linux or macOS, use `tar -xzf` with the archive name to preserve executable permissions. Run `./geobasic --version` and `./geobasic-cs --version` from the extracted folder. On Windows, use `.\geobasic.exe --version` and `.\geobasic-cs.exe --version`. Both report `GeoBasic 0.51.0`.
+Compare your download with SHA256SUMS.txt using `Get-FileHash`, `sha256sum` or `shasum -a 256`. On Linux or macOS, use `tar -xzf` with the archive name to preserve executable permissions. Run `./geobasic --version` and `./geobasic-cs --version` from the extracted folder. On Windows, use `.\geobasic.exe --version` and `.\geobasic-cs.exe --version`. Both report `GeoBasic 0.52.0`.
 
 The Mac commands carry ad hoc signatures. Apple has not notarised them. macOS may ask you to approve each downloaded executable. Verify the source and checksum before deciding whether to allow it in System Settings under Privacy & Security. Keep system security settings enabled.
 
@@ -26,11 +26,11 @@ Map libraries. Windows registers both command-line execution aliases.
 Both commands share the interpreter, bytecode format, module store and standalone
 executable linker.
 
-In GeoBasic 0.51, both commands also support [`serve`](https://github.com/mikegtn/GeoBasic/blob/v0.51.0/docs/http-server.md)
-for HTTP and MCP applications. The installer and portable packages include
-`modules/HttpApi.blc`. Keep the `modules` directory beside the portable commands
-so that `Import HttpApi` works when checking, compiling or serving source.
-Compiled applications already include their imported code.
+Both commands support [`serve`](https://github.com/mikegtn/GeoBasic/blob/v0.52.0/docs/http-server.md)
+for HTTP, HTML pages and MCP applications. The installer and portable packages
+include `modules/HttpApi.blc` and `modules/Xml.blc`. Keep the `modules` directory
+beside the commands. Compiled applications include their imported code.
+Keep any XML templates and data files beside the application when moving it.
 
 ## Installing the MSIX
 
@@ -42,23 +42,23 @@ an appropriate publicly trusted code-signing identity instead. See the
 
 Keep the MSIX and accompanying public certificate together. From an elevated
 PowerShell prompt in the installer directory, trust the GeoBasic certificate.
-For version 0.51.0:
+For version 0.52.0:
 
 ```powershell
-Import-Certificate -FilePath .\GeoBasic-0.51.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath .\GeoBasic-0.52.0-signing.cer -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 ```
 
 Install the MSIX for the current Windows user from PowerShell, or open it in
 Windows App Installer:
 
 ```powershell
-Add-AppxPackage -Path .\GeoBasic-0.51.0-win-x64.msix
+Add-AppxPackage -Path .\GeoBasic-0.52.0-win-x64.msix
 geobasic --help
 geobasic-cs --help
 geobasic query-modules
 ```
 
-For Windows on Arm, use `GeoBasic-0.51.0-win-arm64.msix`. It contains native Arm64 launchers and requires an Arm64 device.
+For Windows on Arm, use `GeoBasic-0.52.0-win-arm64.msix`. It contains native Arm64 launchers and requires an Arm64 device.
 
 New terminal windows can resolve the installation through the Windows application
 execution aliases, which can be managed under Settings > Apps > Advanced app
