@@ -1,8 +1,8 @@
 # Serving HTTP and MCP applications
 
-In GeoBasic 0.51, `geobasic serve` runs a GeoBasic application on `127.0.0.1`. The [example](../examples/http-api.bas) registers two public routes, a protected greeting route and two MCP tools with the [HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas). The command validates access tokens and handles Streamable HTTP with ASP.NET Core and the official C# MCP SDK.
+In GeoBasic 0.52, `geobasic serve` runs a GeoBasic application on `127.0.0.1`. The [example](../examples/http-api.bas) registers two public routes, a protected greeting route and two MCP tools with the [HttpApi module](../src/GeoBasic.Cli/modules/HttpApi.bas). The command validates access tokens and handles Streamable HTTP with ASP.NET Core and the official C# MCP SDK.
 
-Run the example from the repository root with GeoBasic 0.51. The command prints its listening address. Use Ctrl+C to stop it.
+Run the example from the repository root with GeoBasic 0.52. The command prints its listening address. Use Ctrl+C to stop it.
 
 ```sh
 geobasic serve examples/http-api.bas --port 8080
@@ -28,7 +28,7 @@ dotnet src/GeoBasic.Cli/bin/Release/net10.0/geobasic.dll serve examples/http-api
 
 ## Serving an HTML page
 
-Use the 0.52 development build for [the departure board](../examples/departure-board.bas). Run from the repository root and open [the board](http://127.0.0.1:8080/board).
+Use GeoBasic 0.52 for [the departure board](../examples/departure-board.bas). Run from the repository root and open [the board](http://127.0.0.1:8080/board).
 
 ```sh
 geobasic serve examples/departure-board.bas --port 8080

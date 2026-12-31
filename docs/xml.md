@@ -1,6 +1,6 @@
 # Editing XML in GeoBasic
 
-The 0.52 development build includes `Xml.blc` alongside `HttpApi.blc`. Both `geobasic` and `geobasic-cs` resolve `Import Xml` through the usual module search order. Use the commands and runtime from the same build. The 0.51 release predates the XML reader and writer.
+GeoBasic 0.52 includes `Xml.blc` alongside `HttpApi.blc`. Both `geobasic` and `geobasic-cs` resolve `Import Xml` through the usual module search order. Use the commands and runtime from the same build. The 0.51 release predates the XML reader and writer.
 
 ## Change one departure
 

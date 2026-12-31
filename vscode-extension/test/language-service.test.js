@@ -1932,3 +1932,32 @@ test('RunProgram describes its result and Watch its option for subdirectories', 
     assert.match(words('support.function.builtin.geobasic'), /\|RunProgram\|/);
     assert.match(words('support.function.builtin.geobasic'), /\|SetEnvironment\|/);
 });
+
+test('XML and HTTP snippets use members from the packaged module sources', () => {
+    const snippets = Object.values(require('../snippets/geobasic.json'));
+    const modules = ['Xml', 'HttpApi'].map(name => {
+        const source = path.resolve(__dirname, '../../src/GeoBasic.Cli/modules', name + '.bas');
+        return ls.parseDocument(require('node:fs').readFileSync(source, 'utf8'), source);
+    });
+    for (const prefix of ['xmlfields', 'xmlpage']) {
+        const snippet = snippets.find(item => item.prefix === prefix);
+        assert.ok(snippet, prefix);
+        const lines = snippet.body.map(line => line.replace(/\$\{\d+:([^}]+)\}/g, '$1').replace('$0', ''));
+        const program = ls.parseDocument(lines.join('\n'), entryPath);
+        // Match extension.js when a module is found outside the document directory.
+        for (const item of program.imports) {
+            item.resolvedPath = modules.find(doc => doc.name === item.name).fileName;
+        }
+        const expected = prefix === 'xmlfields'
+            ? { Xml: ['LoadDictionary', 'SaveDictionary'] }
+            : { Xml: ['Load', 'RenderHtml'], HttpApi: ['HtmlResponse', 'Router'] };
+        for (const [module, members] of Object.entries(expected)) {
+            assert.ok(lines.includes('Import ' + module));
+            const symbols = names(ls.completionSymbols(program, [program, ...modules], lines.length - 1, module + '.'));
+            for (const member of members) {
+                assert.ok(lines.some(line => line.includes(module + '.' + member)), member);
+                assert.ok(symbols.includes(member), member);
+            }
+        }
+    }
+});

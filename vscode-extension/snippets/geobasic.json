@@ -216,5 +216,35 @@
       "Watch(${1:path}, ${2:Handler}, ${3:Seconds(60)})$0"
     ],
     "description": "Call a handler when a file or directory changes, until a timeout"
+  },
+  "Edit an XML dictionary": {
+    "prefix": "xmlfields",
+    "body": [
+      "Import Xml",
+      "",
+      "Dim fields = Xml.LoadDictionary(\"${1:change.xml}\", \"${2:change}\")",
+      "fields[\"${3:platform}\"] = \"${4:5}\"",
+      "Xml.SaveDictionary(fields, \"${2:change}\", \"${5:amended.xml}\")",
+      "$0"
+    ],
+    "description": "Read flat XML fields and save an edited copy (GeoBasic 0.52)"
+  },
+  "Serve an XML template as HTML": {
+    "prefix": "xmlpage",
+    "body": [
+      "Import HttpApi",
+      "Import Xml",
+      "",
+      "Function ShowPage(query As JsonValue, subject As String) As JsonValue",
+      "    Dim page = Xml.Load(\"${1:page.xml}\")",
+      "    Return HttpApi.HtmlResponse(200, Xml.RenderHtml(page))",
+      "End Function",
+      "",
+      "Dim app = New HttpApi.Router()",
+      "app.MapPage(\"${2:/page}\", AddressOf ShowPage As HttpApi.Handler)",
+      "Print JsonText(app.Dispatch(ParseJson(ReadLine())))",
+      "$0"
+    ],
+    "description": "Start a GET page for geobasic serve using a trusted XML template (GeoBasic 0.52)"
   }
 }

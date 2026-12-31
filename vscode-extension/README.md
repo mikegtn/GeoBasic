@@ -16,7 +16,7 @@ Version 0.43.0 bundles both GeoBasic 0.52.0 compilers. The default is `runtime/g
 
 ## XML and web pages in GeoBasic 0.52
 
-The extension bundles `Xml.blc` and `HttpApi.blc` with both compilers. Use `Import Xml` for editable documents and dictionaries. Type `Xml.` for the module members and `HttpApi.` for page and service routines. To run an application that answers browser requests, use `serve` in the integrated terminal. **Run Active File** is for ordinary programs.
+The extension bundles `Xml.blc` and `HttpApi.blc` with both compilers. In an empty file, type `xmlfields` for a dictionary edit or `xmlpage` for a GET handler. The page snippet expects an HTML document written as well-formed XML in `page.xml` beside the program. Type `Xml.` for the module members and `HttpApi.` for page and service routines. To run an application that answers browser requests, use `serve` in the integrated terminal. **Run Active File** is for ordinary programs.
 
 From a GeoBasic checkout, run `geobasic serve examples/departure-board.bas --port 8080` with the 0.52 command. Open [the board](http://127.0.0.1:8080/board), select a train and press **Show departure**. The [page guide](https://github.com/mikegtn/GeoBasic/blob/v0.52.0/docs/http-server.md#updating-part-of-a-page) explains how to use the same browser script with another form.
 
@@ -25,7 +25,7 @@ From a GeoBasic checkout, run `geobasic serve examples/departure-board.bas --por
 Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 
 - Case-insensitive syntax highlighting for the language's declarations, control flow, literals, comments, operators, native types and standard library calls.
-- Completion (Ctrl+Space) for keywords, types, standard library routines, local variables, routines, user types and imported source and compiled module declarations.
+- Completion (Ctrl+Space) for keywords, types, all 190 standard library routines, local variables, routines, user types and imported source and compiled module declarations.
 - Member completion (type a dot) for known modules, enums, arrays, records, classes and interfaces, including inherited members, array elements and receiver-style routines.
 - Contextual hover help and argument hints (Ctrl+Shift+Space) for standard library and user-defined routines.
 - Colours, completion and hover help for the expressions inside text such as `$"Platform {number}"` (GeoBasic 0.48).
