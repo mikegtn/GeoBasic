@@ -472,6 +472,7 @@ Module Xml
                     Return
             End Select
 
+            Dim contentStart = Me.length
             For Each child In item.Children
                 If tag = "style" Or tag = "title" Or tag = "textarea" Then
                     If child.Kind <> "Text" Then
@@ -489,6 +490,11 @@ Module Xml
                             End If
                             Me.Write(child.Value)
                         Else
+                            ' HTML discards a single LF immediately after these start tags.
+                            ' Empty text and omitted comments do not advance the output.
+                            If Me.length = contentStart And (tag = "textarea" Or tag = "pre" Or tag = "listing") And Left(child.Value, 1) = CharFromCode(10) Then
+                                Me.Write(CharFromCode(10))
+                            End If
                             Me.Write(Me.Escape(child.Value))
                         End If
                     Case "Comment"
