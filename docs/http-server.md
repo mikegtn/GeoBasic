@@ -273,7 +273,7 @@ python tests/http/hardening.py --runtime src/GeoBasic.Cli/bin/Release/net10.0/ge
 
 ### Testing the forms in Chromium
 
-The HTTP suite checks the page responses on each platform. The Windows x64 job also runs the [Chromium test](../tests/http/board_browser.py) on both examples, with both commands, from source and bytecode, with JavaScript on and off. It checks native form validation, keyboard input, the live region in the accessibility tree, bookmarked URLs, mobile layout, late replies, untrusted text and recovery after a failed request or missing script. After installing the HTTP test dependencies, run the following commands with your runtime paths. Omit `.exe` on Linux and macOS.
+Each of the six native jobs checks the page responses and runs the [Chromium test](../tests/http/board_browser.py) on both examples, with both commands, from source and bytecode, with JavaScript on and off. It checks native form validation, keyboard input, the live region in the accessibility tree, bookmarked URLs, mobile layout, late replies, untrusted text and recovery after a failed request or missing script. After installing the HTTP test dependencies, run the following commands with your runtime paths. Omit `.exe` on Linux and macOS.
 
 ```sh
 python -m pip install playwright==1.65.1
