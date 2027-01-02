@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>GeoBasic browser probe</title>
+<style>
+  body { max-width: 42rem; margin: 3rem auto; padding-inline: 1rem; font: 1rem/1.5 system-ui; }
+  button { font: inherit; padding: .25rem 1rem; }
+  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+</style>
+<h1>GeoBasic browser probe</h1>
+<p>The bundled array sum should print <code>9007199254740993</code>. Run it again with the network disabled.</p>
+<button id="run">Run</button>
+<button id="stop" disabled>Stop</button>
+<p id="status" role="status">Ready to load the worker.</p>
+<pre id="output"></pre>
+<script type="module">
+    const run = document.querySelector("#run");
+    const stop = document.querySelector("#stop");
+    const status = document.querySelector("#status");
+    const output = document.querySelector("#output");
+    let worker, timer, started, cold;
+
+    function finish(message, discard) {
+        clearTimeout(timer);
+        if (discard) {
+            worker?.terminate();
+            worker = undefined;
+        }
+        status.textContent = message;
+        run.disabled = false;
+        stop.disabled = true;
+    }
+
+    function execute() {
+        clearTimeout(timer);
+        status.textContent = "Running…";
+        timer = setTimeout(() => finish("Execution exceeded 5 seconds.", true), 5000);
+        worker.postMessage("run");
+    }
+
+    function receive(event) {
+        if (worker !== event.currentTarget) return;
+        const { kind, text } = event.data;
+        if (kind === "ready") return execute();
+        if (kind === "error") return finish(text, true);
+        const elapsed = (performance.now() - started).toFixed(1);
+        output.textContent = text;
+        const pass = text.replaceAll("\r\n", "\n") === "9007199254740993\n";
+        finish((pass ? "PASS" : "FAIL") + (cold ? " · new worker" : " · repeat") + " · " + elapsed + " ms", !pass);
+    }
+
+    run.onclick = () => {
+        started = performance.now();
+        cold = !worker;
+        run.disabled = true;
+        stop.disabled = false;
+        output.textContent = "";
+        if (worker) return execute();
+        status.textContent = "Loading the .NET worker…";
+        timer = setTimeout(() => finish("Startup exceeded 60 seconds.", true), 60000);
+        try {
+            worker = new Worker("./worker.js", { type: "module" });
+            worker.onmessage = receive;
+            worker.onerror = event => {
+                if (worker === event.currentTarget)
+                    finish(event.message || "Worker failed. Check the browser console.", true);
+            };
+        } catch (error) {
+            finish(String(error), true);
+        }
+    };
+    stop.onclick = () => finish("Worker terminated. Run starts a new worker.", true);
+</script>
+</html>
