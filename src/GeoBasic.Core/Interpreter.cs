@@ -290,7 +290,9 @@ public static partial class Interpreter
     internal sealed class ObjectInstance
     {
         public ObjectLayout Layout { get; }
+#if !GEOBASIC_BROWSER
         internal BasicApi? Api { get; set; }
+#endif
         private readonly long[] primitiveStorage;
         private readonly object?[] referenceStorage;
         // Fields need no wrapper unless a caller captures their address. The
@@ -393,6 +395,7 @@ public static partial class Interpreter
                     name = $"{member.Owner.Name}.{name}";
                 values.Add(new KeyValuePair<string, Cell>(name, AtSlot(member.StorageSlot)));
             }
+#if !GEOBASIC_BROWSER
             if (Api is not null)
             {
                 // Inspect only public, non-secret configuration. Native headers
@@ -400,6 +403,7 @@ public static partial class Interpreter
                 foreach (string name in new[] { "Endpoint", "AuthType", "AuthUser", "AuthHeader" })
                     values.Add(new KeyValuePair<string, Cell>(name, new Cell("String", Api.ReadMember(name, default))));
             }
+#endif
             return values;
         }
 
@@ -756,7 +760,9 @@ public static partial class Interpreter
 
         private sealed record SetterAddress(ObjectInstance Instance, BoundMember Member, SourceSpan Span);
         private sealed record DictionaryAddress(BasicDictionary Dictionary, object Key, SourceSpan Span);
+#if !GEOBASIC_BROWSER
         private sealed record MapPropertyAddress(object Receiver, string Property, SourceSpan Span);
+#endif
         private sealed record UiPropertyAddress(object Receiver, string Property, SourceSpan Span);
 
         private object MemberAddress(object? receiver, string name, bool baseAccess, Scope scope,
@@ -764,8 +770,10 @@ public static partial class Interpreter
         {
             if (receiver is BasicRecord record)
                 return record.Fields[name];
+#if !GEOBASIC_BROWSER
             if (receiver is BasicMapView or BasicMapLayer)
                 return new MapPropertyAddress(receiver, name, span);
+#endif
             if (receiver is BasicUiWindow or BasicUiElement)
                 return new UiPropertyAddress(receiver, name, span);
 
@@ -795,11 +803,13 @@ public static partial class Interpreter
                 return;
             }
 
+#if !GEOBASIC_BROWSER
             if (address is MapPropertyAddress map)
             {
                 WriteMapMember(map.Receiver, map.Property, value, map.Span);
                 return;
             }
+#endif
 
             if (address is UiPropertyAddress ui)
             {
@@ -813,6 +823,7 @@ public static partial class Interpreter
             }
 
             var setter = (SetterAddress)address;
+#if !GEOBASIC_BROWSER
             if (setter.Member.Owner.IsNativeApi)
             {
                 if (InTransaction)
@@ -820,6 +831,7 @@ public static partial class Interpreter
                 setter.Instance.Api!.WriteMember(setter.Member.Declaration.Name, value, setter.Span);
                 return;
             }
+#endif
             var property = (PropertyDecl)setter.Member.Declaration;
             var setterScope = InstanceScope(setter.Instance, setter.Member.Owner);
             setterScope.Declare("Value", property.TypeName, value);
@@ -971,27 +983,33 @@ public static partial class Interpreter
                 return response.ReadMember(name, span);
             if (receiver is BasicRegexMatchResult pattern)
                 return pattern.ReadMember(name);
+#if !GEOBASIC_BROWSER
             if (receiver is BasicMcpServer or BasicMcpTool or BasicMcpPrompt or BasicMcpResource or BasicBinaryData or BasicProgramResult)
                 return ReadMcpMember(receiver, name, span);
             if (receiver is BasicInferenceConversation or BasicInferenceStream)
                 return ReadInferenceMember(receiver, name, span);
             if (receiver is BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
                 return ReadDatabaseMember(receiver, name, span);
+#endif
             if (receiver is BasicUiWindow window)
                 return window.ReadMember(name, span);
             if (receiver is BasicUiElement element)
                 return element.ReadMember(name, span);
+#if !GEOBASIC_BROWSER
             if (receiver is BasicUiEvent uiEvent)
                 return uiEvent.ReadMember(name, span);
             if (receiver is BasicUiCanvas canvas)
                 return canvas.ReadMember(name, span);
             if (receiver is BasicMapView or BasicMapLayer)
                 return ReadMapMember(receiver, name, span);
+#endif
 
             var instance = RequireInstance(receiver, receiverSpan);
             var bound = ResolveMember(instance, name, baseAccess, scope, span);
+#if !GEOBASIC_BROWSER
             if (bound.Owner.IsNativeApi)
                 return instance.Api!.ReadMember(bound.Declaration.Name, span);
+#endif
             if (bound.Declaration is PropertyDecl { Getter: not null } property)
             {
                 var value = ExecuteRoutineBody(property.Getter, InstanceScope(instance, bound.Owner), span,
@@ -1004,8 +1022,10 @@ public static partial class Interpreter
 
         private VmValue ReadBoundMemberVm(ObjectInstance instance, BoundMember bound, SourceSpan span, bool copy)
         {
+#if !GEOBASIC_BROWSER
             if (bound.Owner.IsNativeApi)
                 return VmValue.FromObject(instance.Api!.ReadMember(bound.Declaration.Name, span));
+#endif
             if (bound.StorageSlot >= 0)
                 return instance.ReadFieldVm(bound.StorageSlot, copy || bound.Declaration is PropertyDecl);
             var property = (PropertyDecl)bound.Declaration;
@@ -1065,19 +1085,23 @@ public static partial class Interpreter
             else if (GenericTypeNames.TryParse(name, out var definition, out var types) &&
                 definition.Equals("JsonDeserialize", StringComparison.OrdinalIgnoreCase))
                 result = DeserializeTypedJson(types[0], arguments[0], span);
+#if !GEOBASIC_BROWSER
             else if (name.Equals("StopWatching", StringComparison.OrdinalIgnoreCase))
             {
                 StopWatching((string)arguments[0]!, span);
                 result = null;
             }
+#endif
             else
                 result = StandardLibrary.Invoke(name, arguments, span, sharedInput, ActiveCancellation, sharedCommand, sharedEnvironment);
+#if !GEOBASIC_BROWSER
             if (result is BasicInferenceStream stream)
             {
                 TrackInferenceStream(stream);
                 return stream;
             }
             if (result is BasicMapView map) nativeLifetime.Track(map.Canvas);
+#endif
             // A synchronous library operation may have been blocked when its worker was cancelled.
             CheckAsyncCancellation();
             return result;
@@ -1120,7 +1144,11 @@ public static partial class Interpreter
         private static PreparedMethod PrepareMethod(object? receiver, string name, bool baseAccess,
             Scope scope, SourceSpan span, SourceSpan receiverSpan)
         {
+#if GEOBASIC_BROWSER
+            if (receiver is BasicList or BasicDictionary or BasicRegexMatchResult or BasicUiWindow or BasicUiElement)
+#else
             if (receiver is BasicList or BasicDictionary or BasicHttpResponse or BasicRegexMatchResult or BasicMcpServer or BasicBinaryData or BasicInferenceConversation or BasicInferenceStream or BasicMapView or BasicMapLayer or BasicUiWindow or BasicUiElement or BasicUiCanvas or BasicDatabase or DatabaseValue or DatabaseQuery or DatabaseExpression or DatabaseColumn or DatabaseTable or DatabaseMigration or DatabaseWindow)
+#endif
                 return new PreparedMethod(receiver, name);
             var instance = RequireInstance(receiver, receiverSpan);
             return new PreparedMethod(instance, name, ResolveMember(instance, name, baseAccess, scope, span));
@@ -1135,6 +1163,7 @@ public static partial class Interpreter
             BasicHttpResponse response when prepared.Name.Equals("QueryValues", StringComparison.OrdinalIgnoreCase) =>
                 response.QueryValues(span),
             BasicRegexMatchResult pattern => pattern.GroupValue(arguments[0]),
+#if !GEOBASIC_BROWSER
             BasicMcpServer server => CallMcpMethod(server, prepared.Name, arguments, span),
             BasicBinaryData binary => CallBinaryMethod(binary, prepared.Name, arguments, span),
             BasicInferenceConversation or BasicInferenceStream => CallInferenceMethod(prepared.Receiver, prepared.Name, arguments, span),
@@ -1144,10 +1173,13 @@ public static partial class Interpreter
             DatabaseExpression expression => CallDatabaseExpressionMethod(expression, prepared.Name, arguments, span),
             DatabaseWindow window => CallDatabaseWindowMethod(window, prepared.Name, arguments, span),
             DatabaseColumn or DatabaseTable or DatabaseMigration => CallDatabaseSchemaBuilderMethod(prepared.Receiver, prepared.Name, arguments, span),
+#endif
             BasicUiWindow window => CallUiWindowMethod(window, prepared.Name, arguments, span),
             BasicUiElement element => CallUiElementMethod(element, prepared.Name, arguments, span),
+#if !GEOBASIC_BROWSER
             BasicUiCanvas canvas => CallUiCanvasMethod(canvas, prepared.Name, arguments, span),
             BasicMapView or BasicMapLayer => CallMapMethod(prepared.Receiver, prepared.Name, arguments, span),
+#endif
             ObjectInstance instance => Invoke((RoutineDecl)prepared.Member!.Declaration, instance, arguments, span, prepared.Member.Owner),
             _ => throw new InvalidOperationException("Unresolved method receiver.")
         };
@@ -1158,8 +1190,10 @@ public static partial class Interpreter
         private VmValue InvokeBoundObjectMethod(ObjectInstance instance, BoundMember member, ReadOnlySpan<VmValue> arguments,
             SourceSpan span, BoundObjectRoutine? preparedTarget = null)
         {
+#if !GEOBASIC_BROWSER
             if (member.Owner.IsNativeApi)
                 return VmValue.FromObject(InvokeApiMember(instance, member.Declaration.Name, BoxArguments(arguments), span));
+#endif
             var routine = (RoutineDecl)member.Declaration;
             var target = preparedTarget ?? BindObjectRoutine(instance.Layout, routine, member.Owner, member.RoutineKey!);
             EnterRoutine(span);
@@ -1201,14 +1235,21 @@ public static partial class Interpreter
         {
             if (typeName.Equals("Exception", StringComparison.OrdinalIgnoreCase))
                 return new BasicErrorValue((string)arguments[0]!);
+#if GEOBASIC_BROWSER
+            if (McpBindings.IsType(typeName) || DatabaseBindings.IsType(typeName))
+                throw BrowserHost.Unavailable(span);
+#else
             if (typeName.Equals(McpBindings.ServerType, StringComparison.OrdinalIgnoreCase))
                 return CreateMcpServer(arguments, span);
             if (typeName.Equals(McpBindings.BinaryType, StringComparison.OrdinalIgnoreCase))
                 return BasicBinaryData.Decode((string)arguments[0]!, (string)arguments[1]!, span);
+#endif
             if (UiBindings.IsType(typeName))
                 return CreateUiInstance(typeName, arguments, span);
+#if !GEOBASIC_BROWSER
             if (DatabaseBindings.IsType(typeName))
                 return CreateDatabaseInstance(typeName, arguments, span);
+#endif
             if (GenericTypeNames.TryParse(typeName, out var definition, out var types))
             {
                 if (definition.Equals("List", StringComparison.OrdinalIgnoreCase))
@@ -1309,8 +1350,12 @@ public static partial class Interpreter
             {
                 if (declaration.IsNativeApi)
                 {
+#if GEOBASIC_BROWSER
+                    throw BrowserHost.Unavailable(callSite);
+#else
                     instance.Api = new BasicApi(arguments.Length == 1 ? (string)arguments[0]! : null, callSite);
                     return;
+#endif
                 }
                 var constructor = instance.Layout.GetConstructor(declaration);
                 var scope = InstanceScope(instance, declaration);
@@ -1492,8 +1537,10 @@ public static partial class Interpreter
         private object? Invoke(RoutineDecl routine, ObjectInstance? instance, object?[] arguments,
             SourceSpan callSite, ClassDecl? owner = null)
         {
+#if !GEOBASIC_BROWSER
             if (owner?.IsNativeApi == true)
                 return InvokeApiMember(instance!, routine.Name, arguments, callSite);
+#endif
             var scope = InstanceScope(instance, owner);
             DeclareParameters(scope, routine, arguments);
 
@@ -1709,6 +1756,7 @@ public static partial class Interpreter
         BasicErrorValue => "Exception",
         BasicHttpResponse => "HttpResponse",
         BasicRegexMatchResult => PatternLibrary.MatchResultType,
+#if !GEOBASIC_BROWSER
         BasicMcpServer => McpBindings.ServerType,
         BasicInferenceConversation => InferenceBindings.ConversationType,
         BasicInferenceStream => InferenceBindings.StreamType,
@@ -1725,12 +1773,15 @@ public static partial class Interpreter
         BasicMcpResource => McpBindings.ResourceType,
         BasicBinaryData => McpBindings.BinaryType,
         BasicProgramResult => McpBindings.ProgramResultType,
+#endif
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
+#if !GEOBASIC_BROWSER
         BasicUiEvent => UiBindings.EventType,
         BasicUiCanvas => UiBindings.CanvasType,
         BasicMapView => MapBindings.ViewType,
         BasicMapLayer => MapBindings.LayerType,
+#endif
         ObjectInstance instance => instance.TypeName,
         BasicRecord record => record.TypeName,
         BasicArray array => array.ElementType + "[]",
@@ -1760,6 +1811,7 @@ public static partial class Interpreter
         BasicErrorValue error => error.Message,
         BasicHttpResponse => "HttpResponse",
         BasicRegexMatchResult => PatternLibrary.MatchResultType,
+#if !GEOBASIC_BROWSER
         BasicMcpServer => McpBindings.ServerType,
         BasicInferenceConversation => InferenceBindings.ConversationType,
         BasicInferenceStream => InferenceBindings.StreamType,
@@ -1776,12 +1828,15 @@ public static partial class Interpreter
         BasicMcpResource => McpBindings.ResourceType,
         BasicBinaryData => McpBindings.BinaryType,
         BasicProgramResult => McpBindings.ProgramResultType,
+#endif
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
+#if !GEOBASIC_BROWSER
         BasicUiEvent => UiBindings.EventType,
         BasicUiCanvas => UiBindings.CanvasType,
         BasicMapView => MapBindings.ViewType,
         BasicMapLayer => MapBindings.LayerType,
+#endif
         IFormattable formattable => formattable.ToString(null, CultureInfo.InvariantCulture),
         _ => value.ToString()!
     };

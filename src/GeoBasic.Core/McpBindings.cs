@@ -36,6 +36,7 @@ internal static class McpBindings
     };
 }
 
+#if !GEOBASIC_BROWSER
 public static partial class Interpreter
 {
     internal sealed partial class Execution
@@ -139,3 +140,4 @@ public static partial class Interpreter
         }
     }
 }
+#endif

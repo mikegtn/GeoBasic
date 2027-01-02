@@ -158,6 +158,7 @@ internal sealed class BasicBinaryData
         }
     }
 
+#if !GEOBASIC_BROWSER
     internal BasicUiCanvas ToCanvas(SourceSpan span)
     {
         // Resources may omit their MIME type. Let the bounded raster decoder
@@ -183,6 +184,7 @@ internal sealed class BasicBinaryData
             throw;
         }
     }
+#endif
 
     internal static long CountMcpContent(JsonValue result, SourceSpan span) =>
         McpContent(result.Element, span).LongCount();

@@ -87,6 +87,11 @@ internal static class MapLibrary
     {
         switch (name.ToUpperInvariant())
         {
+#if GEOBASIC_BROWSER
+            case "MAP.CREATE":
+            case "MAP.ATTACH":
+                throw BrowserHost.Unavailable(span);
+#else
             case "MAP.CREATE":
                 var canvas = new BasicUiCanvas((long)arguments[0]!, (long)arguments[1]!, span);
                 try { return new BasicMapView(canvas, span); }
@@ -94,6 +99,7 @@ internal static class MapLibrary
             case "MAP.ATTACH":
                 return new BasicMapView(arguments[0] as BasicUiCanvas ??
                     throw new BasicException(span, "Map.Attach requires an existing UICanvas."), span);
+#endif
             case "MAP.PROJECT":
                 return MapBindings.Coordinates(MapProjection.Project(MapBindings.Number(arguments[0]),
                     MapBindings.Number(arguments[1]), (string)arguments[2]!, (string)arguments[3]!, span), span);

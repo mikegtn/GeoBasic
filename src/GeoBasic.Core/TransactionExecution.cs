@@ -10,9 +10,12 @@ public static partial class Interpreter
         {
             public TransactionSnapshot Snapshot { get; } = snapshot;
             public List<string> Output { get; } = [];
+#if !GEOBASIC_BROWSER
             public string? DatabaseSavepoint { get; set; }
+#endif
         }
 
+#if !GEOBASIC_BROWSER
         private sealed class DatabaseParticipant(BasicDatabase database, IDatabaseConnection connection)
         {
             public BasicDatabase Database { get; } = database;
@@ -21,9 +24,12 @@ public static partial class Interpreter
             public bool CommitOutcomeUnknown { get; set; }
             public int NextSavepoint { get; set; }
         }
+#endif
 
         private readonly Stack<TransactionFrame> transactions = new();
+#if !GEOBASIC_BROWSER
         private DatabaseParticipant? transactionDatabase;
+#endif
         private bool InTransaction => transactions.Count > 0;
 
         private void RejectTransactionEffect(string operation, SourceSpan span)
@@ -53,8 +59,17 @@ public static partial class Interpreter
                     try { result = body(); }
                     catch (ReturnSignal signal) { earlyReturn = signal; }
                     CheckAsyncCancellation();
+#if !GEOBASIC_BROWSER
                     CompleteDatabaseFrame(frame, outermost, span);
+#endif
                 }
+#if GEOBASIC_BROWSER
+                catch
+                {
+                    frame.Snapshot.Restore();
+                    throw;
+                }
+#else
                 catch (Exception original)
                 {
                     var databaseFailure = RollbackDatabaseFrame(frame, outermost, original, span);
@@ -63,6 +78,7 @@ public static partial class Interpreter
                         throw databaseFailure;
                     throw;
                 }
+#endif
                 finally
                 {
                     nativeSuppressionDepth--;
@@ -96,7 +112,9 @@ public static partial class Interpreter
             {
                 if (outermost)
                 {
+#if !GEOBASIC_BROWSER
                     transactionDatabase = null;
+#endif
                     nativeLifetime.LeaveTransaction();
                 }
             }

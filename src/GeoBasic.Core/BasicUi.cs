@@ -12,12 +12,14 @@ internal interface IUiBindingContext
     object? ReadBinding(object target, string member, SourceSpan span);
     void WriteBinding(object target, string member, object? value, SourceSpan span);
     CsvTable ReadRows(object target, string member, string[] columns, SourceSpan span);
+#if !GEOBASIC_BROWSER
     UiQueryResult? ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span,
         DatabaseUiEditBinding? editing = null, IDatabaseConnection? expectedConnection = null);
     bool CommitDatabaseUiEdit(BasicDatabase database, IDatabaseConnection expectedConnection, DatabaseUiEdit edit,
         DatabaseValue? overrideValue, SourceSpan span);
     bool CommitDatabaseUiRecord(BasicDatabase database, IDatabaseConnection expectedConnection, DatabaseUiEditBinding binding,
         DatabaseRow? originalRow, DatabaseRecordAction action, IReadOnlyDictionary<string, DatabaseValue> values, SourceSpan span);
+#endif
 }
 
 internal sealed partial class BasicUiElement
@@ -27,7 +29,7 @@ internal sealed partial class BasicUiElement
     private readonly List<BasicUiElement> children = [];
     private readonly Dictionary<string, UiBinding> bindings = new(StringComparer.OrdinalIgnoreCase);
     private string text = string.Empty;
-    private bool enabled = true, visible = true, isChecked, trackInput;
+    private bool enabled = true, visible = true, isChecked;
     // Unset follows the enclosing container, so one setting covers everything inside it.
     private bool? responsive;
     private bool wrap;
@@ -36,7 +38,10 @@ internal sealed partial class BasicUiElement
     private long selectionRevision;
     private string[] items = [], columns = [];
     private CsvTable? data;
+#if !GEOBASIC_BROWSER
+    private bool trackInput;
     private BasicUiCanvas? canvas;
+#endif
 
     public long Id { get; } = Interlocked.Increment(ref nextId);
     public string Kind { get; }
@@ -61,7 +66,11 @@ internal sealed partial class BasicUiElement
             "LISTBOX" => "ListBox",
             "COMBOBOX" => "ComboBox",
             "DATAGRID" => "DataGrid",
+#if GEOBASIC_BROWSER
+            "CANVAS" => throw BrowserHost.Unavailable(span),
+#else
             "CANVAS" => "Canvas",
+#endif
             "MENUBAR" => "MenuBar",
             "MENU" => "Menu",
             "MENUITEM" => "MenuItem",
@@ -106,14 +115,24 @@ internal sealed partial class BasicUiElement
                 "ITEMS" => BasicArray.FromValues("String", items, span),
                 "COLUMNS" => BasicArray.FromValues("String", columns, span),
                 "DATA" => data,
+#if GEOBASIC_BROWSER
+                "CANVAS" or "TRACKINPUT" => throw BrowserHost.Unavailable(span),
+#else
                 "CANVAS" => Kind == "Canvas" ? canvas : throw new BasicException(span, "Canvas is only valid on a Canvas element."),
                 "TRACKINPUT" => Kind == "Canvas" ? trackInput : throw new BasicException(span, "TrackInput is only valid on a Canvas element."),
+#endif
                 "RESPONSIVE" => IsLayoutContainer ? IsResponsive : throw new BasicException(span, ResponsiveOwners),
                 "WRAP" => IsStackContainer ? wrap : throw new BasicException(span, WrapOwners),
+#if GEOBASIC_BROWSER
+                "EDITABLE" or "FORMDIRTY" => false,
+                "EDITABLECOLUMNS" => BasicArray.FromValues("String", [], span),
+                "FORMMODE" => "Empty",
+#else
                 "EDITABLE" => IsEditableGrid,
                 "EDITABLECOLUMNS" => BasicArray.FromValues("String", EditableGridHeadings, span),
                 "FORMDIRTY" => IsFormDirty,
                 "FORMMODE" => FormMode,
+#endif
                 "CHILDREN" => BasicArray.FromValues("UIElement", children.Cast<object?>().ToArray(), span),
                 _ => throw new BasicException(span, $"UIElement has no property '{name}'.")
             };
@@ -129,6 +148,12 @@ internal sealed partial class BasicUiElement
         "CANVAS" => UiBindings.CanvasType,
         _ => null
     };
+
+    // Only hosts with query bindings compile the implementations in BasicUiQuery.
+    partial void CheckCollectionWrite(string property, bool refresh, SourceSpan span);
+    partial void BumpEditableRevision();
+    partial void RefreshDependentForms(SourceSpan span);
+    partial void ReplaceQueryBinding(string property, SourceSpan span);
 
     internal void SetMember(string name, object? value, SourceSpan span, bool refresh = true)
     {
@@ -190,30 +215,28 @@ internal sealed partial class BasicUiElement
                 case "SPACING" when value is long newSpacing && IsLayoutContainer:
                     spacing = Dimension(newSpacing, span); break;
                 case "ITEMS" when Kind is "ListBox" or "ComboBox":
-                    if (refresh && queryBinding is not null && (HasDetailConsumers() || queryBinding.Detail is not null))
-                        throw new BasicException(span, "Unbind the related database collection before assigning Items.");
+                    CheckCollectionWrite("Items", refresh, span);
                     items = ReadStrings(value, span);
                     if (selectedIndex >= items.Length) selectedIndex = -1;
                     break;
                 case "COLUMNS" when Kind == "DataGrid":
-                    if (refresh && IsEditableGrid) throw new BasicException(span, "Unbind the editable DataGrid before assigning Columns.");
-                    if (refresh && queryBinding is not null && (HasDetailConsumers() || queryBinding.Detail is not null))
-                        throw new BasicException(span, "Unbind the related DataGrid before assigning Columns.");
+                    CheckCollectionWrite("Columns", refresh, span);
                     var newColumns = ReadStrings(value, span);
                     ValidateGridColumns(newColumns, data, span);
                     columns = newColumns;
-                    if (IsEditableGrid) gridRevision++;
+                    BumpEditableRevision();
                     break;
                 case "DATA" when Kind == "DataGrid" && (value is null || value is CsvTable):
-                    if (refresh && IsEditableGrid) throw new BasicException(span, "Unbind the editable DataGrid before assigning Data.");
-                    if (refresh && queryBinding is not null && (HasDetailConsumers() || queryBinding.Detail is not null))
-                        throw new BasicException(span, "Unbind the related DataGrid before assigning Data.");
+                    CheckCollectionWrite("Data", refresh, span);
                     var newData = (CsvTable?)value;
                     ValidateGridData(columns, newData, span);
                     data = newData;
-                    if (IsEditableGrid) gridRevision++;
+                    BumpEditableRevision();
                     if (selectedIndex >= SelectionCount) selectedIndex = -1;
                     break;
+#if GEOBASIC_BROWSER
+                case "CANVAS" or "TRACKINPUT": throw BrowserHost.Unavailable(span);
+#else
                 case "CANVAS" when Kind == "Canvas" && (value is null || value is BasicUiCanvas):
                     if (ReferenceEquals(canvas, value)) return;
                     canvas = (BasicUiCanvas?)value;
@@ -222,6 +245,7 @@ internal sealed partial class BasicUiElement
                     if (trackInput == newTrackInput) return;
                     trackInput = newTrackInput;
                     break;
+#endif
                 case "RESPONSIVE" when value is bool newResponsive:
                     if (!IsLayoutContainer) throw new BasicException(span, ResponsiveOwners);
                     if (responsive == newResponsive) return;
@@ -237,8 +261,7 @@ internal sealed partial class BasicUiElement
                     int selection = newIndex >= SelectionCount ? -1 : (int)newIndex;
                     if (selection == selectedIndex) return;
                     selectedIndex = selection;
-                    InvalidateDetailConsumers();
-                    TreeRoot().RefreshRecordForms(span);
+                    RefreshDependentForms(span);
                     break;
                 default:
                     throw new BasicException(span, $"Cannot set UIElement property '{name}' to that value.");
@@ -311,8 +334,10 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+#if !GEOBASIC_BROWSER
             if (queryBinding is not null)
                 throw new BasicException(span, "Unbind the database query before using BindTable.");
+#endif
             bindings.Remove("Columns");
             bindings.Remove("Data");
             if (!ReferenceEquals(data, table)) selectedIndex = -1;
@@ -435,11 +460,13 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+#if !GEOBASIC_BROWSER
             if (BoundFormField() is { } field && (property.Equals("Enabled", StringComparison.OrdinalIgnoreCase) ||
                 property.Equals(field.Control.Kind == "CheckBox" ? "Checked" : "Text", StringComparison.OrdinalIgnoreCase)))
                 throw new BasicException(span, "Unbind the database form before binding this field property.");
+#endif
             SetMember(property, initial, span, refresh: false);
-            if (UnbindDatabaseProperty(property)) TreeRoot().RefreshRecordForms(span);
+            ReplaceQueryBinding(property, span);
             bindings[property] = new UiBinding(this, property, target, member, twoWay);
             owner = Owner;
         }
@@ -454,7 +481,7 @@ internal sealed partial class BasicUiElement
         lock (TreeGate)
         {
             SetMember("Data", initial, span, refresh: false);
-            if (UnbindDatabaseProperty("Data")) TreeRoot().RefreshRecordForms(span);
+            ReplaceQueryBinding("Data", span);
             bindings["Data"] = new UiBinding(this, "Data", target, member, false, ProjectRows: true);
             owner = Owner;
         }
@@ -479,7 +506,7 @@ internal sealed partial class BasicUiElement
         lock (TreeGate)
         {
             SetMember("Items", initial, span, refresh: false);
-            if (UnbindDatabaseProperty("Items")) TreeRoot().RefreshRecordForms(span);
+            ReplaceQueryBinding("Items", span);
             bindings["Items"] = new UiBinding(this, "Items", target, member, false, DisplayMember: displayMember);
             owner = Owner;
         }
@@ -499,6 +526,7 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+#if !GEOBASIC_BROWSER
             if (property.Equals("Form", StringComparison.OrdinalIgnoreCase) && recordForm is not null)
             {
                 RestoreFormControls();
@@ -506,19 +534,20 @@ internal sealed partial class BasicUiElement
                 owner = Owner;
             }
             else
+#endif
             {
+#if GEOBASIC_BROWSER
+                removed = bindings.Remove(property);
+#else
                 removed = bindings.Remove(property) | UnbindDatabaseProperty(property);
+#endif
                 if (tableBound && GridProperty(property))
                 {
                     tableBound = false;
                     removed = true;
                 }
                 owner = removed ? Owner : null;
-                if (removed)
-                {
-                    InvalidateDetailConsumers();
-                    TreeRoot().RefreshRecordForms(span);
-                }
+                if (removed) RefreshDependentForms(span);
             }
         }
         owner?.PushSnapshot(span);
@@ -530,6 +559,7 @@ internal sealed partial class BasicUiElement
         lock (TreeGate) return Descendants().SelectMany(element => element.bindings.Values).ToArray();
     }
 
+#if !GEOBASIC_BROWSER
     internal bool ApplyInput(string property, object value, IUiBindingContext context, SourceSpan span,
         bool validateFieldRevision = false, long? revision = null)
     {
@@ -546,6 +576,7 @@ internal sealed partial class BasicUiElement
         return true;
     }
 
+#endif
     internal void AcknowledgeSelection(long revision)
     {
         lock (TreeGate) selectionRevision = Math.Max(selectionRevision, revision);
@@ -557,17 +588,24 @@ internal sealed partial class BasicUiElement
         {
             IReadOnlyList<string>? headings = Kind != "DataGrid" ? null :
                 columns.Length > 0 ? columns : Enumerable.Range(1, data?.Columns ?? 0).Select(index => $"Column {index}").ToArray();
+#if !GEOBASIC_BROWSER
             var image = canvas?.GetPresentationSnapshot();
+#endif
             return new UiControlSnapshot(Id, Kind, Name, text, enabled, visible, isChecked,
                 orientation, width, height, children.Select(child => child.Snapshot()).ToArray(),
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
                 headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
+#if GEOBASIC_BROWSER
+                TrackInput: false) { Responsive = IsResponsive, Wrap = wrap && orientation == "Horizontal" };
+#else
                 EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0,
                 image?.WebUrl, image?.WebHtml, trackInput) { Responsive = IsResponsive, Wrap = wrap && orientation == "Horizontal" };
+#endif
         }
     }
 }
 
+#if !GEOBASIC_BROWSER
 internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1,
     int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null,
     DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null, int? x = null, int? y = null, long? canvasRevision = null,
@@ -610,6 +648,7 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
     };
 }
 
+#endif
 internal sealed partial class BasicUiWindow : IDisposable
 {
     private readonly object backendGate = new();
@@ -623,6 +662,10 @@ internal sealed partial class BasicUiWindow : IDisposable
 
     public BasicUiWindow(string title, string backend, SourceSpan span)
     {
+#if GEOBASIC_BROWSER
+        if (!string.Equals(backend, "Headless", StringComparison.OrdinalIgnoreCase))
+            throw BrowserHost.Unavailable(span);
+#endif
         if (title.Contains('\0')) throw new BasicException(span, "UI window titles cannot contain NUL characters.");
         if (string.IsNullOrWhiteSpace(backend)) throw new BasicException(span, "A UI backend name is required.");
         this.title = title;
@@ -692,6 +735,7 @@ internal sealed partial class BasicUiWindow : IDisposable
         PushSnapshot(span);
     }
 
+#if !GEOBASIC_BROWSER
     internal void LoadFile(string path, SourceSpan span)
     {
         try
@@ -709,6 +753,7 @@ internal sealed partial class BasicUiWindow : IDisposable
         }
     }
 
+#endif
     internal void Show(IUiBindingContext context, SourceSpan span)
     {
         RefreshBindings(context, span);
@@ -748,7 +793,9 @@ internal sealed partial class BasicUiWindow : IDisposable
     private void RefreshBindings(IUiBindingContext context, SourceSpan span, bool skipBusyQueries = false)
     {
         // Establish collection contents and column definitions before applying a selection.
+#if !GEOBASIC_BROWSER
         RefreshDatabaseQueries(context, span, force: true, skipBusy: skipBusyQueries);
+#endif
         var bindings = Root.AllBindings();
         var boundDataGrids = bindings.Where(binding => binding.Element.Kind == "DataGrid" &&
             binding.Property.Equals("Data", StringComparison.OrdinalIgnoreCase)).Select(binding => binding.Element).ToHashSet();
@@ -777,13 +824,16 @@ internal sealed partial class BasicUiWindow : IDisposable
                 : context.ReadBinding(binding.Target, binding.Member, span);
             binding.Element.SetMember(binding.Property, value, span, refresh: false);
         }
+#if !GEOBASIC_BROWSER
         // A bound SelectedIndex may have changed while restoring the ordinary
         // object bindings. Resolve any newly selected master before the UI
         // snapshot and load clean forms from the resulting detail rows.
         RefreshDatabaseQueries(context, span, force: false, skipBusy: skipBusyQueries, detailOnly: true);
         Root.RefreshForms(span);
+#endif
     }
 
+#if !GEOBASIC_BROWSER
     internal void ShowTooltip(BasicUiEvent? hovered, string text, SourceSpan span)
     {
         if (hovered is not { HoverId: > 0, Target: { } target })
@@ -992,6 +1042,7 @@ internal sealed partial class BasicUiWindow : IDisposable
         }
     }
 
+#endif
     internal void Close(SourceSpan span)
     {
         IUiBackend? current;

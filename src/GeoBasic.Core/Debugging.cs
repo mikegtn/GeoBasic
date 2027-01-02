@@ -282,6 +282,7 @@ public static partial class Interpreter
                     return DescribeNativeMcpFields(name, type, $"ProgramResult (exit code {result.ExitCode})",
                         DescribeValue("ExitCode", "Integer", result.ExitCode), DescribeValue("Output", "String", result.Output),
                         DescribeValue("ErrorOutput", "String", result.ErrorOutput));
+#if !GEOBASIC_BROWSER
                 case BasicMcpServer server:
                     // Inspecting a remote reference must never perform MCP requests.
                     return DescribeNativeMcpFields(name, type, McpBindings.ServerType,
@@ -348,6 +349,7 @@ public static partial class Interpreter
                     return DescribeNativeMcpFields(name, type, resource.Name,
                         DescribeValue("Name", "String", resource.Name), DescribeValue("Description", "String", resource.Description),
                         DescribeValue("Uri", "String", resource.Uri), DescribeValue("MimeType", "String", resource.MimeType));
+#endif
                 case BasicBinaryData binary:
                     return DescribeNativeMcpFields(name, type, $"{binary.MimeType} ({binary.Length} bytes)",
                         DescribeValue("MimeType", "String", binary.MimeType), DescribeValue("Length", "Integer", binary.Length));
@@ -362,6 +364,7 @@ public static partial class Interpreter
                             "Editable", "EditableColumns", "FormMode", "FormDirty", .. (element.Kind == "Canvas" ? new[] { "Canvas" } : Array.Empty<string>()),
                             .. (element.IsLayoutContainer ? new[] { "Responsive" } : Array.Empty<string>()),
                             .. (element.IsStackContainer ? new[] { "Wrap" } : Array.Empty<string>())]);
+#if !GEOBASIC_BROWSER
                 case BasicUiEvent uiEvent:
                     return DescribeUiFields(name, type, (string)uiEvent.ReadMember("Kind", default)!, UiBindings.EventType,
                         property => uiEvent.ReadMember(property, default), ["Kind", "Target", "Name", "Text", "Checked", "SelectedIndex",
@@ -376,6 +379,7 @@ public static partial class Interpreter
                 case BasicMapLayer layer:
                     return DescribeMapFields(name, type, layer, MapBindings.LayerType,
                         ["Name", "Visible", "Opacity", "FeatureCount", "Fill", "Stroke", "StrokeWidth", "PointRadius", "GeoJson"]);
+#endif
                 case JsonValue json:
                     return DescribeJson(name, json.Element);
                 case CsvTable csv:
@@ -401,10 +405,12 @@ public static partial class Interpreter
             new(name, type, value, properties.Length, ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
                 index => DescribeValue(properties[index], UiBindings.PropertyType(modelType, properties[index])!, read(properties[index]))));
 
+#if !GEOBASIC_BROWSER
         private static DebugVariable DescribeMapFields(string name, string type, object map, string modelType, string[] properties) =>
             new(name, type, modelType, properties.Length, ReadChildren: (start, count) => ReadPage(properties.Length, start, count,
                 index => DescribeValue(properties[index], MapBindings.PropertyType(modelType, properties[index])!,
                     ReadMapMember(map, properties[index], default))));
+#endif
 
         // Another running execution may change a shared collection. Use one stable
         // snapshot for each page instead of reading a live size and then indexing it.

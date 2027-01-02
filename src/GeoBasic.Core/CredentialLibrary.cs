@@ -2,6 +2,7 @@ using System.Text;
 
 namespace GeoBasic.Core;
 
+#if !GEOBASIC_BROWSER
 /// <summary>Keeps named secrets for the signed-in user. Each operating system has its own implementation.</summary>
 internal interface ICredentialStore
 {
@@ -29,6 +30,7 @@ public static class UserCredentials
         return CredentialLibrary.Store.Description;
     }
 }
+#endif
 
 /// <summary>Optional native module for secrets in the operating system's credential store.</summary>
 internal static class CredentialLibrary
@@ -48,10 +50,12 @@ internal static class CredentialLibrary
         ["Credentials.Remove"] = ("Boolean", ["String"])
     };
 
+#if !GEOBASIC_BROWSER
     private static readonly Lazy<ICredentialStore> SystemStore = new(CreateSystemStore);
     private static ICredentialStore? substitute;
 
     internal static ICredentialStore Store => substitute ?? SystemStore.Value;
+#endif
 
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name);
 
@@ -66,6 +70,7 @@ internal static class CredentialLibrary
         return result;
     }
 
+#if !GEOBASIC_BROWSER
     internal static object? Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, CancellationToken cancellation)
     {
         string entry = (string)arguments[0]!;
@@ -138,4 +143,5 @@ internal static class CredentialLibrary
     {
         public void Dispose() => substitute = null;
     }
+#endif
 }

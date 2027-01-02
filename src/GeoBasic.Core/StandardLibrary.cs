@@ -207,6 +207,12 @@ internal static class StandardLibrary
                 return DateTimeLibrary.Invoke(name, arguments, span);
             if (StructuredFileLibrary.IsBuiltIn(name))
                 return StructuredFileLibrary.Invoke(name, arguments, span);
+#if GEOBASIC_BROWSER
+            // Resolve the full language during verification. Only dispatch the
+            // in-memory worker profile here. Unavailable services fail at the call site.
+            if (OptionalLibraryModules.IsMapRoutine(name))
+                return MapLibrary.Invoke(name, arguments, span);
+#else
             if (FileSystemLibrary.IsBuiltIn(name))
                 return FileSystemLibrary.Invoke(name, arguments, span);
             if (HttpLibrary.IsBuiltIn(name))
@@ -223,6 +229,7 @@ internal static class StandardLibrary
                 return MapLibrary.Invoke(name, arguments, span);
             if (OptionalLibraryModules.IsCredentialRoutine(name))
                 return CredentialLibrary.Invoke(name, arguments, span, cancellationToken);
+#endif
 
             return name.ToUpperInvariant() switch
             {
@@ -260,7 +267,9 @@ internal static class StandardLibrary
                 "FORMATNUMBER" => FormatNumber(arguments[0]!, Text(arguments[1]), span),
                 "RANDOMINTEGER" => RandomValues.Integer((long)arguments[0]!, (long)arguments[1]!, span),
                 "RANDOMDOUBLE" => RandomValues.Double(),
+#if !GEOBASIC_BROWSER
                 "RANDOMBYTES" => RandomValues.Bytes((long)arguments[0]!, span),
+#endif
                 "REGEXMATCH" => PatternLibrary.Find((string)arguments[0]!, (string)arguments[1]!, arguments.Count == 3 && (bool)arguments[2]!, span),
                 "REGEXREPLACE" => PatternLibrary.Replace((string)arguments[0]!, (string)arguments[1]!, (string)arguments[2]!,
                     arguments.Count == 4 && (bool)arguments[3]!, span, cancellationToken),
@@ -270,8 +279,11 @@ internal static class StandardLibrary
                 "CEILING" => Math.Ceiling(Number(arguments[0])),
                 "READLINE" => input.ReadLine() ?? throw new BasicException(span, "ReadLine reached the end of input."),
                 "XMLPARSEEVENTS" => XmlEvents.Parse(Text(arguments[0]), span, cancellationToken),
+#if !GEOBASIC_BROWSER
                 "XMLREADEVENTS" => XmlEvents.Read(Text(arguments[0]), span, cancellationToken),
+#endif
                 "XMLEVENTSTEXT" => XmlEvents.Render((BasicList?)arguments[0], (bool)arguments[1]!, span, cancellationToken),
+#if !GEOBASIC_BROWSER
                 "READTEXT" => File.ReadAllText(Text(arguments[0]), Utf8),
                 "WRITETEXT" => WriteText(Text(arguments[0]), Text(arguments[1])),
                 "FILEEXISTS" => File.Exists(Text(arguments[0])),
@@ -284,11 +296,16 @@ internal static class StandardLibrary
                 "ENVIRONMENT" => (environment ?? new ProgramEnvironment()).Read(Text(arguments[0]), span) ??
                     (arguments.Count == 2 ? Text(arguments[1]) : null),
                 "SETENVIRONMENT" => (environment ?? new ProgramEnvironment()).Set(Text(arguments[0]), arguments[1] as string, span),
+#endif
                 "ARGUMENTS" => (command ?? new BasicCommand()).ReadArguments(span),
                 "SETEXITCODE" => (command ?? new BasicCommand()).SetExitCode((long)arguments[0]!, span),
                 "TODAY" => DateTime.Today.ToString("yyyy-MM-dd", Culture),
                 "NOW" => DateTime.UtcNow.ToString("O", Culture),
+#if GEOBASIC_BROWSER
+                _ => throw BrowserHost.Unavailable(span)
+#else
                 _ => throw new InvalidOperationException($"Unknown built-in routine '{name}'.")
+#endif
             };
         }
         catch (OverflowException)
@@ -579,6 +596,7 @@ internal static class StandardLibrary
         return Math.Sqrt(number);
     }
 
+#if !GEOBASIC_BROWSER
     private static object? WriteText(string path, string text)
     {
         byte[] encoded = Utf8.GetBytes(text);
@@ -597,4 +615,5 @@ internal static class StandardLibrary
         BasicEngine.CompileFile(sourcePath, outputPath);
         return null;
     }
+#endif
 }

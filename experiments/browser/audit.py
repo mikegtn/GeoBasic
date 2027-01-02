@@ -180,6 +180,21 @@ def report(result):
         print("Publish also reported the unlinked native SQLite archive.")
 
 
+def m1_findings(result):
+    """Apply the M1 transfer budget only to completed browser measurements."""
+    if result["linker_warning_lines"]:
+        yield "Linker warnings remain in the browser publish."
+    measured = set()
+    for item in result["first_response"]:
+        browser, _, encoding = item["browser"].split()
+        if encoding == "gzip":
+            measured.add(browser)
+            if item["body_bytes"] > 5_800_000:
+                yield f"{browser} exceeded the 5,800,000-byte first-output budget."
+    for missing in sorted({"chrome", "firefox"} - measured):
+        yield f"Missing {missing} gzip smoke measurement."
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("wwwroot", type=Path)
@@ -188,6 +203,8 @@ def main():
     parser.add_argument("--json", action="store_true", help="emit a machine-readable inventory")
     parser.add_argument("--check-hosts", action="store_true",
                         help="exit 1 if the listed host assemblies or native SQLite warning remain")
+    parser.add_argument("--check-m1", action="store_true",
+                        help="also require no linker warnings and both browsers within the M1 gzip budget")
     args = parser.parse_args()
     try:
         result = audit(args.wwwroot, args.publish_log, args.smoke_log)
@@ -197,10 +214,12 @@ def main():
         print(json.dumps(result, indent=2, sort_keys=True))
     else:
         report(result)
-    if args.check_hosts and (result["host_assets"] or result["unlinked_sqlite_archive"]):
-        print("Desktop dependencies remain in the browser publish.", file=sys.stderr)
-        return 1
-    return 0
+    findings = list(m1_findings(result)) if args.check_m1 else []
+    if (args.check_hosts or args.check_m1) and (result["host_assets"] or result["unlinked_sqlite_archive"]):
+        findings.append("Desktop dependencies remain in the browser publish.")
+    for finding in findings:
+        print(finding, file=sys.stderr)
+    return 1 if findings else 0
 
 
 if __name__ == "__main__":

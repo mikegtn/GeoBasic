@@ -9,7 +9,11 @@ public static partial class Interpreter
             if (InTransaction)
                 RejectTransactionEffect("creating " + typeName, span);
             if (UiBindings.CanonicalType(typeName) == UiBindings.CanvasType)
+#if GEOBASIC_BROWSER
+                throw BrowserHost.Unavailable(span);
+#else
                 return nativeLifetime.Track(new BasicUiCanvas((long)arguments[0]!, (long)arguments[1]!, span));
+#endif
             string first = (string)arguments[0]!;
             string? second = arguments.Length > 1 ? (string)arguments[1]! : null;
             return UiBindings.CanonicalType(typeName) switch
@@ -30,10 +34,13 @@ public static partial class Interpreter
                 case "ADD": window.Root.Add((BasicUiElement?)arguments[0], span); return null;
                 case "FIND": return window.Root.Find((string)arguments[0]!);
                 case "LOADXML": window.LoadXml((string)arguments[0]!, span); return null;
-                case "LOADFILE": window.LoadFile((string)arguments[0]!, span); return null;
                 case "SHOW": window.Show(this, span); return null;
                 case "CLOSE": window.Close(span); return null;
                 case "REFRESH": window.Refresh(this, span); return null;
+#if GEOBASIC_BROWSER
+                default: throw BrowserHost.Unavailable(span);
+#else
+                case "LOADFILE": window.LoadFile((string)arguments[0]!, span); return null;
                 case "SHOWTOOLTIP": window.ShowTooltip((BasicUiEvent?)arguments[0], (string)arguments[1]!, span); return null;
                 case "SHOWDIALOG":
                     string kind = ((string)arguments[0]!).ToUpperInvariant();
@@ -61,9 +68,11 @@ public static partial class Interpreter
                         if (ready) window.Refresh(this, span, skipBusyQueries: true);
                     });
                 default: throw new BasicException(span, $"UIWindow has no method '{name}'.");
+#endif
             }
         }
 
+#if !GEOBASIC_BROWSER
         private object? CallUiCanvasMethod(BasicUiCanvas canvas, string name, object?[] arguments, SourceSpan span)
         {
             CheckAsyncCancellation();
@@ -75,6 +84,7 @@ public static partial class Interpreter
             return result;
         }
 
+#endif
         private object? CallUiElementMethod(BasicUiElement element, string name, object?[] arguments, SourceSpan span)
         {
             CheckAsyncCancellation();
@@ -98,6 +108,10 @@ public static partial class Interpreter
                         throw new BasicException(span, "UI binding requires an existing class instance.");
                     element.BindItems(itemsTarget, (string)arguments[1]!, (string)arguments[2]!, this, span);
                     return null;
+                case "UNBIND": return element.Unbind((string)arguments[0]!, span);
+#if GEOBASIC_BROWSER
+                default: throw BrowserHost.Unavailable(span);
+#else
                 case "BINDQUERY":
                     if (arguments[0] is not BasicDatabase database || arguments[1] is not DatabaseQuery query)
                         throw new BasicException(span, "BindQuery requires an existing Database and DBQuery.");
@@ -137,11 +151,12 @@ public static partial class Interpreter
                 case "INSERTRECORD":
                     return element.InsertRecord(RequireRecordEvent(arguments[0], span), ReadDatabaseDictionary(arguments[1], span), this, span);
                 case "DELETERECORD": return element.DeleteRecord(RequireRecordEvent(arguments[0], span), this, span);
-                case "UNBIND": return element.Unbind((string)arguments[0]!, span);
                 default: throw new BasicException(span, $"UIElement has no method '{name}'.");
+#endif
             }
         }
 
+#if !GEOBASIC_BROWSER
         private static BasicUiEvent RequireRecordEvent(object? value, SourceSpan span) => value as BasicUiEvent ??
             throw new BasicException(span, "A record operation requires an existing UIEvent proposal.");
 
@@ -173,6 +188,7 @@ public static partial class Interpreter
             return TimeSpan.FromSeconds(seconds);
         }
 
+#endif
         private void BindUiElement(BasicUiElement element, object?[] arguments, SourceSpan span)
         {
             if (arguments[0] is not ObjectInstance target)
@@ -266,6 +282,7 @@ public static partial class Interpreter
             }).ToArray()), span);
         }
 
+#if !GEOBASIC_BROWSER
         UiQueryResult? IUiBindingContext.ReadQuery(BasicDatabase database, DatabaseQuery query, bool skipBusy, SourceSpan span,
             DatabaseUiEditBinding? editing, IDatabaseConnection? expectedConnection)
         {
@@ -325,6 +342,7 @@ public static partial class Interpreter
             IReadOnlyDictionary<string, DatabaseValue> values, SourceSpan span) =>
             CommitDatabaseUiRecord(database, expectedConnection, binding, originalRow, action, values, span);
 
+#endif
         void IUiBindingContext.WriteBinding(object target, string member, object? value, SourceSpan span)
         {
             CheckAsyncCancellation();

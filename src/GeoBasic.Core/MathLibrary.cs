@@ -1,6 +1,8 @@
+#if !GEOBASIC_BROWSER
 using System.Numerics;
 using MathNet.Numerics;
 using MathNet.Numerics.Distributions;
+#endif
 
 namespace GeoBasic.Core;
 
@@ -69,6 +71,7 @@ internal static class MathLibrary
         _ => expected == actual
     };
 
+#if !GEOBASIC_BROWSER
     internal static object Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span,
         CancellationToken cancellationToken = default)
     {
@@ -300,4 +303,5 @@ internal static class MathLibrary
         // directly preserves low-tail probabilities that 1-P would cancel.
         return operation == "POISSONPMF" ? Poisson.PMF(rate, (int)k) : SpecialFunctions.GammaUpperRegularized(k + 1d, rate);
     }
+#endif
 }

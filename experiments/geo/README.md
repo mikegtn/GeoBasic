@@ -1,4 +1,4 @@
-# Geography experiments for 0.54 M0
+# Geography experiments for 0.54 M1
 
 Use GeoBasic 0.53.0 with the packaged Data module. The local modules in this directory establish testable contracts for 0.54. They are experimental. The boundaries and amounts are synthetic. Run from this directory.
 
@@ -42,16 +42,17 @@ python check.py path/to/geobasic path/to/geobasic-cs --reports path/to/reports
 Import "PointRelation.bas"
 
 Dim features = JsonGet(ParseJson(ReadText("areas.geojson")), "features")
-Dim locations = PointRelation.ClassifyAll(features, 4D, 2D)
+Dim layer = PointRelation.Prepare(features)
+Dim locations = layer.ClassifyAll(4D, 2D)
 For i As Integer = 0 To locations.Length - 1
     If locations[i] = PointRelation.Location.Boundary Then
-        Dim props = JsonGet(JsonAt(features, i), "properties")
+        Dim props = JsonGet(layer.Source(i), "properties")
         Print JsonString(JsonGet(props, "authority_code"))
     End If
 Next
 ```
 
-This prints `TEST-A` and `TEST-B`. Use `PointRelation.Classify(geometry, x, y)` for one Polygon or MultiPolygon. These operations need neither a map nor a canvas.
+This prints `TEST-A` and `TEST-B`. Reuse the same layer for subsequent calls to `ClassifyAll`. Use `PointRelation.Classify(geometry, x, y)` for a single Polygon or MultiPolygon. These operations need neither a map nor a canvas.
 
 ### M0 geometry contract
 
@@ -69,4 +70,37 @@ The predicate uses at most 18 significant fractional places for products. A cons
 
 [points.bas](points.bas) supplies the same features to `PointChecks.Run` as the browser test. The 16 original checks cover shells, holes, shared edges and vertices, islands, overlapping features, projection and invalid coordinates. Another 26 checks exercise the midpoint, its neighbours, a slanted shared edge, coordinate limits, a tiny triangle, unsupported numeric forms and invalid geometry. The [desktop harness](check.py) independently generates 162 cases from integer nanodegrees on three triangles in both windings. An independent 49 by 33 grid uses integer comparisons against the known rectangles, hole and island in the fixture. It checks 4,851 relations in feature order. The harness compares the bytecode from both compilers and runs the reporting checks above.
 
-**Next decision.** M0 deliberately reads and validates each ring on every query. For M1, compare cached rings and bounds with this reference before introducing an index or a public module. Preserve explicit ambiguity and test any wider precision contract independently.
+### M1 prepared geometry
+
+`PointRelation.Prepare(features)` accepts the GeoJSON feature array and returns a `PointRelation.PreparedLayer`. It validates the whole layer before returning. A malformed later hole, part or feature fails even if no query would reach it. Each ring stores its Decimal coordinates and inclusive bounds. The shell bounds also serve as the polygon bounds. The union of shell bounds supplies the feature bounds. Queries test the feature, then candidate polygon shells, then any relevant holes. A boundary point must survive each bounds test.
+
+`layer.Count` is the number of input features. `layer.Source(i)` retains the original feature, including its optional ID and properties. Each call to `layer.ClassifyAll(x, y)` returns a fresh result array in source order. Keep the layer while the source is unchanged and prepare a new one when the boundaries change. A position in this array identifies a feature in this particular layer. Use a checked business key such as the authority code to match across different versions or reordered data.
+
+The uncached `PointRelation.ClassifyAll(features, x, y)` still reads every ring for each point. Both paths share the M0 ring validation and Decimal edge test. The reference visits all holes and polygon parts. The prepared path can skip work because it has already validated the geometry. The [desktop checks](check.py) compare both paths with the independent integer controls above. The shared [point suite](PointChecks.bas) compares the 42 original cases on both paths. It also checks a malformed later hole and feature, an empty layer, independent result arrays and preservation of both `"001"` and numeric ID `9007199254740993`.
+
+The [map layer reader](../../src/GeoBasic.Core/GeoJsonLayerReader.cs) normalises coordinates for rendering. This experiment reads the original coordinate tokens before any projection or Double conversion. It implements the limits in the M0 geometry contract, independently of the renderer's size and feature limits.
+
+### M1 measurements
+
+Run from this directory with the paths to the two installed executables. The [driver](benchmark.py) uses Python 3.9 or later and its standard library. It checks for identical bytecode before measuring the second compiler.
+
+~~~sh
+python benchmark.py path/to/geobasic path/to/geobasic-cs --runs 5
+~~~
+
+[benchmark.bas](benchmark.bas) uses the three synthetic features and the same 1,617 quarter-degree queries as the independent grid. Each full scan must yield 539 inside, 208 boundary and 4,104 outside results. Each timing starts after parsing the GeoJSON. Preparation validates and stores the layer. The scan includes query coordinate construction, all classifications, result allocation and counting. The uncached scan includes reading the rings on every query.
+
+Windows x64, Intel Core Ultra 7 356H, GeoBasic 0.53.0, 2 January 2027. The table gives medians of five fresh processes per mode, running compiled programs.
+
+| Command | Mode | Preparation, ms | Scan, ms | Peak resident memory, MiB |
+| --- | --- | ---: | ---: | ---: |
+| geobasic | Prepare only | 30.22 | — | 94.64 |
+| geobasic | Prepare and scan | 29.81 | 107.92 | 103.54 |
+| geobasic | Uncached scan | — | 1,125.78 | 108.23 |
+| geobasic-cs | Prepare only | 31.40 | — | 84.05 |
+| geobasic-cs | Prepare and scan | 35.36 | 120.02 | 92.98 |
+| geobasic-cs | Uncached scan | — | 1,158.79 | 97.76 |
+
+The prepared scans took about one tenth of the time of the uncached scans, excluding preparation. Peak memory is for the whole child process including startup, runtime and input. The table cannot establish the size of the retained layer alone. Timings use the host UTC clock and can vary with load.
+
+For this grid, 867 of the 4,851 feature and point pairs are within the inclusive feature bounds. These are 289 for A, 425 for B and 153 for C. Feature bounds therefore rule out 3,984 pairs (82.1%). A further 111 fall between B's two parts. The 756 remaining shell candidates require exact tests. A's hole has 25 candidates. These counts follow from the fixture rectangles and grid spacing. The timings combine reuse of the validated rings and early rejection by bounds. A larger workload would be needed to justify a spatial index.

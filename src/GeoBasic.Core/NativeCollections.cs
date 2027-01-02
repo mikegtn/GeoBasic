@@ -272,6 +272,7 @@ internal sealed class BasicDictionary(string keyType, string valueType)
         }
     }
 
+#if !GEOBASIC_BROWSER
     // Capture detached, insertion-ordered database inputs without allocating
     // a temporary array of entries or materializing their stable Cell addresses.
     // DatabaseValue itself is immutable and defensively copies binary values.
@@ -291,6 +292,7 @@ internal sealed class BasicDictionary(string keyType, string valueType)
             return snapshot;
         }
     }
+#endif
 
     internal VmValue NormalizeVmKey(VmValue key, SourceSpan span)
     {

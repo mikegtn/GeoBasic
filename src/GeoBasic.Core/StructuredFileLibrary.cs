@@ -117,9 +117,11 @@ internal static class StructuredFileLibrary
         {
             return name.ToUpperInvariant() switch
             {
+#if !GEOBASIC_BROWSER
                 "DATACURSOROPEN" => new DataCursor(Text(args[0]), (long)args[1]!, span),
                 "DATACURSORREAD" => Cursor(args[0], span).ReadBatch(span),
                 "DATACURSORCLOSE" => CloseCursor(args[0], span),
+#endif
                 "DATAFROMCSV" => DataSnapshot.FromCsv(Csv(args[0], span), span),
                 "DATASELECTCOLUMNS" => Snapshot(args[0], span).SelectColumns(Strings(args[1], span), span),
                 "DATARENAME" => Snapshot(args[0], span).Rename(Text(args[1]), Text(args[2]), span),
@@ -129,9 +131,11 @@ internal static class StructuredFileLibrary
                 "DATAMEMBERS" => Snapshot(args[0], span).Members(Text(args[1]), (long)args[2]!, span),
                 "DATACOUNTBY" => Snapshot(args[0], span).CountBy(Text(args[1]), span),
                 "DATAGROUPCOUNT" => Snapshot(args[0], span).GroupCount(Text(args[1]), span),
+#if !GEOBASIC_BROWSER
                 "DATAWRITECSV" => Snapshot(args[0], span).WriteCsv(Text(args[1]), (bool)args[2]!, span),
                 "DATASNAPSHOTCSV" => DataSnapshot.Read(Text(args[0]), span),
                 "DATASNAPSHOTEXCEL" => DataSnapshot.Read(Text(args[0]), span, Text(args[1]), (long)args[2]!),
+#endif
                 "DATAHEADINGS" => Snapshot(args[0], span).Headings(span),
                 "DATACELLS" => Snapshot(args[0], span).Cells(span),
                 "DATAROWCOUNT" => Snapshot(args[0], span).RowCount,
@@ -148,15 +152,19 @@ internal static class StructuredFileLibrary
                 "DATAREJECTEDROWS" => Snapshot(args[0], span).Rejected(span),
                 "DATAGROUPSUM" => Snapshot(args[0], span).GroupSum(Text(args[1]), Text(args[2]), span),
                 "DATABINDVIEW" => BindView(args, span),
+#if !GEOBASIC_BROWSER
                 "READLINES" => ReadLines(Text(args[0]), span),
                 "WRITELINES" => WriteLines(Text(args[0]), Strings(args[1], span)),
                 "APPENDTEXT" => AppendText(Text(args[0]), Text(args[1])),
                 "FILESIZE" => new FileInfo(Text(args[0])).Length,
                 "DIRECTORYEXISTS" => Directory.Exists(Text(args[0])),
                 "CREATEDIRECTORY" => CreateDirectory(Text(args[0])),
+#endif
                 "PARSECSV" => CsvTable.Parse(Text(args[0]), span),
+#if !GEOBASIC_BROWSER
                 "READCSV" => CsvTable.Parse(File.ReadAllText(Text(args[0]), Utf8), span),
                 "WRITECSV" => WriteText(Text(args[0]), Csv(args[1], span).ToCsv()),
+#endif
                 "CSVTEXT" => Csv(args[0], span).ToCsv(),
                 "CSVCREATE" => CsvTable.Create((long)args[0]!, span),
                 "CSVAPPENDROW" => Csv(args[0], span).AppendRow(Strings(args[1], span), span),
@@ -166,8 +174,10 @@ internal static class StructuredFileLibrary
                 "CSVCELL" => Csv(args[0], span).Cell((long)args[1]!, (long)args[2]!, span),
                 "CSVROW" => Csv(args[0], span).Row((long)args[1]!, span),
                 "PARSEJSON" => JsonValue.Parse(Utf8.GetBytes(Text(args[0]))),
+#if !GEOBASIC_BROWSER
                 "READJSON" => JsonValue.Parse(Utf8.GetBytes(File.ReadAllText(Text(args[0]), Utf8))),
                 "WRITEJSON" => WriteText(Text(args[0]), Json(args[1], span).ToJson()),
+#endif
                 "JSONTEXT" => Json(args[0], span).ToJson(),
                 "JSONKIND" => Json(args[0], span).Kind,
                 "JSONGET" => Json(args[0], span).Get(Text(args[1]), span),
@@ -195,7 +205,11 @@ internal static class StructuredFileLibrary
                 }),
                 "JSONSET" => JsonSet(Json(args[0], span), Text(args[1]), Json(args[2], span), span),
                 "JSONAPPEND" => Json(args[0], span).Append(Json(args[1], span), span),
+#if GEOBASIC_BROWSER
+                _ => throw BrowserHost.Unavailable(span)
+#else
                 _ => throw new InvalidOperationException($"Unknown structured file routine '{name}'.")
+#endif
             };
         }
         catch (JsonException exception)

@@ -89,7 +89,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
         ctx.set_offline(True)
         for _ in range(10):
             run()
-        for fixture in ("closure", "amounts", "review", "areas", "fault", "corrupt", "probe"):
+        for fixture in ("closure", "amounts", "review", "areas", "fault", "corrupt", "hosts", "probe"):
             page.locator("#fixture").select_option(fixture)
             run()
             run()

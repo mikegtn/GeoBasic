@@ -42,6 +42,7 @@ internal sealed partial class DataSnapshot
     private static Field[] SourceRow(DataCell[] cells) =>
         Array.ConvertAll(cells, cell => new Field(cell, cell.Kind == DataCellKind.Text ? cell.Raw : null));
 
+#if !GEOBASIC_BROWSER
     internal static DataSnapshot Read(string path, SourceSpan span, string? sheet = null, long header = 1)
     {
         try
@@ -70,6 +71,7 @@ internal sealed partial class DataSnapshot
             throw new BasicException(span, $"{path}: {error.Message}");
         }
     }
+#endif
 
     internal long RowCount => rows.Length;
     internal BasicArray Headings(SourceSpan span) => BasicArray.FromValues("String", headings, span);

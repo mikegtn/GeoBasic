@@ -1,4 +1,4 @@
-"""Verify the headless point contract and the synthetic authority controls."""
+"""Verify prepared and reference point relations and the synthetic authority controls."""
 import argparse
 import csv
 import json
@@ -33,11 +33,19 @@ def quarter_grid(work):
     (work / "scan.bas").write_text(
         '''Import "PointRelation.bas"
 Dim features = JsonGet(ParseJson(ReadText("areas.geojson")), "features")
+Dim layer = PointRelation.Prepare(features)
 For iy As Integer = -4 To 28
     Dim row = ""
     For ix As Integer = -8 To 40
-        Dim results = PointRelation.ClassifyAll(features, ToDecimal(ix) / 4D, ToDecimal(iy) / 4D)
-        For Each r In results
+        Dim x = ToDecimal(ix) / 4D
+        Dim y = ToDecimal(iy) / 4D
+        Dim reference = PointRelation.ClassifyAll(features, x, y)
+        Dim results = layer.ClassifyAll(x, y)
+        For i As Integer = 0 To results.Length - 1
+            Dim r = results[i]
+            If r <> reference[i] Then
+                Throw $"Feature {i} differs at ({x},{y})"
+            End If
             If r = PointRelation.Location.Inside Then
                 row &= "I"
             ElseIf r = PointRelation.Location.Boundary Then
@@ -82,9 +90,21 @@ def grid_cases(work):
     (work / "grid.bas").write_text(
         '''Import "PointRelation.bas"
 Dim tests = ReadCsv("grid.csv")
+Dim previous = ""
+Dim layer = PointRelation.Prepare(ParseJson("[]"))
 For i As Integer = 0 To CsvRows(tests) - 1
     Dim fields = CsvRow(tests, i)
-    Dim result = PointRelation.ClassifyRing(ParseJson(fields[0]), ToDecimal(fields[1]), ToDecimal(fields[2]))
+    If fields[0] <> previous Then
+        previous = fields[0]
+        Dim items = ParseJson("[{""type"":""Feature"",""geometry"":{""type"":""Polygon"",""coordinates"":[" & previous & "]}}]")
+        layer = PointRelation.Prepare(items)
+    End If
+    Dim x = ToDecimal(fields[1])
+    Dim y = ToDecimal(fields[2])
+    Dim result = layer.ClassifyAll(x, y)[0]
+    If result <> PointRelation.ClassifyRing(ParseJson(fields[0]), x, y) Then
+        Throw $"Triangle differs at row {i}"
+    End If
     Dim actual = "outside"
     If result = PointRelation.Location.Inside Then
         actual = "inside"
@@ -136,7 +156,9 @@ def check(commands, work, reports):
                 for program in (source, image):
                     output = run("run", program)
                     assert output.splitlines() == ["PASS 16 headless point checks",
-                                                   "PASS geometry precision and topology checks"], output
+                                                   "PASS geometry precision and topology checks",
+                                                   "PASS prepared geometry parity"], output
+                print(f"PASS {path.name} prepared geometry, source and linked image", flush=True)
                 continue
             if stem == "scan":
                 rows = run("run", image).splitlines()

@@ -96,6 +96,21 @@ class AuditTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 audit.audit(self.root, self.log, self.smoke)
 
+    def test_m1_budget_and_required_browsers(self):
+        result = audit.audit(self.root, self.log)
+        self.assertEqual(len(list(audit.m1_findings(result))), 2)
+        result["first_response"] = [
+            {"browser": "chrome 159.0 gzip", "body_bytes": 5_800_000},
+            {"browser": "firefox 159.0 identity", "body_bytes": 9_000_000},
+        ]
+        self.assertEqual(list(audit.m1_findings(result)), ["Missing firefox gzip smoke measurement."])
+        result["first_response"].append({"browser": "firefox 159.0 gzip", "body_bytes": 5_800_001})
+        self.assertIn("firefox exceeded", next(audit.m1_findings(result)))
+        result["first_response"][-1]["body_bytes"] -= 1
+        self.assertEqual(list(audit.m1_findings(result)), [])
+        result["linker_warning_lines"] = 1
+        self.assertIn("Linker warnings", next(audit.m1_findings(result)))
+
     def test_stale_publish(self):
         self.asset("_framework/GeoBasic.BrowserProbe.0000000000.wasm", 12)
         with self.assertRaisesRegex(ValueError, "fresh folder"):

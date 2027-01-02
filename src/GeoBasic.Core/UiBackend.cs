@@ -99,6 +99,13 @@ public interface IUiBackend : IDisposable
 /// </summary>
 public static class UiBackends
 {
+#if GEOBASIC_BROWSER
+    public static IReadOnlyList<string> Names => ["Headless"];
+
+    internal static IUiBackend Create(string name) =>
+        name.Equals("Headless", StringComparison.OrdinalIgnoreCase) ? new HeadlessUiBackend()
+            : throw new InvalidOperationException("The browser runtime only supports Headless windows.");
+#else
     private static readonly ConcurrentDictionary<string, Func<IUiBackend>> Factories =
         new(StringComparer.OrdinalIgnoreCase);
 
@@ -138,6 +145,7 @@ public static class UiBackends
     }
 
     internal static IUiBackend Create(string name) => Factories[Resolve(name)]();
+#endif
 
     private sealed class HeadlessUiBackend : IUiBackend
     {

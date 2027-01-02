@@ -6,6 +6,12 @@ public static partial class Interpreter
 
     internal sealed partial class Execution
     {
+#if GEOBASIC_BROWSER
+        // One synchronous VM per worker. The page can stop and replace the worker.
+        private CancellationToken workerCancellation = CancellationToken.None;
+        private bool HasPendingAsync => false;
+        private CancellationToken ActiveCancellation => workerCancellation;
+#else
         private sealed record AsyncWork(Task<object?> Sender, string ResultType, object Handler, SourceSpan Span, FileWatch? Watch = null)
         {
             public bool IsReady => Sender.IsCompleted || Watch?.HasChanges == true;
@@ -16,11 +22,12 @@ public static partial class Interpreter
         private CancellationToken? waitCancellation;
         private CancellationTokenSource? pendingCancellation;
         private bool dispatchingAsync;
-        private HashSet<(string? SourceName, int Line)>? asyncStatementLocations;
 
         private bool HasPendingAsync => pendingAsync.Count > 0;
 
         private CancellationToken ActiveCancellation => waitCancellation ?? workerCancellation;
+#endif
+        private HashSet<(string? SourceName, int Line)>? asyncStatementLocations;
 
         internal void CheckAsyncCancellation() => ActiveCancellation.ThrowIfCancellationRequested();
 
@@ -31,6 +38,15 @@ public static partial class Interpreter
             return asyncStatementLocations.Contains((span.SourceName, span.Line));
         }
 
+#if GEOBASIC_BROWSER
+        private void ScheduleAsync(PreparedCall sender, string resultType, object handler, SourceSpan span) =>
+            throw BrowserHost.Unavailable(span);
+        private void WaitForSender(PreparedCall sender, string resultType, object handler, object timeout, SourceSpan span) =>
+            throw BrowserHost.Unavailable(span);
+        private void AsyncStatementBoundary() => CheckAsyncCancellation();
+        internal void CompleteAsync() { }
+        internal void CancelAsync() { }
+#else
         private void ScheduleAsync(PreparedCall sender, string resultType, object handler, SourceSpan span)
         {
             CheckAsyncCancellation();
@@ -180,6 +196,7 @@ public static partial class Interpreter
                 }
             }
         }
+#endif
 
         internal static TimeSpan TimeoutDuration(object value, string operation, SourceSpan span)
         {
@@ -199,6 +216,7 @@ public static partial class Interpreter
             return TimeSpan.FromSeconds(seconds);
         }
 
+#if !GEOBASIC_BROWSER
         private void InvokeCompletionHandler(object handler, object? result, SourceSpan span)
         {
             if (handler is string routine)
@@ -320,5 +338,6 @@ public static partial class Interpreter
             pendingCancellation.Dispose();
             pendingCancellation = null;
         }
+#endif
     }
 }

@@ -256,6 +256,7 @@ internal sealed class DataCursor : IDisposable
     public void Dispose() => Close();
 }
 
+#if !GEOBASIC_BROWSER
 internal sealed record DataWorksheet(string[] Headers, IReadOnlyList<DataCell[]> Rows)
 {
     internal static DataWorksheet Read(string path, string name, int headerRow)
@@ -314,3 +315,4 @@ internal sealed record DataWorksheet(string[] Headers, IReadOnlyList<DataCell[]>
         return new DataWorksheet(headers, rows);
     }
 }
+#endif

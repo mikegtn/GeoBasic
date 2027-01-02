@@ -60,6 +60,7 @@ internal static partial class InferenceLibrary
         return operation is "INFERENCE.QUERY" or "INFERENCE.QUERYAT" or "INFERENCE.LOCALQUERY" ? "String" : "JsonValue";
     }
 
+#if !GEOBASIC_BROWSER
     internal static object Invoke(string name, IReadOnlyList<object?> arguments, SourceSpan span, CancellationToken cancellation)
     {
         string operation = name.ToUpperInvariant();
@@ -206,4 +207,5 @@ internal static partial class InferenceLibrary
             throw new BasicException(span, "Inference requires at least one conversation message.");
         return messages;
     }
+#endif
 }

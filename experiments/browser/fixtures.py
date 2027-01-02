@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 GEO = HERE.parent / "geo"
 TRANSCRIPTS = json.loads((HERE / "wwwroot/expected.json").read_text(encoding="utf-8"))
 EXPECTED = {name: TRANSCRIPTS[name] for name in ("probe", "closure", "amounts", "review", "areas")}
-EXPECTED.update(fault=None, loop=None)
+EXPECTED.update(fault=None, loop=None, hosts=None)
 
 
 def area_input():
@@ -34,8 +34,8 @@ def build(compiler, folder):
         source = HERE / f"{name}.bas"
         image = folder / f"{name}.blc"
         subprocess.run([*compiler, "compile", source, image], check=True, timeout=120)
-        if name == "loop":
-            print("Loop compiled for worker only")
+        if name in ("loop", "hosts"):
+            print(f"{name} compiled for worker only")
         else:
             verify(compiler, name, image, expected)
             if name == "areas":

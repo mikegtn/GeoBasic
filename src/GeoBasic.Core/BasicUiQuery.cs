@@ -36,6 +36,34 @@ internal sealed partial class BasicUiElement
 
     private string[] EditableGridHeadings => EditableGridIndices?.Select(index => queryBinding!.Headings[index]).ToArray() ?? [];
 
+    partial void CheckCollectionWrite(string property, bool refresh, SourceSpan span)
+    {
+        if (!refresh || queryBinding is null) return;
+        if (Kind == "DataGrid" && IsEditableGrid)
+            throw new BasicException(span, $"Unbind the editable DataGrid before assigning {property}.");
+        if (HasDetailConsumers() || queryBinding.Detail is not null)
+        {
+            string target = Kind == "DataGrid" ? "DataGrid" : "database collection";
+            throw new BasicException(span, $"Unbind the related {target} before assigning {property}.");
+        }
+    }
+
+    partial void BumpEditableRevision()
+    {
+        if (IsEditableGrid) gridRevision++;
+    }
+
+    partial void RefreshDependentForms(SourceSpan span)
+    {
+        InvalidateDetailConsumers();
+        TreeRoot().RefreshRecordForms(span);
+    }
+
+    partial void ReplaceQueryBinding(string property, SourceSpan span)
+    {
+        if (UnbindDatabaseProperty(property)) TreeRoot().RefreshRecordForms(span);
+    }
+
     internal void BindQuery(BasicDatabase database, DatabaseQuery query, TimeSpan interval,
         IUiBindingContext context, SourceSpan span, DatabaseUiEditBinding? editing = null)
     {

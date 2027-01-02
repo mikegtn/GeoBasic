@@ -1,0 +1,42 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <AssemblyName>GeoBasic.Core</AssemblyName>
+    <RootNamespace>GeoBasic.Core</RootNamespace>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <DefineConstants>$(DefineConstants);GEOBASIC_BROWSER</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Share the bytecode reader, checker, VM and value implementations.
+       Opt in to source files explicitly. New desktop hosts and package
+       references must never be pulled into this project by a wildcard. -->
+  <ItemGroup>
+    <Shared Include="ApiType.cs;AsyncExecution.cs;BasicBinaryData.cs;BasicCommand.cs;BasicEngine.cs" />
+    <Shared Include="BasicHttpResponse.cs;BasicSession.cs;BasicUi.cs;BinaryLibrary.cs;Bytecode.cs" />
+    <Shared Include="BytecodeCompiler.cs;BytecodeExecutionPlan.cs;BytecodeFile.cs;BytecodeMachine.cs" />
+    <Shared Include="BytecodeRuntime.cs;ClrClassCompiler.cs;ClrClassEmitter.Collections.cs" />
+    <Shared Include="ClrClassEmitter.ControlFlow.cs;ClrClassEmitter.cs;ClrClassEmitter.Expressions.cs" />
+    <Shared Include="ClrClassEmitter.RangeGuards.cs;ClrClassEmitter.Strings.cs;ClrClassFaultContext.cs" />
+    <Shared Include="ClrClassPlan.cs;ClrCollectionRuntime.cs;ClrStringRuntime.cs;CollectionLibrary.cs" />
+    <Shared Include="CollectionStorage.cs;CompiledModuleSymbols.cs;CredentialLibrary.cs;CsvTable.cs" />
+    <Shared Include="DatabaseBindings.cs;DataReaders.cs;DataSnapshot.cs;DataTransforms.cs" />
+    <Shared Include="DateTimeLibrary.cs;Debugging.cs;DecimalSupport.cs;ExceptionHandling.cs" />
+    <Shared Include="ExecutionLifetime.cs;FileAccessRights.cs;FileSystemLibrary.cs;GenericConstraints.cs" />
+    <Shared Include="GenericSpecializer.cs;GenericTypeNames.cs;HttpLibrary.cs;InferenceBindings.cs" />
+    <Shared Include="InferenceLibrary.cs;Interpreter.cs;JsonValue.cs;Lexer.cs;MapBindings.cs" />
+    <Shared Include="MapProjection.cs;MathLibrary.cs;McpBindings.cs;ModuleLinker.cs;ModuleLoader.cs" />
+    <Shared Include="ModuleNamePattern.cs;ModuleRepository.cs;ModuleSignature.cs;ModuleSources.cs" />
+    <Shared Include="ModuleStore.cs;NativeBlockCollections.cs;NativeBlockCompiler.cs;NativeBlockContext.cs" />
+    <Shared Include="NativeBlockObjects.cs;NativeBlockObjectsRuntime.cs;NativeBlockRuntime.cs" />
+    <Shared Include="NativeBlockStrings.cs;NativeCollections.cs;NativeLoopCatalog.cs" />
+    <Shared Include="NativeObjectEligibility.cs;NativeObjectFieldPaths.cs;ObjectRoutineCompiler.cs" />
+    <Shared Include="OptionalLibraryModules.cs;OptionalValues.cs;Parser.cs;PatternLibrary.cs" />
+    <Shared Include="PrimitiveRoutineCompiler.cs;ProgramEnvironment.cs;ProgramLibrary.cs;RandomValues.cs" />
+    <Shared Include="RuntimeValues.cs;StandardLibrary.cs;StructuredFileLibrary.cs;Syntax.cs" />
+    <Shared Include="TransactionExecution.cs;TransactionSnapshot.cs;TypeChecker.cs;TypedJson.cs" />
+    <Shared Include="UiBackend.cs;UiBindings.cs;UiCanvasBindings.cs;UiExecution.cs;UiInputMask.cs" />
+    <Shared Include="UiResponsiveLayout.cs;UrlText.cs;VmValue.cs;XmlEvents.cs" />
+    <Compile Include="@(Shared->'../../../src/GeoBasic.Core/%(Identity)')" Link="Core/%(Filename)%(Extension)" />
+  </ItemGroup>
+</Project>

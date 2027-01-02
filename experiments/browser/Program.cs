@@ -20,7 +20,7 @@ public static partial class Program
     {
         if (fixture == "corrupt")
             return CheckInvalidImage();
-        if (fixture is not ("probe" or "closure" or "amounts" or "review" or "areas" or "fault" or "loop"))
+        if (fixture is not ("probe" or "closure" or "amounts" or "review" or "areas" or "fault" or "loop" or "hosts"))
             throw new ArgumentException("Unknown fixture.");
 
         if (!Programs.TryGetValue(fixture, out var program))

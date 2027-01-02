@@ -15,8 +15,22 @@ internal static class BytecodeFile
     private const int DigestLength = 32;
     internal const int MaxFileLength = 256 * 1024 * 1024;
     private static readonly Encoding Utf8 = new UTF8Encoding(false, true);
-    private static readonly JsonSerializerOptions MetadataOptions = CreateMetadataOptions();
-    private static readonly JsonSerializerOptions MetadataReadOptions = CreateMetadataOptions(reading: true);
+    // The worker only reads images. Keep the reflection-based desktop writer
+    // out of the reader's static initialisation and trimming dependency graph.
+    private static class MetadataWriter
+    {
+        internal static readonly JsonSerializerOptions Options = CreateMetadataOptions(new DefaultJsonTypeInfoResolver());
+    }
+
+    private static readonly JsonTypeInfo<ProgramSyntax> ProgramInfo = ReadInfo<ProgramSyntax>(fastSpans: true);
+    private static readonly JsonTypeInfo<SourceSpan> SpanInfo = ReadInfo<SourceSpan>(fastSpans: false);
+
+    private static JsonTypeInfo<T> ReadInfo<T>(bool fastSpans)
+    {
+        var options = CreateMetadataOptions(BytecodeMetadataContext.Default, fastSpans);
+        options.MakeReadOnly();
+        return (JsonTypeInfo<T>)options.GetTypeInfo(typeof(T));
+    }
 
     internal static byte[] Encode(BytecodeArtifact artifact)
     {
@@ -24,7 +38,7 @@ internal static class BytecodeFile
         byte[] metadata;
         try
         {
-            metadata = JsonSerializer.SerializeToUtf8Bytes(artifact.Syntax, MetadataOptions);
+            metadata = JsonSerializer.SerializeToUtf8Bytes(artifact.Syntax, MetadataWriter.Options);
         }
         catch (Exception error) when (error is JsonException or NotSupportedException)
         {
@@ -368,9 +382,8 @@ internal static class BytecodeFile
         }
     }
 
-    private static JsonSerializerOptions CreateMetadataOptions(bool reading = false)
+    private static JsonSerializerOptions CreateMetadataOptions(IJsonTypeInfoResolver resolver, bool fastSpans = false)
     {
-        IJsonTypeInfoResolver resolver = reading ? BytecodeMetadataContext.Default : new DefaultJsonTypeInfoResolver();
         resolver = resolver.WithAddedModifier(info =>
         {
             if (info.Type == typeof(Stmt))
@@ -394,7 +407,7 @@ internal static class BytecodeFile
             RespectRequiredConstructorParameters = true
         };
         options.Converters.Add(new LiteralValueConverter());
-        if (reading)
+        if (fastSpans)
             options.Converters.Add(new SourceSpanConverter());
         return options;
     }
@@ -417,7 +430,7 @@ internal static class BytecodeFile
         {
             try
             {
-                return JsonSerializer.Deserialize<ProgramSyntax>(metadata, MetadataReadOptions);
+                return JsonSerializer.Deserialize(metadata, ProgramInfo);
             }
             finally
             {
@@ -465,11 +478,11 @@ internal static class BytecodeFile
 
             // Accept the same noncanonical property ordering and apply the same
             // required-member and type validation as earlier runtime versions.
-            return JsonSerializer.Deserialize<SourceSpan>(ref reader, MetadataOptions);
+            return JsonSerializer.Deserialize(ref reader, SpanInfo);
         }
 
         public override void Write(Utf8JsonWriter writer, SourceSpan value, JsonSerializerOptions options) =>
-            JsonSerializer.Serialize(writer, value, MetadataOptions);
+            JsonSerializer.Serialize(writer, value, SpanInfo);
     }
 
     // Literal values require an explicit tag: a Double whose value is 1 must remain

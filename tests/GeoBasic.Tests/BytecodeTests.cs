@@ -428,6 +428,17 @@ internal static class BytecodeTests
                 throw new InvalidOperationException("Expected the Unicode source name in syntax metadata.");
 
             byte[] bytes = File.ReadAllBytes(artifact);
+            // Exercise the span fallback with reordered fields. The verifier
+            // rejects a missing line and the JSON reader rejects a wrong type.
+            const string spanStart = """{"Line":2,"Column":1,"SourceName":""";
+            ReplaceLiteralMetadata(artifact, bytes, spanStart, """{"Column":1,"Line":2,"SourceName":""");
+            if (BytecodeFile.Read(artifact).Syntax.Statements[1].Span != decoded.Syntax.Statements[1].Span)
+                throw new InvalidOperationException("Reordered span fields changed the location.");
+            ReplaceLiteralMetadata(artifact, bytes, spanStart, """{"Column":1,"SourceName":""");
+            ExpectError(() => BasicEngine.CheckFile(artifact), "does not match its metadata");
+            ReplaceLiteralMetadata(artifact, bytes, spanStart, """{"Column":1,"Line":false,"SourceName":""");
+            ExpectError(() => BasicEngine.CheckFile(artifact), "Invalid GeoBasic bytecode");
+
             int offset = MainInstructionOperandOffset(bytes, 1, sourceName: true);
             // The following source name has the same length as the previous one,
             // but contains malformed UTF-8. A valid checksum must not hide it.
