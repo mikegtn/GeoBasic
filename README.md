@@ -2,6 +2,8 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
+Development for 0.54 is under way on `0.54dev`. Read the [plan](docs/0.54-development-plan.md) and [M0 results](docs/0.54-m0-results.md) for the shared desktop and WebAssembly geography example. The current stable release is 0.53.0.
+
 [GeoBasic 0.53.0 release notes](docs/0.53-release-notes.md). Start with the [Data guide](docs/data.md), [migration notes](docs/0.53-migration.md) and [results](docs/0.53-m4-results.md). The [new GeoBook chapter](docs/GeoBook-0.53.md) and [Appendix A additions](docs/GeoBook-0.53-Appendix-A.md) cover Decimal, array callbacks and direct binding.
 
 Run `geobasic run examples/data-summary/summary.bas Terminal` from the repository root with GeoBasic 0.53. Select a supplier to see the original payments below the summary. The grid shows unpriced records separately.
