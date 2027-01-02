@@ -19,7 +19,7 @@ const typeName = String.raw`${qualifiedName}(?:\s*${genericSuffix})?(?:\s*\?)?(?
 const indexSuffix = balanced('[', ']', 2);
 const suffix = String.raw`(?:\s*(?:${callSuffix}|${indexSuffix}))*`;
 const memberPart = String.raw`${identifier}${suffix}`;
-const literalPart = String.raw`(?:"[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?)`;
+const literalPart = String.raw`(?:"[^"\r\n]*"|[0-9]+(?:\.[0-9]+)?(?:[Dd]|[eE][+-]?[0-9]+)?)`;
 const firstPart = String.raw`(?:${memberPart}|${literalPart})`;
 const memberChain = String.raw`${firstPart}(?:\s*\.\s*${memberPart})*`;
 const modifiers = String.raw`(?:(?:Public|Protected|Private|Abstract|Overridable|Overrides|ReadOnly)\s+)*`;
@@ -28,7 +28,7 @@ const closureHeader = re(String.raw`(?<![\p{L}\p{N}_])Function\s*\(([^()]*)\)\s*
 const cleanType = value => value.replace(/\s/g, '').replace(/\(of/gi, '(Of ');
 const keywords = {
     Dim: 'Declares a local variable with a type, an initial value or both.',
-    Const: 'Declares a name for a fixed Integer, Double, String or Boolean value. The value can use literals, constants declared earlier, and the arithmetic, text and Boolean operators.',
+    Const: 'Declares a name for a fixed Integer, Double, Decimal, String or Boolean value. The value can use literals, constants declared earlier, and the arithmetic, text and Boolean operators.',
     As: 'Specifies the type of a variable, parameter, field, property or function result.',
     Of: 'Introduces type parameters in a generic declaration or type arguments in a constructed type or routine call. Use As to constrain a parameter.',
     Structure: 'Constrains a generic type parameter to a nonnullable value type.',
@@ -94,6 +94,8 @@ const keywords = {
 };
 const types = {
     Integer: 'Signed 64-bit whole number.',
+    Decimal: 'Base-ten number with scale 0 to 28. Write 0.10D or ToDecimal("0.10"). Convert explicitly to mix with Double.',
+    'Decimal?': 'Nullable Decimal. Use ValueOr(value, 0D) for a default or ToDecimal(value) to require a present amount.',
     Double: 'IEEE 754 binary64 floating-point number.',
     Boolean: 'Logical truth value.',
     String: 'Immutable Unicode text; use doubled quotes to include a quote in a string.',
@@ -751,6 +753,7 @@ function typeOfExpression(expression, current, visited = new Set()) {
         }
         return { name: written, doc };
     }
+    if (/^[+-]?[0-9]+(?:\.[0-9]+)?[Dd]$/.test(expr)) return { name: 'Decimal', doc };
     if (/^[+-]\d+$/.test(expr)) return { name: 'Integer', doc };
     if (/^[+-]?(?:\d+\.\d+|\.\d+|\d+[eE][+-]?\d+)$/.test(expr)) return { name: 'Double', doc };
     const reference = re(String.raw`^(${memberChain})\s*$`).exec(expressionCode(expr));
@@ -766,6 +769,7 @@ function constantType(value, current, visited) {
     if (/["&]/.test(code)) return 'String';
     const operands = [...code.matchAll(new RegExp(memberChain, 'gu'))].map(match => match[0]).filter(name => !/^Mod$/i.test(name));
     const types = operands.map(operand => typeOfExpression(operand, current, visited).name);
+    if (types.includes('Decimal')) return 'Decimal';
     const other = types.find(type => !['Integer', 'Double'].includes(type));
     if (other !== undefined) return other;
     return types.includes('Double') || /\/|(?<![\p{L}\p{N}_])\.\d/u.test(code) ? 'Double' : 'Integer';
@@ -833,7 +837,8 @@ function typeMatches(actual, expected, current, builtin, expectedDoc = current.d
             return sameName(actualName, option) || sameName(`${actualName}?`, option);
         });
     }
-    if (sameName(actualName, 'Integer') && (sameName(expected, 'Double') || sameName(expected, 'Integer?'))) return true;
+    if (sameName(actualName, 'Integer') && ['double', 'decimal', 'integer?', 'decimal?'].includes(key(expected))) return true;
+    if (sameName(actualName, 'Decimal') && sameName(expected, 'Decimal?')) return true;
     if (sameName(actualName, 'String') && sameName(expected, 'String?')) return true;
     const expectedIdentity = typeIdentity({ name: expected, doc: expectedDoc }, current);
     if (typeIdentity(actual, current) === expectedIdentity) return true;
@@ -888,8 +893,8 @@ function knownArgumentKind(actual, current) {
     if (['list', 'dictionary', 'keyvaluepair', 'exception', 'csvtable', 'jsonvalue', 'httpresponse', 'regexmatchresult', 'programresult',
         'mcpserver', 'mcptool', 'mcpprompt', 'mcpresource', 'binarydata', 'uiwindow', 'uielement', 'uievent',
         'database', 'dbvalue', 'dbquery', 'dbexpr', 'dbwindow', 'dbcolumn', 'dbtable', 'dbmigration'].includes(name)) return 'reference';
-    if (['integer', 'double', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
-    if (name === 'integer?' || name === 'string?') return 'nullable';
+    if (['integer', 'double', 'decimal', 'boolean', 'string', 'datetime', 'duration'].includes(name)) return 'value';
+    if (name === 'integer?' || name === 'decimal?' || name === 'string?') return 'nullable';
 }
 
 function hasDefaultConstructor(actual, current, kind) {
@@ -961,6 +966,17 @@ function inferBindings(symbol, expressions, current, visited = new Set()) {
 }
 
 function inferRoutine(symbol, expressions, current, visited = new Set()) {
+    // A named selector supplies Map's output type even for an empty input.
+    if (symbol?.category === 'Collections' && symbol.type === 'U[]' && expressions.length) {
+        const selector = typeOfExpression(expressions.at(-1), current, visited);
+        const delegate = declaredType(selector.name, selector.doc, current.all);
+        const invoke = delegate?.symbol.members?.find(member => sameName(member.name, 'Invoke'));
+        if (invoke?.type) return { ...symbol, type: invoke.type + '[]', declarationDocument: delegate.doc };
+    }
+    if (symbol?.category === 'Collections' && symbol.type === 'T[]' && expressions.length) {
+        const input = typeOfExpression(expressions[0], current, visited);
+        if (input.name.endsWith('[]')) return { ...symbol, type: input.name, declarationDocument: input.doc };
+    }
     if (symbol?.kind !== 'routine' || !symbol.typeParameters?.length) return symbol;
     const bindings = inferBindings(symbol, expressions, current, visited);
     return bindings ? applyTypeArguments(symbol, bindings, current) : symbol;
@@ -1013,11 +1029,11 @@ function receiverRoutines(receiver, current, blocked) {
                 !constraintsSatisfied(routine, bindings, current)) continue;
         } else if (!typeMatches(receiver.valueType, expected, current, builtin)) continue;
         const element = receiver.array ? receiver.valueType.name.slice(0, -2) : receiver.valueType.name;
-        if (builtin && routine.name === 'ArraySort' && !['integer', 'double', 'string', 'datetime', 'duration'].includes(key(element))) continue;
+        if (builtin && routine.name === 'ArraySort' && !['integer', 'double', 'decimal', 'string', 'datetime', 'duration'].includes(key(element))) continue;
         const specialize = value => builtin && !routine.typeParameters?.length ? value.replace(/\bT\b/g, element) : value;
         const genericResult = builtin && routine.type === 'T[]';
         const numericResult = builtin && routine.type === 'Number' &&
-            (routine.name === 'Abs' || routine.name === 'Sum' || sameName(element, 'Double'));
+            (routine.name === 'Abs' || sameName(element, 'Double'));
         results.push({
             ...routine, name, type: numericResult ? element : specialize(routine.type),
             parameters: routine.parameters.slice(1).map(specialize),
@@ -1650,7 +1666,7 @@ function specializePart(symbol, part, current, visited) {
         // An overload may return a different type. Its arguments identify it.
         const forms = symbol.overloadTypes ? routineSignatures(symbol).filter(form => form.parameters.length === args.length) : [];
         const chosen = forms.length > 1 ? selectSignature(forms, { arguments: args, activeParameter: args.length - 1 }, current, visited) : 0;
-        return inferRoutine(forms.length ? { ...symbol, type: forms[chosen].type } : symbol, args, current, visited);
+        return inferRoutine(forms[chosen] || symbol, args, current, visited);
     }
     return symbol;
 }
@@ -1665,7 +1681,7 @@ function resolveChain(parts, current, visited = new Set(), constructFirst = fals
         symbol = { name: first, kind: 'variable', type: constructed.name };
         doc = constructed.doc;
     } else if (!first) {
-        const type = parts[0].startsWith('"') ? 'String' : /[.eE]/.test(parts[0]) ? 'Double' : 'Integer';
+        const type = parts[0].startsWith('"') ? 'String' : /[Dd]$/.test(parts[0]) ? 'Decimal' : /[.eE]/.test(parts[0]) ? 'Double' : 'Integer';
         symbol = { name: parts[0], kind: 'variable', type };
     } else if (['true', 'false'].includes(key(first))) symbol = { name: first, kind: 'variable', type: 'Boolean' };
     else if (current.owner && sameName(first, 'Me')) symbol = { name: 'Me', kind: 'variable', type: current.owner.name };
@@ -1703,7 +1719,7 @@ function expressionAt(line, column) {
         if (column >= start && column <= end) return expressionAt(line.slice(start, end), column - start);
     }
     const code = expressionCode(line);
-    for (const match of codeLine(line).matchAll(/(?<![\p{L}\p{N}_])(?:Integer|String)\s*\?/giu)) {
+    for (const match of codeLine(line).matchAll(/(?<![\p{L}\p{N}_])(?:Integer|Decimal|String)\s*\?/giu)) {
         if (column >= match.index && column <= match.index + match[0].length) return cleanType(match[0]);
     }
     for (const match of code.matchAll(new RegExp(memberChain, 'gu'))) {
@@ -1810,7 +1826,7 @@ function completionSymbols(doc, all, line, before, installedModules = []) {
 }
 
 function hoverSymbol(doc, all, line, expression) {
-    if (/^(?:Integer|String)\s*\?$/i.test(expression))
+    if (/^(?:Integer|Decimal|String)\s*\?$/i.test(expression))
         return library.find(symbol => sameName(symbol.name, cleanType(expression)));
     const current = context(doc, all, line);
     const result = resolveChain(chainParts(expression), current);
@@ -1855,7 +1871,7 @@ function selectSignature(symbols, call, current, visited) {
             if (sameName(call.arguments[index], 'Nothing')) {
                 const kind = knownArgumentKind({ name: expected, doc: current.doc }, current);
                 if (!['class', 'interface', 'reference', 'nullable'].includes(kind)) mismatches++;
-            } else if (actual.name && !typeMatches(actual, expected, current, false))
+            } else if (actual.name && !typeMatches(actual, expected, current, expected === 'Number' && !!symbol.category))
                 mismatches++;
         }
         // Prefer a signature that accepts the current argument and fits known types.

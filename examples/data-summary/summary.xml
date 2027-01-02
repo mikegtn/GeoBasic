@@ -1,0 +1,12 @@
+<Window Title="Supplier totals" Width="980" Height="640" Responsive="True">
+  <StackPanel Spacing="8">
+    <Label Name="summary" />
+    <Label Text="Select a supplier to see the payments behind the subtotal" />
+    <DataGrid Name="totals" Height="134" />
+    <Label Name="caption" />
+    <DataGrid Name="entries" Height="140" />
+    <Label Text="Unpriced records" />
+    <DataGrid Name="issues" Height="95" />
+    <Button Name="close" Text="Close" />
+  </StackPanel>
+</Window>

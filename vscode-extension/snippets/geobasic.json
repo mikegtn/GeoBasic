@@ -260,7 +260,7 @@
       "End If",
       "$0"
     ],
-    "description": "Read a CSV, total accepted amounts and flag incomplete coverage (GeoBasic 0.53 M2)"
+    "description": "Read a CSV, total accepted amounts and flag incomplete coverage (GeoBasic 0.53)"
   },
   "Read an XLSX worksheet and total a Decimal column": {
     "prefix": "dataexcel",
@@ -275,7 +275,7 @@
       "End If",
       "$0"
     ],
-    "description": "Read a named worksheet with a one-based header row and total accepted amounts (GeoBasic 0.53 M2)"
+    "description": "Read a named worksheet with a one-based header row and total accepted amounts (GeoBasic 0.53)"
   },
   "Preview accepted rows and diagnostics in read-only grids": {
     "prefix": "datagrid",
@@ -303,6 +303,66 @@
       "End Try",
       "$0"
     ],
-    "description": "Bind limited previews to two DataGrid controls and report the full accepted subtotal (GeoBasic 0.53 M2)"
+    "description": "Bind limited previews to two DataGrid controls and report the full accepted subtotal (GeoBasic 0.53)"
+  },
+  "Bind group totals and inspect their first group": {
+    "prefix": "datagroups",
+    "body": [
+      "Import Data",
+      "",
+      "Dim source = Data.ReadCsv(\"${1:small.csv}\")",
+      "Dim result = source.ConvertColumn(\"${2:Amount}\", Data.ColumnKind.Decimal)",
+      "Dim groups = result.Accepted.GroupBy(\"${3:Key}\")",
+      "Print FormatNumber(result.Accepted.Sum(\"${2:Amount}\"), \"0.00\")",
+      "If result.Rejected.RowCount > 0 Then",
+      "    Print \"Incomplete subtotal. Rejected rows = \" & ToStr(result.Rejected.RowCount)",
+      "End If",
+      "",
+      "Dim window = New UIWindow(\"Totals and detail\", \"${4:Native}\")",
+      "Try",
+      "    window.LoadXml(\"<Window Width=\"\"840\"\" Height=\"\"460\"\"><StackPanel><Label Text=\"\"Accepted subtotals\"\"/><DataGrid Name=\"\"summary\"\" Height=\"\"150\"\"/><Label Text=\"\"First group\"\"/><DataGrid Name=\"\"detail\"\" Height=\"\"150\"\"/></StackPanel></Window>\")",
+      "    Data.BindTable(window.Find(\"summary\"), groups.Sum(\"${2:Amount}\").Preview(0, 50))",
+      "    If groups.GroupCount > 0 Then",
+      "        Data.BindTable(window.Find(\"detail\"), groups.Members(0).Preview(0, 50))",
+      "    End If",
+      "    window.Show()",
+      "    While window.IsOpen And window.Backend <> \"Headless\"",
+      "        Dim event = window.NextEvent()",
+      "    End While",
+      "Finally",
+      "    window.Close()",
+      "End Try",
+      "$0"
+    ],
+    "description": "Bind Decimal summaries and the first source group without building display rows"
+  },
+  "Total a CSV in batches": {
+    "prefix": "databatches",
+    "body": [
+      "Import Data",
+      "",
+      "Dim reader = Data.OpenCsv(\"${1:small.csv}\", ${2:4096})",
+      "Dim total = 0D",
+      "Dim rejected = 0",
+      "Try",
+      "    Dim part = reader.ReadBatch()",
+      "    While part <> Nothing",
+      "        Dim result = part.ConvertColumn(\"${3:Amount}\", Data.ColumnKind.Decimal)",
+      "        For Each amount In result.Accepted.DecimalValues(\"${3:Amount}\")",
+      "            total += amount",
+      "        Next",
+      "        rejected += result.Rejected.RowCount",
+      "        part = reader.ReadBatch()",
+      "    End While",
+      "Finally",
+      "    reader.Close()",
+      "End Try",
+      "Print FormatNumber(total, \"0.00\")",
+      "If rejected > 0 Then",
+      "    Print \"Incomplete subtotal. Rejected rows = \" & ToStr(rejected)",
+      "End If",
+      "$0"
+    ],
+    "description": "Read batches in source order and report the subtotal only after successful EOF"
   }
 }

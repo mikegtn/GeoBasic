@@ -64,8 +64,9 @@ const complete = (before, line = 10) => names(ls.completionSymbols(doc, docs, li
 
 test('catalog contains every standard library routine plus all dialect keywords and types', () => {
     const builtinList = ls.library.filter(item => item.kind === 'routine');
-    assert.equal(builtinList.length, 190);
-    for (const name of ['ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
+    assert.equal(builtinList.length, 195);
+    for (const name of ['ToDecimal', 'ArrayMap', 'ArrayAny', 'ArrayAll', 'ArrayFilter',
+        'ToInt', 'ToBool', 'UtcNow', 'ArraySlice', 'WriteCsv', 'JsonAppend', 'MakeDateTime', 'HttpGet', 'HttpPut',
         'HttpPost', 'HttpDelete', 'HttpRequest', 'HttpBasicAuth', 'HttpBearerAuth', 'JsonSerialize', 'JsonDeserialize', 'ReadBinary', 'MCPBinaryCount', 'MCPBinary',
         'XmlParseEvents', 'XmlReadEvents', 'XmlEventsText',
         'CheckFile', 'CompileFile', 'CharCode', 'CharFromCode', 'CharIsLetter', 'CharIsDigit', 'CharIsWhitespace', 'FullPath',
@@ -1239,7 +1240,8 @@ test('ValueOr takes its result type from the kind of value it replaces', () => {
     const labels = before => ls.signatureAt(source, all, 8, before).signatures.map(ls.labelFor);
     assert.deepEqual(labels('ValueOr('), [
         'ValueOr(value As String?, defaultValue As String) As String',
-        'ValueOr(value As Integer?, defaultValue As Integer) As Integer'
+        'ValueOr(value As Integer?, defaultValue As Integer) As Integer',
+        'ValueOr(value As Decimal?, defaultValue As Decimal) As Decimal'
     ]);
     assert.equal(ls.signatureAt(source, all, 8, 'ValueOr(ArrayLen(values), ').activeSignature, 1);
     assert.equal(ls.labelFor(ls.signatureAt(source, all, 8, 'plain.ValueOr(').symbol), 'ValueOr(defaultValue As Integer) As Integer');
@@ -1264,7 +1266,8 @@ test('the 0.48 library routines have result types and signatures', () => {
         ['String[]', 'Integer', 'Double', 'BinaryData', 'String', 'Double', 'DateTime', 'String']);
     const rounding = ls.signatureAt(source, all, 8, 'Round(part, ');
     assert.deepEqual(rounding.signatures.map(ls.labelFor),
-        ['Round(value As Number) As Double', 'Round(value As Number, places As Integer) As Double']);
+        ['Round(value As Number) As Double', 'Round(value As Number, places As Integer) As Double',
+            'Round(value As Decimal) As Decimal', 'Round(value As Decimal, places As Integer) As Decimal']);
     assert.equal(rounding.activeSignature, 1);
     assert.ok(names(ls.completionSymbols(source, all, 8, 'clock.')).includes('FromTimeZone'));
 });
@@ -1991,6 +1994,88 @@ test('Data snippets resolve readers, typed results, diagnostics and read-only gr
             const call = ls.signatureAt(program, all, line, 'Data.BindTable(window.Find("accepted"), ');
             assert.deepEqual(call.symbol.parameters, ['grid As UIElement', 'view As ITableView']);
             assert.equal(call.activeParameter, 1);
+        }
+    }
+});
+
+test('Decimal literals, nullable values and exact overloads remain distinct from Double', () => {
+    const code = [
+        'Dim amount = -1.25d',
+        'Const factor = 1D / 3',
+        'Dim pending As Decimal? = Nothing',
+        'Dim due = ValueOr(pending, 0D)',
+        'Dim cents = Round(amount, 2)',
+        'Dim whole = Round(2)',
+        'Dim floating = Round(2.0, 1)',
+        'Dim parsed = ToDecimal("1.25")',
+        'Print due'
+    ];
+    const source = ls.parseDocument(code.join('\n'), entryPath);
+    const hover = expression => ls.hoverSymbol(source, [source], code.length - 1, expression);
+    const members = expression => names(ls.completionSymbols(source, [source], code.length - 1, expression));
+    assert.ok(members('Dim cost As ').includes('Decimal'));
+    assert.ok(members('1.25D.').includes('Round'));
+    assert.ok(members('pending.').includes('ValueOr'));
+    assert.ok(!members('amount.').includes('Sqrt'));
+    assert.ok(!members('floating.').includes('ToDecimal'));
+    assert.equal(ls.expressionAt(code[2], 20), 'Decimal?');
+    assert.match(hover('Decimal?').description, /ValueOr/);
+    for (const name of ['amount', 'factor', 'due', 'cents', 'parsed', '1D.Round()'])
+        assert.equal(hover(name).type, 'Decimal', name);
+    for (const name of ['whole', 'floating']) assert.equal(hover(name).type, 'Double', name);
+    const hint = ls.signatureAt(source, [source], 8, 'Round(1.25D, ');
+    assert.equal(ls.labelFor(hint.symbol), 'Round(value As Decimal, places As Integer) As Decimal');
+    const grammar = require('../syntaxes/geobasic.tmLanguage.json');
+    const numeric = new RegExp(grammar.patterns.find(item => item.name === 'constant.numeric.geobasic').match, 'gu');
+    assert.deepEqual('1D 0.10d Ada1D 1.2 1E-3'.match(numeric), ['1D', '0.10d', '1.2', '1E-3']);
+    assert.ok(grammar.patterns.some(rule => rule.match?.includes('ToDecimal')));
+    assert.ok(grammar.patterns.some(rule => rule.match?.includes('OpenCsv')));
+});
+
+test('Decimal arrays expose callbacks, selector element types, sorting and checked aggregates', () => {
+    const source = ls.parseDocument([
+        'Delegate Function Price(value As Integer) As Decimal',
+        'Delegate Function Keep(value As Decimal) As Boolean',
+        'Dim convert As Price',
+        'Dim positive As Keep',
+        'Dim ids = New Integer[2]',
+        'Dim money = ids.Map(convert)',
+        'Dim selected = ArrayFilter(money, positive)',
+        'Dim ordered = selected.Sort()',
+        'Dim subtotal = Sum(ordered)',
+        'Dim mean = money.Average()',
+        'Dim other = Average(ids)',
+        'Print mean'
+    ].join('\n'), entryPath);
+    const type = name => ls.hoverSymbol(source, [source], 11, name).type;
+    const completion = names(ls.completionSymbols(source, [source], 11, 'money.'));
+    for (const name of ['Map', 'Filter', 'Any', 'All', 'Sum', 'Average', 'Sort']) assert.ok(completion.includes(name), name);
+    for (const name of ['money', 'selected', 'ordered', 'ArrayMap(ids, convert)']) assert.equal(type(name), 'Decimal[]', name);
+    for (const name of ['subtotal', 'mean', 'money.Sum()']) assert.equal(type(name), 'Decimal', name);
+    assert.equal(type('other'), 'Double');
+    assert.equal(type('money.All(positive)'), 'Boolean');
+    assert.equal(type('money.Any(positive)'), 'Boolean');
+    assert.equal(type('ids.Sum()'), 'Integer');
+});
+
+test('Batch and group snippets bind the typed Data module and retain the cell diagnostic location', () => {
+    const snippets = Object.values(require('../snippets/geobasic.json'));
+    const file = path.resolve(__dirname, '../../src/GeoBasic.Cli/modules/Data.bas');
+    const data = ls.parseDocument(require('node:fs').readFileSync(file, 'utf8'), file);
+    for (const prefix of ['datagroups', 'databatches']) {
+        const snippet = snippets.find(item => item.prefix === prefix);
+        const lines = snippet.body.map(line => line.replace(/\$\{\d+:([^}]+)\}/g, '$1').replace('$0', ''));
+        const program = ls.parseDocument(lines.join('\n'), entryPath);
+        program.imports[0].resolvedPath = file;
+        const members = before => names(ls.completionSymbols(program, [program, data], lines.length - 1, before));
+        if (prefix === 'datagroups') {
+            assert.ok(members('groups.').includes('Members'));
+            assert.ok(members('groups.Sum("Amount").').includes('WriteDisplayCsv'));
+            assert.ok(members('groups.Members(0).Row(0).Raw("Amount").').includes('Cell'));
+            assert.equal(lines.filter(line => line.includes('Data.BindTable(')).length, 2);
+        } else {
+            assert.ok(members('reader.').includes('Close'));
+            assert.ok(members('reader.ReadBatch().').includes('GroupBy'));
         }
     }
 });

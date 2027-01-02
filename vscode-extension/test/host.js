@@ -1170,10 +1170,43 @@ async function uiSmoke(extension) {
     }
 }
 
+async function dataSmoke() {
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'geobasic-data-'));
+    const program = path.join(directory, 'main.bas');
+    const source = [
+        'Import Data',
+        'Dim table = Data.ReadCsv("small.csv")',
+        'Dim groups = table.ConvertColumn("Amount", Data.ColumnKind.Decimal).Accepted.GroupBy("Key")',
+        'Dim preview = groups.Members(0)',
+        'Dim amount = Round(0.30D, 2)',
+        'Print amount + 0.5'
+    ];
+    try {
+        await fs.writeFile(program, source.join('\n'));
+        const doc = await vscode.workspace.openTextDocument(program);
+        await vscode.window.showTextDocument(doc);
+        const at = (line, token) => new vscode.Position(line, source[line].indexOf(token) + token.length);
+        const items = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', doc.uri, at(3, 'groups.'));
+        assert.ok(items.items.some(item => item.label === 'Members'), 'Compiled Data group completion');
+        const help = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', doc.uri, at(4, '0.30D, '));
+        assert.ok(help.signatures[help.activeSignature].label.endsWith(' As Decimal'), 'Round overload');
+        const hover = await vscode.commands.executeCommand('vscode.executeHoverProvider', doc.uri, at(5, 'amo'));
+        assert.ok(hover.some(item => item.contents.some(content => String(content.value || content).includes('amount As Decimal'))));
+        await vscode.commands.executeCommand('geobasic.check');
+        assert.ok(vscode.languages.getDiagnostics(doc.uri).some(item =>
+            item.source === 'GeoBasic' && item.range.start.line === 5 && /Decimal/i.test(item.message)), 'Mixed Double diagnostic');
+        console.log('GeoBasic VS Code Data completion, Decimal signature, hover and diagnostic passed');
+    } finally {
+        await fs.unlink(program);
+        await fs.rmdir(directory);
+    }
+}
+
 async function run() {
     const extension = vscode.extensions.getExtension('mikegtn.geobasic');
     assert.ok(extension, 'GeoBasic extension is registered');
     await extension.activate();
+    await dataSmoke();
     const doc = await vscode.workspace.openTextDocument({
         language: 'geobasic',
         content: [
@@ -1244,7 +1277,8 @@ async function run() {
     assert.ok(responseHover.some(item => item.contents.some(content => String(content.value || content).includes('StatusCode As Integer'))));
     const httpSignature = await vscode.commands.executeCommand('vscode.executeSignatureHelpProvider', httpDoc.uri,
         at(5, httpDoc.lineAt(5).text.indexOf('headers') + 'headers'.length));
-    assert.equal(httpSignature.signatures.length, 4);
+    assert.equal(httpSignature.signatures.filter(item => item.label.includes('body As String')).length, 4);
+    assert.equal(httpSignature.signatures.filter(item => item.label.includes('body As BinaryData')).length, 2);
     assert.equal(httpSignature.activeParameter, 2);
     assert.match(httpSignature.signatures[httpSignature.activeSignature].label, /headers As Dictionary\(Of String,String\)/);
     const handlerCompletion = await vscode.commands.executeCommand('vscode.executeCompletionItemProvider', httpDoc.uri,

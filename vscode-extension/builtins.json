@@ -186,20 +186,30 @@
     "name": "ToInt",
     "kind": "routine",
     "parameters": [
-      "value As Integer, Integer?, Double, Boolean, String, String? or Enum"
+      "value As Integer, Integer?, Double, Decimal, Boolean, String, String? or Enum"
     ],
     "type": "Integer",
-    "description": "Explicitly converts a supported value to Integer. Raises an error when a nullable value is Nothing.",
+    "description": "Explicitly converts a supported value to Integer. Raises an error when a nullable value is Nothing. Decimal values truncate towards zero with range checking.",
+    "category": "Explicit conversion"
+  },
+  {
+    "name": "ToDecimal",
+    "kind": "routine",
+    "parameters": [
+      "value As Integer, String, Decimal or Decimal?"
+    ],
+    "type": "Decimal",
+    "description": "Converts Integer or invariant text to Decimal, or unwraps Decimal?. Rejects Nothing, exponents, grouping, overflow and loss of scale.",
     "category": "Explicit conversion"
   },
   {
     "name": "ToDbl",
     "kind": "routine",
     "parameters": [
-      "value As Integer, Integer?, Double, Boolean, String or String?"
+      "value As Integer, Integer?, Double, Decimal, Boolean, String or String?"
     ],
     "type": "Double",
-    "description": "Explicitly converts a supported value to Double. Raises an error when a nullable value is Nothing.",
+    "description": "Explicitly converts a supported value to Double. Raises an error when a nullable value is Nothing. Decimal conversion can lose precision.",
     "category": "Explicit conversion"
   },
   {
@@ -216,10 +226,10 @@
     "name": "ToStr",
     "kind": "routine",
     "parameters": [
-      "value As Integer, Integer?, Double, Boolean, String, String?, Enum, DateTime or Duration"
+      "value As Integer, Integer?, Double, Decimal, Boolean, String, String?, Enum, DateTime or Duration"
     ],
     "type": "String",
-    "description": "Explicitly converts a supported value to String. A nullable value that is Nothing produces the text Nothing.",
+    "description": "Explicitly converts a supported value to String. A nullable value that is Nothing produces the text Nothing. Decimal output preserves scale.",
     "category": "Explicit conversion"
   },
   {
@@ -270,15 +280,35 @@
     "parameters": [
       "value As Number"
     ],
-    "overloads": [["value As Number", "places As Integer"]],
+    "overloads": [
+      [
+        "value As Number",
+        "places As Integer"
+      ],
+      [
+        "value As Decimal"
+      ],
+      [
+        "value As Decimal",
+        "places As Integer"
+      ]
+    ],
     "type": "Double",
-    "description": "Nearest whole number, or the nearest number with 0 to 15 decimal places. A value halfway between two results goes to the even one.",
-    "category": "Mathematics"
+    "description": "Round to nearest, with ties to even. Default places is zero. Decimal allows 0 to 28 places and returns Decimal. Integer or Double allows 0 to 15 places and returns Double.",
+    "category": "Mathematics",
+    "overloadTypes": [
+      "Double",
+      "Decimal",
+      "Decimal"
+    ]
   },
   {
     "name": "FormatNumber",
     "kind": "routine",
-    "parameters": ["value As Number", "format As String"],
+    "parameters": [
+      "value As Number or Decimal",
+      "format As String"
+    ],
     "type": "String",
     "description": "Text for a number in a .NET number format, such as N2 for 1,234.50, 0.00, 000 or P1. The result does not depend on the regional settings of the computer.",
     "category": "Mathematics"
@@ -425,9 +455,24 @@
   {
     "name": "ValueOr",
     "kind": "routine",
-    "parameters": ["value As String?", "defaultValue As String"],
-    "overloads": [["value As Integer?", "defaultValue As Integer"]],
-    "overloadTypes": ["Integer"],
+    "parameters": [
+      "value As String?",
+      "defaultValue As String"
+    ],
+    "overloads": [
+      [
+        "value As Integer?",
+        "defaultValue As Integer"
+      ],
+      [
+        "value As Decimal?",
+        "defaultValue As Decimal"
+      ]
+    ],
+    "overloadTypes": [
+      "Integer",
+      "Decimal"
+    ],
     "type": "String",
     "description": "The value, or the default when the value is Nothing.",
     "category": "Explicit conversion"
@@ -614,6 +659,50 @@
     "category": "Collections"
   },
   {
+    "name": "ArrayFilter",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "predicate As Function(T) As Boolean"
+    ],
+    "type": "T[]",
+    "description": "Collect matching elements in input order. Pass a compatible named delegate.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayMap",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "selector As Function(T) As U"
+    ],
+    "type": "U[]",
+    "description": "Transform each element once, preserving input order and the delegate result type. Pass a compatible named delegate.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayAny",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "predicate As Function(T) As Boolean"
+    ],
+    "type": "Boolean",
+    "description": "Stop on the first match. Returns False for an empty array. Pass a compatible named delegate.",
+    "category": "Collections"
+  },
+  {
+    "name": "ArrayAll",
+    "kind": "routine",
+    "parameters": [
+      "array As T[]",
+      "predicate As Function(T) As Boolean"
+    ],
+    "type": "Boolean",
+    "description": "Stop on the first failed test. Returns True for an empty array. Pass a compatible named delegate.",
+    "category": "Collections"
+  },
+  {
     "name": "ArraySlice",
     "kind": "routine",
     "parameters": [
@@ -687,7 +776,7 @@
       "array As T[]"
     ],
     "type": "T[]",
-    "description": "Stable ascending sort for Integer, Double, String, DateTime or Duration arrays.",
+    "description": "Stable ascending sort for Integer, Double, Decimal, String, DateTime or Duration arrays.",
     "category": "Collections"
   },
   {
@@ -738,21 +827,45 @@
     "name": "Sum",
     "kind": "routine",
     "parameters": [
-      "values As Integer[] or Double[]"
+      "values As Integer[]"
     ],
-    "type": "Number",
-    "description": "Sequential checked Integer sum or IEEE floating-point sum.",
-    "category": "Collections"
+    "type": "Integer",
+    "description": "Sum in array order. Integer and Decimal sums check overflow. An empty array gives zero.",
+    "category": "Collections",
+    "overloads": [
+      [
+        "values As Double[]"
+      ],
+      [
+        "values As Decimal[]"
+      ]
+    ],
+    "overloadTypes": [
+      "Double",
+      "Decimal"
+    ]
   },
   {
     "name": "Average",
     "kind": "routine",
     "parameters": [
-      "values As Integer[] or Double[]"
+      "values As Integer[]"
     ],
     "type": "Double",
-    "description": "Arithmetic mean.",
-    "category": "Collections"
+    "description": "Arithmetic mean. Decimal input uses a checked Decimal sum. Empty arrays raise an error.",
+    "category": "Collections",
+    "overloads": [
+      [
+        "values As Double[]"
+      ],
+      [
+        "values As Decimal[]"
+      ]
+    ],
+    "overloadTypes": [
+      "Double",
+      "Decimal"
+    ]
   },
   {
     "name": "UtcNow",
