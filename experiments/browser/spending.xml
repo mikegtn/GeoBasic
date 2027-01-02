@@ -1,4 +1,4 @@
-<Window Title="Spending by authority" Width="850" Height="530" Responsive="True">
+<Window Title="Spending by authority" Width="1030" Height="635" Responsive="True">
   <StackPanel Spacing="10">
     <StackPanel Orientation="Horizontal">
       <Label Text="Synthetic expenditure" />
@@ -18,15 +18,31 @@
       <Label Name="total" />
       <Label Text="Unmatched" />
       <Label Name="unmatched" />
+      <Label Text="Input total" />
+      <Label Name="inputTotal" />
     </StackPanel>
-    <Label Name="count" />
-    <DataGrid Name="areas" Height="155" />
-    <StackPanel Orientation="Horizontal">
-      <Label Name="identity" />
-      <Label Name="amount" />
-      <Label Name="coverage" />
+    <StackPanel Orientation="Horizontal" Spacing="14" Wrap="True">
+      <StackPanel Name="mapPanel" Width="400">
+        <Label Text="Reporting authorities" />
+        <Canvas Name="drawing" Width="400" Height="300" />
+        <Canvas Name="legend" Width="400" Height="80" />
+      </StackPanel>
+      <StackPanel Width="552" Spacing="10">
+        <Label Name="count" />
+        <DataGrid Name="areas" Height="155" />
+        <StackPanel Orientation="Horizontal">
+          <Label Name="identity" />
+          <Label Name="amount" />
+          <Label Name="coverage" />
+        </StackPanel>
+        <Label Name="note" />
+        <Label Text="Boundaries identify reporting authorities. Supplier locations are unknown." />
+        <StackPanel Orientation="Horizontal">
+          <Button Name="control" />
+          <Button Name="export" Text="Export full CSV" />
+          <Button Name="close" Text="Close" />
+        </StackPanel>
+      </StackPanel>
     </StackPanel>
-    <Label Name="note" />
-    <Button Name="close" Text="Close" />
   </StackPanel>
 </Window>

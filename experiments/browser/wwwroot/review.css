@@ -114,11 +114,11 @@ dt { color: var(--muted); font-size: .9rem; }
 
 .workspace {
   display: grid;
-  grid-template-columns: minmax(0, 2.16fr) minmax(18.5rem, 1fr);
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.22fr);
   gap: 1.55rem;
   align-items: start;
 }
-.ledger, aside { border: 1px solid var(--line); border-radius: .72rem; }
+.map-panel, .ledger, aside { border: 1px solid var(--line); border-radius: .72rem; }
 .ledger { background: white; overflow: clip; }
 .toolbar { flex-wrap: wrap; gap: .85rem; padding: 1.15rem 1.3rem; }
 h2 { font-size: 1.1rem; font-weight: 650; letter-spacing: -.025em; }
@@ -203,6 +203,51 @@ aside dd { font-weight: 650; text-align: right; }
 #status { overflow-wrap: anywhere; }
 #retry { color: white; background: var(--pine); }
 
+.map-panel { overflow: clip; background: white; }
+.map-panel .toolbar { min-height: 4.7rem; }
+.map-panel .toolbar span { color: var(--muted); font-size: .875rem; }
+#drawing {
+  display: block;
+  width: 100%;
+  background: #f4f7f3;
+  border-block: 1px solid var(--line);
+}
+#shapes text { pointer-events: none; font-size: 13px; font-weight: 650; letter-spacing: .04em; }
+#shapes path[data-visible="true"] { cursor: pointer; }
+#shapes path[data-visible="true"]:hover { stroke-width: 3; }
+#shapes path[data-selected="true"]:hover { stroke-width: 5; }
+[aria-busy="true"] #drawing, [aria-busy="true"] #export { pointer-events: none; }
+#legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem 1.1rem;
+  list-style: none;
+  margin: 0;
+  padding: 1rem 1.2rem .65rem;
+  font-size: .84rem;
+  font-weight: 550;
+}
+#legend li, #export { display: inline-flex; align-items: center; gap: .46rem; }
+#legend span { width: .92rem; height: .92rem; border-radius: .2rem; border: 1px solid #12343d44; }
+#map-help { padding: 0 1.2rem 1.1rem; font-size: .85rem; color: var(--muted); }
+.review-column { display: grid; gap: 1.1rem; min-width: 0; }
+.report-tools {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  margin-top: 1.2rem;
+}
+#export { font-weight: 600; font-size: .94rem; color: var(--accent); text-underline-offset: .25rem; }
+#control { font-size: .85rem; }
+@media (min-width: 56.01rem) {
+  .intro > div { padding-block: 1.55rem; }
+  .masthead { min-height: 3.6rem; }
+  .summary { padding-block: 1.45rem; }
+  .toolbar button { padding-inline: .68rem; }
+  th, td { padding-inline: 1.1rem; }
+}
 @media (max-width: 68rem) {
   .wrap { width: 93%; }
   .workspace { gap: 1rem; }
@@ -229,6 +274,10 @@ aside dd { font-weight: 650; text-align: right; }
   #dates { font-size: .86rem; gap: .5rem .9rem; }
   .summary, .toolbar { gap: .9rem; }
   .summary dl, .tools { width: 100%; }
+  .summary dl { gap: .65rem 1rem; }
+  .summary dl > div + div { padding-left: 0; border: none; margin-left: 0; }
+  .summary dd, #unmatched, #total { font-size: clamp(1.1rem, 5vw, 1.55rem); line-height: 1.45; }
+  .summary dt { font-size: .8rem; }
   .switch, .switch button, .toolbar button { flex: auto; }
   .toolbar { padding: .9rem; }
   #refresh { padding-inline: .8rem; }
@@ -242,9 +291,7 @@ aside dd { font-weight: 650; text-align: right; }
 @media (max-width: 26rem) {
   .tools { gap: .42rem; }
   #dates { display: grid; }
-  .summary dl > div + div { margin-left: 1rem; padding-left: 1rem; }
-  #total { font-size: 1.65rem; }
-  #unmatched { font-size: 1.18rem; }
+  .summary dl { justify-content: space-between; gap: .45rem; }
   .switch button, #refresh, .toolbar button { padding-inline: .52rem; font-size: .82rem; }
   th, td { padding-inline: .5rem; }
   thead th { font-size: .76rem; }

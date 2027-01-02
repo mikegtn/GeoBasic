@@ -59,25 +59,28 @@ public static partial class Program
     // One verified program and immutable resources per worker. Bind the saved
     // view before dispatching a single event. Commit only a completed frame.
     [JSExport]
-    public static string Review(int expectedRevision, string control, int index)
+    public static string Review(int expectedRevision, string control, int index, int x, int y)
     {
         if (revision != expectedRevision || (revision == 0) != (control == ""))
             throw new InvalidOperationException("Outdated review event.");
         string kind = control == "" ? "" : index == -1 ? "Click" : "Change";
-        using var run = BrowserUi.Begin(control, kind, index);
+        if ((control == "drawing") != (x >= 0 && y >= 0) || control == "legend")
+            throw new InvalidOperationException("Invalid map input.");
+        using var run = BrowserUi.Begin(control, kind, index, x, y);
         inputs ??= AreaInput(includeForm: true);
         using var input = new StringReader(inputs + saved + "\n");
-        using var output = new BoundedOutput(false);
+        using var output = new BoundedOutput(false, 16384);
         var command = new BasicCommand("Browser");
         if (!Prepared("spending").Run(output, input, command) || command.ExitCode != 0 ||
             run.Consumed != (control != ""))
             throw new InvalidOperationException("Incomplete review event.");
 
-        var state = output.ToString().TrimEnd('\r', '\n');
-        if (state.Length == 0 || state.Contains('\n') || state.Contains('\r'))
+        using var lines = new StringReader(output.ToString());
+        string? state = lines.ReadLine(), layer = lines.ReadLine();
+        if (string.IsNullOrEmpty(state) || string.IsNullOrEmpty(layer) || lines.ReadLine() is not null)
             throw new InvalidOperationException("Invalid review state.");
         int next = checked(revision + 1);
-        string json = ReviewFrame.Encode(run.Window, next);
+        string json = ReviewFrame.Encode(run.Window, next, layer);
         saved = state;
         revision = next;
         return json;
@@ -125,15 +128,15 @@ public static partial class Program
         return image.ToArray();
     }
 
-    private sealed class BoundedOutput(bool notifyLoop) : TextWriter
+    private sealed class BoundedOutput(bool notifyLoop, int limit = 4096) : TextWriter
     {
         private readonly StringBuilder text = new();
         public override Encoding Encoding => System.Text.Encoding.UTF8;
 
         public override void Write(char value)
         {
-            if (text.Length >= 4096)
-                throw new InvalidOperationException("Output exceeded 4096 characters.");
+            if (text.Length >= limit)
+                throw new InvalidOperationException($"Output exceeded {limit} characters.");
             text.Append(value);
             if (notifyLoop && value == '\n' && text.ToString().TrimEnd() == "started")
                 LoopStarted();

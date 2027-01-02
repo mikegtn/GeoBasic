@@ -11,7 +11,7 @@ If test = "headless" Then
     backend = "Headless"
 End If
 Dim window = New UIWindow("Adapter test", backend)
-Dim markup = "<StackPanel Name=""wrap""><Button Name=""go"" Text=""Go""/><DataGrid Name=""rows""/></StackPanel>"
+Dim markup = "<StackPanel Name=""wrap""><Canvas Name=""surface"" Width=""40"" Height=""30""/><Button Name=""go"" Text=""Go""/><DataGrid Name=""rows""/></StackPanel>"
 window.LoadXml(markup)
 Dim grid = window.Find("rows")
 Dim source = Data.FromCsv(ParseCsv("Code,Pence" & CharFromCode(10) & "001,800" & CharFromCode(10) & "002,15"))
@@ -34,6 +34,8 @@ ElseIf test = "same cells" Then
     Data.BindTable(grid, rows)
 ElseIf test = "disable" Then
     window.Find("wrap").Enabled = False
+ElseIf test = "resize" Then
+    window.Find("surface").Width = 45
 ElseIf test = "wait" Then
     Dim blocked = window.NextEvent(1)
 End If
@@ -46,6 +48,8 @@ ElseIf evt.Kind = "Change" Then
     End If
     Dim item = rows.Row(model.Position)
     Print item.Text("Code") & " " & ToStr(item.IntegerValue("Pence") + 1)
+ElseIf evt.Name = "surface" Then
+    Print ToStr(ToInt(evt.X)) & "," & ToStr(ToInt(evt.Y))
 Else
     Print evt.Kind & " " & evt.Target.Name
 End If

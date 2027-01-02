@@ -1,8 +1,8 @@
 {
   "type": "FeatureCollection",
   "features": [
-    {"type":"Feature","properties":{"authority_code":"TEST-A","boundary_vintage":"2025-04-01"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[4,0],[4,4],[0,4],[0,0]],[[1,1],[1,2],[2,2],[2,1],[1,1]]]}},
-    {"type":"Feature","properties":{"authority_code":"TEST-B","boundary_vintage":"2025-04-01"},"geometry":{"type":"MultiPolygon","coordinates":[[[[4,0],[8,0],[8,4],[4,4],[4,0]]],[[[6,5],[7,5],[7,6],[6,6],[6,5]]]]}},
-    {"type":"Feature","properties":{"authority_code":"TEST-C","boundary_vintage":"2025-04-01"},"geometry":{"type":"Polygon","coordinates":[[[0,4],[4,4],[4,6],[0,6],[0,4]]]}}
+    {"type":"Feature","properties":{"authority_code":"TEST-A","label_point":[2,3],"boundary_vintage":"2025-04-01"},"geometry":{"type":"Polygon","coordinates":[[[0,0],[4,0],[4,4],[0,4],[0,0]],[[1,1],[1,2],[2,2],[2,1],[1,1]]]}},
+    {"type":"Feature","properties":{"authority_code":"TEST-B","label_point":[6,2],"boundary_vintage":"2025-04-01"},"geometry":{"type":"MultiPolygon","coordinates":[[[[4,0],[8,0],[8,4],[4,4],[4,0]]],[[[6,5],[7,5],[7,6],[6,6],[6,5]]]]}},
+    {"type":"Feature","properties":{"authority_code":"TEST-C","label_point":[2,5],"boundary_vintage":"2025-04-01"},"geometry":{"type":"Polygon","coordinates":[[[0,4],[4,4],[4,6],[0,6],[0,4]]]}}
   ]
 }

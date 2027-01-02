@@ -1,13 +1,12 @@
-// GeoBasic owns the table, its order and the selection. The DOM only sends
-// a control name and an index into the particular snapshot being displayed.
+// GeoBasic owns the table, geography, legend, export and selection.
 const byId = id => document.getElementById(id);
 const form = byId("review");
 const table = byId("areas");
 const body = table.tBodies[0];
 const status = byId("status");
 const retry = byId("retry");
-const tools = ["accepted", "adjusted", "sort", "filter", "refresh"];
-const labels = ["period", "vintage", "total", "unmatched", "count", "identity", "amount", "coverage", "note"];
+const tools = ["accepted", "adjusted", "sort", "filter", "refresh", "control"];
+const labels = ["period", "vintage", "total", "unmatched", "inputTotal", "count", "identity", "amount", "coverage", "note"];
 let worker, timer, revision, pending;
 
 function fail(message) {
@@ -22,15 +21,79 @@ function fail(message) {
     retry.hidden = false;
 }
 
-function send(control, index = -1) {
+function send(control, index = -1, x = -1, y = -1) {
     if (!worker || pending) return;
     pending = { control, index };
+    byId("export").removeAttribute("href");
     form.setAttribute("aria-busy", "true");
     for (const button of form.querySelectorAll("button")) button.disabled = true;
     clearTimeout(timer);
     timer = setTimeout(() => fail("The review took too long to respond."), 10000);
-    worker.postMessage({ kind: "review", revision, control, index });
+    worker.postMessage({ kind: "review", revision, control, index, x, y });
 }
+
+// EPSG:4326, with the same 10% margins as MapView.FitBounds(0, 0, 8, 6).
+// The worker receives logical click coordinates only. It decides what was hit.
+const drawing = byId("drawing");
+const project = ([x, y]) => [40 + 40 * x, 270 - 40 * y];
+let downloadUrl;
+
+function svgElement(tag, attributes) {
+    const node = document.createElementNS("http://www.w3.org/2000/svg", tag);
+    for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, value);
+    return node;
+}
+
+function renderMap(layer) {
+    const shapes = byId("shapes");
+    shapes.replaceChildren();
+    // Paint the selection last so neighbouring fills cannot obscure its stroke.
+    for (const area of [...layer.features].sort((a, b) => Number(a.selected) - Number(b.selected))) {
+        const geometry = area.geometry;
+        const polygons = geometry.type === "Polygon" ? [geometry.coordinates] : geometry.coordinates;
+        const rings = polygons.flat().map(ring => ring.map(project));
+        const d = rings.map(points => "M" + points.join("L") + "Z").join("");
+        const path = svgElement("path", {
+            d, fill: area.fill, stroke: "#12343D", "stroke-width": area.selected ? 5 : 1,
+            "data-code": area.code, "data-selected": area.selected, "data-visible": area.visible
+        });
+        const title = svgElement("title", {});
+        title.textContent = area.code + " · " + (area.visible ? area.band : "Filtered out");
+        path.append(title);
+        shapes.append(path);
+
+        if (area.label) {
+            const [x, y] = project(area.label);
+            const label = svgElement("text", {
+                x, y, fill: area.ink, "text-anchor": "middle", "dominant-baseline": "middle"
+            });
+            label.textContent = area.code;
+            shapes.append(label);
+        }
+    }
+    const legend = byId("legend");
+    legend.replaceChildren();
+    for (const entry of layer.legend) {
+        const li = document.createElement("li");
+        const swatch = document.createElement("span");
+        swatch.style.backgroundColor = entry.fill;
+        li.append(swatch, entry.label + " (" + entry.count + ")");
+        legend.append(li);
+    }
+    const link = byId("export");
+    if (downloadUrl) URL.revokeObjectURL(downloadUrl);
+    downloadUrl = URL.createObjectURL(new Blob([layer.csv], { type: "text/csv;charset=utf-8" }));
+    link.download = "spending-" + layer.basis + ".csv";
+    link.href = downloadUrl;
+}
+
+drawing.addEventListener("click", event => {
+    const matrix = drawing.getScreenCTM();
+    if (!matrix) return;
+    const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+    const x = Math.round(point.x), y = Math.round(point.y);
+    if (x >= 0 && x < 400 && y >= 0 && y < 300) send("drawing", -1, x, y);
+});
 
 function renderGrid(grid) {
     const header = document.createElement("tr");
@@ -84,6 +147,7 @@ function render(view) {
             button.setAttribute("aria-pressed", String(!controls[id].enabled));
     }
     renderGrid(controls.areas);
+    renderMap(view.layer);
     revision = view.revision;
     form.dataset.revision = String(revision);
     byId("dates").hidden = form.hidden = false;
@@ -93,9 +157,10 @@ function render(view) {
     // has already resolved the selection against the newly bound typed view.
     const { control } = pending;
     pending = null;
-    const active = control === "areas" ? body.querySelector('[aria-pressed="true"]') : byId(control);
-    if (active && !active.disabled) active.focus({ preventScroll: true });
-    else if (control) form.querySelector(".switch button:enabled")?.focus({ preventScroll: true });
+    const fromMap = control === "drawing";
+    const active = control === "areas" || fromMap ? body.querySelector('[aria-pressed="true"]') : byId(control);
+    if (active && !active.disabled) active.focus({ preventScroll: !fromMap });
+    else if (control && !fromMap) form.querySelector(".switch button:enabled")?.focus({ preventScroll: true });
 
     status.textContent = control === "refresh" ? "Review refreshed." : "";
 }

@@ -70,7 +70,9 @@ internal sealed partial class BasicUiElement
             "COMBOBOX" => "ComboBox",
             "DATAGRID" => "DataGrid",
 #if GEOBASIC_BROWSER
-            "CANVAS" => throw BrowserHost.Unavailable(span),
+            // A reviewed browser form can expose a bounded vector click surface.
+            // Native canvas creation, bitmap methods and file access stay unavailable.
+            "CANVAS" => BrowserUi.Active ? "Canvas" : throw BrowserHost.Unavailable(span),
 #else
             "CANVAS" => "Canvas",
 #endif

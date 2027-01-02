@@ -1,5 +1,7 @@
 ' One form and one event handler for a desktop backend and the WebAssembly worker.
 Import Data
+Import Map
+Import "../geo/Thematic.bas"
 Import "../geo/GeoTable.bas"
 Import "../geo/AreaReports.bas"
 
@@ -82,18 +84,24 @@ Class Review
     Public Note As String
     Public Total As String
     Public Unmatched As String
+    Public InputTotal As String
     Public CountText As String
     Private basis As String
     Private descending As Boolean
     Private filtered As Boolean
     Private selected As String
+    Private extra As Boolean
+    Private thematicLayer As Thematic.Layer
+    Private view As MapView
+    Private polygons As MapLayer
+    Private legend As UICanvas
     Private areas As GeoTable.Layer
-    Private accepted As Data.Table
-    Private adjusted As Data.Table
+    Private accepted As CsvTable
+    Private adjusted As CsvTable
     Private current As SpendingView
     Private report As AreaReports.Result
 
-    Public Sub New(features As JsonValue, accepted As Data.Table, adjusted As Data.Table, saved As String)
+    Public Sub New(features As JsonValue, accepted As CsvTable, adjusted As CsvTable, saved As String)
         Me.areas = AreaReports.Prepare(features)
         Me.accepted = accepted
         Me.adjusted = adjusted
@@ -105,6 +113,7 @@ Class Review
             Dim state = ParseJson(saved)
             Me.basis = JsonString(JsonGet(state, "basis"))
             Me.descending = JsonBool(JsonGet(state, "descending"))
+            Me.extra = JsonBool(JsonGet(state, "extra"))
             Me.filtered = JsonBool(JsonGet(state, "filtered"))
             Me.selected = JsonString(JsonGet(state, "selected"))
         End If
@@ -116,10 +125,29 @@ Class Review
         state = JsonSet(state, "descending", JsonFromBool(Me.descending))
         state = JsonSet(state, "filtered", JsonFromBool(Me.filtered))
         state = JsonSet(state, "selected", JsonFromString(Me.selected))
+        state = JsonSet(state, "extra", JsonFromBool(Me.extra))
         Return JsonText(state)
     End Function
 
+    Public Sub AttachMap(window As UIWindow, collection As JsonValue)
+        Me.view = Map.Create(400, 300)
+        Me.view.SetProjection("EPSG:4326")
+        Me.view.Background = "#F4F7F3"
+        Me.polygons = Me.view.AddGeoJson("Reporting authorities", collection)
+        Me.view.FitBounds(0, 0, 8, 6)
+        window.Find("drawing").Canvas = Me.view.Canvas
+        Me.legend = New UICanvas(400, 80)
+        window.Find("legend").Canvas = Me.legend
+    End Sub
+
+    Public Function Presentation() As String
+        Return JsonText(Me.thematicLayer.Presentation(Me.selected, Me.basis))
+    End Function
+
     Private Sub Detail()
+        If Me.view <> Nothing Then
+            Me.thematicLayer.Paint(Me.view, Me.polygons, Me.selected)
+        End If
         If Me.selected = "" Then
             Me.Identity = "No selection"
             Me.Amount = "—"
@@ -148,12 +176,24 @@ Class Review
         If Me.basis = "adjusted" Then
             raw = Me.adjusted
         End If
-        Me.report = AreaReports.AttachLayer(Me.areas, raw, Me.basis)
+        ' Keep this reconciliation control outside the original LA-Spend reports.
+        window.Find("control").Text = "Add £12.50 unmatched"
+        If Me.extra Then
+            Dim fields = Split("TEST-X,2025-04-01,2025-12-01,2025-12-31," & Me.basis & ",1250,complete,0", ",")
+            raw = CsvAppendRow(raw, fields)
+            window.Find("control").Text = "Remove £12.50 unmatched"
+        End If
+        Me.report = AreaReports.AttachLayer(Me.areas, Data.FromCsv(raw), Me.basis)
         Dim shown = Me.report.ByFeature
         If Me.filtered Then
             shown = shown.Filter(AddressOf CompleteOnly As Data.RowPredicate)
         End If
-        Me.current = New SpendingView(shown.SortBy("amount_pence", Me.descending))
+        shown = shown.SortBy("amount_pence", Me.descending)
+        Me.current = New SpendingView(shown)
+        Me.thematicLayer = New Thematic.Layer(Me.report, shown)
+        If Me.legend <> Nothing Then
+            Me.thematicLayer.PaintLegend(Me.legend)
+        End If
         Dim grid = window.Find("areas")
         Data.BindTable(grid, Me.current)
         Me.Position = Me.current.Position(Me.selected)
@@ -173,6 +213,7 @@ Class Review
         Me.CountText = $"{shown.RowCount} of {Me.report.ByFeature.RowCount} authorities"
         Me.Total = Pounds(Me.report.Mapped)
         Me.Unmatched = Pounds(Me.report.Unmatched)
+        Me.InputTotal = Pounds(Me.report.InputTotal)
         Me.Detail()
     End Sub
 
@@ -183,6 +224,13 @@ Class Review
             End If
             Me.selected = Me.current.KeyAt(Me.Position)
             Me.Detail()
+        ElseIf evt.Kind = "Click" And evt.Name = "drawing" Then
+            If evt.X = Nothing Or evt.Y = Nothing Then
+                Return
+            End If
+            Me.selected = Me.thematicLayer.Hit(ToInt(evt.X), ToInt(evt.Y))
+            Me.Position = Me.current.Position(Me.selected)
+            Me.Detail()
         ElseIf evt.Kind = "Click" Then
             Select Case evt.Name
                 Case "accepted", "adjusted"
@@ -191,6 +239,14 @@ Class Review
                     Me.descending = Not Me.descending
                 Case "filter"
                     Me.filtered = Not Me.filtered
+                Case "control"
+                    Me.extra = Not Me.extra
+                Case "export"
+                    Dim path = window.ShowDialog("SaveFile", "Export full report", Me.basis & ".csv")
+                    If path <> "" Then
+                        WriteCsv(path, Me.thematicLayer.ExportTable(Me.basis))
+                    End If
+                    Return
                 Case "refresh"
                     ' Rebuild from the same immutable input tables.
                 Case Else
@@ -215,9 +271,10 @@ If args.Length > 0 Then
     backend = args[0]
 End If
 Dim browser = backend = "Browser"
-Dim features = JsonGet(ParseJson(InputText(browser, "experiments/geo/areas.geojson")), "features")
-Dim accepted = Data.FromCsv(ParseCsv(InputText(browser, "experiments/geo/accepted.csv")))
-Dim adjusted = Data.FromCsv(ParseCsv(InputText(browser, "experiments/geo/adjusted.csv")))
+Dim collection = ParseJson(InputText(browser, "experiments/geo/areas.geojson"))
+Dim features = JsonGet(collection, "features")
+Dim accepted = ParseCsv(InputText(browser, "experiments/geo/accepted.csv"))
+Dim adjusted = ParseCsv(InputText(browser, "experiments/geo/adjusted.csv"))
 Dim markup = InputText(browser, "experiments/browser/spending.xml")
 Dim saved = ""
 If browser Then
@@ -229,6 +286,12 @@ Try
     window.LoadXml(markup)
     If browser Then
         window.Find("close").Visible = False
+        window.Find("export").Visible = False
+    ElseIf backend = "Headless" Then
+        window.Find("mapPanel").Visible = False
+        window.Find("export").Visible = False
+    Else
+        model.AttachMap(window, collection)
     End If
     model.Bind(window)
     ' The grid writes its selection to Position before the Change event.
@@ -240,6 +303,7 @@ Try
     window.Find("note").Bind(model, "Note", "Text", False)
     window.Find("total").Bind(model, "Total", "Text", False)
     window.Find("unmatched").Bind(model, "Unmatched", "Text", False)
+    window.Find("inputTotal").Bind(model, "InputTotal", "Text", False)
     window.Find("count").Bind(model, "CountText", "Text", False)
     window.Show()
     If browser Then
@@ -248,10 +312,14 @@ Try
             model.Handle(window, action)
         End If
         Print model.Save()
+        Print model.Presentation()
     ElseIf backend = "Headless" Then
         Print window.Find("identity").Text & " " & window.Find("amount").Text & " " & window.Find("coverage").Text
     Else
         While window.IsOpen
+            If backend = "ReviewTest" Then
+                Print model.Presentation()
+            End If
             Dim evt = window.NextEvent()
             If evt = Nothing Then
                 Continue While

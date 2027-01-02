@@ -41,9 +41,9 @@ static void Check(BasicEngine.PreparedProgram image)
         return output.ToString().TrimEnd();
     }
 
-    void Reject(string mode, string control, string kind, int index, string expected)
+    void Reject(string mode, string control, string kind, int index, string expected, int x = -1, int y = -1)
     {
-        using var run = BrowserUi.Begin(control, kind, index);
+        using var run = BrowserUi.Begin(control, kind, index, x, y);
         try { Execute(mode); }
         catch (BasicException error) when (error.Message.Contains(expected, StringComparison.Ordinal)) { return; }
         throw new InvalidOperationException($"Expected rejection for {mode} ({control}, {kind}, {index}).");
@@ -64,6 +64,17 @@ static void Check(BasicEngine.PreparedProgram image)
     Reject("same cells", "rows", "Change", 1, "outdated control");
     Reject("duplicate", "go", "Click", -1, "no longer available");
 
+    Reject("resize", "surface", "Click", -1, "outdated control", 12, 20);
+    Reject("right edge", "surface", "Click", -1, missing, 40, 0);
+    Reject("bottom edge", "surface", "Click", -1, missing, 0, 30);
+    Reject("hidden", "surface", "Click", -1, missing, 12, 20);
+    Reject("no position", "surface", "Click", -1, missing);
+    Reject("button position", "go", "Click", -1, missing, 12, 20);
+    using (var run = BrowserUi.Begin("surface", "Click", -1, 39, 0))
+    {
+        if (Execute("normal") != "39,0" || !run.Consumed)
+            throw new InvalidOperationException("Canvas click failed.");
+    }
     using (var run = BrowserUi.Begin())
     {
         if (Execute("normal") != "empty" || run.Consumed)

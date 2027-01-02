@@ -122,7 +122,7 @@ Print CsvRows(tests)
 
 def check(commands, work, reports):
     env = dict(os.environ, GEOBASIC_MODULE_STORE=str(work / "empty-store"))
-    for name in ("join.bas", "AreaReports.bas", "points.bas", "PointRelation.bas",
+    for name in ("join.bas", "Thematic.bas", "AreaReports.bas", "points.bas", "PointRelation.bas",
                  "PointChecks.bas", "areas.geojson", "GeoTable.bas", "tables.bas",
                  "accepted.csv", "adjusted.csv"):
         shutil.copyfile(HERE / name, work / name)

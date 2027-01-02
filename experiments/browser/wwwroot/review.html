@@ -92,6 +92,7 @@
         <dl>
           <div><dt>Mapped total</dt><dd id="total"></dd></div>
           <div><dt>Unmatched</dt><dd id="unmatched"></dd></div>
+          <div><dt>Input total</dt><dd id="inputTotal"></dd></div>
         </dl>
         <div class="tools">
           <div class="switch" role="group" aria-label="Spending basis">
@@ -107,38 +108,70 @@
         </div>
       </section>
       <div class="workspace">
-        <section class="ledger" aria-labelledby="count">
+        <section class="map-panel" aria-labelledby="map-title">
           <div class="toolbar">
-            <h2 id="count"></h2>
-            <div class="tools">
-              <button type="button" id="sort">
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M7 20V4L3 8m4-4 4 4m6-4v16l-4-4m4 4 4-4"/>
-                </svg>
-                <span></span>
-              </button>
-              <button type="button" id="filter">
-                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M3 5h18l-7 8v6l-4 2v-8Z"/>
-                </svg>
-                <span></span>
-              </button>
-            </div>
+            <h2 id="map-title">Reporting authorities</h2>
+            <span>Spend &amp; coverage</span>
           </div>
-          <table id="areas" aria-label="Expenditure by reporting authority">
-            <thead></thead>
-            <tbody></tbody>
-          </table>
+          <svg id="drawing" viewBox="0 0 400 300" role="img" aria-labelledby="map-title" aria-describedby="map-help">
+            <defs>
+              <pattern id="dots" width="10" height="10" patternUnits="userSpaceOnUse">
+                <circle cx="5" cy="5" r=".72" fill="#b5c8c1"/>
+              </pattern>
+            </defs>
+            <rect width="400" height="300" fill="url(#dots)"/>
+            <g id="shapes" stroke-linejoin="round" fill-rule="evenodd"></g>
+            <g aria-hidden="true" fill="#365759" transform="translate(373 25)">
+              <text y="0" font-size="10" text-anchor="middle">N</text>
+              <path d="M0 4 6 22 0 18 -6 22Z"/>
+            </g>
+          </svg>
+          <ul id="legend" aria-label="Visible authorities by band"></ul>
+          <p id="map-help">Choose an area on the map or use the authority buttons in the table. Boundaries identify who reported the spending. Supplier locations are unknown.</p>
         </section>
-        <aside id="detail" aria-labelledby="selection" aria-live="polite" aria-atomic="true">
-          <h2 id="selection">Selected authority</h2>
-          <p id="identity"></p>
-          <dl>
-            <div><dt>Expenditure</dt><dd id="amount"></dd></div>
-            <div><dt>Coverage</dt><dd id="coverage"></dd></div>
-          </dl>
-          <p id="note"></p>
-        </aside>
+        <div class="review-column">
+          <section class="ledger" aria-labelledby="count">
+            <div class="toolbar">
+              <h2 id="count"></h2>
+              <div class="tools">
+                <button type="button" id="sort">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M7 20V4L3 8m4-4 4 4m6-4v16l-4-4m4 4 4-4"/>
+                  </svg>
+                  <span></span>
+                </button>
+                <button type="button" id="filter">
+                  <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 5h18l-7 8v6l-4 2v-8Z"/>
+                  </svg>
+                  <span></span>
+                </button>
+              </div>
+            </div>
+            <table id="areas" aria-label="Expenditure by reporting authority">
+              <thead></thead>
+              <tbody></tbody>
+            </table>
+          </section>
+          <aside id="detail" aria-labelledby="selection" aria-live="polite" aria-atomic="true">
+            <h2 id="selection">Selected authority</h2>
+            <p id="identity"></p>
+            <dl>
+              <div><dt>Expenditure</dt><dd id="amount"></dd></div>
+              <div><dt>Coverage</dt><dd id="coverage"></dd></div>
+            </dl>
+            <p id="note"></p>
+          </aside>
+        </div>
+      </div>
+      <div class="report-tools">
+        <a id="export">
+          <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+            <path d="M12 3v12m-5-5 5 5 5-5M4 15v5h16v-5"/>
+          </svg>
+          Export full CSV
+        </a>
+        <button id="control" type="button"></button>
       </div>
     </form>
 

@@ -9,30 +9,34 @@ public sealed class BrowserUi : IDisposable
 {
     [ThreadStatic] private static BrowserUi? current;
     private readonly string name, kind;
-    private readonly int index;
+    private readonly int index, x, y;
     private UiWindowSnapshot? latest;
     private bool attached;
 
-    private BrowserUi(string name, string kind, int index)
+    private BrowserUi(string name, string kind, int index, int x, int y)
     {
         this.name = name;
         this.kind = kind;
         this.index = index;
+        this.x = x;
+        this.y = y;
     }
 
     internal static bool Active => current is not null;
     public bool Consumed { get; private set; }
     public UiWindowSnapshot Window => latest ?? throw new InvalidOperationException("No Browser window was shown.");
 
-    public static BrowserUi Begin(string controlName = "", string kind = "", int selectedIndex = -1)
+    public static BrowserUi Begin(string controlName = "", string kind = "", int selectedIndex = -1,
+        int x = -1, int y = -1)
     {
         if (Active) throw new InvalidOperationException("A Browser form is already running.");
         if (controlName is null || controlName.Length > 128 || controlName.Any(char.IsControl) ||
+            !((x == -1 && y == -1) || (kind == "Click" && x >= 0 && y >= 0)) ||
             !((controlName == "" && kind == "" && selectedIndex == -1) ||
               (controlName != "" && kind == "Click" && selectedIndex == -1) ||
               (controlName != "" && kind == "Change" && selectedIndex >= 0)))
-            throw new ArgumentException("Expected no input, a named button click or a grid row selection.");
-        return current = new BrowserUi(controlName, kind, selectedIndex);
+            throw new ArgumentException("Expected no input, a button or canvas click, or a grid selection.");
+        return current = new BrowserUi(controlName, kind, selectedIndex, x, y);
     }
 
     internal static IUiBackend CreateBackend(string backend)
@@ -61,7 +65,8 @@ public sealed class BrowserUi : IDisposable
     private UiControlSnapshot Target(UiWindowSnapshot window)
     {
         if (Find(window.Root) is { } target &&
-            (kind == "Click" && target.Kind == "Button" ||
+            (kind == "Click" && target.Kind == "Button" && x == -1 ||
+             kind == "Click" && target.Kind == "Canvas" && x >= 0 && x < target.Width && y < target.Height ||
              kind == "Change" && target.Kind == "DataGrid" && target.Rows is { } rows && index < rows.Count))
             return target;
         throw new InvalidOperationException("The Browser input has no matching enabled control or row.");
@@ -89,11 +94,14 @@ public sealed class BrowserUi : IDisposable
             // Never apply the old position to a different row.
             var target = run.Target(run.Window);
             if (target.Id != original.Id || target.GridRevision != original.GridRevision ||
+                target.Kind == "Canvas" && (target.Width != original.Width || target.Height != original.Height) ||
                 run.kind == "Change" && target.GridRevision == 0 &&
                 (!target.Columns!.SequenceEqual(original.Columns!) ||
                  !target.Rows![run.index].SequenceEqual(original.Rows![run.index])))
                 throw new InvalidOperationException("The Browser input refers to an outdated control or row.");
             run.Consumed = true;
+            if (target.Kind == "Canvas")
+                return new UiBackendEvent("Click", target.Id, X: run.x, Y: run.y);
             return run.kind == "Click" ? new UiBackendEvent("Click", target.Id)
                 : new UiBackendEvent("Change", target.Id, SelectedIndex: run.index,
                     SelectionRevision: target.SelectionRevision + 1, GridRevision: target.GridRevision);
@@ -127,7 +135,7 @@ internal sealed partial class BasicUiWindow
         }
         var result = new BasicUiEvent(item.Kind, target,
             (string)target.ReadMember(target.IsSelectionControl ? "SelectedText" : "Text", span)!,
-            (bool)target.ReadMember("Checked", span)!, item.SelectedIndex ?? -1);
+            (bool)target.ReadMember("Checked", span)!, item.SelectedIndex ?? -1, x: item.X, y: item.Y);
         Refresh(context, span);
         return result;
     }

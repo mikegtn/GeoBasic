@@ -2,12 +2,12 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using GeoBasic.Core;
 
-// Send the presentation snapshot only. Typed data, selection keys and the
-// GeoBasic program's state stay inside the worker.
+// Only presentation data and the full report export leave the worker.
+// Saved state and the typed join stay inside.
 internal sealed record ReviewFrame(string Kind, int Revision, string Title,
-    Dictionary<string, ReviewControl> Controls)
+    Dictionary<string, ReviewControl> Controls, JsonElement Layer)
 {
-    public static string Encode(UiWindowSnapshot window, int revision)
+    public static string Encode(UiWindowSnapshot window, int revision, string layer)
     {
         var controls = new Dictionary<string, ReviewControl>();
         void Visit(UiControlSnapshot item, bool enabled)
@@ -20,7 +20,8 @@ internal sealed record ReviewFrame(string Kind, int Revision, string Title,
             foreach (var child in item.Children) Visit(child, enabled);
         }
         Visit(window.Root, true);
-        var frame = new ReviewFrame("review", revision, window.Title, controls);
+        using var presentation = JsonDocument.Parse(layer);
+        var frame = new ReviewFrame("review", revision, window.Title, controls, presentation.RootElement);
         return JsonSerializer.Serialize(frame, FrameContext.Default.ReviewFrame);
     }
 }
