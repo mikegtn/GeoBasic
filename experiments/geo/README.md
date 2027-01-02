@@ -1,4 +1,4 @@
-# Geography experiments for 0.54 M2
+# Geography experiments for 0.54 M3
 
 Use GeoBasic 0.53.0 with the packaged Data module. The local modules in this directory establish testable contracts for 0.54. They are experimental. The boundaries and amounts are synthetic. Run from this directory.
 
@@ -173,3 +173,11 @@ P1 lies on the shared boundary of TEST-A and TEST-B. P2 lies in A's hole. The po
 For a single query, `layer.Candidates(reference, x, y)` returns the source reference, status and a typed `Matches` array. `layer.UniqueInterior(x, y)` is an optional selection rule. It returns an empty string for an overlap, a boundary or an unmatched point. The application decides whether and how to allocate ambiguous records.
 
 [tables.bas](tables.bas) runs these checks with both compilers from source and bytecode through [check.py](check.py). Five points yield seven candidates and retain exactly 1,500p. The tests cover a detached island, a hole and its edge, a shared edge and vertex, overlapping interiors, distinct text keys, reordered input, missing and duplicate keys, off-grid points, empty layers, direct grid binding and recovery of typed attributes. This experiment materialises both output tables in memory. It targets bounded inputs.
+
+## G4 • Linked thematic review
+
+[Thematic.bas](Thematic.bas) shares the reporting bands and palette between the static map and the [interactive form](../browser/spending.bas). Construct `New Thematic.Layer(report, shown)` with an `AreaReports.Result` and the same sorted or filtered rows used by the bound grid. Selection uses the authority key. It changes the stroke while the underlying amount and coverage determine the fill.
+
+The fixture uses a 400 × 300 logical map in EPSG:4326 fitted to [0, 0, 8, 6]. The 10% margins give 40 pixels per degree. `Hit(x, y)` converts a click to exact Decimal coordinates and calls `UniqueInterior`. A hole, boundary, overlap or filtered key gives an empty result. An optional GeoJSON `label_point` locates the text in longitude, latitude order. It has no role in hit testing.
+
+The legend counts only visible authorities. `ExportTable` retains every feature and appends unmatched observations. The separate TEST-X control adds 1,250p to the input and unmatched totals without adding a map feature. See the [M3 measurements and reconciliation](../../docs/0.54-m3-results.md) and [desktop and browser instructions](../browser/README.md#try-the-form).

@@ -1,20 +1,26 @@
 # GeoBasic in the browser
 
-The 0.54 M2 experiment runs a [spending review](spending.bas) in the desktop VM and in a .NET WebAssembly worker. Both load the same [form](spending.xml). The worker accepts events from a visible read-only grid and buttons. It runs locally from static files. The [original probe](wwwroot/index.html) still runs the headless checks.
+The 0.54 M3 experiment runs a [spending review](spending.bas) in the desktop VM and in a .NET WebAssembly worker. Both load the same [form](spending.xml). Map clicks, grid selections and button presses reach the same GeoBasic event handler. It runs locally from static files. The [original probe](wwwroot/index.html) still runs the headless checks.
 
-[M2 results](../../docs/0.54-m2-results.md) · [M1 results](../../docs/0.54-m1-results.md) · [M0 runtime audit](M0-054-runtime.md) · [0.54 plan](../../docs/0.54-development-plan.md) · [M0 results](../../docs/0.54-m0-results.md)
+[M3 results](../../docs/0.54-m3-results.md) · [M2 results](../../docs/0.54-m2-results.md) · [M1 results](../../docs/0.54-m1-results.md) · [M0 runtime audit](M0-054-runtime.md) · [0.54 plan](../../docs/0.54-development-plan.md) · [M0 results](../../docs/0.54-m0-results.md)
 
 ## Try the form
 
-After publishing and starting the local server below, open [Spending by authority](http://127.0.0.1:8765/review.html). Select **Adjusted**. TEST-B moves to second place and falls to £850. It remains incomplete. Toggle **Highest first**, then **Refresh**. Choose **Complete only** to remove B and clear selection. **Show all** brings B back without selecting it. Click a row or focus its authority button and use the arrow keys, Home or End.
+After publishing and starting the local server below, open [Spending by authority](http://127.0.0.1:8765/review.html).
 
-![Adjusted review showing TEST-B still selected in second place](../../docs/0.54-m2-review.png)
+1. Select the grey TEST-C area. The table focuses its row and the detail panel shows **No observation**. Click the small island above TEST-B. Both parts of B gain a dark outline.
+2. Select **Adjusted**. TEST-B moves to second place and its subtotal falls to £850. The amber fill still indicates incomplete coverage. Sort and refresh to check that the selection follows B.
+3. Select **Complete only**. The map and legend follow the filtered rows. The selection clears. **Show all** restores B without selecting it. A click on a shared edge or in A’s hole also clears selection. All authorities are reachable using the grid buttons and the arrow, Home and End keys.
+4. Choose **Add £12.50 unmatched**. The extra synthetic record TEST-X increases the input total and the unmatched amount without appearing on the map. **Export full CSV** includes the unfiltered report, including TEST-X while the control is active. A blank amount for C means there is no observation.
 
-On desktop, run from the repository root with GeoBasic 0.53.0 and the packaged Data module. The first command runs a non-interactive initial check. The second opens the form in the terminal. You can also name a supported desktop UI backend.
+![Adjusted review showing the selected mainland and island of TEST-B](../../docs/0.54-m3-review.png)
+
+On desktop, run from the repository root with GeoBasic 0.53.0 and the packaged Data module. The first command runs a non-interactive initial check. The second opens the form in the terminal. Use the third command for the native graphical backend. In the terminal, focus the map, move the cursor with the arrow keys and press Enter.
 
 ~~~sh
 geobasic run experiments/browser/spending.bas
 geobasic run experiments/browser/spending.bas Terminal
+geobasic run experiments/browser/spending.bas Native
 ~~~
 
 ### Direct binding
@@ -22,6 +28,8 @@ geobasic run experiments/browser/spending.bas Terminal
 [GeoTable](../geo/README.md#binding-by-feature-key) retains source features, typed attributes and stable keys. `SpendingView` implements `Data.ITableView` over the sorted and filtered typed rows. It formats pence and coverage for display. `Data.BindTable` binds that view to the grid. The model's `Position` has a two-way binding to `SelectedIndex`, and one-way bindings supply totals and detail labels.
 
 A grid change resolves the typed row at the new position, then looks up the original geographical record by key. A rebind finds the same key in the new order or clears it. Totals cover the full report even when the grid is filtered. The source data is synthetic and immutable. Refresh repeats the binding with the same inputs.
+
+[Thematic.Layer](../geo/Thematic.bas) binds the report to the same visible rows. It applies styles by feature index, counts visible authorities once per band and exports amounts in integer pence. The desktop draws a native MapView and a raster legend. The browser paints SVG paths from the same geometry and the presentation supplied by GeoBasic. Both use a fixed 400 by 300 logical viewport in EPSG:4326. The page reverses display scaling before sending click coordinates. The worker checks the hit against the original rings and updates the two-way selection binding.
 
 ## Reviewed cases
 
@@ -56,8 +64,8 @@ Use Python 3.9 or later, the .NET 10 SDK and the two [0.53.0 commands](https://g
 
    ```sh
    python -c "from pathlib import Path; Path('artifacts').mkdir(exist_ok=True)"
-   dotnet publish experiments/browser/GeoBasic.BrowserProbe.csproj -c Release --tl:off --artifacts-path artifacts/m254/build -o artifacts/m254/out > artifacts/m254-publish.log 2>&1
-   python -m http.server 8765 --bind 127.0.0.1 --directory artifacts/m254/out/wwwroot
+   dotnet publish experiments/browser/GeoBasic.BrowserProbe.csproj -c Release --tl:off --artifacts-path artifacts/m354/build -o artifacts/m354/out > artifacts/m354-publish.log 2>&1
+   python -m http.server 8765 --bind 127.0.0.1 --directory artifacts/m354/out/wwwroot
    ```
 
 3. Open [the local probe](http://127.0.0.1:8765/), start recording requests and press **Run**. Expect **PASS** and the exact desktop digits. Set the browser network offline after the first output. Without refreshing, run **Prepared areas and bound expenditure** twice. Check that B moves from row 1 to row 2 and remains incomplete as its amount changes from 145000p to 85000p. C should have no observation. Run **Unavailable desktop services**. Verify all 14 refusals and no requests. Restore connectivity before restarting the worker. For the loop, wait until **Loop active** appears and press **Stop**. Run the array sum again. Repeat the loop without pressing Stop to test the timeout.
@@ -65,14 +73,14 @@ Use Python 3.9 or later, the .NET 10 SDK and the two [0.53.0 commands](https://g
 4. The automated harness runs its own loopback server. It uses Playwright for Python, installed Chrome and the matching Playwright Firefox binary. Run it in an isolated test environment. Check every command's exit status.
 
    ```sh
-   python -u experiments/browser/smoke.py artifacts/m254/out/wwwroot chrome firefox --review > artifacts/m254-plain.log
-   python -u experiments/browser/smoke.py artifacts/m254/out/wwwroot chrome firefox --gzip --review > artifacts/m254-gzip.log
+   python -u experiments/browser/smoke.py artifacts/m354/out/wwwroot chrome firefox --review > artifacts/m354-plain.log
+   python -u experiments/browser/smoke.py artifacts/m354/out/wwwroot chrome firefox --gzip --review > artifacts/m354-gzip.log
    python -B experiments/browser/audit_test.py
-   python -B experiments/browser/audit.py artifacts/m254/out/wwwroot artifacts/m254-publish.log --smoke-log artifacts/m254-plain.log --check-hosts
-   python -B experiments/browser/audit.py artifacts/m254/out/wwwroot artifacts/m254-publish.log --smoke-log artifacts/m254-gzip.log --check-m1
+   python -B experiments/browser/audit.py artifacts/m354/out/wwwroot artifacts/m354-publish.log --smoke-log artifacts/m354-plain.log --check-hosts
+   python -B experiments/browser/audit.py artifacts/m354/out/wwwroot artifacts/m354-publish.log --smoke-log artifacts/m354-gzip.log --check-m1
    ```
 
-   With `--review` the harness builds [DesktopChecks](DesktopChecks/Program.cs) in a temporary folder, runs the actual desktop event loop, and compares 18 snapshots with the rendered form in each browser. It changes the DOM text before selecting a row, checks keyboard navigation and exercises seven invalid messages followed by recovery. Add `--capture <path.png>` for an adjusted-view screenshot from Chrome. Omit `--review` to run only the original probe.
+   With `--review` the harness builds [DesktopChecks](DesktopChecks/Program.cs) in a temporary folder, runs the actual desktop event loop, and compares 35 snapshots with the rendered form in each browser. The checks cover keyboard navigation, selection after changing the visible cell text, desktop raster pixels, the legend and the downloaded CSV. Each run also exercises 16 invalid messages and recovery. Add `--capture <path.png>` for an adjusted-view screenshot from Chrome. Omit `--review` to run only the original probe.
 
    The probe records five fresh workers, ten offline integer repeats and two offline runs each of eight cases per browser and encoding. It checks cancellation during startup and execution, timeout and recovery. The first-load log includes actual bytes sent by file. `--check-hosts` checks the desktop dependency list and native SQLite warning. `--check-m1` includes those checks and requires a clean linker log and completed gzip measurements of at most 5,800,000 body bytes in both Chrome and Firefox. Use `--json` for the inventory.
 
@@ -90,9 +98,9 @@ Verification uses the shared language declarations. At execution the worker disp
 
 ## Execution limits
 
-The [worker](wwwroot/worker.js) has two entry points. The probe chooses a reviewed fixture. The form sends a revision, a control name and a zero-based row index or a button click to [the host](Program.cs). Only the worker holds the saved basis, sort direction, filter and feature key. Both paths use embedded inputs. On first use it calls [BasicEngine.PrepareCompiledProgram](../../src/GeoBasic.Core/BasicEngine.cs). Later calls reuse the verified image with fresh execution state, text streams and command object. The checksum case uses a separate copy and calls the checker only.
+The [worker](wwwroot/worker.js) has two entry points. The probe chooses a reviewed fixture. The form sends a revision, a control name and a zero-based row index, canvas coordinates or a button click to [the host](Program.cs). Only the worker holds the saved basis, sort direction, filter, unmatched control and feature key. Both paths use embedded inputs. On first use it calls [BasicEngine.PrepareCompiledProgram](../../src/GeoBasic.Core/BasicEngine.cs). Later calls reuse the verified image with fresh execution state, text streams and command object. The checksum case uses a separate copy and calls the checker only.
 
-The [Browser backend](Runtime/BrowserUi.cs) is active for one synchronous invocation at a time. A fresh execution rebinds from the saved state and polls one event with `NextEvent(0)`. The host commits the next state only after GeoBasic finishes successfully. The [presentation snapshot](ReviewFrame.cs) includes display values, columns, row order and selection. The [page](wwwroot/review.js) renders that snapshot and sends the next event. It never sends amounts, keys, paths, markup or code. The window is reconstructed per event, so this experiment targets small tables. The initial worker startup has a 60-second limit, and the form allows 10 seconds for each response.
+The [Browser backend](Runtime/BrowserUi.cs) is active for one synchronous invocation at a time. A fresh execution rebinds from the saved state and polls one event with `NextEvent(0)`. The host commits the next state only after GeoBasic finishes successfully. The [presentation snapshot](ReviewFrame.cs) contains the visible controls, map geometry, styles, legend and CSV export. The [page](wwwroot/review.js) renders that snapshot and sends the next event. An event carries no amount, key, file path, markup or code. The reviewed form has a 16,384-character limit on its two output lines, including the private state and public presentation. The window is reconstructed per event, so this experiment targets small tables. The initial worker startup has a 60-second limit, and the form allows 10 seconds for each response.
 
 The original probe compares the full output including the newline, accepting CRLF or LF. It gives startup 60 seconds and each execution 5 seconds. **Stop** terminates the worker. Output is capped at 4,096 UTF-16 code units. Timers depend on browser scheduling and there is no memory quota. The experiment tests offline execution after loading. Restarting the worker may fetch resources again.
 
