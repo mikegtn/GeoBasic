@@ -1,0 +1,11 @@
+Cell,Kind,Raw,DecimalResult,Code
+B3,Number,90071992547409.93,90071992547409.93,
+B4,Number,1234E-2,12.34,
+B5,Missing,,,missing
+B6,Error,#N/A,,cell_error
+B7,Formula,5+5,,formula
+B8,Number,1E-29,,precision
+B9,Number,0,0,
+B10,Number,61,61,
+B11,Number,60,60,
+B12,Number,79228162514264337593543950336,,overflow
