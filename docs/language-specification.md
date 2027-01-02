@@ -1,6 +1,8 @@
 # GeoBasic language specification
 
-**Language version 0.52**
+**Language version 0.53**
+
+Version 0.53 adds Decimal and Decimal?, typed callbacks over arrays and the packaged [Data module](data.md). The [method reference](0.53-data-contract.md) defines the input, transformation, binding and export contracts. Read the [migration notes](0.53-migration.md) when updating an existing application.
 
 GeoBasic is a structured, statically typed dialect of BASIC. Version 0.8 adds a stack-based bytecode compiler, virtual machine and independently compiled modules to the existing procedural and object-oriented language. Version 0.9 adds source-level debugger support for both execution modes. Version 0.10 introduces receiver-style routine calls and compiled-module symbol inspection under the new language name GeoBasic. Version 0.11 adds structured exceptions, handler and cleanup bytecode, and exception breakpoints. Version 0.12 adds generic declarations, typed collections and nullable array lengths. Version 0.13 adds generic methods, type argument inference and typed iteration. Version 0.14 adds generic interface declarations, constraints and polymorphic generic methods. Version 0.15 introduces typed asynchronous sender routines and completion handlers. Version 0.16 extends asynchronous calls to parameterised routines and instance methods, adds background-thread debugging, and introduces native HTTP requests. Version 0.17 adds HTTP POST and DELETE, custom request headers, authentication and typed HTTP response values. Version 0.18 adds typed JSON serialisation and deserialisation for nested objects, records and collections. Version 0.19 adds typed Wait statements with optional timeouts. Version 0.20 adds native remote MCP clients, tool and prompt discovery, and tool invocation. Version 0.21 adds abstract UI windows, controls, markup and bindings. Version 0.22 adds GTK 4 and Qt 6 UI adapters. Version 0.23 adds menus, modal dialogs, Grid layouts and collection-bound UI controls. Version 0.24 adds nested transactions, rollback and buffered output. This specification defines the source language independently of its C# implementation.
 
@@ -66,13 +68,14 @@ An identifier consists of a letter or underscore followed by letters, digits or 
 |---|---|---|
 | `42` | Integer | Base-ten whole number |
 | `3.14` | Double | Floating-point number |
+| `3.14D`, `42d` | Decimal | Base-ten number with retained scale |
 | `True`, `False` | Boolean | Truth values |
 | `"hello"` | String | Text |
 | `"He said ""hello"""` | String | Text containing quotation marks |
 | `$"Platform {number}"` | String | [Text with values](#text-with-values) (0.48) |
 | `Nothing` | Special literal | Absence of an object or array reference |
 
-A leading sign is a unary operator. A Double literal contains a fractional part or an exponent. Digits must follow a decimal point, so .5 and 1.5 are valid while 1. is incomplete. Exponents use e or E followed by an optional sign and one or more digits. Numeric literal parsing is culture-independent. Integer literals must fit the signed 64-bit range, including -9223372036854775808. Double literals must be finite when parsed. String literals cannot span multiple lines.
+A leading sign is a unary operator. A Decimal literal uses ASCII digits and an optional point with digits on both sides, followed immediately by D or d. An exponent is invalid. A Double literal has no suffix and contains a fractional part or an exponent. Digits must follow a decimal point, so .5 and 1.5 are valid while 1. is incomplete. Exponents use e or E followed by an optional sign and one or more digits. Numeric literal parsing is culture-independent. Integer literals must fit the signed 64-bit range, including -9223372036854775808. Double literals must be finite when parsed. String literals cannot span multiple lines.
 
 ### Text with values
 
@@ -101,6 +104,9 @@ Every expression has a type determined before execution. The compiler resolves t
 | Integer | Signed 64-bit whole number | 0 |
 | Integer? | Nullable signed 64-bit whole number | Nothing |
 | Double | IEEE 754 binary64 floating point | 0.0 |
+| Decimal | Base-ten value with a 96-bit coefficient and scale 0 to 28 | 0D |
+| Decimal? | Nullable Decimal | Nothing |
+| DataSnapshot, DataCursor | Opaque references used by Data.Table and Data.CsvReader | Nothing |
 | Boolean | Logical truth value | False |
 | String | Immutable Unicode text | Empty string |
 | String? | Nullable Unicode text | Nothing |
@@ -139,9 +145,15 @@ Every expression has a type determined before execution. The compiler resolves t
 
 Class, interface, record and enumeration types are nominal. Two declarations with identical members still define distinct types. Primitive, class, interface, record and enumeration names share the type namespace within a source unit. A module gives its declared types distinct qualified identities. Type declarations may refer to types defined later in the same source file or in a directly imported module.
 
+### Decimal
+
+Decimal stores a sign, an unsigned coefficient up to 79228162514264337593543950335 and a divisor of ten raised to the scale. Check the coefficient and the original scale on input, including trailing zeroes. Reject unrepresentable literals and strings. Arithmetic is checked and finite precision. Division can round a repeating result. Equality and ordering compare values, so 1.0D equals 1.00D. Invariant conversion to text retains the scale and omits the sign of zero.
+
+An Integer widens exactly to Decimal. Decimal and Double cannot mix implicitly in assignments, calls, comparisons or arithmetic. ToDbl explicitly accepts possible precision loss. For Decimal? supply a Decimal fallback with ValueOr or use ToDecimal to unwrap a present value. Unwrapping Nothing fails. Resolve missing values before arithmetic. Decimal does not imply a currency, a fixed number of places or a database mapping.
+
 Integer values convert implicitly to Double in numeric expressions and when assigned to Double variables, parameters, fields, properties or return values. This conversion can lose precision for large integers. Other conversions require an explicitly defined language operation. The standard library provides explicit conversions among supported scalar types and from enumerations to Integer or String. DateTime and Duration are directly constructible and formattable through temporal routines.
 
-A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, ProgramResult, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBExpr, DBWindow, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
+A class reference converts implicitly to any of its base class types and to every interface implemented by its class or an ancestor, including the parent interfaces of those contracts. An interface reference converts implicitly to any of its parent interfaces. Nothing is assignable to class, interface, array, List, Dictionary, KeyValuePair, CsvTable, JsonValue, Exception, HttpResponse, ProgramResult, MCPServer, MCPTool, MCPPrompt, MCPResource, UIWindow, UIElement, UIEvent, Database, DBQuery, DBExpr, DBWindow, DBValue, DBColumn, DBTable and DBMigration references and the nullable Integer?, Decimal? and String? types. Accessing a member or array element through Nothing produces a runtime error. The Nothing literal cannot initialise a variable with an inferred type.
 
 ### Arrays
 
@@ -345,7 +357,7 @@ message &= "."
 | `target /= value` | `target = target / value` |
 | `target &= value` | `target = target & value` |
 
-The value is a complete expression, so `n *= 2 + 1` multiplies by 3. The type rules are those of the full form. For example, `/=` yields a Double and cannot store its result in an Integer. A call or calculation within the target is evaluated once, before the value. In `items[NextIndex()] += 1`, NextIndex runs once. Reading and then writing a property calls its Get and Set accessors once each, but a property that supplies an object in the middle of a target, such as Current in `queue.Current.Count += 1`, can be read twice.
+The value is a complete expression, so `n *= 2 + 1` multiplies by 3. The type rules are those of the full form. For example, `/=` with two Integer operands yields a Double and cannot store its result in an Integer. A call or calculation within the target is evaluated once, before the value. In `items[NextIndex()] += 1`, NextIndex runs once. Reading and then writing a property calls its Get and Set accessors once each, but a property that supplies an object in the middle of a target, such as Current in `queue.Current.Count += 1`, can be read twice.
 
 ### Constants
 
@@ -361,7 +373,7 @@ Function Days(seconds As Integer) As Double
 End Function
 ```
 
-A constant is an Integer, Double, String or Boolean. An As clause is optional, and an Integer value converts to a declared Double. The value may use literals, constants declared before it, parentheses and the operators `+ - * / \ Mod & And Or Not`. It is calculated when the program is checked, so a value that overflows or divides by zero is reported before the program runs. A constant cannot be assigned or used as the control variable of a For loop without an As clause.
+A constant is an Integer, Double, Decimal, String or Boolean. An As clause is optional, and an Integer value converts to a declared Double or Decimal. The value may use literals, constants declared before it, parentheses and the operators `+ - * / \ Mod & And Or Not`. It is calculated when the program is checked, so a value that overflows or divides by zero is reported before the program runs. A constant cannot be assigned or used as the control variable of a For loop without an As clause.
 
 A constant declared outside every routine and block is visible throughout its source file, including inside routines and classes. Its name must differ from those of the routines, types, imported modules and top-level variables of that file. An importing program reads a module's constant through its qualified name, such as `Units.MetresPerMile`. A constant declared inside a routine or block is visible from its declaration to the end of that block. A parameter, local variable or local constant may shadow a constant of the file.
 
@@ -382,7 +394,7 @@ Operators in the following table appear from lowest to highest precedence. Binar
 | unary `+ - Not` | Numeric sign, Boolean negation |
 | `.`, `(...)`, `[...]` | Member selection, calls and array indexing |
 
-Arithmetic requires numeric operands. Addition, subtraction and multiplication yield Integer when both operands are Integer, and Double otherwise. The division operator `/` always yields Double. Integer division (`\`) and remainder (`Mod`) require Integer operands. Integer division truncates towards zero. Integer arithmetic reports overflow and division by zero at runtime. Double division by zero also reports a runtime error.
+Arithmetic requires numeric operands. With at least one Decimal, the other operand must be Decimal or Integer, and `+`, `-`, `*` and `/` yield Decimal. Without Decimal, addition, subtraction and multiplication yield Integer when both operands are Integer, and Double otherwise. Division without Decimal yields Double. Integer division (`\`) and remainder (`Mod`) require Integer operands. Integer division truncates towards zero. Integer arithmetic reports overflow and division by zero at runtime. Double division by zero also reports a runtime error.
 
 The concatenation operator requires two Strings and returns a String. The logical operators require Boolean operands. And evaluates its right operand only when the left operand is True. Or evaluates its right operand only when the left operand is False.
 
@@ -607,7 +619,7 @@ Print adult.Invoke(3)
 
 The two calls print `180` and `360`. Each evaluation of the expression creates a distinct object and copies the listed values at that point. Reassigning an outer variable leaves earlier copies unchanged. A closure created in a loop keeps that iteration's value. Copies remain available for as long as the closure is reachable, including after the enclosing routine returns. Copying the function reference preserves its identity.
 
-`Captures` is required. Use `Captures()` for an empty list. Each entry names a visible variable or parameter and gives the type of the copy. The permitted types are `Integer`, `Integer?`, `Double`, `Boolean`, `String`, `String?`, `DateTime` and `Duration`. Normal assignment conversions apply, so an Integer can supply a Double capture. Parameter and capture names must be unique under case-insensitive comparison.
+`Captures` is required. Use `Captures()` for an empty list. Each entry names a visible variable or parameter and gives the type of the copy. The permitted types are `Integer`, `Integer?`, `Decimal`, `Decimal?`, `Double`, `Boolean`, `String`, `String?`, `DateTime` and `Duration`. Normal assignment conversions apply, so an Integer can supply a Double capture. Parameter and capture names must be unique under case-insensitive comparison.
 
 Each captured name is read-only inside the function. Assignment, shorthand assignment and use as an existing `For` counter are errors. A nested closure must explicitly capture any value it needs from the enclosing function. A named routine or file-level constant remains available under the ordinary name resolution rules. A constant cannot be listed as a capture.
 
@@ -1044,7 +1056,7 @@ Module loading, name resolution, and static type checking are completed for the 
 
 ## 9. Formal grammar
 
-The following EBNF describes version 0.52. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
+The following EBNF describes version 0.53. Keywords in quoted strings are recognised regardless of case. Uppercase EOL and EOF represent the line terminator and end of file. Empty lines may appear between statements, declarations and block delimiters. The lexical token `identifier` excludes reserved keywords. The type checker imposes the additional constraints listed in earlier sections. Type, And, Or, Not, In and Get are also recognised contextually as member names after a dot. Select and Case are recognised contextually in selectStatement and remain valid identifiers. At the start of a statement in a Case body, Case begins the next clause. Const, Exit, Continue and ElseIf are also recognised contextually and remain valid identifiers. Const begins a declaration when an identifier follows it. Exit and Continue begin a statement when a word or the end of the line follows. At the start of a statement, ElseIf followed by `(`, `.`, `[`, `=` or a shorthand operator begins a clause only if Then occurs later on the line.
 
 Delegate begins a declaration when followed by Function. AddressOf begins a function reference when followed by an identifier. Captures introduces the capture list of an anonymous Function. All three words remain available as identifiers elsewhere.
 
@@ -1150,13 +1162,14 @@ closure       = "Function", "(", [ identifier, { ",", identifier } ], ")",
 cast          = ( "Cast" | "TryCast" ), "(", expression, ",", type, ")" ;
 index         = "[", expression, "]" ;
 arguments     = "(", [ expression, { ",", expression } ], ")" ;
-literal       = integerLiteral | doubleLiteral | stringLiteral | textWithValues
+literal       = integerLiteral | doubleLiteral | decimalLiteral | stringLiteral | textWithValues
               | "True" | "False" | "Nothing" ;
 
 identifier    = identifierStart, { identifierPart } ;
 identifierStart = letter | "_" ;
 identifierPart  = letter | identifierDigit | "_" ;
 integerLiteral  = digits ;
+decimalLiteral  = digits, [ ".", digits ], ( "D" | "d" ) ;
 doubleLiteral   = ( digits, ".", digits | ".", digits ),
                   [ exponent ]
                 | digits, exponent ;
@@ -1169,7 +1182,7 @@ textWithValues = "$", quote, { textCharacter | "{", expression, "}" }, quote ;
 textCharacter = plainCharacter | quote, quote | "{", "{" | "}", "}" ;
 ```
 
-The lexical grammar uses Unicode letters for letter and Unicode decimal digits for identifierDigit. The quote terminal is U+0022. A nonQuoteCharacter is any character except a quotation mark or line terminator. A plainCharacter is any nonQuoteCharacter except a brace. In textWithValues, no space may separate the `$` from the quote, and the whole literal is on one line. Integer and Double literal range constraints apply after parsing.
+The lexical grammar uses Unicode letters for letter and Unicode decimal digits for identifierDigit. The quote terminal is U+0022. A nonQuoteCharacter is any character except a quotation mark or line terminator. A plainCharacter is any nonQuoteCharacter except a brace. In textWithValues, no space may separate the `$` from the quote, and the whole literal is on one line. Integer, Double and Decimal literal range constraints apply after parsing.
 
 Here memberExpression, callExpression and indexExpression are postfix expressions terminating in a member selection, a call and an index respectively. End-of-file may substitute for the last EOL. Routine declarations are permitted at top level and as class members; constructors require class scope. MyBase and the reserved member name New are subject to the base access and constructor restrictions in Section 7. Dim requires a type or initializer. The type checker restricts assignment targets, constructor calls, use of Me, property modes and return statements.
 
@@ -1242,10 +1255,11 @@ The routines permit up to 1,048,576 UTF-16 code units of input and 4,096 for the
 
 | Routine | Accepted arguments | Result |
 |---|---|---|
-| ToInt | Integer, Integer?, Double, Boolean, String, String? or Enum | Integer |
-| ToDbl | Integer, Integer?, Double, Boolean, String or String? | Double |
+| ToDecimal | Integer, String, Decimal or Decimal? | Decimal |
+| ToInt | Integer, Integer?, Double, Decimal, Boolean, String, String? or Enum | Integer |
+| ToDbl | Integer, Integer?, Double, Decimal, Boolean, String or String? | Double |
 | ToBool | Integer, Integer?, Double, Boolean, String or String? | Boolean |
-| ToStr | Integer, Integer?, Double, Boolean, String, String?, Enum, DateTime or Duration | String |
+| ToStr | Integer, Integer?, Double, Decimal, Boolean, String, String?, Enum, DateTime or Duration | String |
 
 ToInt truncates a finite Double towards zero and checks that the result fits Integer. It parses signed whole-number strings and returns an enum member's declared numeric value. ToDbl parses finite floating-point strings. Numeric parsing uses a culture-independent decimal representation. ToInt and ToDbl convert Boolean False to 0 and True to 1. ToBool converts finite numeric zero to False and nonzero to True; string inputs must contain True or False, case-insensitively. ToStr produces culture-independent number text, True or False, the original string, the qualified enum member, an ISO UTC date/time string or an invariant constant duration string. Unsupported conversions and out-of-range values are errors.
 
@@ -1254,6 +1268,7 @@ ToInt truncates a finite Double towards zero and checks that the result fits Int
 | Routine | Signature | Behaviour |
 |---|---|---|
 | ValueOr | (String?, String) → String | The text, or the second argument if it is Nothing (0.48) |
+| ValueOr | (Decimal?, Decimal) → Decimal | The number or the fallback when it is Nothing. Both expressions are evaluated. |
 | ValueOr | (Integer?, Integer) → Integer | The number, or the second argument if it is Nothing (0.48) |
 
 ValueOr turns a String? or Integer? into a String or Integer that is always available. The first argument may also be a plain String or Integer. An empty String and zero are values, so the default does not replace them.
@@ -1275,6 +1290,8 @@ Number in this table denotes Integer or Double.
 | Abs | (Number) → Number | Absolute value, preserving type |
 | Min, Max | (Number, Number) → Number | Smaller or larger value respectively |
 | Sqrt | (Number) → Double | Square root of a non-negative value |
+| Round | (Decimal [, Integer]) → Decimal | Scale 0 through 28, default 0. Ties round to even. |
+| FormatNumber | (Decimal, String) → String | Invariant display. Fixed-place formatting rounds midpoint ties away from zero. |
 | Round | (Number) → Double | Nearest whole number, ties towards the even integer |
 | Round | (Number, Integer) → Double | Nearest number with 0 to 15 decimal places, ties towards the even digit (0.48) |
 | Floor, Ceiling | (Number) → Double | Round down or up to a whole number |
@@ -1689,13 +1706,19 @@ Collection utilities operate on typed, one-dimensional arrays. T means the eleme
 | ArrayRemoveAt | (T[], Integer) → T[] | Removes the element at the given index |
 | ArrayConcat | (T[], T[]) → T[] | Concatenates arrays of identical declared element type |
 | ArrayReverse | (T[]) → T[] | Reverses the element order |
-| ArraySort | (T[]) → T[] | Stable ascending sort for Integer, Double, String, DateTime or Duration arrays |
+| ArraySort | (T[]) → T[] | Stable ascending sort for Integer, Double, Decimal, String, DateTime or Duration arrays |
 | ArrayIndexOf | (T[], T) → Integer | First matching index, or -1 if absent |
 | ArrayContains | (T[], T) → Boolean | Tests whether a matching element exists |
 | Split | (String, String) → String[] | Splits literal text on a nonempty separator, preserving empty parts |
 | Join | (String[], String) → String | Joins strings with the supplied separator |
+| ArrayFilter | (T[], predicate) → T[] | Matching elements in source order |
+| ArrayMap | (T[], transform) → U[] | One result per element in source order |
+| ArrayAny, ArrayAll | (T[], predicate) → Boolean | Stop on the first decisive result. Empty input gives False for Any and True for All. |
+| Sum, Average | (Decimal[]) → Decimal | Checked accumulation in order. Empty Sum returns 0D. Empty Average fails. |
 | Sum | (Integer[] or Double[]) → Number | Sequential checked Integer sum or IEEE floating-point sum |
 | Average | (Integer[] or Double[]) → Double | Arithmetic mean |
+
+`Filter`, `Map`, `Any` and `All` are receiver forms of these four array routines. T and U stand for concrete array element types. The callback must be a delegate with one parameter of exactly T. A predicate returns Boolean. A transform returns U. Evaluate the receiver and delegate once, then take a shallow snapshot before the first invocation. Records copy by value and object references remain shared. A missing receiver or delegate fails even for an empty array. Exceptions propagate from the callback. No partial result is returned. Use `ToArray()` for a list. See the [typed callback example](GeoBook-0.53.md).
 
 Array inserts, appended elements and search values follow the usual element assignment rules, including Integer-to-Double widening and compatible reference upcasts. ArraySlice requires non-negative start and count within the array's bounds, allowing an empty slice starting at Length. ArrayInsert accepts indices from 0 through Length. ArrayRemoveAt requires an existing index. Array operations on Nothing produce runtime errors. No returned array can exceed the 1,000,000-element limit.
 
@@ -3016,6 +3039,8 @@ Breakpoints identify an executable source line. The debugger suspends before exe
 Suspended values can be inspected, including array and list elements, dictionary key/value entries, For Each variables and specialised generic call frames, record fields and stored object members. Debug evaluation supports read-only inspection of variables, fields and array elements, including caught Exception properties. Try, Catch and Finally headers are executable breakpoint locations. Exception breakpoint filters can pause before unwinding on any raised exception or when no active Catch can handle the exception. A rethrow can trigger another stop while retaining the original diagnostic location. Each Async sender has its own debugger thread, with breakpoints, stepping, call stack and local-variable inspection. Threads can be suspended independently, so a shared object may continue to change while one execution is paused. Completion handlers run on the thread that scheduled their sender. Program input and program arguments can be provided through the `input` and `args` launch settings. Source paths in bytecode identify the source locations retained at compilation time, so source-level inspection of compiled code requires the matching source files.
 
 ## 15. Version compatibility
+
+Version 0.53 keeps BLBC format 1. Earlier instruction numbers are unchanged. New images using PushDecimal or Decimal literal metadata require a 0.53 reader. New array callbacks and Data routines need the matching runtime. Decimal, DataSnapshot and DataCursor are now type names. See [migration](0.53-migration.md) for source and package checks.
 
 The language version and interpreter version will advance as features are implemented. Existing valid source programs should retain their specified behaviour unless a deliberate, documented language revision changes it.
 

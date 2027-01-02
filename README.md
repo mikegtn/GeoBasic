@@ -2,6 +2,10 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
+[GeoBasic 0.53.0 is in release rehearsal](docs/0.53-release-notes.md). Start with the [Data guide](docs/data.md), [migration notes](docs/0.53-migration.md) and [results](docs/0.53-m4-results.md). The [new GeoBook chapter](docs/GeoBook-0.53.md) and [Appendix A additions](docs/GeoBook-0.53-Appendix-A.md) cover Decimal, array callbacks and direct binding.
+
+Run `geobasic run examples/data-summary/summary.bas Terminal` from the repository root with the candidate. Select a supplier to see the original payments below the summary. The grid shows unpriced records separately.
+
 On the **0.53 development branch**, the [payment review](examples/data-review/README.md) imports CSV or XLSX, keeps exact Decimal amounts and binds accepted rows and diagnostics to a form. See the [M2 binding guide and test results](docs/0.53-m2-results.md). The [M3 walkthrough](docs/0.53-m3-results.md) shows how to bind grouped totals, inspect the original payments and export a report. Both examples need the candidate Data module.
 
 In [GeoBasic 0.52](docs/0.52-release-notes.md), [Import Xml](docs/xml.md) reads and writes flat XML files as native dictionaries and more complex documents as ordered trees. The [Canvas Designer](#canvas-designer) edits layouts with that tree. The [departure board](docs/http-server.md#serving-an-html-page) and [packing list](examples/packing-list.bas) use the same [browser script](docs/http-server.md#updating-part-of-a-page) to update one result in place. Both forms also work with JavaScript disabled. See the [0.52 roadmap](docs/0.52-development-plan.md).
@@ -1436,8 +1440,8 @@ Build and package the extension from the repository root with .NET 10, Node.js a
 Push-Location vscode-extension
 npm test
 Pop-Location
-./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.52.0/editor
-code --install-extension artifacts/geobasic-0.52.0/editor/geobasic-0.43.0.vsix
+./scripts/Build-VSIX.ps1 -OutputDirectory artifacts/geobasic-0.53.0/editor
+code --install-extension artifacts/geobasic-0.53.0/editor/geobasic-0.53.0.vsix
 ```
 
 The extension runs its included GeoBasic DLLs with `dotnet`. For 0.52, install the [required runtimes](#run-locally) or select a self-contained command in the extension settings. Open `examples/counter.bas`, place a breakpoint on a statement in `Increment` and press F5 to debug. The Variables and Call Stack panels show the suspended program state. In the Breakpoints section, enable **All Exceptions** to stop when an exception is raised or **Uncaught Exceptions** to stop when no active catch can handle it. Use F10 to step over a statement, F11 to step into a routine or method, and Shift+F11 to step out. The Command Palette also provides **GeoBasic: Run Active File** and **GeoBasic: Check Active File**.
