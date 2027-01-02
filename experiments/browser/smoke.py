@@ -7,8 +7,11 @@ import sys
 import threading
 from playwright.sync_api import sync_playwright
 
+compressed = "--gzip" in sys.argv
+if compressed:
+    sys.argv.remove("--gzip")
 if len(sys.argv) < 3:
-    sys.exit("Usage: python smoke.py PUBLISH_ROOT chrome [firefox]")
+    sys.exit("Usage: python smoke.py PUBLISH_ROOT chrome [firefox] [--gzip]")
 
 root = Path(sys.argv[1]).resolve()
 assert (root / "index.html").is_file()
@@ -16,6 +19,22 @@ downloaded = []
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    def send_head(self):
+        # Preserve the original MIME type for streamed WebAssembly compilation.
+        path = Path(self.translate_path(self.path))
+        encoded = Path(str(path) + ".gz")
+        if (compressed and "gzip" in self.headers.get("Accept-Encoding", "")
+                and path.is_file() and encoded.is_file()):
+            body = encoded.open("rb")
+            self.send_response(200)
+            self.send_header("Content-Type", self.guess_type(str(path)))
+            self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(encoded.stat().st_size))
+            self.send_header("Vary", "Accept-Encoding")
+            self.end_headers()
+            return body
+        return super().send_head()
+
     def copyfile(self, source, outputfile):
         super().copyfile(source, outputfile)
         downloaded.append(source.tell())
@@ -38,7 +57,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
     url = f"http://127.0.0.1:{server.server_port}/"
     for name in sys.argv[2:]:
         browser = p.firefox.launch() if name == "firefox" else p.chromium.launch(channel=name)
-        print(name, browser.version, flush=True)
+        print(name, browser.version, "gzip" if compressed else "identity", flush=True)
         ctx = browser.new_context()
         page = ctx.new_page()
         page.on("console", lambda m: print(m.type, m.text[:380]) if m.type == "error" else None)
@@ -65,7 +84,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
         ctx.set_offline(True)
         for _ in range(10):
             run()
-        for fixture in ("closure", "amounts", "fault", "corrupt", "probe"):
+        for fixture in ("closure", "amounts", "review", "fault", "corrupt", "probe"):
             page.locator("#fixture").select_option(fixture)
             run()
             run()

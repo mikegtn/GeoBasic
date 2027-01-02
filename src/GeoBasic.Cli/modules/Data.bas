@@ -164,6 +164,8 @@ Module Data
         End Function
     End Class
 
+    Delegate Function RowPredicate(item As Row) As Boolean
+
     Class Groups
         Private snapshot As DataSnapshot
         Private key As String
@@ -175,6 +177,20 @@ Module Data
             Me.snapshot = snapshot
             Me.key = key
         End Sub
+
+        Public ReadOnly Property GroupCount As Integer
+            Get
+                Return DataGroupCount(Me.snapshot, Me.key)
+            End Get
+        End Property
+
+        Public Function Members(index As Integer) As Table
+            Return New Table(DataMembers(Me.snapshot, Me.key, index))
+        End Function
+
+        Public Function Count() As Table
+            Return New Table(DataCountBy(Me.snapshot, Me.key))
+        End Function
 
         Public Function Sum(column As String) As Table
             Return New Table(DataGroupSum(Me.snapshot, Me.key, column))
@@ -216,6 +232,43 @@ Module Data
         Public Function Preview(offset As Integer, limit As Integer) As Table
             Return New Table(DataPreview(Me.snapshot, offset, limit))
         End Function
+
+        Public Function SelectColumns(names As String[]) As Table
+            Return New Table(DataSelectColumns(Me.snapshot, names))
+        End Function
+
+        Public Function Rename(oldName As String, newName As String) As Table
+            Return New Table(DataRename(Me.snapshot, oldName, newName))
+        End Function
+
+        Public Function Filter(predicate As RowPredicate) As Table
+            If predicate = Nothing Then
+                Throw "Filter requires a row predicate."
+            End If
+            ' Dispatch through GeoBasic so closures, failures and source spans
+            ' behave exactly as in an ordinary loop. Publish only on success.
+            Dim keep = New Boolean[Me.RowCount]
+            For i As Integer = 0 To keep.Length - 1
+                keep[i] = predicate.Invoke(Me.Row(i))
+            Next i
+            Return New Table(DataFilter(Me.snapshot, keep))
+        End Function
+
+        Public Function SortBy(name As String, descending As Boolean) As Table
+            Return New Table(DataSortBy(Me.snapshot, name, descending))
+        End Function
+
+        Public Function Lookup(other As Table, leftKey As String, rightKey As String) As Table
+            Return New Table(DataLookup(Me.snapshot, other.snapshot, leftKey, rightKey))
+        End Function
+
+        Public Sub WriteCsv(path As String)
+            DataWriteCsv(Me.snapshot, path, False)
+        End Sub
+
+        Public Sub WriteDisplayCsv(path As String)
+            DataWriteCsv(Me.snapshot, path, True)
+        End Sub
 
         Public Function ConvertColumn(name As String, kind As ColumnKind) As Conversion
             Dim target = ""
@@ -320,6 +373,34 @@ Module Data
             End Get
         End Property
     End Class
+
+    Class CsvReader
+        Private cursor As DataCursor
+
+        Public Sub New(path As String, batchSize As Integer)
+            Me.cursor = DataCursorOpen(path, batchSize)
+        End Sub
+
+        Public Function ReadBatch() As Table
+            Dim batch = DataCursorRead(Me.cursor)
+            If batch = Nothing Then
+                Return Nothing
+            End If
+            Return New Table(batch)
+        End Function
+
+        Public Sub Close()
+            DataCursorClose(Me.cursor)
+        End Sub
+    End Class
+
+    Function OpenCsv(path As String, batchSize As Integer) As CsvReader
+        Return New CsvReader(path, batchSize)
+    End Function
+
+    Function FromCsv(source As CsvTable) As Table
+        Return New Table(DataFromCsv(source))
+    End Function
 
     Function ReadCsv(path As String) As Table
         Return New Table(DataSnapshotCsv(path))

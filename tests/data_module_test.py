@@ -41,7 +41,40 @@ def exercise(work, compilers):
     rejects = (FIXTURES / "expected-rejections.csv").read_text("utf-8").splitlines()[1:]
     programs["types"] = ((ROOT / "tests/data_module.bas").read_text("utf-8"),
                          "\n".join([*rejects, "PASS typed snapshots", ""]), None)
+    (work / "prices.csv").write_bytes(
+        b'Amount,Key,Note\r\n0.10,001,=1+1\r\n-2.50,002,"a,b"\r\n0.20,003,""\r\n'
+        b'0.10,001,"say ""yes"""\r\n0.30,004,"one\ntwo"\r\n')
+    (work / "labels.csv").write_bytes(b"Code,Team\n001,South\n002,North\n")
+    (work / "teams.csv").write_bytes(b"Name,Region\nSouth,S\nNorth,N\n")
+    (work / "risk.csv").write_bytes(b"=Column,Note\n +1,\tcmd\n@task,  -2\n\"\rDanger\",\"\nDanger\"\n")
+    machine = (b'Key,Cost,Note,Team,Matched\r\n001,0.10,=1+1,South,True\r\n'
+               b'002,-2.50,"a,b",North,True\r\n003,0.20,"",,False\r\n'
+               b'001,0.10,"say ""yes""",South,True\r\n004,0.30,"one\ntwo",,False\r\n')
+    expected_files = {
+        "machine.csv": machine,
+        "display.csv": machine.replace(b"=1+1", b"'=1+1"),
+        "safe.csv": b"'=Column,Note\r\n' +1,'\tcmd\r\n'@task,'  -2\r\n\"'\rDanger\",\"'\nDanger\"\r\n",
+    }
+    programs["transforms"] = ((ROOT / "tests/data_transforms.bas").read_text("utf-8"),
+                              "PASS transforms, summary binding and exports\n", None)
     errors = {
+        "duplicate-fields": ('Data.ReadCsv("empty.csv").SelectColumns(Split("Key|Key", "|"))', "duplicate"),
+        "rename": ('Data.ReadCsv("empty.csv").Rename("Amount", "Key")', "duplicate"),
+        "group-index": ('Data.ReadCsv("empty.csv").GroupBy("Key").Members(0)', "out of range"),
+        "count-clash": ('Data.ReadCsv("empty.csv").Rename("Key", "Count").GroupBy("Count").Count()', "collides"),
+        "null-predicate": ('Data.ReadCsv("empty.csv").Filter(Nothing)', "predicate"),
+        "unknown-sort": ('Data.ReadCsv("empty.csv").SortBy("key", False)', "Unknown column"),
+        "duplicate-key": ('Data.ReadCsv("labels.csv").Lookup(Data.ReadCsv("small.csv"), "Code", "Key")', "duplicated"),
+        "type-clash": ('Data.ReadCsv("empty.csv").Lookup(Data.ReadCsv("prices.csv").ConvertColumn("Amount", '
+                       'Data.ColumnKind.Decimal).Accepted.SelectColumns(Split("Amount", "|")), "Key", "Amount")', "same type"),
+        "collision": ('Data.ReadCsv("small.csv").Lookup(Data.ReadCsv("labels.csv").Rename("Team", "Amount"), '
+                      '"Key", "Code")', "duplicate"),
+        "missing-key": ('Data.ReadCsv("teams.csv").Lookup(Data.ReadCsv("prices.csv").Lookup('
+                        'Data.ReadCsv("labels.csv"), "Key", "Code").SelectColumns(Split("Team", "|")), '
+                        '"Name", "Team")', "missing"),
+        "missing-summand": ('Data.ReadCsv("prices.csv").SelectColumns(Split("Key", "|")).Lookup('
+                             'Data.ReadCsv("labels.csv").Rename("Team", "Amount").ConvertColumn("Amount", '
+                             'Data.ColumnKind.Decimal).Accepted, "Key", "Code").GroupBy("Key").Sum("Amount")', "Missing Decimal"),
         "ragged": ('Data.ReadCsv("ragged.csv")', "line 2"),
         "duplicate": ('Data.ReadCsv("duplicate.csv")', "duplicate"),
         "ordinal": ('Data.ReadCsv("empty.csv").ConvertColumn("amount", Data.ColumnKind.Decimal)', "Unknown column"),
@@ -82,6 +115,11 @@ def exercise(work, compilers):
                 reason = f"broken.csv: {reason} at line 3"
             for file in (script, image):
                 actual = run("run", file, failure=reason)
+                if key == "transforms":
+                    for name, expected in expected_files.items():
+                        actual_bytes = (work / name).read_bytes()
+                        assert actual_bytes == expected, (name, actual_bytes, expected)
+                        (work / name).unlink()
                 if stdout is not None:
                     assert actual == stdout, (key, actual, stdout)
             print("PASS", path.name, key, "source and bytecode", flush=True)

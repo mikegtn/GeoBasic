@@ -9,7 +9,7 @@ internal static class ModuleLinker
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> BuiltinTypes = new(Names)
     {
-        "Integer", "Double", "Decimal", "Decimal?", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "DataSnapshot", "JsonValue", "Exception", "HttpResponse", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?",
+        "Integer", "Double", "Decimal", "Decimal?", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "DataSnapshot", "DataCursor", "JsonValue", "Exception", "HttpResponse", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?",
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType, McpBindings.BinaryType, McpBindings.ProgramResultType, PatternLibrary.MatchResultType,
         InferenceBindings.ConversationType, InferenceBindings.StreamType, MapBindings.ViewType, MapBindings.LayerType,
         UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType, UiBindings.CanvasType,

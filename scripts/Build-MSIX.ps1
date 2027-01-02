@@ -61,6 +61,7 @@ $referenceTemplate = Join-Path $TemplateDirectory 'geobasic-cs.exe'
 $httpApi = Join-Path $TemplateDirectory 'modules/HttpApi.blc'
 $dataModule = Join-Path $TemplateDirectory 'modules/Data.blc'
 $xmlModule = Join-Path $TemplateDirectory 'modules/Xml.blc'
+$packagedModules = @($httpApi, $xmlModule, $dataModule)
 $notices = Join-Path $TemplateDirectory 'Notices'
 if (!(Test-Path -LiteralPath $template -PathType Leaf) -or
     !(Test-Path -LiteralPath $referenceTemplate -PathType Leaf) -or
@@ -119,7 +120,7 @@ New-Item -ItemType Directory -Path $stage | Out-Null
 Copy-Item -LiteralPath $template -Destination (Join-Path $stage 'geobasic.exe')
 Copy-Item -LiteralPath $referenceTemplate -Destination (Join-Path $stage 'geobasic-cs.exe')
 New-Item -ItemType Directory -Path (Join-Path $stage 'modules') -Force | Out-Null
-Copy-Item -LiteralPath $httpApi,$xmlModule -Destination (Join-Path $stage 'modules')
+Copy-Item -LiteralPath $packagedModules -Destination (Join-Path $stage 'modules')
 Copy-Item -LiteralPath $notices -Destination (Join-Path $stage 'Notices') -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'installer/msix/Assets') -Destination $stage -Recurse
 Copy-Item -LiteralPath (Join-Path $root 'installer/README.md') -Destination (Join-Path $stage 'README.md')
@@ -210,7 +211,7 @@ $stagedReferenceHash = (Get-FileHash -LiteralPath $stagedReferenceExe -Algorithm
 $unpackedReferenceExe = Join-Path $unpacked 'geobasic-cs.exe'
 $unpackedReferenceHash = (Get-FileHash -LiteralPath $unpackedReferenceExe -Algorithm SHA256).Hash
 if ($stagedReferenceHash -ne $unpackedReferenceHash) { throw 'The packaged reference launcher differs from the published executable.' }
-foreach ($module in @($httpApi, $xmlModule)) {
+foreach ($module in $packagedModules) {
     $moduleName = Split-Path -Leaf $module
     if ((Get-FileHash -LiteralPath (Join-Path $unpacked "modules/$moduleName")).Hash -ne (Get-FileHash -LiteralPath $module).Hash) {
         throw "The packaged $moduleName differs from the published module."

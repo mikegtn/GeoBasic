@@ -4,7 +4,7 @@ using System.Text;
 
 namespace GeoBasic.Core;
 
-// The Data module will consume these internal readers. Keep the existing CsvTable
+// The Data module uses these internal readers. Keep the existing CsvTable
 // and Spreadsheet surfaces independent of schema conversion and provenance.
 internal enum DataCellKind { Missing, Text, Number, Boolean, Date, Formula, Error }
 
@@ -120,26 +120,28 @@ internal sealed class DataCsvReader : IDisposable
 
     public void Dispose() => reader.Dispose();
 
+    internal DataCell[]? ReadRow()
+    {
+        long first = line;
+        var fields = ReadFields(out long last, Headers.Length);
+        if (fields is null) return null;
+        if (fields.Length != Headers.Length)
+            throw new InvalidDataException($"CSV width differs from header on line {first}.");
+        record++;
+        var row = new DataCell[fields.Length];
+        for (int i = 0; i < row.Length; i++)
+            row[i] = new(source, "", record, first, last, "", Headers[i], DataCellKind.Text, fields[i], false);
+        return row;
+    }
+
     internal List<DataCell[]>? ReadBatch()
     {
         var rows = new List<DataCell[]>();
-        while (rows.Count < batchSize)
-        {
-            long first = line;
-            var fields = ReadFields(out long last);
-            if (fields is null) break;
-            if (fields.Length != Headers.Length)
-                throw new InvalidDataException($"CSV width differs from header on line {first}.");
-            record++;
-            var row = new DataCell[fields.Length];
-            for (int i = 0; i < row.Length; i++)
-                row[i] = new(source, "", record, first, last, "", Headers[i], DataCellKind.Text, fields[i], false);
-            rows.Add(row);
-        }
+        while (rows.Count < batchSize && ReadRow() is { } row) rows.Add(row);
         return rows.Count == 0 ? null : rows;
     }
 
-    private string[]? ReadFields(out long last)
+    private string[]? ReadFields(out long last, int width = BasicArray.MaxLength)
     {
         last = line;
         if (reader.Peek() < 0) return null;
@@ -173,7 +175,12 @@ internal sealed class DataCsvReader : IDisposable
                 fields.Add(field.ToString());
                 field.Clear();
                 closed = false;
-                if (ch == ',') continue;
+                if (ch == ',')
+                {
+                    if (fields.Count >= width)
+                        throw new InvalidDataException($"CSV width exceeds {width} fields on line {first}.");
+                    continue;
+                }
                 if (ch == '\r' && reader.Read() != '\n')
                     throw new InvalidDataException($"Expected LF at line {line}.");
                 last = line;
@@ -186,6 +193,67 @@ internal sealed class DataCsvReader : IDisposable
             else field.Append((char)ch);
         }
     }
+}
+
+// The reader is owned by this cursor, never by an individual snapshot. Closing
+// one alias closes the cursor for all aliases. EOF is repeatable until Close.
+internal sealed class DataCursor : IDisposable
+{
+    private readonly object gate = new();
+    private readonly string path;
+    private DataCsvReader? input;
+    private bool closed;
+
+    internal DataCursor(string path, long batchSize, SourceSpan span)
+    {
+        if (batchSize is < 1 or > BasicArray.MaxLength)
+            throw new BasicException(span, $"CSV batch size must be between 1 and {BasicArray.MaxLength}.");
+        this.path = path;
+        try { input = new DataCsvReader(path, (int)batchSize); }
+        catch (Exception error) when (IsReaderError(error)) { throw Failure(span, error); }
+    }
+
+    internal DataSnapshot? ReadBatch(SourceSpan span)
+    {
+        lock (gate)
+        {
+            if (closed) throw new BasicException(span, $"{path}: CSV reader is closed.");
+            if (input is null) return null;
+            try
+            {
+                if (input.ReadBatch() is { } rows)
+                    return DataSnapshot.FromSource(input.Headers, rows);
+                input.Dispose();
+                input = null;
+                return null;
+            }
+            catch (Exception error) when (IsReaderError(error))
+            {
+                // A malformed record may already have consumed part of the next
+                // batch. Never allow a retry to treat the remaining tail as EOF.
+                Close();
+                throw Failure(span, error);
+            }
+        }
+    }
+
+    private static bool IsReaderError(Exception error) => error is
+        InvalidDataException or IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException;
+
+    private BasicException Failure(SourceSpan span, Exception error) =>
+        new(span, $"{path}: {(error is DecoderFallbackException ? "Invalid UTF-8." : error.Message)}");
+
+    internal void Close()
+    {
+        lock (gate)
+        {
+            closed = true;
+            input?.Dispose();
+            input = null;
+        }
+    }
+
+    public void Dispose() => Close();
 }
 
 internal sealed record DataWorksheet(string[] Headers, IReadOnlyList<DataCell[]> Rows)

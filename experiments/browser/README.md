@@ -7,17 +7,18 @@ Can a desktop-compiled GeoBasic program run locally in a browser tab using the e
 | [Array sum](probe.bas) | `9007199254740993`, one above 2⁵³, sent as text |
 | [Closure](closure.bas) | `15` using the value captured before reassignment |
 | [Decimal and array callback](amounts.bas) | `0.30` from two accepted amounts and one filtered out |
+| [Bound payment review](review.bas) | Bind a grouped Decimal total and then the diagnostic to one headless grid. Print `001 0.30` and `3 TBC invalid_decimal`. |
 | [Runtime error](fault.bas) | `fault.bas:2:9 Division by zero.` |
 | Damaged checksum | Reject a copy of the first image with one checksum bit flipped |
 | [Loop](loop.bas) | Signal from Print inside the loop, then **Stop** or a five-second timeout. Never run this one on the desktop. |
 
-[First run and timings](M0-results.md) · [Extended checks](M1-results.md)
+[First run and timings](M0-results.md) · [Extended checks](M1-results.md) · [M3 binding and transfer measurements](../../docs/0.53-m3-results.md#browser)
 
 ## Reproduce from the repository root
 
 Use Python 3 and the .NET 10 SDK. Capture `dotnet --info` and `dotnet workload list`. These experiments use the WebAssembly SDK directly. If the SDK requests extra tools, record the precise diagnostic and install them only on the experiment machine.
 
-1. Build the desktop CLI with the checkout’s reference compiler. Compile the five reviewed source files. The script checks desktop transcripts and the location of the deliberate runtime error. It only compiles the infinite loop.
+1. Build the desktop CLI with the checkout’s reference compiler. Compile the six reviewed source files. The script checks desktop transcripts and the location of the deliberate runtime error. It only compiles the infinite loop.
 
    ```sh
    dotnet build src/GeoBasic.Cli -c Release
@@ -29,16 +30,17 @@ Use Python 3 and the .NET 10 SDK. Capture `dotnet --info` and `dotnet workload l
 2. Publish the worker. Save the complete log including any restore or trimming warnings. Serve only the published static assets over loopback.
 
    ```sh
-   dotnet publish experiments/browser/GeoBasic.BrowserProbe.csproj -c Release -o artifacts/browser-m1
-   python -m http.server 8765 --bind 127.0.0.1 --directory artifacts/browser-m1/wwwroot
+   dotnet publish experiments/browser/GeoBasic.BrowserProbe.csproj -c Release -o artifacts/browser-m3
+   python -m http.server 8765 --bind 127.0.0.1 --directory artifacts/browser-m3/wwwroot
    ```
 
-3. Open [the local probe](http://127.0.0.1:8765/), start recording requests and press **Run**. Expect **PASS** and the exact desktop digits. Set the browser network offline after the first output. Run again without refreshing the page and try the closure, amounts, error and checksum cases. Check for new requests. Restore connectivity before restarting the worker. For the loop, wait until **Loop active** appears, then press **Stop**. Choose the array sum and run again. Repeat the loop without pressing Stop to check the timeout.
+3. Open [the local probe](http://127.0.0.1:8765/), start recording requests and press **Run**. Expect **PASS** and the exact desktop digits. Set the browser network offline after the first output. Run again without refreshing the page and try the closure, amounts, review, error and checksum cases. Check for new requests. Restore connectivity before restarting the worker. For the loop, wait until **Loop active** appears, then press **Stop**. Choose the array sum and run again. Repeat the loop without pressing Stop to check the timeout.
 
-4. For automated checks use Python with Playwright, installed Chrome and the matching Playwright Firefox binary. The script runs its own uncached, uncompressed loopback server and uses isolated browser contexts.
+4. For automated checks use Python with Playwright, installed Chrome and the matching Playwright Firefox binary. The script runs its own uncached loopback server and uses isolated browser contexts. Run once with plain assets and once with the SDK gzip files where available.
 
    ```sh
-   python experiments/browser/smoke.py artifacts/browser-m1/wwwroot chrome firefox
+   python experiments/browser/smoke.py artifacts/browser-m3/wwwroot chrome firefox
+   python experiments/browser/smoke.py artifacts/browser-m3/wwwroot chrome firefox --gzip
    ```
 
 ## Execution and limits
@@ -53,4 +55,4 @@ No uploads or user-supplied programs are accepted. The fixed fixtures use no nat
 
 Record the commit, compiler, SDK, workloads, OS, hardware, browser version and build mode. Keep desktop transcripts, build warnings and the first failing command if any. Record the exact output, console errors, offline requests, cancellation and restart results.
 
-The harness takes five new-worker timings with caching disabled, then ten offline repeats of the integer sum. Retain raw timings and medians. Click-to-output includes verification on first use. The server counts response body bytes served through first output, excluding HTTP headers. Separate these from on-disk compressed sizes and record peak memory if observable. Identify unmeasured items explicitly.
+The harness takes five new-worker timings with caching disabled, then ten offline repeats of the integer sum and two passes each over six cases. Retain raw timings and medians. Click-to-output includes verification on first use. The server counts response body bytes served through first output, excluding HTTP headers. Separate these from on-disk compressed sizes and record peak memory if observable. Identify unmeasured items explicitly.

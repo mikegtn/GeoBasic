@@ -22,6 +22,10 @@ on:
       - 'tests/xml/**'
       - 'tests/xml_module_test.py'
       - 'tests/data_module*'
+      - 'tests/data_transforms.bas'
+      - 'tests/data_stream*'
+      - 'tests/data_scale.bas'
+      - 'experiments/geo/**'
       - 'tests/data_review*'
       - 'tests/fixtures/m0-data/**'
       - 'examples/data-review/**'
@@ -117,6 +121,10 @@ jobs:
           if ($LASTEXITCODE) { throw 'Data module checks failed.' }
           python tests/data_review.py @commands
           if ($LASTEXITCODE) { throw 'Direct data binding checks failed.' }
+          python tests/data_stream.py @commands
+          if ($LASTEXITCODE) { throw 'Streaming CSV checks failed.' }
+          python experiments/geo/check.py @commands
+          if ($LASTEXITCODE) { throw 'Geography and lookup checks failed.' }
       # Run each suite even if a different set of checks failed on this runner.
       - name: Install the independent Python client
         id: client

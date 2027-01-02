@@ -12,6 +12,19 @@ internal static class StructuredFileLibrary
 
     private static readonly Dictionary<string, Signature> Signatures = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["DataCursorOpen"] = new("DataCursor", "String", "Integer"),
+        ["DataCursorRead"] = new("DataSnapshot", "DataCursor"),
+        ["DataCursorClose"] = new("Void", "DataCursor"),
+        ["DataFromCsv"] = new("DataSnapshot", "CsvTable"),
+        ["DataSelectColumns"] = new("DataSnapshot", "DataSnapshot", "String[]"),
+        ["DataRename"] = new("DataSnapshot", "DataSnapshot", "String", "String"),
+        ["DataFilter"] = new("DataSnapshot", "DataSnapshot", "Boolean[]"),
+        ["DataSortBy"] = new("DataSnapshot", "DataSnapshot", "String", "Boolean"),
+        ["DataLookup"] = new("DataSnapshot", "DataSnapshot", "DataSnapshot", "String", "String"),
+        ["DataMembers"] = new("DataSnapshot", "DataSnapshot", "String", "Integer"),
+        ["DataCountBy"] = new("DataSnapshot", "DataSnapshot", "String"),
+        ["DataGroupCount"] = new("Integer", "DataSnapshot", "String"),
+        ["DataWriteCsv"] = new("Void", "DataSnapshot", "String", "Boolean"),
         ["DataSnapshotCsv"] = new("DataSnapshot", "String"),
         ["DataSnapshotExcel"] = new("DataSnapshot", "String", "String", "Integer"),
         ["DataHeadings"] = new("String[]", "DataSnapshot"),
@@ -74,6 +87,7 @@ internal static class StructuredFileLibrary
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name);
 
     internal static bool IsExternalOperation(string operation) => operation is
+        "DATACURSOROPEN" or "DATACURSORREAD" or "DATACURSORCLOSE" or "DATAWRITECSV" or
         "DATASNAPSHOTCSV" or "DATASNAPSHOTEXCEL" or "DATABINDVIEW" or
         "READLINES" or "WRITELINES" or "APPENDTEXT" or "FILESIZE" or "DIRECTORYEXISTS" or
         "CREATEDIRECTORY" or "READCSV" or "WRITECSV" or "READJSON" or "WRITEJSON";
@@ -103,6 +117,19 @@ internal static class StructuredFileLibrary
         {
             return name.ToUpperInvariant() switch
             {
+                "DATACURSOROPEN" => new DataCursor(Text(args[0]), (long)args[1]!, span),
+                "DATACURSORREAD" => Cursor(args[0], span).ReadBatch(span),
+                "DATACURSORCLOSE" => CloseCursor(args[0], span),
+                "DATAFROMCSV" => DataSnapshot.FromCsv(Csv(args[0], span), span),
+                "DATASELECTCOLUMNS" => Snapshot(args[0], span).SelectColumns(Strings(args[1], span), span),
+                "DATARENAME" => Snapshot(args[0], span).Rename(Text(args[1]), Text(args[2]), span),
+                "DATAFILTER" => Snapshot(args[0], span).Filter((BasicArray?)args[1], span),
+                "DATASORTBY" => Snapshot(args[0], span).SortBy(Text(args[1]), (bool)args[2]!, span),
+                "DATALOOKUP" => Snapshot(args[0], span).Lookup(Snapshot(args[1], span), Text(args[2]), Text(args[3]), span),
+                "DATAMEMBERS" => Snapshot(args[0], span).Members(Text(args[1]), (long)args[2]!, span),
+                "DATACOUNTBY" => Snapshot(args[0], span).CountBy(Text(args[1]), span),
+                "DATAGROUPCOUNT" => Snapshot(args[0], span).GroupCount(Text(args[1]), span),
+                "DATAWRITECSV" => Snapshot(args[0], span).WriteCsv(Text(args[1]), (bool)args[2]!, span),
                 "DATASNAPSHOTCSV" => DataSnapshot.Read(Text(args[0]), span),
                 "DATASNAPSHOTEXCEL" => DataSnapshot.Read(Text(args[0]), span, Text(args[1]), (long)args[2]!),
                 "DATAHEADINGS" => Snapshot(args[0], span).Headings(span),
@@ -183,6 +210,15 @@ internal static class StructuredFileLibrary
         {
             throw new BasicException(span, $"'{name}' failed: file contains invalid UTF-8.");
         }
+    }
+
+    private static DataCursor Cursor(object? value, SourceSpan span) =>
+        value as DataCursor ?? throw new BasicException(span, "Cannot read a DataCursor from Nothing.");
+
+    private static object? CloseCursor(object? value, SourceSpan span)
+    {
+        Cursor(value, span).Close();
+        return null;
     }
 
     private static DataSnapshot Snapshot(object? value, SourceSpan span) =>

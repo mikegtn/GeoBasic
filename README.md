@@ -2,7 +2,7 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-On the **0.53 development branch**, the [payment review](examples/data-review/README.md) imports CSV or XLSX, keeps exact Decimal amounts and binds accepted rows and diagnostics to a form. See the [M2 binding guide and test results](docs/0.53-m2-results.md). This example needs the candidate Data module.
+On the **0.53 development branch**, the [payment review](examples/data-review/README.md) imports CSV or XLSX, keeps exact Decimal amounts and binds accepted rows and diagnostics to a form. See the [M2 binding guide and test results](docs/0.53-m2-results.md). The [M3 walkthrough](docs/0.53-m3-results.md) shows how to bind grouped totals, inspect the original payments and export a report. Both examples need the candidate Data module.
 
 In [GeoBasic 0.52](docs/0.52-release-notes.md), [Import Xml](docs/xml.md) reads and writes flat XML files as native dictionaries and more complex documents as ordered trees. The [Canvas Designer](#canvas-designer) edits layouts with that tree. The [departure board](docs/http-server.md#serving-an-html-page) and [packing list](examples/packing-list.bas) use the same [browser script](docs/http-server.md#updating-part-of-a-page) to update one result in place. Both forms also work with JavaScript disabled. See the [0.52 roadmap](docs/0.52-development-plan.md).
 

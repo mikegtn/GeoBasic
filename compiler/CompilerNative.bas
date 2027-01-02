@@ -616,7 +616,7 @@ Module CompilerNative
             End If
             Return JsonMappedType(Mid(typeName, Len(stringKeyPrefix) + 1, Len(typeName) - Len(stringKeyPrefix) - 1))
         End If
-        If Left(typeName, 12) = "KeyValuePair" Or typeName = "CsvTable" Or typeName = "DataSnapshot" Or typeName = "Exception" Or typeName = "Void" Then
+        If Left(typeName, 12) = "KeyValuePair" Or typeName = "CsvTable" Or typeName = "DataSnapshot" Or typeName = "DataCursor" Or typeName = "Exception" Or typeName = "Void" Then
             Return False
         End If
         Return Not IsType(typeName)

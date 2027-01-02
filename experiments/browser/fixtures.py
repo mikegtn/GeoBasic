@@ -9,6 +9,7 @@ expected = {
     "probe": "9007199254740993\n",
     "closure": "15\n",
     "amounts": "0.30\n",
+    "review": "001 0.30\n3 TBC invalid_decimal\n",
     "fault": None,
     "loop": None,
 }

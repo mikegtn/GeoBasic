@@ -1,6 +1,6 @@
 # Geography experiments for 0.53
 
-Both programs run on GeoBasic 0.52.0. The boundaries and amounts are synthetic. Run from this directory.
+The map join needs the GeoBasic 0.53 M3 candidate with the packaged Data module. The point tests also run on 0.52.0. The boundaries and amounts are synthetic. Run from this directory.
 
 ```sh
 geobasic run join.bas accepted.csv accepted
@@ -10,9 +10,11 @@ geobasic run points.bas
 
 ## G1 • report by authority
 
-The two CSVs mirror LA-Spend's M0 expected reports. Pass the path to either original report instead to check the application boundary. No application checkout or live data source is needed. The source must contain one basis, December 2025 and the 1 April 2025 boundary vintage. All amounts are signed integer pence. One nonempty code is required per row. A missing observation is represented by absence of the row. A row with an unpriced rejection carries its accepted subtotal and incomplete coverage.
+The two CSVs mirror LA-Spend's synthetic controls. Pass the path to a report from the CLI to check a fresh export. No application checkout or live data source is needed. The source must contain one basis, December 2025 and the 1 April 2025 boundary vintage. All amounts are signed integer pence. One nonempty code is required per row. A missing observation is represented by absence of the row. A row with an unpriced rejection carries its accepted subtotal and incomplete coverage.
 
-The dictionary join produces an offline PNG, a self-contained Leaflet HTML map and a companion CSV in `output/`. The companion table and console give the amount, legend and colour by feature. The map represents expenditure reported by an authority. No supplier address is inferred.
+[join.bas](join.bas) reads the summary with `Data.ReadCsv` and converts pence and rejection counts to Integer. It checks coverage, period, basis and boundary vintage before drawing. `Data.FromCsv` takes the feature codes in GeoJSON order. The first `Lookup` matches each feature to its observation and the second finds any reported codes without geometry. Each lookup rejects duplicate keys on its right side. The two checks together require unique codes on both sides.
+
+The program produces an offline PNG, a self-contained Leaflet HTML map and a companion CSV in `output/`. The companion table and console give the amount, legend and colour by feature. The map represents expenditure reported by an authority. No supplier address is inferred.
 
 | Code | Accepted pence | Adjusted pence | Fill | Reason |
 | --- | ---: | ---: | --- | --- |
@@ -22,7 +24,15 @@ The dictionary join produces an offline PNG, a self-contained Leaflet HTML map a
 
 Other complete values use white for zero, purple for net credits and light green below £1,000. The two normal maps have the same colours by design. A change to the accepted subtotal for B does not resolve the unknown payment.
 
-**M0 checks.** The two reports from the separate application repository reconciled to 285000p and 225000p with zero unmatched. Both printed the assignments above and generated three files each. Duplicate A and a B vintage from April 2024 each failed. Setting A to zero and changing B's code to TEST-X produced a white A, grey B and C and an unmatched 145000p. Replace the dictionary lookup with Data.Lookup when available and require the same results.
+### M3 checks
+
+The Windows x64 candidate ran the actual synthetic LA-Spend exports through both installed compilers, from source and compiled programs. They gave the assignments above. Accepted spending was 285000p and adjusted spending was 225000p, each with 0p unmatched. The [test harness](check.py) compared compiled images, checked the map files and inspected the companion CSV. It also rejected a duplicate summary code, a duplicate boundary code, the wrong vintage, fractional pence and a conflicting rejection count. A separate case mapped A at zero, left B and C without observations and reported 145000p unmatched for TEST-X.
+
+Run the checks from this directory with paths to the installed commands. Omit `--reports` for the included control files. The reports directory must contain `accepted.csv` and `adjusted.csv` from the seven-row demonstration.
+
+```sh
+python check.py path/to/geobasic path/to/geobasic-cs --reports path/to/reports
+```
 
 ## G2 • headless point classification
 

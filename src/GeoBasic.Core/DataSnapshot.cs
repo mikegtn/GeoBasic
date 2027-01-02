@@ -5,7 +5,7 @@ namespace GeoBasic.Core;
 
 // Opaque backing for Data.Table. A source token survives an explicit conversion.
 // Pages and rejects share immutable rows. Display cells are materialised on demand.
-internal sealed class DataSnapshot
+internal sealed partial class DataSnapshot
 {
     private readonly record struct Field(DataCell? Origin, object? Value)
     {
@@ -51,18 +51,18 @@ internal sealed class DataSnapshot
                 if (header is < 1 or > SpreadsheetCoordinates.MaxRows)
                     throw new InvalidDataException("Invalid worksheet header row.");
                 var source = DataWorksheet.Read(path, sheet, (int)header);
-                return new(source.Headers, source.Rows.Select(SourceRow).ToArray());
+                return FromSource(source.Headers, source.Rows, workbook: true);
             }
 
             using var reader = new DataCsvReader(path, 1);
             var result = new List<Field[]>();
-            while (reader.ReadBatch() is { } batch)
+            while (reader.ReadRow() is { } row)
             {
                 if ((long)(result.Count + 2) * reader.Headers.Length > BasicArray.MaxLength)
                     throw new InvalidDataException("CSV snapshot exceeds the field limit.");
-                result.Add(SourceRow(batch[0]));
+                result.Add(SourceRow(row));
             }
-            return new(reader.Headers, result.ToArray());
+            return new(reader.Headers, result.ToArray(), Enumerable.Repeat("String", reader.Headers.Length).ToArray());
         }
         catch (Exception error) when (error is InvalidDataException or IOException or UnauthorizedAccessException
             or InvalidOperationException or ArgumentException or FormatException or XmlException or OverflowException)
@@ -207,23 +207,18 @@ internal sealed class DataSnapshot
         int k = Column(key, span), a = Column(amount, span);
         if (a == k || types[a] != "Decimal")
             throw new BasicException(span, "Group sum requires a distinct Decimal column.");
-        var positions = new Dictionary<object, int>();
         var totals = new List<Field[]>();
-        foreach (var row in rows)
+        foreach (var group in Buckets(k))
         {
-            var field = row[k];
-            // Distinguish missing, text and other unconverted workbook tokens.
-            object id = field.Value ?? (field.Origin!.Kind, field.Origin.Raw);
-            if (!positions.TryGetValue(id, out int group))
+            decimal total = 0;
+            foreach (var row in group)
             {
-                positions.Add(id, group = totals.Count);
-                totals.Add([field, new(null, 0m)]);
+                if (row[a].Value is not decimal number)
+                    throw new BasicException(span, $"Missing Decimal value in '{amount}'.");
+                try { total += number; }
+                catch (OverflowException) { throw new BasicException(span, "Decimal overflow in group sum."); }
             }
-            if (row[a].Value is not decimal number)
-                throw new BasicException(span, $"Missing Decimal value in '{amount}'.");
-            var total = totals[group];
-            try { total[1] = new(null, (decimal)total[1].Value! + number); }
-            catch (OverflowException) { throw new BasicException(span, "Decimal overflow in group sum."); }
+            totals.Add([group[0][k], new(null, total)]);
         }
         return new([key, amount], totals.ToArray(), [types[k], "Decimal"]);
     }
