@@ -368,6 +368,8 @@ internal static class EverydayLibraryTests
             "'ValueOr' expects (String?, String) or (Integer?, Integer), but received (Nothing, String).");
         Reject("Dim text As String?\nPrint ValueOr(text, 3)",
             "'ValueOr' expects (String?, String) or (Integer?, Integer), but received (String?, Integer).");
+        Reject("Dim amount As Decimal?\nPrint ValueOr(amount, 1.0)",
+            "or (Decimal?, Decimal), but received (Decimal?, Double).");
         Reject("Print ValueOr(1.5, 2.5)", "but received (Double, Double).");
         Reject("Print ValueOr(\"x\")", "'ValueOr' expects 2 arguments, but received 1.");
 

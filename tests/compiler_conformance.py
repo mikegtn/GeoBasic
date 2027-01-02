@@ -1369,6 +1369,8 @@ Print Arguments()
         ("value-or-nothing", 'Print ValueOr(Nothing, "x")\n',
          "'ValueOr' expects (String?, String) or (Integer?, Integer), but received (Nothing, String)."),
         ("value-or-mixed", optional + "Print ValueOr(text, 3)\n", "but received (String?, Integer)."),
+        ("value-or-decimal", "Dim amount As Decimal?\nPrint ValueOr(amount, 1.0)\n",
+         "or (Decimal?, Decimal), but received (Decimal?, Double)."),
         ("value-or-double", "Print ValueOr(1.5, 2.5)\n", "but received (Double, Double)."),
         ("value-or-arity", 'Print ValueOr("x")\n', "'ValueOr' expects 2 arguments, but received 1."),
         ("optional-variable", optional + "Dim key As String = text\n", "expects String, but received String?. " + text),

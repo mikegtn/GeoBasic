@@ -10,6 +10,9 @@ Module CompilerLibrary
         If actual = "Integer?" And (expected = "Integer" Or expected = "Double" Or expected = "Number") Then
             Return " Use ValueOr to supply an Integer when it is Nothing."
         End If
+        If actual = "Decimal?" And expected = "Decimal" Then
+            Return " Use ValueOr to supply a Decimal when it is Nothing."
+        End If
         Return ""
     End Function
 
@@ -350,8 +353,9 @@ Module CompilerLibrary
             ElseIf key = "ROUND" And firstType = "Decimal" Then
                 CompilerSyntax.Fail(span, "Round expects a Decimal and optional Integer scale.")
             End If
+            Dim showDecimal = key = "VALUEOR" And (argumentTypes.Contains("Decimal") Or argumentTypes.Contains("Decimal?"))
             For Each signature In overloads
-                If signature.Contains("Decimal") Or signature.Contains("Decimal[]") Then
+                If Not showDecimal And (signature.Contains("Decimal") Or signature.Contains("Decimal[]")) Then
                     Continue For
                 End If
                 Dim count = signature.Length - 1

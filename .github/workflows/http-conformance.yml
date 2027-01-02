@@ -23,6 +23,8 @@ on:
       - 'tests/xml_module_test.py'
       - 'tests/data_module*'
       - 'tests/data_transforms.bas'
+      - 'tests/data_debug.py'
+      - 'tests/debug_adapter_protocol.py'
       - 'tests/data_stream*'
       - 'tests/data_scale.bas'
       - 'experiments/geo/**'
@@ -121,6 +123,8 @@ jobs:
           if ($LASTEXITCODE) { throw 'Data module checks failed.' }
           python tests/data_review.py @commands
           if ($LASTEXITCODE) { throw 'Direct data binding checks failed.' }
+          python tests/data_debug.py @commands
+          if ($LASTEXITCODE) { throw 'Decimal debugger checks failed.' }
           python tests/data_stream.py @commands
           if ($LASTEXITCODE) { throw 'Streaming CSV checks failed.' }
           python experiments/geo/check.py @commands

@@ -1,6 +1,6 @@
 namespace GeoBasic.Core;
 
-/// <summary>Replacing a String? or Integer? that is Nothing, and explaining that where a plain value is needed.</summary>
+/// <summary>Replacing a String?, Integer? or Decimal? that is Nothing, and explaining that where a plain value is needed.</summary>
 internal static class OptionalValues
 {
     internal static string CheckValueOr(string name, IReadOnlyList<string> types, SourceSpan span)
@@ -9,7 +9,8 @@ internal static class OptionalValues
             throw new BasicException(span, $"'{name}' expects 2 arguments, but received {types.Count}.");
         if (types[1] is "String" or "Integer" or "Decimal" && (types[0] == types[1] || types[0] == types[1] + "?"))
             return types[1];
-        throw new BasicException(span, $"'{name}' expects (String?, String) or (Integer?, Integer), " +
+        var decimalOption = types.Any(type => type is "Decimal" or "Decimal?") ? " or (Decimal?, Decimal)" : "";
+        throw new BasicException(span, $"'{name}' expects (String?, String) or (Integer?, Integer){decimalOption}, " +
             $"but received ({string.Join(", ", types)}).");
     }
 
@@ -18,6 +19,7 @@ internal static class OptionalValues
     {
         ("String" or "String or array", "String?") => " Use ValueOr to supply a String when it is Nothing.",
         ("Integer" or "Double" or "Number", "Integer?") => " Use ValueOr to supply an Integer when it is Nothing.",
+        ("Decimal", "Decimal?") => " Use ValueOr to supply a Decimal when it is Nothing.",
         _ => ""
     };
 }
