@@ -14,6 +14,20 @@ code --install-extension .\geobasic-0.43.0.vsix
 
 Version 0.43.0 bundles both GeoBasic 0.52.0 compilers. The default is `runtime/geobasic.dll`, launched with `dotnet`. It uses the self-hosted compiler for source checking and compilation. The included `runtime/geobasic-cs.dll` uses the C# reference compiler. To select the reference compiler or a separately installed executable or DLL, set **GeoBasic: Runtime Path** in VS Code settings. On an Arm64 machine, use the native Arm64 .NET runtime. The Windows MSIX installer registers both `geobasic` and `geobasic-cs` execution aliases. The installed, portable and bundled extension runtimes share the central compiled-module store.
 
+## Data previews in GeoBasic 0.53 M2
+
+Use **GeoBasic: Runtime Path** to select a 0.53 candidate with `modules/Data.blc`. The 0.52 runtime in extension 0.43.0 cannot run these snippets. Run `geobasic query-modules` with the selected compiler to check which copy of Data it finds. The editor reads the packaged module's declarations for completion, hover and signature help.
+
+Start an empty `.bas` file and choose one snippet. Replace the file path and exact column heading using Tab. The defaults match the files in `tests/fixtures/m0-data` when that directory is the working directory.
+
+| Prefix | Example |
+| --- | --- |
+| `datacsv` | Read `small.csv` and convert Amount to Decimal. |
+| `dataexcel` | Read the Small worksheet in `tokens-1900.xlsx` with headings on row 1. |
+| `datagrid` | Show the first 50 accepted rows and first 50 diagnostics in separate read-only grids. Choose Headless instead of Native to run without opening a window. |
+
+Each example totals **all accepted rows**. The sample subtotal is 0.30 with one unpriced row. Use `result.Diagnostics[0].Code` for its reason and `result.RejectedRow(0).Raw("Amount")` for the original token and position. Check the rejection count before indexing. `Preview` limits displayed rows after the file has been loaded. `Data.BindTable` displays a snapshot. Call it again to replace the view.
+
 ## XML and web pages in GeoBasic 0.52
 
 The extension bundles `Xml.blc` and `HttpApi.blc` with both compilers. In an empty file, type `xmlfields` for a dictionary edit or `xmlpage` for a GET handler. The page snippet expects an HTML document written as well-formed XML in `page.xml` beside the program. Type `Xml.` for the module members and `HttpApi.` for page and service routines. To run an application that answers browser requests, use `serve` in the integrated terminal. **Run Active File** is for ordinary programs.

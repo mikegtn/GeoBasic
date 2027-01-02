@@ -79,7 +79,7 @@ if __name__ == "__main__":
         failed = 0
         for case in cases:
             if case["id"] in {"data-csv", "data-xlsx", "broken-csv"}:
-                continue  # the public Data module belongs to M2
+                continue  # exercised against both installed commands by data_module_test.py
             try:
                 check(case)
                 print("PASS", case["id"], flush=True)

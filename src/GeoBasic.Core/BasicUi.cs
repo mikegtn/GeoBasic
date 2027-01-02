@@ -135,6 +135,8 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            if (tableBound && GridProperty(name))
+                throw new BasicException(span, "Unbind the read-only table before changing Data or Columns.");
             switch (name.ToUpperInvariant())
             {
                 case "TEXT" when value is string newText:
@@ -289,6 +291,37 @@ internal sealed partial class BasicUiElement
         ValidateGridColumns(headings, table, span);
         if (table is not null && table.SnapshotRows().Any(row => row.Any(cell => cell.Contains('\0'))))
             throw new BasicException(span, "DataGrid cells cannot contain NUL characters.");
+    }
+
+    // An immutable table owns both grid properties until either is unbound.
+    // Validate the complete replacement before changing any part of the grid.
+    private bool tableBound;
+
+    private static bool GridProperty(string property) =>
+        property.Equals("Columns", StringComparison.OrdinalIgnoreCase) ||
+        property.Equals("Data", StringComparison.OrdinalIgnoreCase);
+
+    internal void BindTable(string[] headings, CsvTable table, SourceSpan span)
+    {
+        if (Kind != "DataGrid") throw new BasicException(span, "BindTable requires a DataGrid.");
+        if (headings.Length == 0 || headings.Length != table.Columns ||
+            headings.Any(string.IsNullOrWhiteSpace) || headings.Distinct(StringComparer.Ordinal).Count() != headings.Length)
+            throw new BasicException(span, "BindTable requires a distinct, nonempty heading for every column.");
+        ValidateGridData(headings, table, span);
+        BasicUiWindow? owner;
+        lock (TreeGate)
+        {
+            if (queryBinding is not null)
+                throw new BasicException(span, "Unbind the database query before using BindTable.");
+            bindings.Remove("Columns");
+            bindings.Remove("Data");
+            if (!ReferenceEquals(data, table)) selectedIndex = -1;
+            columns = headings;
+            data = table;
+            tableBound = true;
+            owner = Owner;
+        }
+        owner?.PushSnapshot(span);
     }
 
     internal void RefreshPairedGridBinding(string[] headings, UiBinding dataBinding, IUiBindingContext context, SourceSpan span)
@@ -475,6 +508,11 @@ internal sealed partial class BasicUiElement
             else
             {
                 removed = bindings.Remove(property) | UnbindDatabaseProperty(property);
+                if (tableBound && GridProperty(property))
+                {
+                    tableBound = false;
+                    removed = true;
+                }
                 owner = removed ? Owner : null;
                 if (removed)
                 {

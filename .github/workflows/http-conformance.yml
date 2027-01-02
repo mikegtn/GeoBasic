@@ -21,6 +21,10 @@ on:
       - 'examples/change.xml'
       - 'tests/xml/**'
       - 'tests/xml_module_test.py'
+      - 'tests/data_module*'
+      - 'tests/data_review*'
+      - 'tests/fixtures/m0-data/**'
+      - 'examples/data-review/**'
       - 'tests/http/**'
       - 'tests/native_bundle_conformance.py'
   pull_request:
@@ -105,6 +109,14 @@ jobs:
           $ext = if ($IsWindows) { '.exe' } else { '' }
           python tests/xml_module_test.py "$env:RUNNER_TEMP/native/geobasic$ext" "$env:RUNNER_TEMP/native/geobasic-cs$ext"
           if ($LASTEXITCODE) { throw 'XML and Designer checks failed.' }
+      - name: Verify installed Data, typed payments and direct grid binding
+        run: |
+          $ext = if ($IsWindows) { '.exe' } else { '' }
+          $commands = @("$env:RUNNER_TEMP/native/geobasic$ext", "$env:RUNNER_TEMP/native/geobasic-cs$ext")
+          python tests/data_module_test.py @commands
+          if ($LASTEXITCODE) { throw 'Data module checks failed.' }
+          python tests/data_review.py @commands
+          if ($LASTEXITCODE) { throw 'Direct data binding checks failed.' }
       # Run each suite even if a different set of checks failed on this runner.
       - name: Install the independent Python client
         id: client

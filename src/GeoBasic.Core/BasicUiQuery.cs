@@ -57,6 +57,7 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
+            if (tableBound) throw new BasicException(span, "Unbind the read-only table before binding a database query.");
             ApplyQueryResult(binding, result, span);
             // Even identical rows in a replacement binding represent a new
             // edit target. Invalidate native edit events from the old binding.

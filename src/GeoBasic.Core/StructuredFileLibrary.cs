@@ -12,6 +12,24 @@ internal static class StructuredFileLibrary
 
     private static readonly Dictionary<string, Signature> Signatures = new(StringComparer.OrdinalIgnoreCase)
     {
+        ["DataSnapshotCsv"] = new("DataSnapshot", "String"),
+        ["DataSnapshotExcel"] = new("DataSnapshot", "String", "String", "Integer"),
+        ["DataHeadings"] = new("String[]", "DataSnapshot"),
+        ["DataCells"] = new("CsvTable", "DataSnapshot"),
+        ["DataRowCount"] = new("Integer", "DataSnapshot"),
+        ["DataPreview"] = new("DataSnapshot", "DataSnapshot", "Integer", "Integer"),
+        ["DataRaw"] = new("String[]", "DataSnapshot", "Integer", "String"),
+        ["DataText"] = new("String", "DataSnapshot", "Integer", "String"),
+        ["DataInteger"] = new("Integer", "DataSnapshot", "Integer", "String"),
+        ["DataDecimal"] = new("Decimal", "DataSnapshot", "Integer", "String"),
+        ["DataBoolean"] = new("Boolean", "DataSnapshot", "Integer", "String"),
+        ["DataDateTime"] = new("DateTime", "DataSnapshot", "Integer", "String"),
+        ["DataMissing"] = new("Boolean", "DataSnapshot", "Integer", "String"),
+        ["DataConvert"] = new("DataSnapshot", "DataSnapshot", "String", "String"),
+        ["DataDiagnostics"] = new("DataSnapshot", "DataSnapshot"),
+        ["DataRejectedRows"] = new("DataSnapshot", "DataSnapshot"),
+        ["DataGroupSum"] = new("DataSnapshot", "DataSnapshot", "String", "String"),
+        ["DataBindView"] = new("Void", "UIElement", "String[]", "CsvTable"),
         ["ReadLines"] = new("String[]", "String"),
         ["WriteLines"] = new("Void", "String", "String[]"),
         ["AppendText"] = new("Void", "String", "String"),
@@ -56,6 +74,7 @@ internal static class StructuredFileLibrary
     internal static bool IsBuiltIn(string name) => Signatures.ContainsKey(name);
 
     internal static bool IsExternalOperation(string operation) => operation is
+        "DATASNAPSHOTCSV" or "DATASNAPSHOTEXCEL" or "DATABINDVIEW" or
         "READLINES" or "WRITELINES" or "APPENDTEXT" or "FILESIZE" or "DIRECTORYEXISTS" or
         "CREATEDIRECTORY" or "READCSV" or "WRITECSV" or "READJSON" or "WRITEJSON";
 
@@ -84,6 +103,24 @@ internal static class StructuredFileLibrary
         {
             return name.ToUpperInvariant() switch
             {
+                "DATASNAPSHOTCSV" => DataSnapshot.Read(Text(args[0]), span),
+                "DATASNAPSHOTEXCEL" => DataSnapshot.Read(Text(args[0]), span, Text(args[1]), (long)args[2]!),
+                "DATAHEADINGS" => Snapshot(args[0], span).Headings(span),
+                "DATACELLS" => Snapshot(args[0], span).Cells(span),
+                "DATAROWCOUNT" => Snapshot(args[0], span).RowCount,
+                "DATAPREVIEW" => Snapshot(args[0], span).Preview((long)args[1]!, (long)args[2]!, span),
+                "DATARAW" => Snapshot(args[0], span).Raw((long)args[1]!, Text(args[2]), span),
+                "DATATEXT" => Snapshot(args[0], span).Value<string>((long)args[1]!, Text(args[2]), span),
+                "DATAINTEGER" => Snapshot(args[0], span).Value<long>((long)args[1]!, Text(args[2]), span),
+                "DATADECIMAL" => Snapshot(args[0], span).Value<decimal>((long)args[1]!, Text(args[2]), span),
+                "DATABOOLEAN" => Snapshot(args[0], span).Value<bool>((long)args[1]!, Text(args[2]), span),
+                "DATADATETIME" => Snapshot(args[0], span).Value<DateTimeOffset>((long)args[1]!, Text(args[2]), span),
+                "DATAMISSING" => Snapshot(args[0], span).Missing((long)args[1]!, Text(args[2]), span),
+                "DATACONVERT" => Snapshot(args[0], span).ConvertColumn(Text(args[1]), Text(args[2]), span),
+                "DATADIAGNOSTICS" => Snapshot(args[0], span).Diagnostics(span),
+                "DATAREJECTEDROWS" => Snapshot(args[0], span).Rejected(span),
+                "DATAGROUPSUM" => Snapshot(args[0], span).GroupSum(Text(args[1]), Text(args[2]), span),
+                "DATABINDVIEW" => BindView(args, span),
                 "READLINES" => ReadLines(Text(args[0]), span),
                 "WRITELINES" => WriteLines(Text(args[0]), Strings(args[1], span)),
                 "APPENDTEXT" => AppendText(Text(args[0]), Text(args[1])),
@@ -146,6 +183,16 @@ internal static class StructuredFileLibrary
         {
             throw new BasicException(span, $"'{name}' failed: file contains invalid UTF-8.");
         }
+    }
+
+    private static DataSnapshot Snapshot(object? value, SourceSpan span) =>
+        value as DataSnapshot ?? throw new BasicException(span, "Cannot read a DataSnapshot from Nothing.");
+
+    private static object? BindView(IReadOnlyList<object?> args, SourceSpan span)
+    {
+        if (args[0] is not BasicUiElement grid) throw new BasicException(span, "BindTable requires a DataGrid.");
+        grid.BindTable(BasicUiElement.ReadStrings(args[1], span), Csv(args[2], span), span);
+        return null;
     }
 
     private static string Text(object? value) => (string)value!;

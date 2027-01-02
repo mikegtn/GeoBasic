@@ -10,7 +10,7 @@ internal static class GenericConstraints
     };
     private static readonly HashSet<string> NativeReferences = new(Names)
     {
-        "Exception", "CsvTable", "JsonValue", "HttpResponse",
+        "Exception", "CsvTable", "DataSnapshot", "JsonValue", "HttpResponse",
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType, McpBindings.BinaryType, McpBindings.ProgramResultType, PatternLibrary.MatchResultType,
         InferenceBindings.ConversationType, InferenceBindings.StreamType, MapBindings.ViewType, MapBindings.LayerType,
         UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType, UiBindings.CanvasType,

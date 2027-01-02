@@ -21,7 +21,7 @@
 
   <!-- Compile the packaged libraries with a runnable host, also for cross-publish. -->
   <ItemGroup>
-    <PackagedModule Include="modules/HttpApi.bas;modules/Xml.bas" />
+    <PackagedModule Include="modules/HttpApi.bas;modules/Xml.bas;modules/Data.bas" />
     <ModuleBuildSource Include="../../scripts/Build-PackagedModule.bas;../../compiler/*.bas" />
   </ItemGroup>
   <Target Name="BuildPackagedModules" AfterTargets="Build" Condition="'$(DesignTimeBuild)' != 'true'"

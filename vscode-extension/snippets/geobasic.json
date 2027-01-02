@@ -246,5 +246,63 @@
       "$0"
     ],
     "description": "Start a GET page for geobasic serve using a trusted XML template (GeoBasic 0.52)"
+  },
+  "Read a CSV and total a Decimal column": {
+    "prefix": "datacsv",
+    "body": [
+      "Import Data",
+      "",
+      "Dim source = Data.ReadCsv(\"${1:small.csv}\")",
+      "Dim result = source.ConvertColumn(\"${2:Amount}\", Data.ColumnKind.Decimal)",
+      "Print FormatNumber(result.Accepted.Sum(\"${2:Amount}\"), \"0.00\")",
+      "If result.Rejected.RowCount > 0 Then",
+      "    Print \"Incomplete subtotal. Rejected rows = \" & ToStr(result.Rejected.RowCount)",
+      "End If",
+      "$0"
+    ],
+    "description": "Read a CSV, total accepted amounts and flag incomplete coverage (GeoBasic 0.53 M2)"
+  },
+  "Read an XLSX worksheet and total a Decimal column": {
+    "prefix": "dataexcel",
+    "body": [
+      "Import Data",
+      "",
+      "Dim source = Data.ReadExcel(\"${1:tokens-1900.xlsx}\", \"${2:Small}\", ${3:1})",
+      "Dim result = source.ConvertColumn(\"${4:Amount}\", Data.ColumnKind.Decimal)",
+      "Print FormatNumber(result.Accepted.Sum(\"${4:Amount}\"), \"0.00\")",
+      "If result.Rejected.RowCount > 0 Then",
+      "    Print \"Incomplete subtotal. Rejected rows = \" & ToStr(result.Rejected.RowCount)",
+      "End If",
+      "$0"
+    ],
+    "description": "Read a named worksheet with a one-based header row and total accepted amounts (GeoBasic 0.53 M2)"
+  },
+  "Preview accepted rows and diagnostics in read-only grids": {
+    "prefix": "datagrid",
+    "body": [
+      "Import Data",
+      "",
+      "Dim source = Data.ReadCsv(\"${1:small.csv}\")",
+      "Dim result = source.ConvertColumn(\"${2:Amount}\", Data.ColumnKind.Decimal)",
+      "Print FormatNumber(result.Accepted.Sum(\"${2:Amount}\"), \"0.00\")",
+      "If result.Rejected.RowCount > 0 Then",
+      "    Print \"Incomplete subtotal. Rejected rows = \" & ToStr(result.Rejected.RowCount)",
+      "End If",
+      "",
+      "Dim window = New UIWindow(\"Import preview\", \"${3:Native}\")",
+      "Try",
+      "    window.LoadXml(\"<Window Width=\"\"840\"\" Height=\"\"460\"\"><StackPanel><Label Text=\"\"Accepted rows\"\"/><DataGrid Name=\"\"accepted\"\" Height=\"\"180\"\"/><Label Text=\"\"Conversion issues\"\"/><DataGrid Name=\"\"issues\"\" Height=\"\"160\"\"/></StackPanel></Window>\")",
+      "    Data.BindTable(window.Find(\"accepted\"), result.Accepted.Preview(0, ${4:50}))",
+      "    Data.BindTable(window.Find(\"issues\"), result.DiagnosticsTable.Preview(0, ${4:50}))",
+      "    window.Show()",
+      "    While window.IsOpen And window.Backend <> \"Headless\"",
+      "        Dim event = window.NextEvent()",
+      "    End While",
+      "Finally",
+      "    window.Close()",
+      "End Try",
+      "$0"
+    ],
+    "description": "Bind limited previews to two DataGrid controls and report the full accepted subtotal (GeoBasic 0.53 M2)"
   }
 }

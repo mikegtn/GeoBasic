@@ -175,7 +175,7 @@ internal static class DateTimeLibrary
         return number;
     }
 
-    private static DateTimeOffset ParseDateTime(string text, SourceSpan span)
+    internal static DateTimeOffset ParseDateTime(string text, SourceSpan span)
     {
         // The 'zzz' format accepts some shortened offsets when parsing. The language
         // uses a fixed two-digit hour, colon and two-digit minute for UTC offsets.

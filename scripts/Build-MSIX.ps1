@@ -59,14 +59,16 @@ if (!$TemplateDirectory) {
 $template = Join-Path $TemplateDirectory 'geobasic.exe'
 $referenceTemplate = Join-Path $TemplateDirectory 'geobasic-cs.exe'
 $httpApi = Join-Path $TemplateDirectory 'modules/HttpApi.blc'
+$dataModule = Join-Path $TemplateDirectory 'modules/Data.blc'
 $xmlModule = Join-Path $TemplateDirectory 'modules/Xml.blc'
 $notices = Join-Path $TemplateDirectory 'Notices'
 if (!(Test-Path -LiteralPath $template -PathType Leaf) -or
     !(Test-Path -LiteralPath $referenceTemplate -PathType Leaf) -or
     !(Test-Path -LiteralPath $httpApi -PathType Leaf) -or
+    !(Test-Path -LiteralPath $dataModule -PathType Leaf) -or
     !(Test-Path -LiteralPath $xmlModule -PathType Leaf) -or
     !(Test-Path -LiteralPath $notices -PathType Container)) {
-    throw 'The template directory must contain both compilers, modules/HttpApi.blc, modules/Xml.blc and Notices from Publish-Standalone.ps1.'
+    throw 'The template directory must contain both compilers, modules/HttpApi.blc, modules/Xml.blc, modules/Data.blc and Notices from Publish-Standalone.ps1.'
 }
 foreach ($executable in @($template, $referenceTemplate)) {
     & (Join-Path $PSScriptRoot 'Assert-NativeExecutable.ps1') -Path $executable -Runtime $Runtime
@@ -266,7 +268,7 @@ End Module
         if ($LASTEXITCODE -ne 0) { throw 'Packaged module installation failed.' }
         $modules = & $unpackedExe query-modules | Out-String
         if ($LASTEXITCODE -ne 0 -or $modules -notmatch 'PackageProof' -or $modules -notmatch 'Math' -or
-            $modules -notmatch 'HttpApi\s+packaged' -or $modules -notmatch 'Xml\s+packaged') {
+            $modules -notmatch 'HttpApi\s+packaged' -or $modules -notmatch 'Xml\s+packaged' -or $modules -notmatch 'Data\s+packaged') {
             throw 'Packaged module query failed.'
         }
         $programSource = Join-Path $program 'main.bas'
@@ -316,6 +318,7 @@ $receipt = [ordered]@{
     bytes = (Get-Item -LiteralPath $package).Length
     executableSha256 = $unpackedHash
     referenceExecutableSha256 = $unpackedReferenceHash
+    dataSha256 = (Get-FileHash -LiteralPath (Join-Path $unpacked 'modules/Data.blc')).Hash
     xmlSha256 = (Get-FileHash -LiteralPath (Join-Path $unpacked 'modules/Xml.blc')).Hash
     httpApiSha256 = (Get-FileHash -LiteralPath (Join-Path $unpacked 'modules/HttpApi.blc')).Hash
     publisher = $certificate.Subject

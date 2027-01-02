@@ -29,7 +29,7 @@ def main():
         parser.error('Run this suite on the target operating system')
     extension = '.dll' if args.rid == 'vsix' else '.exe' if os.name == 'nt' else ''
     print(f'{args.rid} on {platform.system()} {platform.machine()}, Python {platform.python_version()}, MCP {version("mcp")}')
-    for module in ('HttpApi', 'Xml'):
+    for module in ('HttpApi', 'Xml', 'Data'):
         if not (directory / 'modules' / f'{module}.blc').is_file():
             raise SystemExit(f'The distribution is missing modules/{module}.blc')
 

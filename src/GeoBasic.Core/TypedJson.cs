@@ -168,7 +168,7 @@ public static partial class Interpreter
             if (element.ValueKind == JsonValueKind.Null)
             {
                 if (targetType is "Integer?" or "String?" || classes.ContainsKey(targetType) || interfaces.ContainsKey(targetType) ||
-                    targetType.EndsWith("[]", StringComparison.Ordinal) || targetType is "CsvTable" or "Exception" or "HttpResponse" ||
+                    targetType.EndsWith("[]", StringComparison.Ordinal) || targetType is "CsvTable" or "DataSnapshot" or "Exception" or "HttpResponse" ||
                     IsJsonCollection(targetType))
                     return null;
 

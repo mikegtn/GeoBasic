@@ -28,7 +28,7 @@ executable linker.
 
 Both commands support [`serve`](https://github.com/mikegtn/GeoBasic/blob/v0.52.0/docs/http-server.md)
 for HTTP, HTML pages and MCP applications. The installer and portable packages
-include `modules/HttpApi.blc` and `modules/Xml.blc`. Keep the `modules` directory
+include `modules/HttpApi.blc`, `modules/Xml.blc` and `modules/Data.blc`. Keep the `modules` directory
 beside the commands. Compiled applications include their imported code.
 Keep any XML templates and data files beside the application when moving it.
 

@@ -1961,3 +1961,36 @@ test('XML and HTTP snippets use members from the packaged module sources', () =>
         }
     }
 });
+
+test('Data snippets resolve readers, typed results, diagnostics and read-only grid bindings', () => {
+    const snippets = Object.values(require('../snippets/geobasic.json'));
+    const file = path.resolve(__dirname, '../../src/GeoBasic.Cli/modules/Data.bas');
+    const data = ls.parseDocument(require('node:fs').readFileSync(file, 'utf8'), file);
+    for (const prefix of ['datacsv', 'dataexcel', 'datagrid']) {
+        const snippet = snippets.find(item => item.prefix === prefix);
+        assert.ok(snippet, prefix);
+        const lines = snippet.body.map(line => line.replace(/\$\{\d+:([^}]+)\}/g, '$1').replace('$0', ''));
+        const program = ls.parseDocument(lines.join('\n'), entryPath);
+        assert.equal(program.imports[0].name, 'Data');
+        program.imports[0].resolvedPath = file;
+        const all = [program, data];
+        const line = lines.length - 1;
+        const members = before => names(ls.completionSymbols(program, all, line, before));
+        const read = prefix === 'dataexcel' ? 'ReadExcel' : 'ReadCsv';
+        assert.ok(lines.some(text => text.includes('Data.' + read + '(')));
+        assert.ok(members('Data.').includes(read));
+        assert.ok(members('Data.ColumnKind.').includes('Decimal'));
+        assert.ok(members('source.').includes('ConvertColumn'));
+        assert.ok(members('result.').includes('Accepted'));
+        assert.ok(members('result.').includes('Rejected'));
+        assert.equal(ls.hoverSymbol(program, all, line, 'result.Accepted.Sum').type, 'Decimal');
+        assert.equal(ls.hoverSymbol(program, all, line, 'result.Diagnostics[0].Code').type, 'String');
+        if (prefix === 'datagrid') {
+            assert.equal(lines.filter(text => text.includes('Data.BindTable(')).length, 2);
+            assert.ok(members('result.DiagnosticsTable.').includes('Preview'));
+            const call = ls.signatureAt(program, all, line, 'Data.BindTable(window.Find("accepted"), ');
+            assert.deepEqual(call.symbol.parameters, ['grid As UIElement', 'view As ITableView']);
+            assert.equal(call.activeParameter, 1);
+        }
+    }
+});

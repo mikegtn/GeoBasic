@@ -39,7 +39,7 @@ $variants = switch ($Compiler) {
     'Both' { 'SelfHosted'; 'Reference' }
     default { $Compiler }
 }
-$moduleNames = @('HttpApi.blc', 'Xml.blc')
+$moduleNames = @('HttpApi.blc', 'Xml.blc', 'Data.blc')
 $firstModuleHashes = @{}
 foreach ($variant in $variants) {
     $commandName = if ($variant -eq 'SelfHosted') { 'geobasic' } else { 'geobasic-cs' }

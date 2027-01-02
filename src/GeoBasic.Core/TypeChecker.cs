@@ -26,6 +26,7 @@ public static class TypeChecker
     private const string DateTimeType = "DateTime";
     private const string DurationType = "Duration";
     private const string CsvTableType = "CsvTable";
+    private const string DataSnapshotType = "DataSnapshot";
     private const string JsonValueType = "JsonValue";
     private const string ExceptionType = "Exception";
     private const string HttpResponseType = "HttpResponse";
@@ -33,7 +34,7 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, DecimalType, NullableDecimalType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, PatternLibrary.MatchResultType, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. MapBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, DecimalType, NullableDecimalType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, DataSnapshotType, JsonValueType, ExceptionType, HttpResponseType, PatternLibrary.MatchResultType, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. MapBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
     private static bool IsNumeric(string type) => type is IntegerType or DoubleType or DecimalType;
     private static bool CanCombineNumbers(string left, string right) =>
@@ -661,7 +662,7 @@ public static class TypeChecker
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
-                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or PatternLibrary.MatchResultType or NullableIntegerType or NullableDecimalType or NullableStringType ||
+                    expected is CsvTableType or DataSnapshotType or JsonValueType or ExceptionType or HttpResponseType or PatternLibrary.MatchResultType or NullableIntegerType or NullableDecimalType or NullableStringType ||
                     McpBindings.IsType(expected) || InferenceBindings.IsType(expected) || MapBindings.IsType(expected) || UiBindings.IsType(expected) || DatabaseBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
