@@ -71,10 +71,20 @@ Print JsonText(app.Dispatch(ParseJson(ReadLine())))
 
 def wait_for(path, limit=6):
     deadline = time.monotonic() + limit
+    denied = None
     while time.monotonic() < deadline:
-        if path.exists():
+        try:
             return tuple(map(int, path.read_text().split()))
+        except FileNotFoundError:
+            pass
+        except PermissionError as error:
+            # On Windows the renamed marker can be visible while still locked.
+            if os.name != 'nt':
+                raise
+            denied = error
         time.sleep(.025)
+    if denied is not None:
+        raise denied
     raise AssertionError(f'Worker did not create {path.name}')
 
 
