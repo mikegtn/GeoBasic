@@ -10,7 +10,9 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/GeoBasic.Core/GeoBasic.Core.csproj" />
-    <Fixture Include="probe.blc;closure.blc;amounts.blc;review.blc;fault.blc;loop.blc" />
+    <Fixture Include="probe.blc;closure.blc;amounts.blc;review.blc;areas.blc;fault.blc;loop.blc" />
+    <EmbeddedResource Include="../geo/areas.geojson;../geo/accepted.csv;../geo/adjusted.csv"
+                      LogicalName="%(Filename)%(Extension)" />
     <EmbeddedResource Include="@(Fixture)" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 

@@ -1,6 +1,7 @@
 """Smoke-test the fixed, local .NET worker in an isolated browser context."""
 from contextlib import ExitStack
 import functools
+import json
 import http.server
 from pathlib import Path
 import sys
@@ -37,7 +38,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def copyfile(self, source, outputfile):
         super().copyfile(source, outputfile)
-        downloaded.append(source.tell())
+        downloaded.append((Path(source.name).relative_to(root).as_posix(), source.tell()))
     def log_message(self, *args):
         pass
     def end_headers(self):
@@ -75,7 +76,11 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
         for _ in range(5):
             run()
             if _ == 0:
-                print("First load response body bytes", sum(downloaded), flush=True)
+                totals = {}
+                for path, length in downloaded:
+                    totals[path] = totals.get(path, 0) + length
+                print("First load response body bytes", sum(totals.values()), flush=True)
+                print("First response bytes by file", json.dumps(totals, sort_keys=True), flush=True)
             if _ < 4:
                 page.reload()
         n = len(requests)
@@ -84,7 +89,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
         ctx.set_offline(True)
         for _ in range(10):
             run()
-        for fixture in ("closure", "amounts", "review", "fault", "corrupt", "probe"):
+        for fixture in ("closure", "amounts", "review", "areas", "fault", "corrupt", "probe"):
             page.locator("#fixture").select_option(fixture)
             run()
             run()
@@ -93,6 +98,9 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
         print("offline repeats made no requests")
         ctx.set_offline(False)
         page.reload()
+        # The controls arrive asynchronously. Start and cancel in the same task
+        # once Run is enabled, before a fresh worker can signal readiness.
+        page.wait_for_function("!document.querySelector('#run').disabled")
         page.evaluate("() => {document.querySelector('#run').click(); document.querySelector('#stop').click()}")
         assert "terminated" in page.locator("#status").inner_text()
         run()
@@ -111,3 +119,4 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
             page.locator("#fixture").select_option("probe")
             run()
         browser.close()
+        print("PASS browser smoke", name, flush=True)

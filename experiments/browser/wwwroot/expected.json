@@ -1,0 +1,9 @@
+{
+  "probe": "9007199254740993\n",
+  "closure": "15\n",
+  "amounts": "0.30\n",
+  "review": "001 0.30\n3 TBC invalid_decimal\n",
+  "areas": "PASS 16 headless point checks\nPASS geometry precision and topology checks\naccepted\nTEST-A 140000 complete\nTEST-B 145000 incomplete\nTEST-C no observation\nMapped 285000p, unmatched 0p, input 285000p\nadjusted\nTEST-A 140000 complete\nTEST-B 85000 incomplete\nTEST-C no observation\nMapped 225000p, unmatched 0p, input 225000p\n",
+  "fault": "fault.bas:2:9 Division by zero.",
+  "corrupt": "Invalid GeoBasic bytecode: Bytecode checksum does not match."
+}

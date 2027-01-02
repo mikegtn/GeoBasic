@@ -1,4 +1,4 @@
-"""Compare the GeoBasic G1 lookup with the synthetic authority controls."""
+"""Verify the headless point contract and the synthetic authority controls."""
 import argparse
 import csv
 import json
@@ -11,10 +11,102 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 
 
+def quarter_grid(work):
+    """Independent rectangle and hole controls on a 49 by 33 quarter-unit grid."""
+    def classify(x, y):
+        def box(left, bottom, right, top):
+            if not (left * 4 <= x <= right * 4 and bottom * 4 <= y <= top * 4):
+                return "O"
+            if x in (left * 4, right * 4) or y in (bottom * 4, top * 4):
+                return "B"
+            return "I"
+
+        a = box(0, 0, 4, 4)
+        hole = box(1, 1, 2, 2)
+        if hole != "O":
+            a = "B" if hole == "B" else "O"
+        b = box(4, 0, 8, 4)
+        if b == "O":
+            b = box(6, 5, 7, 6)
+        return a + b + box(0, 4, 4, 6)
+
+    (work / "scan.bas").write_text(
+        '''Import "PointRelation.bas"
+Dim features = JsonGet(ParseJson(ReadText("areas.geojson")), "features")
+For iy As Integer = -4 To 28
+    Dim row = ""
+    For ix As Integer = -8 To 40
+        Dim results = PointRelation.ClassifyAll(features, ToDecimal(ix) / 4D, ToDecimal(iy) / 4D)
+        For Each r In results
+            If r = PointRelation.Location.Inside Then
+                row &= "I"
+            ElseIf r = PointRelation.Location.Boundary Then
+                row &= "B"
+            Else
+                row &= "O"
+            End If
+        Next
+    Next
+    Print row
+Next
+''', encoding="utf-8")
+    return ["".join(classify(x, y) for x in range(-8, 41)) for y in range(-4, 29)]
+
+
+def grid_cases(work):
+    """Check both windings against known positions on three right triangles.
+
+    For a local hypotenuse y = 5x / 3, the cases one grid step below
+    the line are inside. Those one grid step above are outside.
+    All fixture coordinates originate in integer nanodegrees.
+    """
+    def number(units):
+        whole, fraction = divmod(abs(units), 1_000_000_000)
+        return ("-" if units < 0 else "") + f"{whole}.{fraction:09}"
+
+    total = 0
+    with (work / "grid.csv").open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        for x0, y0, scale in ((-180_000_000_000, -90_000_000_000, 1),
+                              (179_999_999_970, 89_999_999_950, 1),
+                              (-6_105_123_456, 51_173_956_042, 17_000_003)):
+            ring = [(x0, y0), (x0 + 30 * scale, y0),
+                    (x0 + 30 * scale, y0 + 50 * scale), (x0, y0)]
+            for vertices in (ring, reversed(ring)):
+                coords = ",".join(f"[{number(x)},{number(y)}]" for x, y in vertices)
+                for i in range(1, 10):
+                    for offset, expected in ((-1, "inside"), (0, "boundary"), (1, "outside")):
+                        writer.writerow([f"[{coords}]", number(x0 + 3 * i * scale),
+                                         number(y0 + 5 * i * scale + offset), expected])
+                        total += 1
+    (work / "grid.bas").write_text(
+        '''Import "PointRelation.bas"
+Dim tests = ReadCsv("grid.csv")
+For i As Integer = 0 To CsvRows(tests) - 1
+    Dim fields = CsvRow(tests, i)
+    Dim result = PointRelation.ClassifyRing(ParseJson(fields[0]), ToDecimal(fields[1]), ToDecimal(fields[2]))
+    Dim actual = "outside"
+    If result = PointRelation.Location.Inside Then
+        actual = "inside"
+    ElseIf result = PointRelation.Location.Boundary Then
+        actual = "boundary"
+    End If
+    If actual <> fields[3] Then
+        Throw $"Grid row {i} got {actual}, expected {fields[3]}"
+    End If
+Next
+Print CsvRows(tests)
+''', encoding="utf-8")
+    return total
+
+
 def check(commands, work, reports):
     env = dict(os.environ, GEOBASIC_MODULE_STORE=str(work / "empty-store"))
-    for name in ("join.bas", "points.bas", "areas.geojson"):
+    for name in ("join.bas", "AreaReports.bas", "points.bas", "PointRelation.bas",
+                 "PointChecks.bas", "areas.geojson"):
         shutil.copyfile(HERE / name, work / name)
+    grid_count = grid_cases(work)
+    scan = quarter_grid(work)
     areas = work / "areas.geojson"
     original = areas.read_bytes()
     expected = {
@@ -34,14 +126,28 @@ def check(commands, work, reports):
                 assert result.returncode != 0 and fail in result.stderr, (args, result.stderr)
             return result.stdout
 
-        for stem in ("points", "join"):
+        for stem in ("points", "grid", "scan", "join"):
             source = stem + ".bas"
             image = work / f"{stem}-{i}.blc"
             run("compile", source, image)
             data = image.read_bytes()
             assert images.setdefault(stem, data) == data, f"Compiler mismatch for {stem}"
             if stem == "points":
-                assert "PASS 16 headless point checks" in run("run", image)
+                for program in (source, image):
+                    output = run("run", program)
+                    assert output.splitlines() == ["PASS 16 headless point checks",
+                                                   "PASS geometry precision and topology checks"], output
+                continue
+            if stem == "scan":
+                rows = run("run", image).splitlines()
+                assert len(rows) == len(scan), "Unexpected scan height"
+                for y, (actual, control) in enumerate(zip(rows, scan)):
+                    assert actual == control, (f"Quarter grid at y={(y - 4) / 4}", actual, control)
+                print(f"PASS {path.name} {sum(map(len, rows))} rectangle relations", flush=True)
+                continue
+            if stem == "grid":
+                assert run("run", image).strip() == str(grid_count)
+                print(f"PASS {path.name} point relations and {grid_count} grid checks", flush=True)
                 continue
             for basis, (subtotal, total) in expected.items():
                 for program in (source, image):

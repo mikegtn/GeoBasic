@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices.JavaScript;
 using System.Runtime.Versioning;
 using System.Text;
+using System.Text.Json;
 using GeoBasic.Core;
 
 [SupportedOSPlatform("browser")]
@@ -19,7 +20,7 @@ public static partial class Program
     {
         if (fixture == "corrupt")
             return CheckInvalidImage();
-        if (fixture is not ("probe" or "closure" or "amounts" or "review" or "fault" or "loop"))
+        if (fixture is not ("probe" or "closure" or "amounts" or "review" or "areas" or "fault" or "loop"))
             throw new ArgumentException("Unknown fixture.");
 
         if (!Programs.TryGetValue(fixture, out var program))
@@ -28,7 +29,7 @@ public static partial class Program
             Programs.Add(fixture, program);
         }
         using var output = new BoundedOutput(fixture == "loop");
-        using var input = new StringReader("");
+        using var input = new StringReader(fixture == "areas" ? AreaInput() : "");
         var command = new BasicCommand();
         try
         {
@@ -43,6 +44,21 @@ public static partial class Program
         if (command.ExitCode != 0)
             throw new InvalidOperationException($"Exit code {command.ExitCode}.");
         return output.ToString();
+    }
+
+    // One JSON string per line, in the same order as the desktop test.
+    // The page has no way to supply data, a path or an arbitrary program.
+    private static string AreaInput()
+    {
+        var lines = new StringBuilder();
+        foreach (string resource in new[] { "areas.geojson", "accepted.csv", "adjusted.csv" })
+        {
+            using var stream = typeof(Program).Assembly.GetManifestResourceStream(resource)
+                ?? throw new InvalidOperationException("Missing geography control.");
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            lines.Append('"').Append(JsonEncodedText.Encode(reader.ReadToEnd()).ToString()).AppendLine("\"");
+        }
+        return lines.ToString();
     }
 
     private static string CheckInvalidImage()

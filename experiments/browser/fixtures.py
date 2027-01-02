@@ -1,30 +1,67 @@
-"""Compile the reviewed fixtures and check their desktop transcripts."""
+"""Build only reviewed programs. Verify desktop results before embedding any images."""
+import argparse
+import json
 from pathlib import Path
 import subprocess
-import sys
+import tempfile
 
-folder = Path(__file__).resolve().parent
-compiler = sys.argv[1:] or ["geobasic-cs"]
-expected = {
-    "probe": "9007199254740993\n",
-    "closure": "15\n",
-    "amounts": "0.30\n",
-    "review": "001 0.30\n3 TBC invalid_decimal\n",
-    "fault": None,
-    "loop": None,
-}
+HERE = Path(__file__).resolve().parent
+GEO = HERE.parent / "geo"
+TRANSCRIPTS = json.loads((HERE / "wwwroot/expected.json").read_text(encoding="utf-8"))
+EXPECTED = {name: TRANSCRIPTS[name] for name in ("probe", "closure", "amounts", "review", "areas")}
+EXPECTED.update(fault=None, loop=None)
 
-for name, output in expected.items():
-    image = folder / f"{name}.blc"
-    subprocess.run([*compiler, "compile", folder / f"{name}.bas", image], check=True, timeout=120)
-    if name == "loop":
-        print("loop compiled for worker only")
-        continue
-    run = subprocess.run([*compiler, "run", image], text=True, capture_output=True, timeout=15)
+
+def area_input():
+    return "".join(json.dumps((GEO / name).read_text(encoding="utf-8-sig")) + "\n"
+                   for name in ("areas.geojson", "accepted.csv", "adjusted.csv"))
+
+
+def verify(compiler, name, program, expected):
+    result = subprocess.run([*compiler, "run", program], input=area_input() if name == "areas" else "",
+                            encoding="utf-8", capture_output=True, timeout=30)
     if name == "fault":
-        diagnostic = run.stderr + run.stdout
-        assert run.returncode and "fault.bas:2:9:" in diagnostic and "Division by zero." in diagnostic, diagnostic
-        print(diagnostic.strip())
-    else:
-        assert run.returncode == 0 and run.stdout == output, (name, run.stdout, run.stderr)
-        print(name, run.stdout.strip())
+        message = result.stderr + result.stdout
+        if not result.returncode or "fault.bas:2:9:" not in message or "Division by zero." not in message:
+            raise RuntimeError(message)
+    elif result.returncode or result.stdout != expected:
+        raise RuntimeError((name, str(program), result.stdout, result.stderr, expected))
+
+
+def build(compiler, folder):
+    images = {}
+    for name, expected in EXPECTED.items():
+        source = HERE / f"{name}.bas"
+        image = folder / f"{name}.blc"
+        subprocess.run([*compiler, "compile", source, image], check=True, timeout=120)
+        if name == "loop":
+            print("Loop compiled for worker only")
+        else:
+            verify(compiler, name, image, expected)
+            if name == "areas":
+                verify(compiler, name, source, expected)
+            print(f"PASS {name}", flush=True)
+        images[name] = image.read_bytes()
+    return images
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("compiler", nargs="*", help="geobasic, geobasic-cs or dotnet followed by a DLL")
+    parser.add_argument("--compare", nargs="+", help="also verify with this second compiler")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory(prefix="GeoBasic fixtures ") as name:
+        folder = Path(name)
+        images = build(args.compiler or ["geobasic-cs"], folder)
+        if args.compare:
+            other = build(args.compare, folder)
+            for key, data in images.items():
+                if data != other[key]:
+                    raise RuntimeError(f"Compiler disagreement for {key}.blc")
+            print(f"PASS {len(images)} identical bytecode images")
+        for key, data in images.items():
+            (HERE / f"{key}.blc").write_bytes(data)
+
+
+if __name__ == "__main__":
+    main()
