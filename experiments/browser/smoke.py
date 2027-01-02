@@ -1,0 +1,60 @@
+"""Smoke-test the fixed, local .NET worker in an isolated browser context."""
+import functools
+import http.server
+from pathlib import Path
+import sys
+import threading
+from playwright.sync_api import sync_playwright
+
+root = Path(sys.argv[1]).resolve()
+assert (root / "index.html").is_file()
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
+    def do_GET(self):
+        if self.path == '/favicon.ico':
+            self.send_response(204)
+            self.end_headers()
+        else:
+            super().do_GET()
+
+with http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(Handler, directory=str(root))) as server, sync_playwright() as p:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"http://127.0.0.1:{server.server_port}/"
+    for name in sys.argv[2:]:
+        browser = p.firefox.launch() if name == "firefox" else p.chromium.launch(channel=name)
+        print(name, browser.version, flush=True)
+        ctx = browser.new_context()
+        page = ctx.new_page()
+        page.on("console", lambda m: print(m.type, m.text[:380]) if m.type == "error" else None)
+        page.on("pageerror", lambda exc: print("Page error", str(exc)[:300]))
+        requests = []
+        page.on("request", lambda r: requests.append(r.url))
+        page.goto(url)
+        def run():
+            page.locator("#run").click()
+            page.wait_for_function("!document.querySelector('#run').disabled", timeout=65000)
+            status = page.locator("#status").inner_text()
+            print(status, page.locator("#output").inner_text().strip(), flush=True)
+            assert status.startswith("PASS"), status
+        for _ in range(5):
+            run()
+            if _ < 4:
+                page.reload()
+        n = len(requests)
+        assert all(u.startswith(url) for u in requests)
+        ctx.set_offline(True)
+        for _ in range(10):
+            run()
+        assert len(requests) == n, requests[n:]
+        print("offline repeats made no requests")
+        ctx.set_offline(False)
+        page.reload()
+        page.evaluate("() => {document.querySelector('#run').click(); document.querySelector('#stop').click()}")
+        assert "terminated" in page.locator("#status").inner_text()
+        run()
+        browser.close()
+    server.shutdown()

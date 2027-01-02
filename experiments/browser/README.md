@@ -2,6 +2,8 @@
 
 Can a desktop-compiled GeoBasic program run locally in an ordinary tab using the existing VM? This is the [0.53 M0 experiment](../../docs/0.53-development-plan.md#7-browser-execution-in-parallel). It is separate from the server-rendered examples and the normal build. Only the reviewed [array sum](probe.bas) is bundled.
 
+[M0 results and raw timings](M0-results.md) cover the first fixed fixture in Chrome and Firefox.
+
 ## Reproduce from the repository root
 
 Use the .NET 10 SDK. The browser project uses the WebAssembly SDK directly, with no template scaffolding. Capture `dotnet --info` and `dotnet workload list`. If the SDK requests a workload, record the precise diagnostic and restore the indicated tooling on the experiment machine only. No browser workload is required to build GeoBasic itself.
