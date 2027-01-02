@@ -217,7 +217,11 @@ internal sealed class SpreadsheetWorkbookReader
         return path;
     }
 
-    private IReadOnlyList<SpreadsheetSheet> ReadXlsx()
+    internal bool Date1904 { get; private set; }
+
+    // A selected sheet is the opt-in values-only Data path. No formula engine,
+    // numeric conversion or other worksheet is needed to inspect its source cells.
+    internal IReadOnlyList<SpreadsheetSheet> ReadXlsx(string? selectedSheet = null)
     {
         var main = Relationships("").Values.SingleOrDefault(item => item.Type.EndsWith("/officeDocument", StringComparison.Ordinal))
             ?? throw new InvalidOperationException("The XLSX workbook relationship was not found.");
@@ -227,6 +231,8 @@ internal sealed class SpreadsheetWorkbookReader
         if (workbook.Name.LocalName != "workbook" || spreadsheet.NamespaceName is not
             ("http://schemas.openxmlformats.org/spreadsheetml/2006/main" or "http://purl.oclc.org/ooxml/spreadsheetml/main"))
             throw new InvalidOperationException("The package does not contain an XLSX workbook.");
+        if (selectedSheet is not null)
+            Date1904 = ReadBoolean((string?)workbook.Element(spreadsheet + "workbookPr")?.Attribute("date1904") ?? "0");
         var relationships = Relationships(workbookPath);
         var sharedPart = relationships.Values.SingleOrDefault(item => item.Type.EndsWith("/sharedStrings", StringComparison.Ordinal));
         string[] shared = sharedPart is null ? [] : (ReadPart(PartPath(workbookPath, sharedPart)).Root?.Elements(spreadsheet + "si") ?? [])
@@ -234,6 +240,7 @@ internal sealed class SpreadsheetWorkbookReader
         var result = new List<SpreadsheetSheet>();
         foreach (var sheet in workbook.Element(spreadsheet + "sheets")?.Elements(spreadsheet + "sheet") ?? [])
         {
+            if (selectedSheet is not null && (string?)sheet.Attribute("name") != selectedSheet) continue;
             string id = sheet.Attributes().SingleOrDefault(attribute => attribute.Name.LocalName == "id")?.Value
                 ?? throw new InvalidOperationException("A workbook sheet relationship ID is missing.");
             if (!relationships.TryGetValue(id, out Relationship? relationship))
@@ -265,7 +272,7 @@ internal sealed class SpreadsheetWorkbookReader
                         column = coordinate.Column;
                     }
                     lastColumn = column;
-                    var value = XlsxValue(entry, spreadsheet, shared);
+                    var value = XlsxValue(entry, spreadsheet, shared, selectedSheet is not null);
                     if (value is null) continue;
                     Reserve(value, 1);
                     CheckCoordinate(rowIndex, column);
@@ -315,11 +322,12 @@ internal sealed class SpreadsheetWorkbookReader
         XlsxEscapedCharacter.Replace(value, match => ((char)int.Parse(match.Groups[1].Value,
             NumberStyles.HexNumber, CultureInfo.InvariantCulture)).ToString());
 
-    private static SpreadsheetValue? XlsxValue(XElement cell, XNamespace spreadsheet, string[] shared)
+    private static SpreadsheetValue? XlsxValue(XElement cell, XNamespace spreadsheet, string[] shared, bool raw)
     {
         string? type = (string?)cell.Attribute("t");
         string? formula = cell.Element(spreadsheet + "f")?.Value;
         string? value = cell.Element(spreadsheet + "v")?.Value;
+        if (raw && formula is not null) return Scalar(null, "Null", formula);
         if (type == "inlineStr" && cell.Element(spreadsheet + "is") is XElement text)
             return Scalar(RichXlsxText(text, spreadsheet), "String", formula);
         if (value is null || value.Length == 0 && type is not ("str" or "e"))
@@ -329,10 +337,12 @@ internal sealed class SpreadsheetWorkbookReader
             "s" => int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int index) && index >= 0 && index < shared.Length
                 ? Scalar(shared[index], "String", formula)
                 : throw new InvalidOperationException("An XLSX cell has an invalid shared string index."),
+            "b" when raw => Scalar(value, "Boolean", null),
             "b" => Scalar(ReadBoolean(value), "Boolean", formula),
             "str" => Scalar(DecodeXlsxString(value), "String", formula),
             "d" => Scalar(value, "DateTime", formula),
             "e" => Scalar(value, "Error", formula),
+            null or "n" when raw => Scalar(value, "Number", null),
             null or "n" => Numeric(value, formula),
             _ => throw new InvalidOperationException($"Unsupported XLSX cell type '{type}'.")
         };

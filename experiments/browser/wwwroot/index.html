@@ -9,7 +9,17 @@
   pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
 <h1>GeoBasic browser probe</h1>
-<p>The bundled array sum should print <code>9007199254740993</code>. Run it again with the network disabled.</p>
+<p>Select a bundled case. Run it again with the network disabled.</p>
+<label>Fixture
+    <select id="fixture">
+        <option value="probe">Exact integer sum</option>
+        <option value="closure">Captured integer</option>
+        <option value="amounts">Decimal filter and sum</option>
+        <option value="fault">Located runtime error</option>
+        <option value="corrupt">Damaged checksum</option>
+        <option value="loop">Loop until Stop or timeout</option>
+    </select>
+</label>
 <button id="run">Run</button>
 <button id="stop" disabled>Stop</button>
 <p id="status" role="status">Ready to load the worker.</p>
@@ -19,6 +29,14 @@
     const stop = document.querySelector("#stop");
     const status = document.querySelector("#status");
     const output = document.querySelector("#output");
+    const fixture = document.querySelector("#fixture");
+    const expected = {
+        probe: "9007199254740993\n",
+        closure: "15\n",
+        amounts: "0.30\n",
+        fault: "fault.bas:2:9 Division by zero.",
+        corrupt: "Invalid GeoBasic bytecode: Bytecode checksum does not match."
+    };
     let worker, timer, started, cold;
 
     function finish(message, discard) {
@@ -28,6 +46,7 @@
             worker = undefined;
         }
         status.textContent = message;
+        fixture.disabled = false;
         run.disabled = false;
         stop.disabled = true;
     }
@@ -36,23 +55,28 @@
         clearTimeout(timer);
         status.textContent = "Running…";
         timer = setTimeout(() => finish("Execution exceeded 5 seconds.", true), 5000);
-        worker.postMessage("run");
+        worker.postMessage({ kind: "run", fixture: fixture.value });
     }
 
     function receive(event) {
         if (worker !== event.currentTarget) return;
         const { kind, text } = event.data;
         if (kind === "ready") return execute();
+        if (kind === "started") {
+            status.textContent = "Loop active";
+            return;
+        }
         if (kind === "error") return finish(text, true);
         const elapsed = (performance.now() - started).toFixed(1);
         output.textContent = text;
-        const pass = text.replaceAll("\r\n", "\n") === "9007199254740993\n";
+        const pass = text.replaceAll("\r\n", "\n") === expected[fixture.value];
         finish((pass ? "PASS" : "FAIL") + (cold ? " · new worker" : " · repeat") + " · " + elapsed + " ms", !pass);
     }
 
     run.onclick = () => {
         started = performance.now();
         cold = !worker;
+        fixture.disabled = true;
         run.disabled = true;
         stop.disabled = false;
         output.textContent = "";

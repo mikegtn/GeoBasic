@@ -5,12 +5,13 @@ function fail(error) {
 }
 
 try {
-    const { getAssemblyExports, getConfig } = await dotnet.create();
+    const { getAssemblyExports, getConfig, setModuleImports } = await dotnet.create();
+    setModuleImports("probe", { started: () => self.postMessage({ kind: "started" }) });
     const { Program } = await getAssemblyExports(getConfig().mainAssemblyName);
     self.onmessage = event => {
-        if (event.data !== "run") return;
+        if (event.data.kind !== "run") return;
         try {
-            self.postMessage({ kind: "output", text: Program.Run() });
+            self.postMessage({ kind: "output", text: Program.Run(event.data.fixture) });
         } catch (error) {
             fail(error);
         }

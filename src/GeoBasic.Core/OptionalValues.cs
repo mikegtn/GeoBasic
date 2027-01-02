@@ -7,7 +7,7 @@ internal static class OptionalValues
     {
         if (types.Count != 2)
             throw new BasicException(span, $"'{name}' expects 2 arguments, but received {types.Count}.");
-        if (types[1] is "String" or "Integer" && (types[0] == types[1] || types[0] == types[1] + "?"))
+        if (types[1] is "String" or "Integer" or "Decimal" && (types[0] == types[1] || types[0] == types[1] + "?"))
             return types[1];
         throw new BasicException(span, $"'{name}' expects (String?, String) or (Integer?, Integer), " +
             $"but received ({string.Join(", ", types)}).");

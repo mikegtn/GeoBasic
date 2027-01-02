@@ -1,0 +1,142 @@
+[
+  {
+    "id": "constant",
+    "version": "0.53",
+    "source": "Const count As Decimal = 2\nConst sum = (1.25D * count) + 0.10d\nPrint sum\nPrint -0.00D\n",
+    "stdout": "2.60\n0.00\n"
+  },
+  {
+    "id": "generic",
+    "version": "0.53",
+    "source": "Type Row\n    Cost As Decimal\nEnd Type\nDim values = New List(Of Row)()\nDim item As Row\nitem.Cost = 1\nvalues.Add(item)\nPrint values[0].Cost\n",
+    "stdout": "1\n"
+  },
+  {
+    "id": "nullable-int",
+    "version": "0.53",
+    "source": "Dim x As Decimal? = 1\nPrint ToDecimal(x)\nPrint x = 1\nPrint x = Nothing\n",
+    "stdout": "1\nTrue\nFalse\n"
+  },
+  {
+    "id": "nested",
+    "version": "0.53",
+    "source": "Print 2D / 3 * 2\nPrint 1D < 2\nPrint 3 > 2D\nPrint 1 - 2.03D\n",
+    "stdout": "1.3333333333333333333333333334\nTrue\nTrue\n-1.03\n"
+  },
+  {
+    "id": "plain-callback",
+    "version": "0.53",
+    "source": "Delegate Function Convert(n As Integer) As Decimal\nFunction Test(n As Integer) As Decimal\n    Return n\nEnd Function\nDim vals = New Integer[2]\nvals[1] = 120\nPrint ArrayMap(vals, AddressOf Test As Convert).Sum()\n",
+    "stdout": "120\n"
+  },
+  {
+    "id": "map-import",
+    "version": "0.53",
+    "source": "Import Map\nDelegate Function Convert(n As Integer) As Decimal\nFunction Test(n As Integer) As Decimal\n    Return n\nEnd Function\nDim vals = New Integer[2]\nvals[1] = 120\nPrint vals.Map(AddressOf Test As Convert).Sum()\n",
+    "stdout": "120\n"
+  },
+  {
+    "id": "leading-point",
+    "version": "0.53",
+    "source": "Print .1D\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Decimal requires an integer part"
+  },
+  {
+    "id": "exponent",
+    "version": "0.53",
+    "source": "Print 1e20D\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "No exponent on a Decimal literal"
+  },
+  {
+    "id": "decimal-to-double",
+    "version": "0.53",
+    "source": "Dim a As Double = 0D\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Decimal cannot widen to Double"
+  },
+  {
+    "id": "mixed-equality",
+    "version": "0.53",
+    "source": "Print 2D = 2.0\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Equality excludes mixed Decimal and Double"
+  },
+  {
+    "id": "mixed-constant",
+    "version": "0.53",
+    "source": "Const n = 2D + 3.0\nPrint n\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Constant expressions cannot mix Decimal and Double"
+  },
+  {
+    "id": "integer-divide",
+    "version": "0.53",
+    "source": "Print 1D \\ 2\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Integer division requires Integer"
+  },
+  {
+    "id": "nullable-arithmetic",
+    "version": "0.53",
+    "source": "Dim x As Decimal?\nPrint x + 3D\n",
+    "phase": "check",
+    "line": 2,
+    "reason": "Unwrap a Decimal? before arithmetic"
+  },
+  {
+    "id": "dictionary-key",
+    "version": "0.53",
+    "source": "Dim d = New Dictionary(Of Decimal, String)()\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Decimal is not a dictionary key"
+  },
+  {
+    "id": "trailing-scale",
+    "version": "0.53",
+    "source": "Print 1.00000000000000000000000000000D\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Trailing zeroes count towards scale"
+  },
+  {
+    "id": "direct-json",
+    "version": "0.53",
+    "source": "Print JsonSerialize(0D)\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "No implicit JSON mapping for Decimal"
+  },
+  {
+    "id": "nullable-double",
+    "version": "0.53",
+    "source": "Dim x As Decimal? = 2.1\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "Double cannot widen to Decimal?"
+  },
+  {
+    "id": "lossy-decimal",
+    "version": "0.53",
+    "source": "Print ToDecimal(3.0)\n",
+    "phase": "check",
+    "line": 1,
+    "reason": "No direct conversion from Double to Decimal"
+  },
+  {
+    "id": "decimal-length",
+    "version": "0.53",
+    "source": "Dim x As Decimal = 3\nPrint New Decimal[x]\n",
+    "phase": "check",
+    "line": 2,
+    "reason": "Array lengths must be Integer"
+  }
+]

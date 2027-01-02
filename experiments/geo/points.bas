@@ -1,5 +1,13 @@
 ' G2. Headless prototype for the small, valid, planar polygons in areas.geojson.
 ' All fixture positions are exact binary fractions. No general tolerance is implied.
+Import Map
+
+Sub ValidatePosition(x As Double, y As Double)
+    If x < -180 Or x > 180 Or y < -90 Or y > 90 Then
+        Throw "Position outside longitude/latitude range"
+    End If
+End Sub
+
 Const Outside As Integer = 0
 Const Inside As Integer = 1
 Const Boundary As Integer = 2
@@ -12,6 +20,7 @@ Function ClassifyRing(ring As JsonValue, x As Double, y As Double) As Integer
     Dim first = JsonAt(ring, 0)
     Dim x0 = JsonDbl(JsonAt(first, 0))
     Dim y0 = JsonDbl(JsonAt(first, 1))
+    ValidatePosition(x0, y0)
     Dim ax = x0
     Dim ay = y0
     Dim west = x0
@@ -22,6 +31,7 @@ Function ClassifyRing(ring As JsonValue, x As Double, y As Double) As Integer
         Dim vertex = JsonAt(ring, i)
         Dim vx = JsonDbl(JsonAt(vertex, 0))
         Dim vy = JsonDbl(JsonAt(vertex, 1))
+        ValidatePosition(vx, vy)
         If Abs(vx - ax) > 180 Then
             Throw "Antimeridian not supported"
         End If
@@ -86,6 +96,7 @@ Function ClassifyPolygon(rings As JsonValue, x As Double, y As Double) As Intege
 End Function
 
 Function Classify(geometry As JsonValue, x As Double, y As Double) As Integer
+    ValidatePosition(x, y)
     Dim kind = JsonString(JsonGet(geometry, "type"))
     Dim coords = JsonGet(geometry, "coordinates")
     If kind = "Polygon" Then
@@ -121,6 +132,18 @@ Sub CheckPoint(features As JsonValue, x As Double, y As Double, expected As Stri
     End If
 End Sub
 
+Sub RejectRing(text As String, reason As String)
+    Try
+        Dim result = ClassifyRing(ParseJson(text), 0, 0)
+    Catch err As Exception
+        If err.Message = reason Then
+            Return
+        End If
+        Throw err.Message
+    End Try
+    Throw "Invalid ring accepted"
+End Sub
+
 Dim features = JsonGet(ParseJson(ReadText("areas.geojson")), "features")
 CheckPoint(features, 3, 3, "TEST-A inside")
 CheckPoint(features, -1, 0, "")
@@ -132,4 +155,20 @@ CheckPoint(features, 4, 4, "TEST-A boundary,TEST-B boundary,TEST-C boundary")
 CheckPoint(features, 6.5, 5.5, "TEST-B inside")
 CheckPoint(features, 5, 5, "")
 CheckPoint(features, 2, 5, "TEST-C inside")
-Print "PASS 10 headless point checks"
+' The orientation of a ring must not change containment.
+Dim reversed = ParseJson("[[0,0],[0,4],[4,4],[4,0],[0,0]]")
+If ClassifyRing(reversed, 3, 2) <> Inside Then
+    Throw "Reversed ring"
+End If
+
+' All matches survive an overlap. No draw order or screen metrics are involved.
+Dim extra = ParseJson("{""type"":""Feature"",""properties"":{""authority_code"":""TEST-D""},""geometry"":{""type"":""Polygon"",""coordinates"":[[[2,2],[5,2],[5,5],[2,5],[2,2]]]}}")
+CheckPoint(JsonAppend(features, extra), 3, 3, "TEST-A inside,TEST-D inside")
+
+' Projected point at approximately 3 degrees east and 3 degrees north.
+Dim position = Map.Project(333958.47238, 334111.17140, "EPSG:3857", "EPSG:4326")
+CheckPoint(features, position[0], position[1], "TEST-A inside")
+RejectRing("[[0,0],[181,0],[3,4],[0,0]]", "Position outside longitude/latitude range")
+RejectRing("[[179,1],[-179,1],[-179,3],[179,1]]", "Antimeridian not supported")
+RejectRing("[[0,0],[1,0],[1,1],[0,2]]", "Open ring")
+Print "PASS 16 headless point checks"

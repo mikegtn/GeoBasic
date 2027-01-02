@@ -1283,6 +1283,13 @@ public sealed class Parser
 
     private static LiteralExpr ParseNumber(Token token)
     {
+        if (token.Text[^1] is 'D' or 'd')
+        {
+            if (DecimalSupport.TryParse(token.Text[..^1], out decimal amount))
+                return new LiteralExpr(amount, token.Span);
+            throw new BasicException(token.Span, "Decimal literal is invalid or outside the supported range.");
+        }
+
         if (token.Text.Contains('.') || token.Text.Contains('e', StringComparison.OrdinalIgnoreCase))
         {
             if (double.TryParse(token.Text, NumberStyles.Float, CultureInfo.InvariantCulture, out double value) &&

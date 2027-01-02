@@ -18,6 +18,8 @@ public static class TypeChecker
     private const string IntegerType = "Integer";
     private const string NullableIntegerType = "Integer?";
     private const string DoubleType = "Double";
+    private const string DecimalType = "Decimal";
+    private const string NullableDecimalType = "Decimal?";
     private const string BooleanType = "Boolean";
     private const string StringType = "String";
     private const string NullableStringType = "String?";
@@ -31,9 +33,11 @@ public static class TypeChecker
     private const string VoidType = "Void";
 
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
-    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, PatternLibrary.MatchResultType, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. MapBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
+    private static readonly string[] BuiltinTypes = [IntegerType, NullableIntegerType, DoubleType, DecimalType, NullableDecimalType, BooleanType, StringType, NullableStringType, DateTimeType, DurationType, CsvTableType, JsonValueType, ExceptionType, HttpResponseType, PatternLibrary.MatchResultType, .. McpBindings.TypeNames, .. InferenceBindings.TypeNames, .. MapBindings.TypeNames, .. UiBindings.TypeNames, .. DatabaseBindings.TypeNames];
     private static bool NameIs(string left, string right) => Names.Equals(left, right);
-    private static bool IsNumeric(string type) => type is IntegerType or DoubleType;
+    private static bool IsNumeric(string type) => type is IntegerType or DoubleType or DecimalType;
+    private static bool CanCombineNumbers(string left, string right) =>
+        IsNumeric(left) && IsNumeric(right) && (left == right || left == IntegerType || right == IntegerType);
     private static bool IsArray(string type) => type.EndsWith("[]", StringComparison.Ordinal);
     private static bool IsCollectionDefinition(string name) => NameIs(name, "List") || NameIs(name, "Dictionary");
 
@@ -649,13 +653,15 @@ public static class TypeChecker
 
         private bool IsAssignable(string expected, string actual)
         {
-            if (expected == actual || expected == DoubleType && actual == IntegerType ||
-                expected == NullableIntegerType && actual == IntegerType || expected == NullableStringType && actual == StringType)
+            if (expected == actual ||
+                actual == IntegerType && expected is DoubleType or DecimalType or NullableIntegerType or NullableDecimalType ||
+                actual == DecimalType && expected == NullableDecimalType ||
+                actual == StringType && expected == NullableStringType)
                 return true;
 
             if (actual == NothingType)
                 return classes.ContainsKey(expected) || interfaces.ContainsKey(expected) || IsArray(expected) ||
-                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or PatternLibrary.MatchResultType or NullableIntegerType or NullableStringType ||
+                    expected is CsvTableType or JsonValueType or ExceptionType or HttpResponseType or PatternLibrary.MatchResultType or NullableIntegerType or NullableDecimalType or NullableStringType ||
                     McpBindings.IsType(expected) || InferenceBindings.IsType(expected) || MapBindings.IsType(expected) || UiBindings.IsType(expected) || DatabaseBindings.IsType(expected) || TryCollectionType(expected, out _, out _) || TryPairType(expected, out _);
 
             if (interfaces.TryGetValue(actual, out var actualInterface))
@@ -939,7 +945,7 @@ public static class TypeChecker
         private void CheckTimeout(Expr timeout, string operation, Context context)
         {
             string type = CheckValue(timeout, context);
-            if (!IsNumeric(type) && type != DurationType)
+            if (type is not (IntegerType or DoubleType or DurationType))
                 throw new BasicException(timeout.Span, $"{operation} timeout must be a Duration or number of seconds.");
         }
 
@@ -1036,7 +1042,7 @@ public static class TypeChecker
 
                 // Preserve old bytecode encoding for existing inferred types.
                 // New closed generic and nullable types require their static identity.
-                declaration.InferredType = initializerType is NullableIntegerType or NullableStringType || initializerType.Contains("(Of ", StringComparison.OrdinalIgnoreCase)
+                declaration.InferredType = initializerType is NullableIntegerType or NullableDecimalType or NullableStringType || initializerType.Contains("(Of ", StringComparison.OrdinalIgnoreCase)
                     ? initializerType : null;
                 declaredType = initializerType;
             }
@@ -1286,6 +1292,7 @@ public static class TypeChecker
                 null => NothingType,
                 long => IntegerType,
                 double => DoubleType,
+                decimal => DecimalType,
                 bool => BooleanType,
                 string => StringType,
                 _ => throw new BasicException(literal.Span, "Invalid literal.")
@@ -1509,6 +1516,33 @@ public static class TypeChecker
             return type;
         }
 
+        private string CheckBuiltin(string name, IReadOnlyList<string> types, SourceSpan span)
+        {
+            if (!CollectionLibrary.IsCallback(name))
+                return StandardLibrary.CheckCall(name, types, span, enums.ContainsKey, IsAssignable);
+
+            if (types.Count != 2 || !IsArray(types[0]))
+                throw new BasicException(span, $"'{name}' expects an array and a delegate.");
+
+            // Widening conversions allowed on routine calls do not apply to callback parameters.
+            string element = types[0][..^2];
+            if (!interfaces.TryGetValue(types[1], out var contract) ||
+                contract.Declaration.DelegateSignature() is not { Parameters: [var parameter], ReturnType: { } result } ||
+                ResolveType(parameter.TypeName, span) != element)
+                throw new BasicException(span, $"'{name}' requires a delegate taking exactly one {element} argument.");
+
+            string returnType = ResolveType(result, span);
+            if (NameIs(name, "ArrayMap"))
+            {
+                if (IsArray(returnType))
+                    throw new BasicException(span, $"'{name}' cannot map to an array element of type {returnType}.");
+                return returnType + "[]";
+            }
+            if (returnType != BooleanType)
+                throw new BasicException(span, $"'{name}' requires a Boolean predicate.");
+            return NameIs(name, "ArrayFilter") ? types[0] : BooleanType;
+        }
+
         private string CheckCallCore(CallExpr call, Context context)
         {
             call.ReceiverRoutine = null;
@@ -1523,7 +1557,7 @@ public static class TypeChecker
                     if (StandardLibrary.IsTypedJsonBuiltin(builtin.Name))
                         return CheckTypedJsonCall(call, builtin.Name, builtinArguments);
                     RejectGenericArguments(call);
-                    return StandardLibrary.CheckCall(builtin.Name, builtinArguments, call.Span, type => enums.ContainsKey(type), IsAssignable);
+                    return CheckBuiltin(builtin.Name, builtinArguments, call.Span);
                 case NameExpr name:
                     if (specializer is not null && specializer.HasRoutine(name.Name))
                     {
@@ -1542,7 +1576,7 @@ public static class TypeChecker
                         if (StandardLibrary.IsTypedJsonBuiltin(name.Name))
                             return CheckTypedJsonCall(call, name.Name, argumentTypes);
                         RejectGenericArguments(call);
-                        return StandardLibrary.CheckCall(name.Name, argumentTypes, call.Span, type => enums.ContainsKey(type), IsAssignable);
+                        return CheckBuiltin(name.Name, argumentTypes, call.Span);
                     }
                     RejectGenericArguments(call);
                     routine = globalRoutine;
@@ -1887,7 +1921,7 @@ public static class TypeChecker
                 return result;
             }
             RejectGenericArguments(call);
-            var resultType = StandardLibrary.CheckCall(builtinName, types, call.Span, type => enums.ContainsKey(type), IsAssignable);
+            var resultType = CheckBuiltin(builtinName, types, call.Span);
             call.ReceiverRoutine = new ReceiverRoutineBinding(builtinName, true);
             return resultType;
         }
@@ -2042,16 +2076,16 @@ public static class TypeChecker
                 case "-" when left == DateTimeType && right == DateTimeType:
                 case "+" or "-" when left == DurationType && right == DurationType:
                     return DurationType;
-                case "+" or "-" or "*" when IsNumeric(left) && IsNumeric(right):
-                    return left == DoubleType || right == DoubleType ? DoubleType : IntegerType;
-                case "/" when IsNumeric(left) && IsNumeric(right):
-                    return DoubleType;
+                case "+" or "-" or "*" or "/" when CanCombineNumbers(left, right):
+                    if (left == DecimalType || right == DecimalType)
+                        return DecimalType;
+                    return op == "/" || left == DoubleType || right == DoubleType ? DoubleType : IntegerType;
                 case "\\" or "MOD" when left == IntegerType && right == IntegerType:
                     return IntegerType;
                 case "=" or "<>" when IsAssignable(left, right) || IsAssignable(right, left):
                     return BooleanType;
                 case "<" or "<=" or ">" or ">=" when
-                    (IsNumeric(left) && IsNumeric(right)) ||
+                    CanCombineNumbers(left, right) ||
                     (left == right && left is StringType or DateTimeType or DurationType):
                     return BooleanType;
                 default:

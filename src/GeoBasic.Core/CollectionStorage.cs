@@ -27,6 +27,8 @@ internal static class CollectionMethods
 
     internal static VmValue Convert(string typeName, VmValue value)
     {
+        if (value.Kind == VmValueKind.Integer && DecimalSupport.IsDecimal(typeName))
+            return VmValue.FromObject((decimal)value.IntegerValue);
         if (value.Kind == VmValueKind.Integer && typeName.Equals("Double", StringComparison.OrdinalIgnoreCase))
             return VmValue.FromDouble(value.IntegerValue);
         return value.Copy();

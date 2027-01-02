@@ -291,6 +291,13 @@ Module CompilerArtifact
             result.DoubleValue = JsonDbl(value)
             Return
         End If
+        If result.ValueType = "Decimal" Then
+            result.Text = JsonString(value)
+            If Len(result.Text) > 31 Or ToStr(ToDecimal(result.Text)) <> result.Text Then
+                Throw "Noncanonical Decimal literal in bytecode metadata."
+            End If
+            Return
+        End If
         If result.ValueType = "Boolean" Then
             result.BooleanValue = JsonBool(value)
             Return

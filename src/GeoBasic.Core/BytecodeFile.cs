@@ -198,6 +198,8 @@ internal static class BytecodeFile
 
         var span = new SourceSpan(line, column) { SourceName = reader.ReadSourceName() };
         var text = reader.ReadString();
+        if (code == OpCode.PushDecimal && !DecimalSupport.Canonical(text, out _))
+            throw new InvalidDataException("Invalid Decimal operand.");
         var type = reader.ReadString();
         int operand = reader.ReadInt32();
         long integer = reader.ReadInt64();
@@ -489,6 +491,8 @@ internal static class BytecodeFile
             {
                 "Integer" => value.GetInt64(),
                 "Double" => value.GetDouble(),
+                "Decimal" when value.ValueKind == JsonValueKind.String &&
+                    DecimalSupport.Canonical(value.GetString(), out var exact) => exact,
                 "Boolean" => value.GetBoolean(),
                 "String" => value.GetString(),
                 _ => throw new JsonException("Unknown BASIC literal type.")
@@ -554,6 +558,10 @@ internal static class BytecodeFile
                 case long integer:
                     writer.WriteString("type", "Integer");
                     writer.WriteNumber("value", integer);
+                    break;
+                case decimal exact:
+                    writer.WriteString("type", "Decimal");
+                    writer.WriteString("value", DecimalSupport.Format(exact));
                     break;
                 case double number:
                     writer.WriteString("type", "Double");

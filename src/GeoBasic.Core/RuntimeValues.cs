@@ -567,6 +567,8 @@ internal static class RuntimeValues
     {
         if (left is long leftInteger && right is long rightInteger)
             return leftInteger == rightInteger;
+        if (left is decimal a && right is long b) return a == b;
+        if (left is long c && right is decimal d) return c == d;
         if (left is long or double && right is long or double)
         {
             double leftNumber = left is long li ? li : (double)left;
@@ -591,6 +593,7 @@ internal static class RuntimeValues
     public static object? CopyValue(object? value) => value is BasicRecord record ? record.Copy() : value;
 
     public static object? ConvertValue(string typeName, object? value) =>
+        value is long integer && DecimalSupport.IsDecimal(typeName) ? (object)(decimal)integer :
         typeName.Equals("Double", StringComparison.OrdinalIgnoreCase) && value is long number
             ? (object)(double)number
             : CopyValue(value);

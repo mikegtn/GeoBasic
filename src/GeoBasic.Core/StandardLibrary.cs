@@ -40,6 +40,7 @@ internal static class StandardLibrary
         ["CharIsDigit"] = new("Boolean", "String"),
         ["CharIsWhitespace"] = new("Boolean", "String"),
         ["ToInt"] = new("Integer", ScalarOrEnum),
+        ["ToDecimal"] = new("Decimal", "Integer, String or Decimal?"),
         ["ToDbl"] = new("Double", Scalar),
         ["ToBool"] = new("Boolean", Scalar),
         ["ToStr"] = new("String", TextConvertible),
@@ -129,7 +130,27 @@ internal static class StandardLibrary
         if (name.Equals("ValueOr", StringComparison.OrdinalIgnoreCase))
             return OptionalValues.CheckValueOr(name, argumentTypes, span);
 
+        if (name.Equals("ToDecimal", StringComparison.OrdinalIgnoreCase))
+        {
+            if (argumentTypes.Count == 1 && argumentTypes[0] is "Integer" or "String" or "Decimal" or "Decimal?")
+                return "Decimal";
+            throw new BasicException(span, "ToDecimal expects an Integer, String, Decimal or Decimal?.");
+        }
+
         var signature = Signatures[name];
+        if (argumentTypes.Count >= 1 && argumentTypes[0] == "Decimal")
+        {
+            switch (name.ToUpperInvariant())
+            {
+                case "TOINT": case "TODBL": case "TOSTR": case "FORMATNUMBER":
+                    signature = new Signature(signature.Result, ["Decimal", .. signature.Parameters.Skip(1)]);
+                    break;
+                case "ROUND":
+                    if (argumentTypes.Count == 1 || argumentTypes.Count == 2 && argumentTypes[1] == "Integer")
+                        return "Decimal";
+                    throw new BasicException(span, "Round expects a Decimal and optional Integer scale.");
+            }
+        }
         bool rounding = name.Equals("Round", StringComparison.OrdinalIgnoreCase);
         bool optionalSecond = rounding || name.Equals("FullPath", StringComparison.OrdinalIgnoreCase) ||
             name.Equals("Environment", StringComparison.OrdinalIgnoreCase);
@@ -224,6 +245,7 @@ internal static class StandardLibrary
                 "CHARISDIGIT" => CharIsDigit(Text(arguments[0]), span),
                 "CHARISWHITESPACE" => CharIsWhitespace(Text(arguments[0]), span),
                 "TOINT" => ToInteger(arguments[0], span),
+                "TODECIMAL" => DecimalSupport.Convert(arguments[0], span),
                 "TODBL" => ToDouble(arguments[0], span),
                 "TOBOOL" => ToBoolean(arguments[0], span),
                 "TOSTR" => Format(arguments[0]),
@@ -231,6 +253,8 @@ internal static class StandardLibrary
                 "MIN" => Extremum(arguments[0], arguments[1], minimum: true),
                 "MAX" => Extremum(arguments[0], arguments[1], minimum: false),
                 "SQRT" => SquareRoot(arguments[0], span),
+                "ROUND" when arguments[0] is decimal exact =>
+                    DecimalSupport.Round(exact, arguments.Count == 2 ? (long)arguments[1]! : 0, span),
                 "ROUND" => arguments.Count == 2 ? Round(Number(arguments[0]), (long)arguments[1]!, span)
                     : Math.Round(Number(arguments[0]), MidpointRounding.ToEven),
                 "FORMATNUMBER" => FormatNumber(arguments[0]!, Text(arguments[1]), span),
@@ -493,6 +517,7 @@ internal static class StandardLibrary
             return value switch
             {
                 long integer => integer,
+                decimal exact => checked((long)exact),
                 double number when double.IsFinite(number) => checked((long)Math.Truncate(number)),
                 bool boolean => boolean ? 1L : 0L,
                 BasicEnum member => member.NumericValue,
@@ -509,6 +534,7 @@ internal static class StandardLibrary
     private static double ToDouble(object? value, SourceSpan span) => value switch
     {
         long integer => integer,
+        decimal exact => (double)exact,
         double number => number,
         bool boolean => boolean ? 1.0 : 0.0,
         string text when double.TryParse(text, NumberStyles.Float, Culture, out var result) && double.IsFinite(result) => result,

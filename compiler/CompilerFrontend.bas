@@ -216,6 +216,13 @@ Module CompilerFrontend
                                 Else
                                     errorMessage = "Expected decimal digits in the exponent."
                                 End If
+                                suffix = Mid(source, position, 1)
+                            End If
+                            If suffix = "d" Or suffix = "D" Then
+                                Dim following = Mid(source, position + 1, 1)
+                                If following = "" Or (following <> "_" And Not CharIsLetter(following) And Not CharIsDigit(following)) Then
+                                    position = position + 1
+                                End If
                             End If
                             If errorMessage = "" Then
                                 value = Mid(source, start, position - start)
@@ -874,7 +881,7 @@ Module CompilerFrontend
                         Me.Diagnose("Expected an integer literal for the enum value.")
                     End If
                     Dim literal = Me.Take()
-                    If InStrAny(literal.Text, ".eE", 1) > 0 Then
+                    If InStrAny(literal.Text, ".eEdD", 1) > 0 Then
                         CompilerSyntax.Fail(literal.Span, "Enum values must be signed 64-bit integer literals.")
                     End If
                     Try
@@ -1792,7 +1799,16 @@ Module CompilerFrontend
 
         Private Function ParseNumber(token As Token) As CompilerSyntax.Expression
             Dim literal = New CompilerSyntax.Expression("LiteralExpr", token.Span)
-            If InStrAny(token.Text, ".eE", 1) > 0 Then
+            Dim suffix = Right(token.Text, 1)
+            If suffix = "D" Or suffix = "d" Then
+                literal.ValueType = "Decimal"
+                ' Keep the exact coefficient and scale, even above the Integer range.
+                Try
+                    literal.Text = ToStr(ToDecimal(Left(token.Text, Len(token.Text) - 1)))
+                Catch err
+                    CompilerSyntax.Fail(token.Span, "Decimal literal is invalid or outside the supported range.")
+                End Try
+            ElseIf InStrAny(token.Text, ".eE", 1) > 0 Then
                 literal.ValueType = "Double"
                 Try
                     literal.DoubleValue = ToDbl(token.Text)

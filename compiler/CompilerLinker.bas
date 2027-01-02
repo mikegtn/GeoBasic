@@ -563,7 +563,7 @@ Module CompilerLinker
         End Function
 
         Private Function IsBuiltinType(name As String) As Boolean
-            Dim types = "|INTEGER|DOUBLE|BOOLEAN|STRING|DATETIME|DURATION|CSVTABLE|JSONVALUE|EXCEPTION|HTTPRESPONSE|PROGRAMRESULT|REGEXMATCHRESULT|NOTHING|VOID|LIST|DICTIONARY|KEYVALUEPAIR|BINARYDATA|MCPSERVER|MCPTOOL|MCPPROMPT|MCPRESOURCE|INFERENCECONVERSATION|INFERENCESTREAM|MAPVIEW|MAPLAYER|UIWINDOW|UIELEMENT|UIEVENT|UICANVAS|DATABASE|DBQUERY|DBVALUE|DBEXPR|DBCOLUMN|DBTABLE|DBMIGRATION|DBWINDOW|API|"
+            Dim types = "|INTEGER|DOUBLE|DECIMAL|BOOLEAN|STRING|DATETIME|DURATION|CSVTABLE|JSONVALUE|EXCEPTION|HTTPRESPONSE|PROGRAMRESULT|REGEXMATCHRESULT|NOTHING|VOID|LIST|DICTIONARY|KEYVALUEPAIR|BINARYDATA|MCPSERVER|MCPTOOL|MCPPROMPT|MCPRESOURCE|INFERENCECONVERSATION|INFERENCESTREAM|MAPVIEW|MAPLAYER|UIWINDOW|UIELEMENT|UIEVENT|UICANVAS|DATABASE|DBQUERY|DBVALUE|DBEXPR|DBCOLUMN|DBTABLE|DBMIGRATION|DBWINDOW|API|"
             Return InStr(types, "|" & CompilerSyntax.NameKey(name) & "|") > 0
         End Function
 
@@ -868,7 +868,7 @@ Module CompilerLinker
             Dim result = Me.Calculate(declaration.Value)
             If declaration.DeclaredType <> "" Then
                 Dim expected = ""
-                For Each candidate In Split("Integer,Double,String,Boolean", ",")
+                For Each candidate In Split("Integer,Double,Decimal,String,Boolean", ",")
                     If CompilerSyntax.NameKey(candidate) = CompilerSyntax.NameKey(declaration.DeclaredType) Then
                         expected = candidate
                     End If
@@ -879,6 +879,9 @@ Module CompilerLinker
                 If expected = "Double" And result.ValueType = "Integer" Then
                     result.DoubleValue = result.IntegerValue
                     result.ValueType = "Double"
+                ElseIf expected = "Decimal" And result.ValueType = "Integer" Then
+                    result.Text = ToStr(result.IntegerValue)
+                    result.ValueType = "Decimal"
                 ElseIf expected <> result.ValueType Then
                     CompilerSyntax.Fail(declaration.Value.Span, "Constant '" & declaration.Name & "' expects " & expected & ", but received " & result.ValueType & ".")
                 End If
@@ -887,7 +890,7 @@ Module CompilerLinker
         End Function
 
         Private Sub InvalidConstantType(span As CompilerSyntax.SourceLocation)
-            CompilerSyntax.Fail(span, "A constant must be an Integer, Double, String or Boolean.")
+            CompilerSyntax.Fail(span, "A constant must be an Integer, Double, Decimal, String or Boolean.")
         End Sub
 
         ' Constants are calculated here, before type checking, so this applies the operator rules itself.
@@ -900,13 +903,15 @@ Module CompilerLinker
                 CompilerSyntax.CopyLiteral(node, result)
             ElseIf node.Kind = "UnaryExpr" Then
                 Dim operand = Me.Calculate(node.Left)
-                Dim isNumber = operand.ValueType = "Integer" Or operand.ValueType = "Double"
+                Dim isNumber = operand.ValueType = "Integer" Or operand.ValueType = "Double" Or operand.ValueType = "Decimal"
                 If (node.Text = "NOT" And operand.ValueType <> "Boolean") Or (node.Text <> "NOT" And Not isNumber) Then
                     CompilerSyntax.Fail(node.Span, "Operator '" & node.Text & "' does not accept " & operand.ValueType & ".")
                 End If
                 CompilerSyntax.CopyLiteral(operand, result)
                 If node.Text = "NOT" Then
                     result.BooleanValue = Not operand.BooleanValue
+                ElseIf node.Text = "-" And operand.ValueType = "Decimal" Then
+                    result.Text = ToStr(-ToDecimal(operand.Text))
                 ElseIf node.Text = "-" Then
                     result.DoubleValue = -operand.DoubleValue
                     Try
@@ -947,6 +952,17 @@ Module CompilerLinker
             End If
             If op = "\" Or op = "MOD" Then
                 Me.RequireOperands(op, first, second, "Integer", result.Span)
+            ElseIf first.ValueType = "Decimal" Or second.ValueType = "Decimal" Then
+                If (first.ValueType <> "Decimal" And first.ValueType <> "Integer") Or (second.ValueType <> "Decimal" And second.ValueType <> "Integer") Then
+                    Me.RejectOperands(op, first, second, result.Span)
+                End If
+                result.ValueType = "Decimal"
+                Try
+                    result.Text = ToStr(Me.CalculateDecimal(op, Me.AsDecimal(first), Me.AsDecimal(second)))
+                Catch err
+                    Me.CannotCalculate(result.Span)
+                End Try
+                Return
             ElseIf Not integers Then
                 Me.RequireNumbers(op, first, second, result.Span)
             End If
@@ -985,6 +1001,25 @@ Module CompilerLinker
         Private Sub RejectOperands(op As String, first As CompilerSyntax.Expression, second As CompilerSyntax.Expression, span As CompilerSyntax.SourceLocation)
             CompilerSyntax.Fail(span, "Operator '" & op & "' does not accept " & first.ValueType & " and " & second.ValueType & ".")
         End Sub
+
+        Private Function AsDecimal(literal As CompilerSyntax.Expression) As Decimal
+            If literal.ValueType = "Integer" Then
+                Return ToDecimal(literal.IntegerValue)
+            End If
+            Return ToDecimal(literal.Text)
+        End Function
+
+        Private Function CalculateDecimal(op As String, first As Decimal, second As Decimal) As Decimal
+            If op = "+" Then
+                Return first + second
+            ElseIf op = "-" Then
+                Return first - second
+            ElseIf op = "*" Then
+                Return first * second
+            Else
+                Return first / second
+            End If
+        End Function
 
         Private Function AsDouble(literal As CompilerSyntax.Expression) As Double
             If literal.ValueType = "Integer" Then
@@ -1245,7 +1280,7 @@ Module CompilerLinker
                 End If
                 scope.Add(name)
             Next name
-            Dim scalars = "|INTEGER|INTEGER?|DOUBLE|STRING|STRING?|BOOLEAN|DATETIME|DURATION|"
+            Dim scalars = "|INTEGER|INTEGER?|DOUBLE|DECIMAL|DECIMAL?|STRING|STRING?|BOOLEAN|DATETIME|DURATION|"
             For Each capture In expression.Closure.Captures
                 Dim key = CompilerSyntax.NameKey(capture.Name)
                 If scope.Contains(key) Then

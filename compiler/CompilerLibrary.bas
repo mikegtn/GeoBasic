@@ -13,6 +13,10 @@ Module CompilerLibrary
         Return ""
     End Function
 
+    Function IsArrayCallback(key As String) As Boolean
+        Return key = "ARRAYFILTER" Or key = "ARRAYMAP" Or key = "ARRAYANY" Or key = "ARRAYALL"
+    End Function
+
     Class Catalog
         Private Signatures As Dictionary(Of String, String)
         Private ParsedSignatures As Dictionary(Of String, List(Of String[]))
@@ -32,14 +36,15 @@ Module CompilerLibrary
             Me.Register("CHARCODE FILESIZE", "Integer|String")
             Me.Register("CHARFROMCODE", "String|Integer")
             Me.Register("CHARISLETTER CHARISDIGIT CHARISWHITESPACE FILEEXISTS DIRECTORYEXISTS", "Boolean|String")
-            Me.Register("TOINT", "Integer|ScalarOrEnum")
-            Me.Register("TODBL", "Double|Scalar")
+            Me.Register("TOINT", "Integer|ScalarOrEnum;Integer|Decimal")
+            Me.Register("TODBL", "Double|Scalar;Double|Decimal")
+            Me.Register("TODECIMAL", "Decimal|String;Decimal|Integer;Decimal|Decimal?")
             Me.Register("TOBOOL", "Boolean|Scalar")
-            Me.Register("TOSTR", "String|TextConvertible")
+            Me.Register("TOSTR", "String|TextConvertible;String|Decimal")
             Me.Register("ABS", "Number|Number")
             Me.Register("MIN MAX", "Number|Number|Number")
-            Me.Register("ROUND", "Double|Number;Double|Number|Integer")
-            Me.Register("FORMATNUMBER", "String|Number|String")
+            Me.Register("ROUND", "Double|Number;Double|Number|Integer;Decimal|Decimal;Decimal|Decimal|Integer")
+            Me.Register("FORMATNUMBER", "String|Number|String;String|Decimal|String")
             Me.Register("RANDOMINTEGER", "Integer|Integer|Integer")
             Me.Register("RANDOMDOUBLE", "Double")
             Me.Register("RANDOMBYTES", "BinaryData|Integer")
@@ -85,7 +90,7 @@ Module CompilerLibrary
             Me.Register("JSONAPPEND", "JsonValue|NullableJson|NullableJson")
             Me.Register("ENVIRONMENT", "String?|String;String|String|String")
             Me.Register("SETENVIRONMENT", "Void|String|String?")
-            Me.Register("VALUEOR", "String|String?|String;Integer|Integer?|Integer")
+            Me.Register("VALUEOR", "String|String?|String;Integer|Integer?|Integer;Decimal|Decimal?|Decimal")
             Me.Register("ARGUMENTS", "String[]")
             Me.Register("SETEXITCODE", "Void|Integer")
             Me.Register("UTCNOW UTCTODAY", "DateTime")
@@ -114,7 +119,7 @@ Module CompilerLibrary
             Me.Register("SPLIT", "String[]|String|String")
             Me.Register("JOIN", "String|String[]|String")
             Me.Register("SUM", "Element|NumericArray")
-            Me.Register("AVERAGE", "Double|NumericArray")
+            Me.Register("AVERAGE", "Decimal|Decimal[];Double|NumericArray")
             Me.Register("BINARYBYTE BINARYINT32 BINARYINT64", "BinaryData|Integer")
             Me.Register("BINARYDOUBLE", "BinaryData|Number")
             Me.Register("BINARYUTF8", "BinaryData|String")
@@ -188,7 +193,7 @@ Module CompilerLibrary
 
         Public Function HasRoutine(name As String) As Boolean
             Dim key = CompilerSyntax.NameKey(name)
-            Return Me.Signatures.ContainsKey(key) Or key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE" Or key = "WATCH"
+            Return Me.Signatures.ContainsKey(key) Or key = "JSONSERIALIZE" Or key = "JSONDESERIALIZE" Or key = "WATCH" Or IsArrayCallback(key)
         End Function
 
         Private Function Matches(expected As String, actual As String, firstType As String, enumArgument As Boolean, arrayElementAssignable As Boolean, acceptsNothing As Boolean) As Boolean
@@ -204,7 +209,7 @@ Module CompilerLibrary
             If expected = "Duration or Number" Then
                 Return isNumber Or actual = "Duration"
             End If
-            If expected = "String?" Or expected = "Integer?" Then
+            If expected = "String?" Or expected = "Integer?" Or expected = "Decimal?" Then
                 Return actual = expected Or actual & "?" = expected Or (acceptsNothing And actual = "Nothing")
             End If
             If expected = "Scalar" Then
@@ -232,10 +237,10 @@ Module CompilerLibrary
                 Return arrayElementAssignable
             End If
             If expected = "NumericArray" Then
-                Return actual = "Integer[]" Or actual = "Double[]"
+                Return actual = "Integer[]" Or actual = "Double[]" Or actual = "Decimal[]"
             End If
             If expected = "SortableArray" Then
-                Return actual = "Integer[]" Or actual = "Double[]" Or actual = "String[]" Or actual = "DateTime[]" Or actual = "Duration[]"
+                Return actual = "Integer[]" Or actual = "Double[]" Or actual = "String[]" Or actual = "DateTime[]" Or actual = "Duration[]" Or actual = "Decimal[]"
             End If
             If expected = "NumericSample" Then
                 Return actual = "Integer[]" Or actual = "Double[]" Or actual = "List(Of Integer)" Or actual = "List(Of Double)"
@@ -311,7 +316,16 @@ Module CompilerLibrary
             Dim sawCount = False
             Dim mismatch = ""
             Dim expectedSignatures = New List(Of String)()
+            ' Match the reference compiler's existing diagnostics for other scalar types.
+            If key = "TODECIMAL" Then
+                CompilerSyntax.Fail(span, "ToDecimal expects an Integer, String, Decimal or Decimal?.")
+            ElseIf key = "ROUND" And firstType = "Decimal" Then
+                CompilerSyntax.Fail(span, "Round expects a Decimal and optional Integer scale.")
+            End If
             For Each signature In overloads
+                If signature.Contains("Decimal") Or signature.Contains("Decimal[]") Then
+                    Continue For
+                End If
                 Dim count = signature.Length - 1
                 Dim countText = ToStr(count)
                 If Not counts.Contains(countText) Then

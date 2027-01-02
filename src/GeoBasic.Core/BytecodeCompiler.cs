@@ -438,6 +438,9 @@ internal static class BytecodeCompiler
                 case long value:
                     Emit(OpCode.PushInteger, literal.Span, integer: value);
                     break;
+                case decimal value:
+                    Emit(OpCode.PushDecimal, literal.Span, text: DecimalSupport.Format(value));
+                    break;
                 case double value:
                     Emit(OpCode.PushDouble, literal.Span, number: value);
                     break;

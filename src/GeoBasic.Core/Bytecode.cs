@@ -16,7 +16,8 @@ internal enum OpCode : byte
     AsyncStart, AsyncStartRoutine, AsyncStartMethod,
     WaitStartRoutine, WaitStartMethod,
     TransactionEnter, EndTransaction,
-    LeaveLoop
+    LeaveLoop,
+    PushDecimal
 }
 
 internal sealed record Instruction(

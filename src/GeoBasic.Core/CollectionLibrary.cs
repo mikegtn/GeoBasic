@@ -7,6 +7,10 @@ internal static class CollectionLibrary
     {
         ["ArrayLen"] = 1,
         ["ArrayCopy"] = 1,
+        ["ArrayFilter"] = 2,
+        ["ArrayMap"] = 2,
+        ["ArrayAny"] = 2,
+        ["ArrayAll"] = 2,
         ["ArraySlice"] = 3,
         ["ArrayAppend"] = 2,
         ["ArrayInsert"] = 3,
@@ -21,6 +25,11 @@ internal static class CollectionLibrary
         ["Sum"] = 1,
         ["Average"] = 1
     };
+
+    internal static bool IsCallback(string name) => name.Equals("ArrayFilter", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("ArrayMap", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("ArrayAny", StringComparison.OrdinalIgnoreCase) ||
+        name.Equals("ArrayAll", StringComparison.OrdinalIgnoreCase);
 
     internal static bool IsBuiltIn(string name) => ArgumentCounts.ContainsKey(name);
 
@@ -81,12 +90,12 @@ internal static class CollectionLibrary
                 RequireType(name, argumentTypes, 1, arrayType, span);
                 break;
             case "ARRAYSORT":
-                if (elementType is not ("Integer" or "Double" or "String" or "DateTime" or "Duration"))
+                if (elementType is not ("Integer" or "Double" or "Decimal" or "String" or "DateTime" or "Duration"))
                     throw new BasicException(span, $"'{name}' cannot sort an array of {elementType}.");
                 break;
             case "SUM":
             case "AVERAGE":
-                if (elementType is not ("Integer" or "Double"))
+                if (elementType is not ("Integer" or "Double" or "Decimal"))
                     throw new BasicException(span, $"'{name}' expects a numeric array, but received {arrayType}.");
                 break;
         }
@@ -96,7 +105,7 @@ internal static class CollectionLibrary
             "ARRAYINDEXOF" => "Integer",
             "ARRAYCONTAINS" => "Boolean",
             "SUM" => elementType,
-            "AVERAGE" => "Double",
+            "AVERAGE" => elementType == "Decimal" ? "Decimal" : "Double",
             _ => arrayType
         };
     }
@@ -197,6 +206,7 @@ internal static class CollectionLibrary
         IEnumerable<object?> ordered = array.ElementType switch
         {
             "Integer" => array.Values.OrderBy(value => (long)value!),
+            "Decimal" => array.Values.OrderBy(value => (decimal)value!),
             "Double" => array.Values.OrderBy(value => (double)value!),
             "String" => array.Values.OrderBy(value => (string)value!, StringComparer.Ordinal),
             "DateTime" => array.Values.OrderBy(value => (DateTimeOffset)value!),
@@ -245,17 +255,25 @@ internal static class CollectionLibrary
             return total;
         }
 
+        if (array.ElementType == "Decimal")
+        {
+            try { return array.Values.Cast<decimal>().Sum(); }
+            catch (OverflowException) { throw new DecimalSupport.DecimalOverflowException(); }
+        }
+
         double result = 0;
         foreach (double element in array.Values.Cast<double>())
             result += element;
         return result;
     }
 
-    private static double Average(BasicArray array, SourceSpan span)
+    private static object Average(BasicArray array, SourceSpan span)
     {
         if (array.Length == 0)
             throw new BasicException(span, "Average cannot operate on an empty array.");
 
+        if (array.ElementType == "Decimal")
+            return (decimal)Sum(array) / array.Length;
         double total = 0;
         bool allFinite = true;
         foreach (var element in array.Values)

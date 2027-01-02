@@ -239,7 +239,7 @@ Module CompilerSemantic
             Me.ClassMembers = New Dictionary(Of String, Dictionary(Of String, ResolvedMember))()
             Me.ParsedTypeArguments = New Dictionary(Of String, String[])()
             Me.ParsedCollectionSignatures = New Dictionary(Of String, String[])()
-            For Each primitive In Split("Integer|Integer?|Double|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|RegexMatchResult|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
+            For Each primitive In Split("Integer|Integer?|Double|Decimal|Decimal?|Boolean|String|String?|DateTime|Duration|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|RegexMatchResult|BinaryData|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow", "|")
                 Me.PrimitiveTypes.Add(CompilerSyntax.NameKey(primitive), primitive)
                 Me.ResolvedTypes.Add(primitive, primitive)
             Next primitive
@@ -326,6 +326,9 @@ Module CompilerSemantic
             If expected = actual Or (expected = "Double" And actual = "Integer") Or (expected = "Integer?" And actual = "Integer") Or (expected = "String?" And actual = "String") Then
                 Return True
             End If
+            If expected = "Decimal" Or expected = "Decimal?" Then
+                Return actual = "Integer" Or (expected = "Decimal?" And (actual = "Decimal" Or actual = "Nothing"))
+            End If
             If actual = "Nothing" Then
                 Dim definition = TypeDefinition(expected)
                 Dim nativeReferences = "|CsvTable|JsonValue|Exception|HttpResponse|ProgramResult|RegexMatchResult|BinaryData|Integer?|String?|MCPServer|MCPTool|MCPPrompt|MCPResource|InferenceConversation|InferenceStream|MapView|MapLayer|UIWindow|UIElement|UIEvent|UICanvas|Database|DBQuery|DBValue|DBExpr|DBColumn|DBTable|DBMigration|DBWindow|"
@@ -361,7 +364,7 @@ Module CompilerSemantic
                     If marker = "CLASS" Then
                             satisfied = Me.IsAssignable(actual, "Nothing") And Right(actual, 1) <> "?"
                     ElseIf marker = "STRUCTURE" Then
-                        satisfied = InStr("|Integer|Double|Boolean|String|DateTime|Duration|", "|" & actual & "|") > 0 Or Me.Records.ContainsKey(actualKey) Or Me.Enums.ContainsKey(actualKey)
+                        satisfied = InStr("|Integer|Double|Decimal|Boolean|String|DateTime|Duration|", "|" & actual & "|") > 0 Or Me.Records.ContainsKey(actualKey) Or Me.Enums.ContainsKey(actualKey)
                     Else
                         If marker = "NEW" Then
                         satisfied = Me.Records.ContainsKey(actualKey) Or definition = "List" Or definition = "Dictionary"
@@ -1620,7 +1623,7 @@ Module CompilerSemantic
 
         Private Function CheckExpression(node As CompilerSyntax.Expression, locals As Scope) As String
             If node.Kind = "LiteralExpr" Then
-                If Not IsScalar(node.ValueType) And node.ValueType <> "Nothing" Then
+                If Not IsScalar(node.ValueType) And node.ValueType <> "Nothing" And node.ValueType <> "Decimal" Then
                     CompilerSyntax.Fail(node.Span, "Unsupported literal type: " & node.ValueType)
                 End If
                 Return node.ValueType
@@ -1689,7 +1692,7 @@ Module CompilerSemantic
             If operation = "NOT" And operandType = "Boolean" Then
                 Return "Boolean"
             End If
-            If (operation = "+" Or operation = "-") And (IsNumeric(operandType) Or operandType = "Duration") Then
+            If (operation = "+" Or operation = "-") And (IsNumeric(operandType) Or operandType = "Decimal" Or operandType = "Duration") Then
                 Return operandType
             End If
             CompilerSyntax.Fail(node.Span, "Operator '" & node.Text & "' does not accept " & operandType & ".")
@@ -1714,6 +1717,15 @@ Module CompilerSemantic
             End If
             If (operation = "-" And leftType = "DateTime" And rightType = "DateTime") Or ((operation = "+" Or operation = "-") And leftType = "Duration" And rightType = "Duration") Then
                 Return "Duration"
+            End If
+            ' The other numeric built-ins and timeouts still accept just Integer and Double.
+            If (leftType = "Decimal" And (rightType = "Decimal" Or rightType = "Integer")) Or (leftType = "Integer" And rightType = "Decimal") Then
+                If operation = "+" Or operation = "-" Or operation = "*" Or operation = "/" Then
+                    Return "Decimal"
+                End If
+                If operation = "<" Or operation = "<=" Or operation = ">" Or operation = ">=" Then
+                    Return "Boolean"
+                End If
             End If
             If (operation = "+" Or operation = "-" Or operation = "*") And IsNumeric(leftType) And IsNumeric(rightType) Then
                 If leftType = "Double" Or rightType = "Double" Then
@@ -2014,6 +2026,40 @@ Module CompilerSemantic
             CompilerSyntax.Fail(span, "Type '" & typeName & "' cannot be mapped to JSON.")
         End Sub
 
+        ' A callback is checked against the nominal interface after AddressOf or closure lowering.
+        Private Function CheckArrayCallback(name As String, types As String[], span As CompilerSyntax.SourceLocation) As String
+            If types.Length <> 2 Or Not IsArrayType(types[0]) Then
+                CompilerSyntax.Fail(span, "'" & name & "' expects an array and a delegate.")
+            End If
+            Dim element = Left(types[0], Len(types[0]) - 2)
+            Dim key = CompilerSyntax.NameKey(types[1])
+            Dim method As CompilerSyntax.Routine
+            If Me.Interfaces.ContainsKey(key) Then
+                Dim contract = Me.Interfaces[key]
+                If contract.Members.Count = 1 And contract.BaseInterfaces.Count = 0 And contract.TypeParameters = Nothing Then
+                    method = contract.Members[0].Method
+                End If
+            End If
+            If method = Nothing Or CompilerSyntax.NameKey(method.Name) <> "INVOKE" Or method.TypeParameters <> Nothing Or method.ReturnType = "" Or method.Parameters.Count <> 1 Or Me.CanonicalType(method.Parameters[0].TypeName, span) <> element Then
+                CompilerSyntax.Fail(span, "'" & name & "' requires a delegate taking exactly one " & element & " argument.")
+            End If
+            Dim result = Me.RoutineType(method)
+            Dim operation = CompilerSyntax.NameKey(name)
+            If operation = "ARRAYMAP" Then
+                If IsArrayType(result) Then
+                    CompilerSyntax.Fail(span, "'" & name & "' cannot map to an array element of type " & result & ".")
+                End If
+                Return result & "[]"
+            End If
+            If result <> "Boolean" Then
+                CompilerSyntax.Fail(span, "'" & name & "' requires a Boolean predicate.")
+            End If
+            If operation = "ARRAYFILTER" Then
+                Return types[0]
+            End If
+            Return "Boolean"
+        End Function
+
         Private Function CheckBuiltinCall(node As CompilerSyntax.Expression, name As String, locals As Scope, receiver As CompilerSyntax.Expression) As String
             Dim key = CompilerSyntax.NameKey(name)
             If key = "RUNPROGRAM" And Me.CurrentModulePrefix <> "" Then
@@ -2049,6 +2095,9 @@ Module CompilerSemantic
             End If
             If node.TypeArguments <> Nothing Then
                 CompilerSyntax.Fail(node.Span, "Explicit generic arguments require a generic routine or method.")
+            End If
+            If CompilerLibrary.IsArrayCallback(key) Then
+                Return Me.CheckArrayCallback(name, argumentTypes, node.Span)
             End If
             Dim enumArgument = False
             Dim elementAssignable = False

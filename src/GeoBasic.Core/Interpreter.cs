@@ -899,9 +899,10 @@ public static partial class Interpreter
                 };
                 return RuntimeValues.CopyValue(value);
             }
-            catch (OverflowException)
+            catch (OverflowException error)
             {
-                throw new BasicException(expression.Span, "Integer overflow.");
+                throw new BasicException(expression.Span,
+                    error is DecimalSupport.DecimalOverflowException ? "Decimal overflow." : "Integer overflow.");
             }
             catch (DivideByZeroException)
             {
@@ -1057,7 +1058,9 @@ public static partial class Interpreter
                 RejectTransactionEffect(name, span);
 
             object? result;
-            if (name.Equals("JsonSerialize", StringComparison.OrdinalIgnoreCase))
+            if (CollectionLibrary.IsCallback(name))
+                result = InvokeArrayCallback(name, arguments, span);
+            else if (name.Equals("JsonSerialize", StringComparison.OrdinalIgnoreCase))
                 result = SerializeTypedJson(arguments[0], span);
             else if (GenericTypeNames.TryParse(name, out var definition, out var types) &&
                 definition.Equals("JsonDeserialize", StringComparison.OrdinalIgnoreCase))
@@ -1078,6 +1081,38 @@ public static partial class Interpreter
             // A synchronous library operation may have been blocked when its worker was cancelled.
             CheckAsyncCancellation();
             return result;
+        }
+
+        private object InvokeArrayCallback(string name, object?[] arguments, SourceSpan span)
+        {
+            if (arguments[0] is not BasicArray array || arguments[1] is not ObjectInstance callback)
+                throw new BasicException(span, $"'{name}' requires a non-null array and callback.");
+
+            var member = callback.FindMember("Invoke", null);
+            var routine = (RoutineDecl)member.Declaration;
+            string operation = name.ToUpperInvariant();
+            bool mapping = operation == "ARRAYMAP";
+            bool predicate = operation is "ARRAYANY" or "ARRAYALL";
+            var output = predicate ? null : new List<object?>();
+            var snapshot = array.Values.Select(RuntimeValues.CopyValue).ToArray();
+            foreach (var item in snapshot)
+            {
+                CheckAsyncCancellation();
+                var result = Invoke(routine, callback, [item], span, member.Owner);
+                if (mapping)
+                    output!.Add(result);
+                else if (predicate)
+                {
+                    if ((bool)result! == (operation == "ARRAYANY"))
+                        return result;
+                }
+                else if ((bool)result!)
+                    output!.Add(item);
+            }
+            if (predicate)
+                return operation == "ARRAYALL";
+            string element = mapping ? CanonicalTypeName(routine.ReturnType!) : array.ElementType;
+            return BasicArray.FromValues(element, output!.ToArray(), span);
         }
 
         private sealed record PreparedMethod(object Receiver, string Name, BoundMember? Member = null);
@@ -1145,6 +1180,8 @@ public static partial class Interpreter
                     VmValue.FromObject(ExecuteBody(routine.Body, scope));
                 if (routine.ReturnType is null)
                     return default;
+                if (value.Kind == VmValueKind.Integer && DecimalSupport.IsDecimal(routine.ReturnType))
+                    return VmValue.FromObject((decimal)value.IntegerValue);
                 if (value.Kind == VmValueKind.Integer && routine.ReturnType.Equals("Double", StringComparison.OrdinalIgnoreCase))
                     return VmValue.FromDouble(value.IntegerValue);
                 return value.Copy();
@@ -1382,6 +1419,8 @@ public static partial class Interpreter
                 "INTEGER" => "Integer",
                 "INTEGER?" => "Integer?",
                 "DOUBLE" => "Double",
+                "DECIMAL" => "Decimal",
+                "DECIMAL?" => "Decimal?",
                 "BOOLEAN" => "Boolean",
                 "STRING" => "String",
                 "STRING?" => "String?",
@@ -1407,6 +1446,7 @@ public static partial class Interpreter
             {
                 "INTEGER" => 0L,
                 "DOUBLE" => 0.0,
+                "DECIMAL" => 0m,
                 "BOOLEAN" => false,
                 "STRING" => string.Empty,
                 "DATETIME" => DateTimeOffset.MinValue,
@@ -1517,6 +1557,7 @@ public static partial class Interpreter
                 "+" => operand,
                 "-" when operand is long integer => (object)checked(-integer),
                 "-" when operand is TimeSpan duration => NegateDuration(duration, span),
+                "-" when operand is decimal exact => -exact,
                 "-" => -(double)operand,
                 "NOT" => !(bool)operand,
                 _ => throw new InvalidOperationException($"Unknown unary operator '{operation}'.")
@@ -1537,6 +1578,7 @@ public static partial class Interpreter
             {
                 "=" => RuntimeValues.AreEqual(left, right),
                 "<>" => !RuntimeValues.AreEqual(left, right),
+                _ when left is decimal || right is decimal => DecimalSupport.Binary(operation, left!, right!),
                 "<" or "<=" or ">" or ">=" => Compare(operation, left!, right!),
                 "&" => (string)left! + (string)right!,
                 "/" => Divide(left!, right!),
@@ -1653,6 +1695,7 @@ public static partial class Interpreter
     {
         long => "Integer",
         double => "Double",
+        decimal => "Decimal",
         bool => "Boolean",
         string => "String",
         DateTimeOffset => "DateTime",

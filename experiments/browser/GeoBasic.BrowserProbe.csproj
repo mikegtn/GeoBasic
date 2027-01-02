@@ -10,10 +10,11 @@
 
   <ItemGroup>
     <ProjectReference Include="../../src/GeoBasic.Core/GeoBasic.Core.csproj" />
-    <EmbeddedResource Include="probe.blc" LogicalName="probe.blc" />
+    <Fixture Include="probe.blc;closure.blc;amounts.blc;fault.blc;loop.blc" />
+    <EmbeddedResource Include="@(Fixture)" LogicalName="%(Filename)%(Extension)" />
   </ItemGroup>
 
   <Target Name="CheckProbe" BeforeTargets="PrepareForBuild">
-    <Error Condition="!Exists('probe.blc')" Text="Compile probe.bas to probe.blc first. See experiments/browser/README.md." />
+    <Error Condition="!Exists('%(Fixture.Identity)')" Text="Missing %(Fixture.Identity). Run fixtures.py first. See experiments/browser/README.md." />
   </Target>
 </Project>

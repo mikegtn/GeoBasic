@@ -59,6 +59,7 @@ Module CompilerBackend
         TransactionEnter = 53
         EndTransaction = 54
         LeaveLoop = 55
+        PushDecimal = 56
     End Enum
 
     Class Instruction
@@ -140,6 +141,11 @@ Module CompilerBackend
             If node.ValueType = "Double" Then
                 Dim item = Me.Emit(InstructionCode.PushDouble, node.Span)
                 item.DoubleValue = node.DoubleValue
+                Return
+            End If
+            If node.ValueType = "Decimal" Then
+                Dim item = Me.Emit(InstructionCode.PushDecimal, node.Span)
+                item.Text = node.Text
                 Return
             End If
             If node.ValueType = "Boolean" Then
@@ -527,7 +533,7 @@ Module CompilerBackend
                 ' Scalar inference leaves the instruction type name absent.
                 declaration.TypeName = NullableName(node.DeclaredType)
                 If node.DeclaredType = "" Then
-                    If node.ValueType = "Integer?" Or node.ValueType = "String?" Or InStr(CompilerSyntax.NameKey(node.ValueType), "(OF ") > 0 Then
+                    If node.ValueType = "Integer?" Or node.ValueType = "Decimal?" Or node.ValueType = "String?" Or InStr(CompilerSyntax.NameKey(node.ValueType), "(OF ") > 0 Then
                         declaration.TypeName = node.ValueType
                     End If
                 End If
@@ -734,6 +740,9 @@ Module CompilerBackend
         End If
         If valueType = "Double" Then
             Return "{""type"":""Double"",""value"":" & JsonText(JsonFromDbl(node.DoubleValue)) & "}"
+        End If
+        If valueType = "Decimal" Then
+            Return "{""type"":""Decimal"",""value"":" & Quote(node.Text, writer) & "}"
         End If
         If valueType = "Boolean" Then
             Return "{""type"":""Boolean"",""value"":" & BooleanJson(node.BooleanValue) & "}"

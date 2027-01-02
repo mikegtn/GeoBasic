@@ -160,6 +160,12 @@ public sealed record InterfaceDecl(string Name, IReadOnlyList<MemberDecl> Member
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public IReadOnlyDictionary<string, IReadOnlyList<string>>? TypeConstraints { get; init; }
     public IReadOnlyList<string> BaseInterfaces { get; init; } = [];
+
+    // AddressOf, closures and array callbacks all use the same delegate shape.
+    internal RoutineDecl? DelegateSignature() =>
+        this is { TypeParameters: null, BaseInterfaces.Count: 0,
+            Members: [RoutineDecl { TypeParameters: null, ReturnType: not null } invoke] } &&
+            invoke.Name.Equals("Invoke", StringComparison.OrdinalIgnoreCase) ? invoke : null;
 }
 public sealed record BaseExpr(SourceSpan Span) : Expr(Span);
 public sealed record CastExpr(Expr Value, string TypeName, bool IsTry, SourceSpan Span) : Expr(Span);

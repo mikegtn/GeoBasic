@@ -6,7 +6,7 @@ internal static class GenericConstraints
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> Scalars = new(Names)
     {
-        "Integer", "Double", "Boolean", "String", "DateTime", "Duration"
+        "Integer", "Double", "Decimal", "Boolean", "String", "DateTime", "Duration"
     };
     private static readonly HashSet<string> NativeReferences = new(Names)
     {
@@ -50,7 +50,7 @@ internal static class GenericConstraints
         FindClass(program, type) is not null || FindInterface(program, type) is not null || IsNativeGeneric(type);
 
     private static bool IsKnown(ProgramSyntax program, string type) =>
-        IsValue(program, type) || IsReference(program, type) || Names.Equals(type, "Integer?") || Names.Equals(type, "String?");
+        IsValue(program, type) || IsReference(program, type) || Names.Equals(type, "Integer?") || Names.Equals(type, "Decimal?") || Names.Equals(type, "String?");
 
     private static bool IsNativeGeneric(string type) =>
         GenericTypeNames.TryParse(type, out var name, out _) &&

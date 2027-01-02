@@ -6,15 +6,19 @@ namespace GeoBasic.Core;
 /// <summary>Native HTTP requests with text or binary bodies.</summary>
 internal static class HttpLibrary
 {
-    private static readonly HttpClient Client = new(new SocketsHttpHandler
-    {
-        AllowAutoRedirect = false,
-        UseCookies = false,
-        PooledConnectionLifetime = TimeSpan.FromMinutes(5)
-    })
-    {
-        Timeout = TimeSpan.FromSeconds(30)
-    };
+    // Looking up a built-in must work on hosts without a sockets implementation.
+    private static readonly Lazy<HttpClient> SharedClient = new(() =>
+        new HttpClient(new SocketsHttpHandler
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+        })
+        {
+            Timeout = TimeSpan.FromSeconds(30)
+        });
+
+    private static HttpClient Client => SharedClient.Value;
 
     private const string HeadersType = "Dictionary(Of String,String)";
     private static readonly string[][] NoBodySignatures = [["String"], ["String", HeadersType]];

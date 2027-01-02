@@ -87,6 +87,10 @@ internal static class Lexer
                         position++;
                 }
 
+                // Keep the original digits for exact Decimal parsing, including the written scale.
+                if (Peek(source, position) is 'D' or 'd' && !IsWordPart(Peek(source, position + 1)))
+                    position++;
+
                 tokens.Add(new Token(TokenKind.Number, source[start..position], span));
             }
             else if (current == '"')

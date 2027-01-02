@@ -6,35 +6,70 @@ using GeoBasic.Core;
 [SupportedOSPlatform("browser")]
 public static partial class Program
 {
-    private static BasicEngine.PreparedProgram? program;
+    private static readonly Dictionary<string, BasicEngine.PreparedProgram> Programs = new();
 
     public static void Main() { }
 
-    // JS cannot supply a program, source path or command line.
+    [JSImport("started", "probe")]
+    internal static partial void LoopStarted();
+
+    // JS can select a reviewed fixture only. It cannot supply code, a path or arguments.
     [JSExport]
-    public static string Run()
+    public static string Run(string fixture)
     {
-        program ??= Prepare();
-        using var output = new BoundedOutput();
+        if (fixture == "corrupt")
+            return CheckInvalidImage();
+        if (fixture is not ("probe" or "closure" or "amounts" or "fault" or "loop"))
+            throw new ArgumentException("Unknown fixture.");
+
+        if (!Programs.TryGetValue(fixture, out var program))
+        {
+            program = BasicEngine.PrepareCompiledProgram(Image(fixture), fixture + ".blc");
+            Programs.Add(fixture, program);
+        }
+        using var output = new BoundedOutput(fixture == "loop");
         using var input = new StringReader("");
         var command = new BasicCommand();
-        if (!program.Run(output, input, command))
-            throw new InvalidOperationException("Unexpected active worker.");
+        try
+        {
+            if (!program.Run(output, input, command))
+                throw new InvalidOperationException("Unexpected active worker.");
+        }
+        catch (BasicException error) when (fixture == "fault")
+        {
+            return $"{Path.GetFileName(error.Span.SourceName?.Replace('\\', '/'))}:{error.Span} {error.Message}";
+        }
+
         if (command.ExitCode != 0)
             throw new InvalidOperationException($"Exit code {command.ExitCode}.");
         return output.ToString();
     }
 
-    private static BasicEngine.PreparedProgram Prepare()
+    private static string CheckInvalidImage()
     {
-        using var stream = typeof(Program).Assembly.GetManifestResourceStream("probe.blc")
-            ?? throw new InvalidOperationException("Missing probe.blc.");
-        using var image = new MemoryStream();
-        stream.CopyTo(image);
-        return BasicEngine.PrepareCompiledProgram(image.ToArray(), "probe.blc");
+        var bytes = Image("probe");
+        bytes[^1] ^= 1;
+        try
+        {
+            BasicEngine.CheckCompiledProgram(bytes, "corrupt.blc");
+            throw new InvalidOperationException("Damaged image was accepted.");
+        }
+        catch (BasicException error)
+        {
+            return error.Message;
+        }
     }
 
-    private sealed class BoundedOutput : TextWriter
+    private static byte[] Image(string name)
+    {
+        using var stream = typeof(Program).Assembly.GetManifestResourceStream(name + ".blc")
+            ?? throw new InvalidOperationException("Missing fixture.");
+        using var image = new MemoryStream();
+        stream.CopyTo(image);
+        return image.ToArray();
+    }
+
+    private sealed class BoundedOutput(bool notifyLoop) : TextWriter
     {
         private readonly StringBuilder text = new();
         public override Encoding Encoding => System.Text.Encoding.UTF8;
@@ -44,6 +79,8 @@ public static partial class Program
             if (text.Length >= 4096)
                 throw new InvalidOperationException("Output exceeded 4096 characters.");
             text.Append(value);
+            if (notifyLoop && value == '\n' && text.ToString().TrimEnd() == "started")
+                LoopStarted();
         }
 
         public override string ToString() => text.ToString();

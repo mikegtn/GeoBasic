@@ -9,7 +9,7 @@ internal static class ModuleLinker
     private static readonly StringComparer Names = StringComparer.OrdinalIgnoreCase;
     private static readonly HashSet<string> BuiltinTypes = new(Names)
     {
-        "Integer", "Double", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?",
+        "Integer", "Double", "Decimal", "Decimal?", "Boolean", "String", "String?", "DateTime", "Duration", "CsvTable", "JsonValue", "Exception", "HttpResponse", "Nothing", "Void", "List", "Dictionary", "KeyValuePair", "Integer?",
         McpBindings.ServerType, McpBindings.ToolType, McpBindings.PromptType, McpBindings.ResourceType, McpBindings.BinaryType, McpBindings.ProgramResultType, PatternLibrary.MatchResultType,
         InferenceBindings.ConversationType, InferenceBindings.StreamType, MapBindings.ViewType, MapBindings.LayerType,
         UiBindings.WindowType, UiBindings.ElementType, UiBindings.EventType, UiBindings.CanvasType,
@@ -409,11 +409,13 @@ internal static class ModuleLinker
             string type = ConstantType(value, declaration.Value.Span);
             if (declaration.TypeName is { } expected)
             {
-                string? supported = new[] { "Integer", "Double", "String", "Boolean" }.FirstOrDefault(name => Names.Equals(name, expected));
+                string? supported = new[] { "Integer", "Double", "Decimal", "String", "Boolean" }.FirstOrDefault(name => Names.Equals(name, expected));
                 if (supported is null)
                     throw InvalidConstantType(declaration.Span);
                 if (supported == "Double" && value is long integer)
                     value = (double)integer;
+                else if (supported == "Decimal" && value is long whole)
+                    value = (decimal)whole;
                 else if (supported != type)
                     throw new BasicException(declaration.Value.Span, $"Constant '{declaration.Name}' expects {supported}, but received {type}.");
             }
@@ -421,12 +423,13 @@ internal static class ModuleLinker
         }
 
         private static BasicException InvalidConstantType(SourceSpan span) =>
-            new(span, "A constant must be an Integer, Double, String or Boolean.");
+            new(span, "A constant must be an Integer, Double, Decimal, String or Boolean.");
 
         private static string ConstantType(object? value, SourceSpan span) => value switch
         {
             long => "Integer",
             double => "Double",
+            decimal => "Decimal",
             string => "String",
             bool => "Boolean",
             _ => throw InvalidConstantType(span)
@@ -445,7 +448,7 @@ internal static class ModuleLinker
                     case UnaryExpr unary:
                     {
                         object operand = Calculate(unary.Operand);
-                        if (unary.Operator == "NOT" ? operand is not bool : operand is not (long or double))
+                        if (unary.Operator == "NOT" ? operand is not bool : operand is not (long or double or decimal))
                             throw new BasicException(unary.Span,
                                 $"Operator '{unary.Operator}' does not accept {ConstantType(operand, unary.Span)}.");
                         return Interpreter.Execution.ApplyUnary(unary.Operator, operand, unary.Span);
@@ -459,7 +462,8 @@ internal static class ModuleLinker
                             "AND" or "OR" => left is bool && right is bool,
                             "&" => left is string && right is string,
                             "\\" or "MOD" => left is long && right is long,
-                            _ => left is long or double && right is long or double
+                            _ => (left is long or double && right is long or double) ||
+                                (left is long or decimal && right is long or decimal)
                         };
                         if (!accepted)
                             throw new BasicException(binary.Span, $"Operator '{binary.Operator}' does not accept " +
@@ -617,7 +621,7 @@ internal static class ModuleLinker
 
         private static readonly HashSet<string> CaptureTypes = new(Names)
         {
-            "Integer", "Integer?", "Double", "String", "String?", "Boolean", "DateTime", "Duration"
+            "Integer", "Integer?", "Double", "Decimal", "Decimal?", "String", "String?", "Boolean", "DateTime", "Duration"
         };
 
         private Expr RewriteClosure(ClosureExpr closure, LocalNames locals)
@@ -667,11 +671,6 @@ internal static class ModuleLinker
             return new CastExpr(new NewExpr(adapter, arguments, span), typeName, false, span);
         }
 
-        private static RoutineDecl? DelegateSignature(InterfaceDecl? signature) =>
-            signature is { TypeParameters: null, BaseInterfaces.Count: 0,
-                Members: [RoutineDecl { TypeParameters: null, ReturnType: not null } invoke] } &&
-                Names.Equals(invoke.Name, "Invoke") ? invoke : null;
-
         // Resolve after rewriting the whole unit so forward declarations and qualified
         // parameter types compare the same way for source and compiled modules.
         private ProgramSyntax AddAdapters(ProgramSyntax linked)
@@ -686,7 +685,7 @@ internal static class ModuleLinker
                 var function = targets[target].FirstOrDefault();
                 if (function is not { TypeParameters: null, ReturnType: not null })
                     throw InvalidFunction(target, span);
-                var invoke = DelegateSignature(signatures[typeName].FirstOrDefault()) ?? throw InvalidDelegate(typeName, span);
+                var invoke = signatures[typeName].FirstOrDefault()?.DelegateSignature() ?? throw InvalidDelegate(typeName, span);
                 if (!Names.Equals(function.ReturnType, invoke.ReturnType) ||
                     !function.Parameters.Select(p => p.TypeName).SequenceEqual(invoke.Parameters.Select(p => p.TypeName), Names))
                     throw new BasicException(span, $"Function '{target}' does not match delegate signature '{typeName}'.");
@@ -702,7 +701,7 @@ internal static class ModuleLinker
             }
             foreach (var (adapter, closure) in closures ?? [])
             {
-                var invoke = DelegateSignature(signatures[closure.TypeName].FirstOrDefault()) ??
+                var invoke = signatures[closure.TypeName].FirstOrDefault()?.DelegateSignature() ??
                     throw InvalidClosureDelegate(closure.TypeName, closure.Span);
                 classes.Add(ClosureAdapter(adapter, closure, invoke));
             }

@@ -485,8 +485,8 @@ internal static class EverydayLanguageTests
         Reject("Const Total = 1\nFunction Total() As Integer\nReturn 1\nEnd Function", "already declared", 1);
         Reject("Const Early = Late\nConst Late = 1", "declared before it", 1);
         Reject("Const Now2 = Now()", "declared before it", 1);
-        Reject("Const None = Nothing", "Integer, Double, String or Boolean", 1);
-        Reject("Const Price As DateTime = 1", "Integer, Double, String or Boolean", 1);
+        Reject("Const None = Nothing", "Integer, Double, Decimal, String or Boolean", 1);
+        Reject("Const Price As DateTime = 1", "Integer, Double, Decimal, String or Boolean", 1);
         Reject("Const Price As Integer = 1.5", "expects Integer, but received Double", 1);
         Reject("Const Mixed = 1 & \"a\"", "does not accept", 1);
         Reject("Const Mixed = -\"a\"", "does not accept", 1);

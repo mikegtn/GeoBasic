@@ -1,5 +1,12 @@
 using GeoBasic.Core;
 
+if (args is ["--data-foundations", var fixtures])
+{
+    DataFoundationTests.Run(fixtures);
+    Console.WriteLine("PASS Decimal artifacts and raw XLSX and CSV readers");
+    return 0;
+}
+
 if (args is ["--tk-bridge-fixture", var mode])
 {
     TkUiBackendTests.RunFixture(mode);

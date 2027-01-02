@@ -100,6 +100,10 @@ public static partial class Interpreter
                             case OpCode.PushInteger:
                                 PushValue(VmValue.FromInteger(instruction.Integer));
                                 break;
+                            case OpCode.PushDecimal:
+                                // Both compiler output and verified artifacts have canonical operands.
+                                Push(decimal.Parse(instruction.Text!, System.Globalization.CultureInfo.InvariantCulture));
+                                break;
                             case OpCode.PushDouble:
                                 PushValue(VmValue.FromDouble(instruction.Double));
                                 break;
@@ -532,9 +536,10 @@ public static partial class Interpreter
                         ReportException(error);
                         throw;
                     }
-                    catch (OverflowException)
+                    catch (OverflowException overflow)
                     {
-                        var error = new BasicException(span, "Integer overflow.");
+                        var error = new BasicException(span,
+                            overflow is DecimalSupport.DecimalOverflowException ? "Decimal overflow." : "Integer overflow.");
                         ReportException(error);
                         throw error;
                     }

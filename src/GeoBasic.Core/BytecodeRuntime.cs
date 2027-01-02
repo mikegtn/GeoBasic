@@ -262,6 +262,8 @@ public static partial class Interpreter
                     : VmValue.FromObject(ExecuteBody(routine.Body, scope));
                 if (routine.ReturnType is null)
                     return default;
+                if (value.Kind == VmValueKind.Integer && DecimalSupport.IsDecimal(routine.ReturnType))
+                    return VmValue.FromObject((decimal)value.IntegerValue);
                 if (value.Kind == VmValueKind.Integer &&
                     routine.ReturnType.Equals("Double", StringComparison.OrdinalIgnoreCase))
                     return VmValue.FromDouble(value.IntegerValue);
