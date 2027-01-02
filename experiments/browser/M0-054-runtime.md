@@ -4,6 +4,8 @@ The [worker](Program.cs) ran seven reviewed images built with GeoBasic 0.53.0, i
 
 ## Reproduce
 
+These measurements refer to the [M0 implementation](https://github.com/mikegtn/GeoBasic/tree/1d5e108f37aababeb2443eaa2a6dc9c17a96ec23). Use that revision to reproduce the baseline. The [M1 results](../../docs/0.54-m1-results.md) describe the restricted runtime and the new audit outcome.
+
 Use the [browser prerequisites](README.md) and a fresh output and build directory. Run from the repository root. The audit and its unit tests use Python 3.9+ with the standard library. The browser tests also need Playwright, Chrome and Firefox.
 
 ```sh
