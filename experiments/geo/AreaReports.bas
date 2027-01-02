@@ -2,8 +2,11 @@
 ' Pence are signed integers per observation and Decimal for totals.
 Module AreaReports
     Import Data
+    Import "GeoTable.bas"
 
     Class Result
+        Public Areas As GeoTable.Layer
+        Public Geography As GeoTable.Table
         Public ByFeature As Data.Table
         Public ByPayment As Data.Table
         Public Mapped As Decimal
@@ -20,8 +23,20 @@ Module AreaReports
         Return result.Accepted
     End Function
 
+    Function Prepare(features As JsonValue) As GeoTable.Layer
+        Return GeoTable.Prepare(features, "authority_code")
+    End Function
+
     Function Attach(features As JsonValue, raw As Data.Table, basis As String) As Result
+        Return AttachLayer(Prepare(features), raw, basis)
+    End Function
+
+    Function AttachLayer(layer As GeoTable.Layer, raw As Data.Table, basis As String) As Result
         Dim report = New Result()
+        If layer.KeyColumn <> "authority_code" Then
+            Throw "Expected an authority_code layer"
+        End If
+        report.Areas = layer
         If basis <> "accepted" And basis <> "adjusted" Then
             Throw "Unknown basis"
         End If
@@ -34,9 +49,6 @@ Module AreaReports
             If row.Text("boundary_vintage") <> "2025-04-01" Or row.Text("period_start") <> "2025-12-01" Or row.Text("period_end") <> "2025-12-31" Or row.Text("basis") <> basis Then
                 Throw "Mixed vintage, period or basis"
             End If
-            If Trim(row.Text("authority_code")) = "" Then
-                Throw "Missing summary code"
-            End If
             Dim count = row.IntegerValue("rejection_count")
             Dim status = row.Text("coverage_status")
             If status <> "complete" And status <> "incomplete" Then
@@ -48,22 +60,16 @@ Module AreaReports
             report.InputTotal += row.IntegerValue("amount_pence")
         Next
 
-        Dim codes = CsvAppendRow(CsvCreate(1), Split("authority_code", ","))
-        For i As Integer = 0 To JsonLength(features) - 1
-            Dim props = JsonGet(JsonAt(features, i), "properties")
-            Dim field = New String[1]
-            field[0] = JsonString(JsonGet(props, "authority_code"))
-            If JsonString(JsonGet(props, "boundary_vintage")) <> "2025-04-01" Or Trim(field[0]) = "" Then
-                Throw "Invalid area code or vintage"
+        For i As Integer = 0 To layer.Rows.RowCount - 1
+            Dim code = layer.Rows.Row(i).Text("authority_code")
+            Dim props = JsonGet(layer.Source(code), "properties")
+            If JsonString(JsonGet(props, "boundary_vintage")) <> "2025-04-01" Then
+                Throw $"Invalid boundary vintage at feature {i}"
             End If
-            codes = CsvAppendRow(codes, field)
         Next
-
-        ' Both sides require unique codes. Keep feature order for styling and publication
-        ' order for unmatched records. Each Lookup checks the right-hand side for duplicates.
-        Dim boundaries = Data.FromCsv(codes)
-        report.ByFeature = boundaries.Lookup(source, "authority_code", "authority_code")
-        report.ByPayment = source.Lookup(boundaries, "authority_code", "authority_code")
+        report.Geography = layer.Lookup(source, "authority_code")
+        report.ByFeature = report.Geography.ByFeature
+        report.ByPayment = report.Geography.ByAttribute
 
         For i As Integer = 0 To report.ByFeature.RowCount - 1
             Dim area = report.ByFeature.Row(i)

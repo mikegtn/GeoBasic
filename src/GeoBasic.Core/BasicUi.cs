@@ -38,7 +38,10 @@ internal sealed partial class BasicUiElement
     private long selectionRevision;
     private string[] items = [], columns = [];
     private CsvTable? data;
-#if !GEOBASIC_BROWSER
+#if GEOBASIC_BROWSER
+    // An ITableView can replace its typed rows without changing their display strings.
+    private long boundTableRevision;
+#else
     private bool trackInput;
     private BasicUiCanvas? canvas;
 #endif
@@ -334,7 +337,9 @@ internal sealed partial class BasicUiElement
         BasicUiWindow? owner;
         lock (TreeGate)
         {
-#if !GEOBASIC_BROWSER
+#if GEOBASIC_BROWSER
+            boundTableRevision++;
+#else
             if (queryBinding is not null)
                 throw new BasicException(span, "Unbind the database query before using BindTable.");
 #endif
@@ -559,14 +564,15 @@ internal sealed partial class BasicUiElement
         lock (TreeGate) return Descendants().SelectMany(element => element.bindings.Values).ToArray();
     }
 
-#if !GEOBASIC_BROWSER
     internal bool ApplyInput(string property, object value, IUiBindingContext context, SourceSpan span,
         bool validateFieldRevision = false, long? revision = null)
     {
         UiBinding? binding;
         lock (TreeGate)
         {
+#if !GEOBASIC_BROWSER
             if (validateFieldRevision && !AcceptFieldInput(revision, span)) return false;
+#endif
             SetMember(property, value, span, refresh: false);
             bindings.TryGetValue(property, out binding);
         }
@@ -576,7 +582,6 @@ internal sealed partial class BasicUiElement
         return true;
     }
 
-#endif
     internal void AcknowledgeSelection(long revision)
     {
         lock (TreeGate) selectionRevision = Math.Max(selectionRevision, revision);
@@ -596,7 +601,7 @@ internal sealed partial class BasicUiElement
                 row, column, rowSpan, columnSpan, spacing, Kind is "ListBox" or "ComboBox" ? items : null,
                 headings, Kind == "DataGrid" ? data?.SnapshotRows() ?? [] : null, selectedIndex, selectionRevision,
 #if GEOBASIC_BROWSER
-                TrackInput: false) { Responsive = IsResponsive, Wrap = wrap && orientation == "Horizontal" };
+                GridRevision: tableBound ? boundTableRevision : 0) { Responsive = IsResponsive, Wrap = wrap && orientation == "Horizontal" };
 #else
                 EditableGridIndices, gridRevision, image?.Png, image?.Revision ?? 0, image?.Width ?? 0, image?.Height ?? 0,
                 image?.WebUrl, image?.WebHtml, trackInput) { Responsive = IsResponsive, Wrap = wrap && orientation == "Horizontal" };
@@ -605,10 +610,12 @@ internal sealed partial class BasicUiElement
     }
 }
 
-#if !GEOBASIC_BROWSER
 internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string text, bool isChecked, int selectedIndex = -1,
-    int rowIndex = -1, int columnIndex = -1, string oldText = "", DatabaseUiEdit? edit = null,
-    DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null, int? x = null, int? y = null, long? canvasRevision = null,
+    int rowIndex = -1, int columnIndex = -1, string oldText = "",
+#if !GEOBASIC_BROWSER
+    DatabaseUiEdit? edit = null, DatabaseUiRecordProposal? recordProposal = null, object? bindingToken = null,
+#endif
+    int? x = null, int? y = null, long? canvasRevision = null,
     string button = "", string key = "", bool shift = false, bool control = false, bool alt = false,
     double deltaX = 0, double deltaY = 0, long hoverId = 0, IUiBackend? hoverBackend = null,
     int? clientWidth = null, int? clientHeight = null)
@@ -616,9 +623,11 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
     internal BasicUiElement? Target => target;
     internal long HoverId => hoverId;
     internal IUiBackend? HoverBackend => hoverBackend;
+#if !GEOBASIC_BROWSER
     internal DatabaseUiEdit? DatabaseEdit => edit;
     internal DatabaseUiRecordProposal? DatabaseRecord => recordProposal;
     internal object? BindingToken => bindingToken;
+#endif
     internal object? ReadMember(string name, SourceSpan span) => name.ToUpperInvariant() switch
     {
         "KIND" => kind,
@@ -629,9 +638,14 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
         "SELECTEDINDEX" => (long)selectedIndex,
         "ROWINDEX" => (long)rowIndex,
         "COLUMNINDEX" => (long)columnIndex,
-        "COLUMNNAME" => edit?.ColumnName ?? string.Empty,
         "OLDTEXT" => oldText,
+#if GEOBASIC_BROWSER
+        "COLUMNNAME" => string.Empty,
+        "OLDVALUE" => null,
+#else
+        "COLUMNNAME" => edit?.ColumnName ?? string.Empty,
         "OLDVALUE" => edit?.OldValue,
+#endif
         "X" => (long?)x,
         "Y" => (long?)y,
         "CANVASREVISION" => canvasRevision,
@@ -648,7 +662,6 @@ internal sealed class BasicUiEvent(string kind, BasicUiElement? target, string t
     };
 }
 
-#endif
 internal sealed partial class BasicUiWindow : IDisposable
 {
     private readonly object backendGate = new();
@@ -663,7 +676,8 @@ internal sealed partial class BasicUiWindow : IDisposable
     public BasicUiWindow(string title, string backend, SourceSpan span)
     {
 #if GEOBASIC_BROWSER
-        if (!string.Equals(backend, "Headless", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(backend, "Headless", StringComparison.OrdinalIgnoreCase) &&
+            !(BrowserUi.Active && string.Equals(backend, "Browser", StringComparison.OrdinalIgnoreCase)))
             throw BrowserHost.Unavailable(span);
 #endif
         if (title.Contains('\0')) throw new BasicException(span, "UI window titles cannot contain NUL characters.");

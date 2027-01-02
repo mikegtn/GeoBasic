@@ -1,4 +1,4 @@
-# Geography experiments for 0.54 M1
+# Geography experiments for 0.54 M2
 
 Use GeoBasic 0.53.0 with the packaged Data module. The local modules in this directory establish testable contracts for 0.54. They are experimental. The boundaries and amounts are synthetic. Run from this directory.
 
@@ -6,13 +6,14 @@ Use GeoBasic 0.53.0 with the packaged Data module. The local modules in this dir
 geobasic run join.bas accepted.csv accepted
 geobasic run join.bas adjusted.csv adjusted
 geobasic run points.bas
+geobasic run tables.bas
 ```
 
 ## G1 • report by authority
 
 The two CSVs mirror LA-Spend's synthetic controls. Pass the path to a report from the CLI to check a fresh export. No application checkout or live data source is needed. The source must contain one basis, December 2025 and the 1 April 2025 boundary vintage. All amounts are signed integer pence. One nonempty code is required per row. A missing observation is represented by absence of the row. A row with an unpriced rejection carries its accepted subtotal and incomplete coverage.
 
-[join.bas](join.bas) reads the summary with `Data.ReadCsv`. [AreaReports.Attach](AreaReports.bas) accepts in-memory features and a Data table. It converts pence and rejection counts to Integer and checks coverage, period, basis and boundary vintage before drawing. The [browser fixture](../browser/areas.bas) calls the same function. `Data.FromCsv` takes the feature codes in GeoJSON order. The first `Lookup` matches each feature to its observation and the second finds any reported codes without geometry. Each lookup rejects duplicate keys on its right side. The two checks together require unique codes on both sides.
+[join.bas](join.bas) reads the summary with `Data.ReadCsv`. [AreaReports.Attach](AreaReports.bas) accepts in-memory features and a Data table. It converts pence and rejection counts to Integer and checks coverage, period, basis and boundary vintage before drawing. The [browser fixture](../browser/areas.bas) shares this contract. [GeoTable](GeoTable.bas) validates keys on both sides and preserves the original typed attributes. The map uses the `FeatureIndex` in each joined row when applying styles.
 
 The program produces an offline PNG, a self-contained Leaflet HTML map and a companion CSV in `output/`. The companion table and console give the amount, legend and colour by feature. The map represents expenditure reported by an authority. No supplier address is inferred.
 
@@ -104,3 +105,71 @@ Windows x64, Intel Core Ultra 7 356H, GeoBasic 0.53.0, 2 January 2027. The table
 The prepared scans took about one tenth of the time of the uncached scans, excluding preparation. Peak memory is for the whole child process including startup, runtime and input. The table cannot establish the size of the retained layer alone. Timings use the host UTC clock and can vary with load.
 
 For this grid, 867 of the 4,851 feature and point pairs are within the inclusive feature bounds. These are 289 for A, 425 for B and 153 for C. Feature bounds therefore rule out 3,984 pairs (82.1%). A further 111 fall between B's two parts. The 756 remaining shell candidates require exact tests. A's hole has 25 candidates. These counts follow from the fixture rectangles and grid spacing. The timings combine reuse of the validated rings and early rejection by bounds. A larger workload would be needed to justify a spatial index.
+
+## G3 • Typed geographic tables and spatial associations
+
+[GeoTable.bas](GeoTable.bas) attaches a prepared layer to an ordinary typed Data table. The examples assume the current directory is `experiments/geo`. Each is a separate GeoBasic program.
+
+### Binding by feature key
+
+~~~vb
+Import Data
+Import "GeoTable.bas"
+Import "AreaReports.bas"
+
+Dim features = JsonGet(ParseJson(ReadText("areas.geojson")), "features")
+Dim layer = AreaReports.Prepare(features)
+Dim report = AreaReports.AttachLayer(layer, Data.ReadCsv("accepted.csv"), "accepted")
+Dim key = layer.UniqueInterior(6.5D, 5.5D)
+Dim window = New UIWindow("Area detail", "Headless")
+window.LoadXml("<DataGrid Name=""grid""/>")
+Data.BindTable(window.Find("grid"), report.Geography)
+window.Show()
+If key <> "" Then
+    Dim row = report.Geography.RowByKey(key)
+    If row.BooleanValue("Matched") Then
+        Print key & " " & ToStr(row.IntegerValue("amount_pence")) & "p"
+    End If
+End If
+window.Close()
+~~~
+
+This prints `TEST-B 145000p`. The original feature is available through `layer.Source(key)`. To change basis, pass the same layer to `AreaReports.AttachLayer` with the adjusted report and bind the new table. Use the code to find the selected record after reordering. A new boundary vintage needs a fresh match.
+
+- `GeoTable.Prepare(features, column)` reads an explicit, nonblank string key from each feature's properties. Matching is exact, so `"001"` and `"1"` are distinct. `Layer.Rows` holds the key and original zero-based `FeatureIndex`. Feature diagnostics quote that index. Duplicate keys identify both indices.
+- `layer.Lookup(attributes, column)` validates the source-backed text keys before joining. Blank or duplicate keys report original one-based records even after a sort. Each lookup is one-to-one. `FeatureIndex` and `Matched` are reserved result names.
+- `GeoTable.Table` implements `Data.ITableView`. Bind it directly or bind a projection of `ByFeature`. `RowByKey` returns a typed Data row. `ByFeature` keeps every feature and `ByAttribute` keeps every input observation, in their respective input orders. Both contain a Boolean `Matched` flag. The source snapshot retains its original typed values and raw cell evidence. An observed zero is distinct from a missing observation.
+
+### Associating points without allocating amounts
+
+~~~vb
+Import Data
+Import "GeoTable.bas"
+
+Dim features = JsonGet(ParseJson(ReadText("areas.geojson")), "features")
+Dim layer = GeoTable.Prepare(features, "authority_code")
+Dim nl = CharFromCode(10)
+Dim rows = Data.FromCsv(ParseCsv("ref,x,y" & nl & "P1,4,2" & nl & "P2,1.5,1.5"))
+rows = rows.ConvertColumn("x", Data.ColumnKind.Decimal).Accepted
+rows = rows.ConvertColumn("y", Data.ColumnKind.Decimal).Accepted
+Dim links = GeoTable.Associate(layer, rows, "ref", "x", "y")
+Print links.ByPoint.Row(0).Text("PointStatus")
+Print links.ByPoint.Row(1).Text("PointStatus")
+For i As Integer = 0 To links.Candidates.RowCount - 1
+    Dim hit = links.Candidates.Row(i)
+    Print hit.Text("SourceRef") & " " & hit.Text("FeatureKey") & " " & hit.Text("Relation")
+Next
+~~~
+
+P1 lies on the shared boundary of TEST-A and TEST-B. P2 lies in A's hole. The point statuses are `multiple` and `unmatched`. Both detail rows belong to P1 and both report `boundary`. A point on just one shell or hole edge has status `boundary`. A single interior match gives `inside`.
+
+`GeoTable.Associate` takes unique, source-backed text references and two Decimal columns in longitude, latitude order. Handle any conversion diagnostics before calling it. The example inputs are known valid. Reserved columns are `PointStatus`, `CandidateCount` and the internal lookup flag `Matched`.
+
+| Bindable output | Contents |
+| --- | --- |
+| `ByPoint` | Each original typed row once, with `PointStatus` and integer `CandidateCount`. Reconcile amounts here. |
+| `Candidates` | Every matching feature in input order per point, with `SourceRef`, `SourceRecord`, `FeatureKey`, `FeatureIndex` and `Relation`. This table carries no expenditure. |
+
+For a single query, `layer.Candidates(reference, x, y)` returns the source reference, status and a typed `Matches` array. `layer.UniqueInterior(x, y)` is an optional selection rule. It returns an empty string for an overlap, a boundary or an unmatched point. The application decides whether and how to allocate ambiguous records.
+
+[tables.bas](tables.bas) runs these checks with both compilers from source and bytecode through [check.py](check.py). Five points yield seven candidates and retain exactly 1,500p. The tests cover a detached island, a hole and its edge, a shared edge and vertex, overlapping interiors, distinct text keys, reordered input, missing and duplicate keys, off-grid points, empty layers, direct grid binding and recovery of typed attributes. This experiment materialises both output tables in memory. It targets bounded inputs.

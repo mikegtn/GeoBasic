@@ -1,20 +1,27 @@
 """Smoke-test the fixed, local .NET worker in an isolated browser context."""
 from contextlib import ExitStack
+import argparse
 import functools
 import json
 import http.server
 from pathlib import Path
-import sys
 import threading
 from playwright.sync_api import sync_playwright
 
-compressed = "--gzip" in sys.argv
-if compressed:
-    sys.argv.remove("--gzip")
-if len(sys.argv) < 3:
-    sys.exit("Usage: python smoke.py PUBLISH_ROOT chrome [firefox] [--gzip]")
-
-root = Path(sys.argv[1]).resolve()
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("root", type=Path)
+parser.add_argument("browsers", nargs="+")
+parser.add_argument("--gzip", action="store_true")
+parser.add_argument("--review", action="store_true", help="compare an interactive form with the desktop event loop")
+parser.add_argument("--capture", type=Path, help="save the adjusted review in Chrome")
+args = parser.parse_args()
+if args.capture and not args.review:
+    parser.error("--capture requires --review")
+if args.review:
+    import review_check
+    frames = review_check.desktop()
+compressed = args.gzip
+root = args.root.resolve()
 assert (root / "index.html").is_file()
 downloaded = []
 
@@ -56,7 +63,7 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
     threading.Thread(target=server.serve_forever, daemon=True).start()
     cleanup.callback(server.shutdown)
     url = f"http://127.0.0.1:{server.server_port}/"
-    for name in sys.argv[2:]:
+    for name in args.browsers:
         browser = p.firefox.launch() if name == "firefox" else p.chromium.launch(channel=name)
         print(name, browser.version, "gzip" if compressed else "identity", flush=True)
         ctx = browser.new_context()
@@ -118,5 +125,8 @@ with http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler) as server, sync_
             print(page.locator("#status").inner_text(), flush=True)
             page.locator("#fixture").select_option("probe")
             run()
+        ctx.close()
+        if args.review:
+            review_check.check_form(browser, name, url, frames, downloaded, args.capture)
         browser.close()
         print("PASS browser smoke", name, flush=True)

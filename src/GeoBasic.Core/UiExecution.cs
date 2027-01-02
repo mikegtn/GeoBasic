@@ -38,6 +38,8 @@ public static partial class Interpreter
                 case "CLOSE": window.Close(span); return null;
                 case "REFRESH": window.Refresh(this, span); return null;
 #if GEOBASIC_BROWSER
+                case "NEXTEVENT":
+                    return window.PollBrowserEvent(UiEventTimeout(arguments, span), ActiveCancellation, this, span);
                 default: throw BrowserHost.Unavailable(span);
 #else
                 case "LOADFILE": window.LoadFile((string)arguments[0]!, span); return null;
@@ -160,6 +162,7 @@ public static partial class Interpreter
         private static BasicUiEvent RequireRecordEvent(object? value, SourceSpan span) => value as BasicUiEvent ??
             throw new BasicException(span, "A record operation requires an existing UIEvent proposal.");
 
+#endif
         private static TimeSpan UiEventTimeout(object?[] arguments, SourceSpan span)
         {
             double seconds = arguments.Length == 0 ? DefaultWaitSeconds : arguments[0] switch
@@ -174,6 +177,7 @@ public static partial class Interpreter
             return TimeSpan.FromSeconds(seconds);
         }
 
+#if !GEOBASIC_BROWSER
         private static TimeSpan UiQueryPollInterval(object?[] arguments, int index, SourceSpan span)
         {
             double seconds = arguments.Length == index ? 1d : arguments[index] switch

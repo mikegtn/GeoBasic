@@ -1,0 +1,32 @@
+<Window Title="Spending by authority" Width="850" Height="530" Responsive="True">
+  <StackPanel Spacing="10">
+    <StackPanel Orientation="Horizontal">
+      <Label Text="Synthetic expenditure" />
+      <Label Name="period" Text="December 2025" />
+      <Label Text="Boundaries" />
+      <Label Name="vintage" Text="1 April 2025" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal">
+      <Button Name="accepted" Text="Accepted" />
+      <Button Name="adjusted" Text="Adjusted" />
+      <Button Name="sort" />
+      <Button Name="filter" />
+      <Button Name="refresh" Text="Refresh" />
+    </StackPanel>
+    <StackPanel Orientation="Horizontal">
+      <Label Text="Mapped total" />
+      <Label Name="total" />
+      <Label Text="Unmatched" />
+      <Label Name="unmatched" />
+    </StackPanel>
+    <Label Name="count" />
+    <DataGrid Name="areas" Height="155" />
+    <StackPanel Orientation="Horizontal">
+      <Label Name="identity" />
+      <Label Name="amount" />
+      <Label Name="coverage" />
+    </StackPanel>
+    <Label Name="note" />
+    <Button Name="close" Text="Close" />
+  </StackPanel>
+</Window>

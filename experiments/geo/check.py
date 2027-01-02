@@ -1,4 +1,4 @@
-"""Verify prepared and reference point relations and the synthetic authority controls."""
+"""Verify geometry, typed spatial joins, direct binding and synthetic controls."""
 import argparse
 import csv
 import json
@@ -123,7 +123,8 @@ Print CsvRows(tests)
 def check(commands, work, reports):
     env = dict(os.environ, GEOBASIC_MODULE_STORE=str(work / "empty-store"))
     for name in ("join.bas", "AreaReports.bas", "points.bas", "PointRelation.bas",
-                 "PointChecks.bas", "areas.geojson"):
+                 "PointChecks.bas", "areas.geojson", "GeoTable.bas", "tables.bas",
+                 "accepted.csv", "adjusted.csv"):
         shutil.copyfile(HERE / name, work / name)
     grid_count = grid_cases(work)
     scan = quarter_grid(work)
@@ -146,7 +147,7 @@ def check(commands, work, reports):
                 assert result.returncode != 0 and fail in result.stderr, (args, result.stderr)
             return result.stdout
 
-        for stem in ("points", "grid", "scan", "join"):
+        for stem in ("points", "tables", "grid", "scan", "join"):
             source = stem + ".bas"
             image = work / f"{stem}-{i}.blc"
             run("compile", source, image)
@@ -159,6 +160,16 @@ def check(commands, work, reports):
                                                    "PASS geometry precision and topology checks",
                                                    "PASS prepared geometry parity"], output
                 print(f"PASS {path.name} prepared geometry, source and linked image", flush=True)
+                continue
+            if stem == "tables":
+                for program in (source, image):
+                    output = run("run", program)
+                    assert output.splitlines() == [
+                        "PASS 5 point rows, 7 candidates, 1500p once, no implicit allocation",
+                        "PASS typed feature identity, lineage and direct binding",
+                        "PASS source keys, diagnostic records, empty layers and invalid inputs",
+                    ], output
+                print(f"PASS {path.name} typed joins and bound tables, source and linked image", flush=True)
                 continue
             if stem == "scan":
                 rows = run("run", image).splitlines()
@@ -196,7 +207,8 @@ def check(commands, work, reports):
 
         with (reports / "accepted.csv").open(encoding="utf-8-sig", newline="") as stream:
             header, a, b = list(csv.reader(stream))
-        trial([a, b, a], "duplicat")
+        trial([a, b, a], "duplicated at records 1 and 3")
+        trial([a, ["", *b[1:]]], "Missing key 'authority_code' at record 2")
         trial([a, [b[0], "2024-04-01", *b[2:]]], "Mixed vintage")
         trial([a, [*b[:5], "1.50", *b[6:]]], "amount_pence")
         trial([a, [*b[:6], "complete", "1"]], "Conflicting rejection")
@@ -208,7 +220,18 @@ def check(commands, work, reports):
         altered = json.loads(original)
         altered["features"][1]["properties"]["authority_code"] = "TEST-A"
         areas.write_text(json.dumps(altered), encoding="utf-8")
-        trial([a, b], "duplicat")
+        trial([a, b], "duplicated at indices 0 and 1")
+        for value in (" ", None, 42):
+            altered["features"][1]["properties"]["authority_code"] = value
+            areas.write_text(json.dumps(altered), encoding="utf-8")
+            trial([a, b], "Feature 1 missing text key 'authority_code'")
+        del altered["features"][1]["properties"]["authority_code"]
+        areas.write_text(json.dumps(altered), encoding="utf-8")
+        trial([a, b], "Feature 1 missing text key 'authority_code'")
+        altered = json.loads(original)
+        altered["features"][1]["properties"]["boundary_vintage"] = "2024-04-01"
+        areas.write_text(json.dumps(altered), encoding="utf-8")
+        trial([a, b], "Invalid boundary vintage at feature 1")
         areas.write_bytes(original)
         print("PASS key uniqueness, vintage, typed pence, coverage, unmatched and colour bands", flush=True)
     if len(commands) > 1:

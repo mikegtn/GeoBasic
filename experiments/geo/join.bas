@@ -34,10 +34,11 @@ colours.Add("zero", "#FFFFFF")
 colours.Add("net credit", "#B69BD9")
 colours.Add("below 1000 GBP", "#7DC8B2")
 colours.Add("at least 1000 GBP", "#146C66")
+' Validate original numeric tokens before the renderer projects or converts them.
+Dim collection = ParseJson(ReadText("areas.geojson"))
+Dim totals = AreaReports.Attach(JsonGet(collection, "features"), raw, basis)
 Dim view = Map.Create(800, 480)
-Dim areas = view.LoadGeoJson("Synthetic authorities", "areas.geojson")
-Dim features = JsonGet(areas.GeoJson, "features")
-Dim totals = AreaReports.Attach(features, raw, basis)
+Dim areas = view.AddGeoJson("Synthetic authorities", collection)
 Dim byFeature = totals.ByFeature
 Dim byPayment = totals.ByPayment
 Dim report = CsvAppendRow(CsvCreate(4), Split("authority_code,amount_pence,legend,fill", ","))
@@ -50,7 +51,7 @@ For i As Integer = 0 To byFeature.RowCount - 1
         money = ToStr(amount)
         category = Band(area.Text("coverage_status"), amount)
     End If
-    areas.SetFeatureStyle(i, colours[category], "#234252", 2, 3)
+    areas.SetFeatureStyle(area.IntegerValue("FeatureIndex"), colours[category], "#234252", 2, 3)
     Dim fields As String[] = New String[4]
     fields[0] = area.Text("authority_code")
     fields[1] = money

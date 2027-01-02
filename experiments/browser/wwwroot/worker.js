@@ -9,9 +9,20 @@ try {
     setModuleImports("probe", { started: () => self.postMessage({ kind: "started" }) });
     const { Program } = await getAssemblyExports(getConfig().mainAssemblyName);
     self.onmessage = event => {
-        if (event.data.kind !== "run") return;
+        const message = event.data;
         try {
-            self.postMessage({ kind: "output", text: Program.Run(event.data.fixture) });
+            if (message?.kind === "run") {
+                self.postMessage({ kind: "output", text: Program.Run(message.fixture) });
+            } else if (message?.kind === "review") {
+                const { revision, control, index } = message;
+                if (!Number.isInteger(revision) || revision < 0 || revision > 2147483647 ||
+                    !Number.isInteger(index) || index < -1 || index > 2147483647 ||
+                    typeof control !== "string" || control.length > 128)
+                    throw new Error("Invalid review event.");
+                self.postMessage(JSON.parse(Program.Review(revision, control, index)));
+            } else {
+                throw new Error("Unknown worker message.");
+            }
         } catch (error) {
             fail(error);
         }

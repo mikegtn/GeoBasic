@@ -23,11 +23,7 @@ public static partial class Program
         if (fixture is not ("probe" or "closure" or "amounts" or "review" or "areas" or "fault" or "loop" or "hosts"))
             throw new ArgumentException("Unknown fixture.");
 
-        if (!Programs.TryGetValue(fixture, out var program))
-        {
-            program = BasicEngine.PrepareCompiledProgram(Image(fixture), fixture + ".blc");
-            Programs.Add(fixture, program);
-        }
+        var program = Prepared(fixture);
         using var output = new BoundedOutput(fixture == "loop");
         using var input = new StringReader(fixture == "areas" ? AreaInput() : "");
         var command = new BasicCommand();
@@ -46,12 +42,56 @@ public static partial class Program
         return output.ToString();
     }
 
+    private static BasicEngine.PreparedProgram Prepared(string fixture)
+    {
+        if (!Programs.TryGetValue(fixture, out var program))
+        {
+            program = BasicEngine.PrepareCompiledProgram(Image(fixture), fixture + ".blc");
+            Programs.Add(fixture, program);
+        }
+        return program;
+    }
+
+    private static int revision;
+    private static string saved = "";
+    private static string? inputs;
+
+    // One verified program and immutable resources per worker. Bind the saved
+    // view before dispatching a single event. Commit only a completed frame.
+    [JSExport]
+    public static string Review(int expectedRevision, string control, int index)
+    {
+        if (revision != expectedRevision || (revision == 0) != (control == ""))
+            throw new InvalidOperationException("Outdated review event.");
+        string kind = control == "" ? "" : index == -1 ? "Click" : "Change";
+        using var run = BrowserUi.Begin(control, kind, index);
+        inputs ??= AreaInput(includeForm: true);
+        using var input = new StringReader(inputs + saved + "\n");
+        using var output = new BoundedOutput(false);
+        var command = new BasicCommand("Browser");
+        if (!Prepared("spending").Run(output, input, command) || command.ExitCode != 0 ||
+            run.Consumed != (control != ""))
+            throw new InvalidOperationException("Incomplete review event.");
+
+        var state = output.ToString().TrimEnd('\r', '\n');
+        if (state.Length == 0 || state.Contains('\n') || state.Contains('\r'))
+            throw new InvalidOperationException("Invalid review state.");
+        int next = checked(revision + 1);
+        string json = ReviewFrame.Encode(run.Window, next);
+        saved = state;
+        revision = next;
+        return json;
+    }
+
     // One JSON string per line, in the same order as the desktop test.
     // The page has no way to supply data, a path or an arbitrary program.
-    private static string AreaInput()
+    private static string AreaInput(bool includeForm = false)
     {
         var lines = new StringBuilder();
-        foreach (string resource in new[] { "areas.geojson", "accepted.csv", "adjusted.csv" })
+        string[] resources = includeForm
+            ? ["areas.geojson", "accepted.csv", "adjusted.csv", "spending.xml"]
+            : ["areas.geojson", "accepted.csv", "adjusted.csv"];
+        foreach (string resource in resources)
         {
             using var stream = typeof(Program).Assembly.GetManifestResourceStream(resource)
                 ?? throw new InvalidOperationException("Missing geography control.");

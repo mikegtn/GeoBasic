@@ -995,9 +995,9 @@ public static partial class Interpreter
                 return window.ReadMember(name, span);
             if (receiver is BasicUiElement element)
                 return element.ReadMember(name, span);
-#if !GEOBASIC_BROWSER
             if (receiver is BasicUiEvent uiEvent)
                 return uiEvent.ReadMember(name, span);
+#if !GEOBASIC_BROWSER
             if (receiver is BasicUiCanvas canvas)
                 return canvas.ReadMember(name, span);
             if (receiver is BasicMapView or BasicMapLayer)
@@ -1776,8 +1776,8 @@ public static partial class Interpreter
 #endif
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
-#if !GEOBASIC_BROWSER
         BasicUiEvent => UiBindings.EventType,
+#if !GEOBASIC_BROWSER
         BasicUiCanvas => UiBindings.CanvasType,
         BasicMapView => MapBindings.ViewType,
         BasicMapLayer => MapBindings.LayerType,
@@ -1831,8 +1831,8 @@ public static partial class Interpreter
 #endif
         BasicUiWindow => UiBindings.WindowType,
         BasicUiElement => UiBindings.ElementType,
-#if !GEOBASIC_BROWSER
         BasicUiEvent => UiBindings.EventType,
+#if !GEOBASIC_BROWSER
         BasicUiCanvas => UiBindings.CanvasType,
         BasicMapView => MapBindings.ViewType,
         BasicMapLayer => MapBindings.LayerType,

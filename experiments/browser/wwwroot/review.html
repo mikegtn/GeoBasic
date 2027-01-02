@@ -1,0 +1,152 @@
+<!doctype html>
+<html lang="en-GB">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#103c3e">
+  <title>Expenditure review · GeoBasic</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="./review.css">
+  <script type="module" src="./review.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap">
+      <div class="masthead">
+        <div class="brand">
+          <svg width="32" height="30" viewBox="0 0 32 30" aria-hidden="true">
+            <path d="M1 5 11 1v24L1 29Z" fill="#a9daca"/>
+            <path d="M11 1 21 5v24l-10-4Z" fill="#70b6a2"/>
+            <path d="m21 5 10-4v24l-10 4Z" fill="#f1c27d"/>
+            <path d="m1 21 10-9 10 7L31 8" fill="none" stroke="#103c3e" stroke-width="2"/>
+          </svg>
+          GeoBasic
+        </div>
+        <span class="sample">Synthetic data</span>
+      </div>
+      <div class="intro">
+        <div>
+          <h1 id="title">Expenditure review</h1>
+          <div id="dates" hidden>
+            <span>
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                <rect x="3" y="5" width="18" height="16" rx="2"/>
+                <path d="M7 3v4M17 3v4M3 10h18"/>
+              </svg>
+              <span id="period"></span>
+            </span>
+            <span>
+              <svg class="icon" aria-hidden="true" viewBox="0 0 24 24">
+                <path d="m2 6 7-3 6 3 7-3v15l-7 3-6-3-7 3Zm7-3v15m6-12v15"/>
+              </svg>
+              <span>Boundaries at <span id="vintage"></span></span>
+            </span>
+          </div>
+        </div>
+        <!-- A civic skyline. The drawing carries no geographic data. -->
+        <svg class="skyline" aria-hidden="true" viewBox="0 0 380 146" fill="none"
+             stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+          <defs>
+            <g id="bay">
+              <path d="M0 0h12v37H0zm2 3h8v6H2zm0 14v-2a4 4 0 0 1 8 0v2Zm0 2h8v13H2zm4 0v13m-4-6h8"/>
+            </g>
+            <g id="wing">
+              <path fill="#103c3e" d="M0 0h79v53H0Zm-3 0L8-12h61L81 0Z"/>
+              <path d="M-2 4h83M-2 7h83M-2 45h83M0 49h79M12-16h6v4m34 0v-5h6v5"/>
+              <use href="#bay" x="4" y="8"/><use href="#bay" x="19" y="8"/>
+              <use href="#bay" x="34" y="8"/><use href="#bay" x="49" y="8"/>
+              <use href="#bay" x="64" y="8"/>
+            </g>
+            <g id="tree">
+              <path fill="#103c3e" d="M0-15C-24-15-17-34-12-37c-2-8 2-24 12-24s14 16 12 24c5 3 12 22-12 22Z"/>
+              <path d="M0 0v-51m0 19 7-7m-7 1-5-6m5 20 9-9m-9 5-8-8"/>
+            </g>
+            <g id="pillar">
+              <path d="M-4 0h8v4h-8Zm1 4h6v38h-6Zm-1 38h8v4h-8Zm4-38v38"/>
+            </g>
+          </defs>
+          <circle cx="274" cy="66" r="49" fill="#edbc76" stroke="none"/>
+          <g stroke="#efc285"><path d="M50 57h52m-23-6h43m201-3h37m-8 6h20M99 24q6-1 9 5 4-6 10-5m-38 9q4-2 8 3 2-5 8-3"/></g>
+          <path d="M1 145h378M29 145V87l20-10 21 10v58m230 0V84h24v61m1-35h35v35M41 99v14m6-14v14m6-14v14"/>
+          <use href="#wing" x="76" y="92"/><use href="#wing" x="229" y="92"/>
+          <path fill="#103c3e" d="M171 75V41h5q-1-18 17-24 18 6 17 24h5v34Zm22-58V2l14 4-14 5"/>
+          <path d="M168 41h50m-47 3h44m-38-3q1-16 16-24-8 7-8 24m8 0V17q8 7 8 24m9 0q-2-16-17-24"/>
+          <circle cx="193" cy="55" r="9" fill="#efc285" stroke="none"/>
+          <path d="m193 49 0 6 4 2" stroke="#103c3e" stroke-width="1.6"/>
+          <path fill="#103c3e" d="M144 84l49-22 49 22h-4v61h-90V84Z"/>
+          <path d="M144 84h98m-94 4h90m-90 45h90m-94 5h98m-103 4h108m-85-62 31-14 31 14Zm22 52v-24a9 9 0 0 1 18 0v24m-9-32v32"/>
+          <use href="#pillar" x="155" y="88"/><use href="#pillar" x="174" y="88"/>
+          <use href="#pillar" x="212" y="88"/><use href="#pillar" x="231" y="88"/>
+          <use href="#tree" transform="translate(64 145) scale(1.26)"/>
+          <use href="#tree" transform="translate(22 145) scale(.83)"/>
+          <use href="#tree" transform="translate(332 145) scale(1.35)"/>
+          <use href="#tree" transform="translate(362 145) scale(.77)"/>
+        </svg>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <form id="review" aria-labelledby="title" aria-busy="true" hidden>
+      <section class="summary" aria-label="Full report">
+        <dl>
+          <div><dt>Mapped total</dt><dd id="total"></dd></div>
+          <div><dt>Unmatched</dt><dd id="unmatched"></dd></div>
+        </dl>
+        <div class="tools">
+          <div class="switch" role="group" aria-label="Spending basis">
+            <button type="button" id="accepted"></button>
+            <button type="button" id="adjusted"></button>
+          </div>
+          <button type="button" id="refresh">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20 10a8 8 0 1 0-.6 6M20 4v6h-6"/>
+            </svg>
+            <span></span>
+          </button>
+        </div>
+      </section>
+      <div class="workspace">
+        <section class="ledger" aria-labelledby="count">
+          <div class="toolbar">
+            <h2 id="count"></h2>
+            <div class="tools">
+              <button type="button" id="sort">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M7 20V4L3 8m4-4 4 4m6-4v16l-4-4m4 4 4-4"/>
+                </svg>
+                <span></span>
+              </button>
+              <button type="button" id="filter">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3 5h18l-7 8v6l-4 2v-8Z"/>
+                </svg>
+                <span></span>
+              </button>
+            </div>
+          </div>
+          <table id="areas" aria-label="Expenditure by reporting authority">
+            <thead></thead>
+            <tbody></tbody>
+          </table>
+        </section>
+        <aside id="detail" aria-labelledby="selection" aria-live="polite" aria-atomic="true">
+          <h2 id="selection">Selected authority</h2>
+          <p id="identity"></p>
+          <dl>
+            <div><dt>Expenditure</dt><dd id="amount"></dd></div>
+            <div><dt>Coverage</dt><dd id="coverage"></dd></div>
+          </dl>
+          <p id="note"></p>
+        </aside>
+      </div>
+    </form>
+
+    <div class="feedback">
+      <p id="status" role="status">Loading GeoBasic…</p>
+      <button type="button" id="retry" hidden>Restart review</button>
+    </div>
+    <noscript>Enable JavaScript and WebAssembly to run this example.</noscript>
+  </main>
+</body>
+</html>

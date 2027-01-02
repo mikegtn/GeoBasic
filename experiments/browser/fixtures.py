@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 GEO = HERE.parent / "geo"
 TRANSCRIPTS = json.loads((HERE / "wwwroot/expected.json").read_text(encoding="utf-8"))
 EXPECTED = {name: TRANSCRIPTS[name] for name in ("probe", "closure", "amounts", "review", "areas")}
-EXPECTED.update(fault=None, loop=None, hosts=None)
+EXPECTED.update(fault=None, loop=None, hosts=None, spending="TEST-B £1,450.00 Incomplete\n")
 
 
 def area_input():
@@ -38,7 +38,7 @@ def build(compiler, folder):
             print(f"{name} compiled for worker only")
         else:
             verify(compiler, name, image, expected)
-            if name == "areas":
+            if name in ("areas", "spending"):
                 verify(compiler, name, source, expected)
             print(f"PASS {name}", flush=True)
         images[name] = image.read_bytes()
