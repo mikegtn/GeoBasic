@@ -36,7 +36,7 @@ Each example totals **all accepted rows**. The sample subtotal is 0.30 with one 
 
 The extension bundles `Xml.blc` and `HttpApi.blc` with both compilers. In an empty file, type `xmlfields` for a dictionary edit or `xmlpage` for a GET handler. The page snippet expects an HTML document written as well-formed XML in `page.xml` beside the program. Type `Xml.` for the module members and `HttpApi.` for page and service routines. To run an application that answers browser requests, use `serve` in the integrated terminal. **Run Active File** is for ordinary programs.
 
-From a GeoBasic checkout, run `geobasic serve examples/departure-board.bas --port 8080` with the 0.52 command. Open [the board](http://127.0.0.1:8080/board), select a train and press **Show departure**. The [page guide](https://github.com/mikegtn/GeoBasic/blob/v0.52.0/docs/http-server.md#updating-part-of-a-page) explains how to use the same browser script with another form.
+From a GeoBasic checkout, run `geobasic serve examples/departure-board.bas --port 8080` with the 0.53 command. Open [the board](http://127.0.0.1:8080/board), select a train and press **Show departure**. The [page guide](https://github.com/mikegtn/GeoBasic/blob/v0.53.0/docs/http-server.md#updating-part-of-a-page) explains how to use the same browser script with another form.
 
 ## Editing and running
 
@@ -51,7 +51,7 @@ Open a `.bas` file. VS Code selects GeoBasic as the language mode.
 - **GeoBasic: Run Active File** executes a saved source file in an integrated task terminal.
 - **GeoBasic: Check Active File** checks syntax and types, including imported modules. Diagnostics appear in the Problems panel. Automatic checking of opened and saved files is enabled by default through `geobasic.checkOnSave`.
 
-GeoBasic 0.42 also provides `CheckFile(path)` and `CompileFile(sourcePath, outputPath)` for checking and compiling programs from GeoBasic code. Both routines have completion and signature help. The [graphical compiler example](https://github.com/mikegtn/GeoBasic/blob/0.53dev/examples/compiler-gui.bas) uses them from a native window.
+GeoBasic 0.42 also provides `CheckFile(path)` and `CompileFile(sourcePath, outputPath)` for checking and compiling programs from GeoBasic code. Both routines have completion and signature help. The [graphical compiler example](https://github.com/mikegtn/GeoBasic/blob/v0.53.0/examples/compiler-gui.bas) uses them from a native window.
 
 The editor infers straightforward declarations, such as `Dim train = New Train()` and `Dim values = numbers.Append(4)`. Completion is based on a lexical index of live source and validated declaration metadata from compiled modules. Named imports prefer local compiled `.blc` files, then local source, then the central module store. Quoted imports select the exact file requested. Modules installed through `geobasic install-module` appear in Import completion and expose their compiled declarations, member help and signatures without source files. Updates and removals are reflected when completion is requested. Compiled modules and their imported dependencies can provide completion, hover help and signatures without their original source files. Incomplete or invalid imported files may be reported by the runtime in the Problems panel. Complex expression inference remains limited.
 

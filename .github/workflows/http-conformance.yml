@@ -167,3 +167,120 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+
+  assemble:
+    name: Assemble GeoBasic 0.53.0
+    if: >-
+      github.repository == 'mikegtn/GeoBasic' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/main' && contains(github.event.head_commit.message, '[release-build]') &&
+      contains(github.event.head_commit.message, '[publish-0.53.0]')
+    needs: native
+    runs-on: windows-2025
+    timeout-minutes: 35
+    env:
+      PYTHONUTF8: '1'
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: portable-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: '10.0.x'
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Sign the two tested Windows distributions with one development certificate
+        shell: pwsh
+        run: |
+          $stage = "$env:RUNNER_TEMP/release"
+          $signer = $null
+          foreach ($rid in 'win-x64','win-arm64') {
+              $folder = "$env:RUNNER_TEMP/$rid"
+              $out = "$env:RUNNER_TEMP/installer-$rid"
+              python -m zipfile -e "$stage/GeoBasic-0.53.0-$rid.zip" $folder
+              if ($LASTEXITCODE) { throw "Cannot extract $rid" }
+              ./scripts/Build-MSIX.ps1 -Runtime $rid -TemplateDirectory $folder -OutputDirectory $out -SigningThumbprint $signer
+              $receipt = Get-Content "$out/build-receipt.json" -Raw | ConvertFrom-Json
+              if (!$receipt.cmsSignatureVerified -or !$receipt.signerThumbprint) { throw 'Invalid signature' }
+              if (!$signer) {
+                  $signer = $receipt.signerThumbprint
+                  Copy-Item "$out/GeoBasic-0.53.0-signing.cer" $stage
+              }
+              if ($signer -ne $receipt.signerThumbprint) { throw 'Inconsistent package signers' }
+              Copy-Item "$out/GeoBasic-0.53.0-$rid.msix" $stage
+          }
+      - name: Build editor, books, language kit, notices and checksums
+        shell: pwsh
+        run: |
+          $stage = "$env:RUNNER_TEMP/release"
+          ./scripts/Build-VSIX.ps1 -OutputDirectory $stage -ArtifactsDirectory "$env:RUNNER_TEMP/editor"
+          $kit = "$env:RUNNER_TEMP/previous.zip"
+          curl.exe -fLsS --retry 3 https://github.com/mikegtn/GeoBasic/releases/download/v0.52.0/GeoBasic-Skill-0.52.zip -o $kit
+          if ($LASTEXITCODE) { throw 'Cannot download the previous public kit' }
+          python scripts/prepare_release.py $stage $kit
+          if ($LASTEXITCODE) { throw 'Incomplete distribution' }
+          Get-Content "$stage/SHA256SUMS.txt"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-0.53.0
+          path: ${{ runner.temp }}/release/*
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
+
+  publish:
+    name: Verify and publish GeoBasic 0.53.0
+    needs: assemble
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v7
+        with:
+          name: release-0.53.0
+          path: release
+      - name: Check uploaded files before publishing the draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          sha256sum -c SHA256SUMS.txt
+          test "$(wc -l < SHA256SUMS.txt)" = 15
+          test "$(find . -type f | wc -l)" = 16
+          tag=v0.53.0
+          repo="$GITHUB_REPOSITORY"
+          test "$(gh api "repos/$repo/branches/main" --jq .commit.sha)" = "$GITHUB_SHA"
+          test "$(gh api "repos/$repo/git/matching-refs/tags/$tag" --jq length)" = 0
+          cat > ../notes.md <<'NOTES'
+          GeoBasic 0.53 brings **Decimal**, array operations and the **Data** module to both compilers. Read CSV or XLSX, keep original cell evidence and bind tables, diagnostics and grouped results directly to your interface. Decimal conversion stays strict. Applications decide when to round.
+
+          [Release notes](https://github.com/mikegtn/GeoBasic/blob/v0.53.0/docs/0.53-release-notes.md) · [Installation](https://github.com/mikegtn/GeoBasic/blob/v0.53.0/installer/README.md) · [Migrating from 0.52](https://github.com/mikegtn/GeoBasic/blob/v0.53.0/docs/0.53-migration.md) · [Examples](https://github.com/mikegtn/GeoBasic/tree/v0.53.0/examples/data-summary)
+
+          Download the portable archive for your processor and operating system. Each contains both commands and the Data, Xml and HttpApi modules. Extract the whole archive. Run `geobasic --version` and `geobasic-cs --version` to check for 0.53.0.
+
+          The Windows 11 MSIX installers use a new self-signed development certificate. Verify the hashes before deciding whether to trust it. The portable ZIP needs no certificate. The macOS commands are ad hoc signed and unnotarised. The VS Code extension needs .NET 10.
+
+          The GeoBook and Appendix A, language kit, dependency notices and SHA-256 checksums are included below. Geography and browser prototypes remain experimental.
+          NOTES
+          sha256sum * | sort -k2 > ../expected
+          gh release create "$tag" --repo "$repo" --target "$GITHUB_SHA" --draft --title 'GeoBasic 0.53.0' --notes-file ../notes.md ./*
+          gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | [.name, .state, .size] | @tsv'
+          id=$(gh api "repos/$repo/releases" --jq '.[] | select(.tag_name == "v0.53.0" and .draft) | .id')
+          test -n "$id"
+          gh api "repos/$repo/releases/$id/assets" --jq '.[] | select(.state == "uploaded") | [.digest, .name] | @tsv' |
+            sed -E 's/^sha256:([a-f0-9]+)\s+/\1  /' | sort -k2 > ../uploaded
+          diff -u ../expected ../uploaded
+          gh release edit "$tag" --repo "$repo" --draft=false --latest
+          test "$(gh api "repos/$repo/git/ref/tags/$tag" --jq .object.sha)" = "$GITHUB_SHA"

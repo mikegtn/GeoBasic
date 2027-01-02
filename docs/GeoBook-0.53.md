@@ -1,6 +1,6 @@
 # The GeoBook 0.53 • Chapter 16
 
-**Candidate chapter and edition notes** · [Appendix A additions](GeoBook-0.53-Appendix-A.md) · [Payment review example](../examples/data-review/README.md)
+**Chapter and edition notes** · [Appendix A additions](GeoBook-0.53-Appendix-A.md) · [Payment review example](../examples/data-review/README.md)
 
 ## Keep the last penny
 
@@ -40,7 +40,7 @@ For a calculation that explicitly calls for rounding, Round takes the even neigh
 
 ## Find the unpriced item
 
-Each complete example in this chapter can be saved as a separate BASIC file. Run the file examples from the GeoBasic repository root with the 0.53 candidate. The small CSV and the Small worksheet use identical headings and values.
+Each complete example in this chapter can be saved as a separate BASIC file. Run the file examples from the GeoBasic repository root with the 0.53 release. The small CSV and the Small worksheet use identical headings and values.
 
 ```basic
 Import Data
@@ -215,7 +215,7 @@ Keep a dictionary of running Decimal totals and a list of first-seen keys when g
 
 For a preview, bind `result.Accepted.Preview(0, 10)` to a grid. Compute the subtotal over every accepted row. A preview bounds the work of the control. A CSV reader bounds the input batch. Retaining every batch, keeping every member for drill-down or accumulating unlimited keys can still exhaust memory.
 
-## Notes on the 0.53 candidate
+## Notes on the 0.53 release
 
 This chapter extends the 0.52 handbook. Chapter 4 introduces function values, Chapter 6 covers forms and Chapter 8 covers spreadsheets. Appendix A.88 onwards describes Decimal, array callbacks and the packaged Data module. The older Number shorthand covers Integer and Double where an entry has no Decimal overload.
 

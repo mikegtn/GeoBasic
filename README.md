@@ -2,15 +2,15 @@
 
 GeoBasic is a structured, statically typed BASIC dialect with a compiler written in GeoBasic and a shared runtime implemented in C# on .NET 10. It supports class-based object-oriented programming, generic collections, asynchronous execution, modules and portable compiled bytecode with verified CLR execution paths.
 
-[GeoBasic 0.53.0 is in release rehearsal](docs/0.53-release-notes.md). Start with the [Data guide](docs/data.md), [migration notes](docs/0.53-migration.md) and [results](docs/0.53-m4-results.md). The [new GeoBook chapter](docs/GeoBook-0.53.md) and [Appendix A additions](docs/GeoBook-0.53-Appendix-A.md) cover Decimal, array callbacks and direct binding.
+[GeoBasic 0.53.0 release notes](docs/0.53-release-notes.md). Start with the [Data guide](docs/data.md), [migration notes](docs/0.53-migration.md) and [results](docs/0.53-m4-results.md). The [new GeoBook chapter](docs/GeoBook-0.53.md) and [Appendix A additions](docs/GeoBook-0.53-Appendix-A.md) cover Decimal, array callbacks and direct binding.
 
-Run `geobasic run examples/data-summary/summary.bas Terminal` from the repository root with the candidate. Select a supplier to see the original payments below the summary. The grid shows unpriced records separately.
+Run `geobasic run examples/data-summary/summary.bas Terminal` from the repository root with GeoBasic 0.53. Select a supplier to see the original payments below the summary. The grid shows unpriced records separately.
 
-On the **0.53 development branch**, the [payment review](examples/data-review/README.md) imports CSV or XLSX, keeps exact Decimal amounts and binds accepted rows and diagnostics to a form. See the [M2 binding guide and test results](docs/0.53-m2-results.md). The [M3 walkthrough](docs/0.53-m3-results.md) shows how to bind grouped totals, inspect the original payments and export a report. Both examples need the candidate Data module.
+The [payment review](examples/data-review/README.md) imports CSV or XLSX, keeps exact Decimal amounts and binds accepted rows and diagnostics to a form. See the [M2 binding guide and test results](docs/0.53-m2-results.md). The [M3 walkthrough](docs/0.53-m3-results.md) shows how to bind grouped totals, inspect the original payments and export a report. Both examples need the supplied Data module.
 
 In [GeoBasic 0.52](docs/0.52-release-notes.md), [Import Xml](docs/xml.md) reads and writes flat XML files as native dictionaries and more complex documents as ordered trees. The [Canvas Designer](#canvas-designer) edits layouts with that tree. The [departure board](docs/http-server.md#serving-an-html-page) and [packing list](examples/packing-list.bas) use the same [browser script](docs/http-server.md#updating-part-of-a-page) to update one result in place. Both forms also work with JavaScript disabled. See the [0.52 roadmap](docs/0.52-development-plan.md).
 
-Download [GeoBasic 0.52.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.52.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the Xml and HttpApi modules. The release also includes Windows MSIX installers, the VS Code extension, the twelfth edition of the GeoBook, the GeoBasic language skill and an installation guide.
+Download [GeoBasic 0.53.0](https://github.com/mikegtn/GeoBasic/releases/tag/v0.53.0) for Windows, Linux or macOS on x64 and Arm64. Each portable package includes both compilers, the runtime and the Data, Xml and HttpApi modules. The release also includes Windows MSIX installers, the VS Code extension, the [GeoBook 0.53](docs/GeoBook-0.53.pdf) and [technical reference](docs/GeoBook-0.53-Appendix-A.pdf), the GeoBasic language skill and an installation guide.
 
 [GeoBasic 0.51](docs/0.51-release-notes.md) adds [typed function references and closures](#function-references-and-closures-in-051), [HTTP and MCP services](docs/http-server.md) and native macOS commands for Apple silicon and Intel.
 

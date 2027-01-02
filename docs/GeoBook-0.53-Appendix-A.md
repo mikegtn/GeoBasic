@@ -1,6 +1,6 @@
 # The GeoBook 0.53 • Appendix A additions
 
-**Candidate technical reference** · [Chapter 16](GeoBook-0.53.md) · [Module source](../src/GeoBasic.Cli/modules/Data.bas)
+**0.53 technical reference** · [Chapter 16](GeoBook-0.53.md) · [Module source](../src/GeoBasic.Cli/modules/Data.bas)
 
 ## A.88 Decimal values
 
