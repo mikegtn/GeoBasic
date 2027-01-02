@@ -1,0 +1,3 @@
+authority_code,boundary_vintage,period_start,period_end,basis,amount_pence,coverage_status,rejection_count
+TEST-A,2025-04-01,2025-12-01,2025-12-31,accepted,140000,complete,0
+TEST-B,2025-04-01,2025-12-01,2025-12-31,accepted,145000,incomplete,1
